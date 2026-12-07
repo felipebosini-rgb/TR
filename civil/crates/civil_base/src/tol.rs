@@ -1,1 +1,207 @@
-//! Tolerâncias por grandeza.
+//! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
+//!
+//! Todas as tolerâncias são absolutas. A comparação é inclusiva (`|a - b| <= TOL`) e
+//! devolve `false` se qualquer argumento for NaN ou infinito (inclusive `+inf` contra `+inf`).
+
+/// Tolerância de comprimento, em metros.
+pub const COMPRIMENTO: f64 = 1e-4;
+/// Tolerância de área, em metros quadrados.
+pub const AREA: f64 = 1e-6;
+/// Tolerância de volume, em metros cúbicos.
+pub const VOLUME: f64 = 1e-6;
+/// Tolerância de ângulo, em radianos.
+pub const ANGULO: f64 = 1e-9;
+/// Tolerância de declividade, em m/m.
+pub const DECLIVIDADE: f64 = 1e-7;
+/// Tolerância de vazão, em m³/s.
+pub const VAZAO: f64 = 1e-6;
+
+fn igual(a: f64, b: f64, tol: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= tol
+}
+
+fn nulo(a: f64, tol: f64) -> bool {
+    a.is_finite() && a.abs() <= tol
+}
+
+/// Indica se dois comprimentos diferem no máximo de [`COMPRIMENTO`]; `false` se NaN ou infinito.
+pub fn igual_comprimento(a: f64, b: f64) -> bool {
+    igual(a, b, COMPRIMENTO)
+}
+/// Indica se um comprimento é nulo (`|a| <= COMPRIMENTO`); `false` se NaN ou infinito.
+pub fn nulo_comprimento(a: f64) -> bool {
+    nulo(a, COMPRIMENTO)
+}
+/// Indica se duas áreas diferem no máximo de [`AREA`]; `false` se NaN ou infinito.
+pub fn igual_area(a: f64, b: f64) -> bool {
+    igual(a, b, AREA)
+}
+/// Indica se uma área é nula (`|a| <= AREA`); `false` se NaN ou infinito.
+pub fn nulo_area(a: f64) -> bool {
+    nulo(a, AREA)
+}
+/// Indica se dois volumes diferem no máximo de [`VOLUME`]; `false` se NaN ou infinito.
+pub fn igual_volume(a: f64, b: f64) -> bool {
+    igual(a, b, VOLUME)
+}
+/// Indica se um volume é nulo (`|a| <= VOLUME`); `false` se NaN ou infinito.
+pub fn nulo_volume(a: f64) -> bool {
+    nulo(a, VOLUME)
+}
+/// Indica se dois ângulos diferem no máximo de [`ANGULO`]; `false` se NaN ou infinito.
+/// Não trata a volta de 2π.
+pub fn igual_angulo(a: f64, b: f64) -> bool {
+    igual(a, b, ANGULO)
+}
+/// Indica se um ângulo é nulo (`|a| <= ANGULO`); `false` se NaN ou infinito.
+pub fn nulo_angulo(a: f64) -> bool {
+    nulo(a, ANGULO)
+}
+/// Indica se duas declividades diferem no máximo de [`DECLIVIDADE`]; `false` se NaN ou infinito.
+pub fn igual_declividade(a: f64, b: f64) -> bool {
+    igual(a, b, DECLIVIDADE)
+}
+/// Indica se uma declividade é nula (`|a| <= DECLIVIDADE`); `false` se NaN ou infinito.
+pub fn nulo_declividade(a: f64) -> bool {
+    nulo(a, DECLIVIDADE)
+}
+/// Indica se duas vazões diferem no máximo de [`VAZAO`]; `false` se NaN ou infinito.
+pub fn igual_vazao(a: f64, b: f64) -> bool {
+    igual(a, b, VAZAO)
+}
+/// Indica se uma vazão é nula (`|a| <= VAZAO`); `false` se NaN ou infinito.
+pub fn nulo_vazao(a: f64) -> bool {
+    nulo(a, VAZAO)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Base grande (coordenada UTM típica), exatamente representável.
+    const GRANDE: f64 = 7_500_000.0;
+
+    /// Soma `passos` ULPs (positivos) a `a`; a diferença `b - a` é exata para
+    /// números do mesmo binade, então é múltiplo exato do ULP.
+    fn mais_ulps(a: f64, passos: u64) -> f64 {
+        f64::from_bits(a.to_bits() + passos)
+    }
+
+    /// Verifica uma grandeza completa.
+    ///
+    /// Perto de 0: diferenças de 0,99·tol e 1,01·tol (representáveis com folga).
+    ///
+    /// Perto de 7,5e6 o espaçamento de f64 é 2^-30 (~9,3e-10), então 0,99·tol e
+    /// 1,01·tol não são representáveis para tol de 1e-6 a 1e-9 (para 1e-9 há apenas
+    /// 1 ULP abaixo da tolerância). Por isso a diferença é construída em ULPs:
+    /// `n = floor(tol/ulp)` passos dão diferença `n·ulp <= tol` (igual) e `n+1` passos
+    /// dão `(n+1)·ulp > tol` (diferente). A divisão por potência de 2 é exata, logo
+    /// isto não depende de arredondamento.
+    fn confere(tol: f64, igual_fn: fn(f64, f64) -> bool, nulo_fn: fn(f64) -> bool) {
+        // Perto de 0.
+        let dentro = 0.99 * tol;
+        let fora = 1.01 * tol;
+        assert!(igual_fn(0.0, dentro));
+        assert!(igual_fn(dentro, 0.0));
+        assert!(igual_fn(0.0, -dentro));
+        assert!(!igual_fn(0.0, fora));
+        assert!(!igual_fn(fora, 0.0));
+        assert!(!igual_fn(0.0, -fora));
+        assert!(igual_fn(0.0, 0.0));
+        assert!(igual_fn(1.0, 1.0));
+        // O limite é inclusivo e exato (0,0 e `tol` são exatos): `<=`, nunca `<`.
+        assert!(igual_fn(0.0, tol));
+        assert!(igual_fn(tol, 0.0));
+        assert!(nulo_fn(tol));
+        assert!(nulo_fn(dentro));
+        assert!(nulo_fn(-dentro));
+        assert!(!nulo_fn(fora));
+        assert!(!nulo_fn(-fora));
+        assert!(nulo_fn(0.0));
+        assert!(nulo_fn(-0.0));
+        // Perto de 7,5e6.
+        let ulp = mais_ulps(GRANDE, 1) - GRANDE;
+        let n = (tol / ulp).floor() as u64;
+        assert!(n >= 1, "a tolerância deve valer ao menos 1 ULP");
+        let b_dentro = mais_ulps(GRANDE, n);
+        let b_fora = mais_ulps(GRANDE, n + 1);
+        assert!(igual_fn(GRANDE, b_dentro));
+        assert!(igual_fn(b_dentro, GRANDE));
+        assert!(!igual_fn(GRANDE, b_fora));
+        assert!(!igual_fn(b_fora, GRANDE));
+        assert!(igual_fn(-GRANDE, -b_dentro));
+        assert!(!igual_fn(-GRANDE, -b_fora));
+        // Mesmo valor igual a si mesmo.
+        assert!(igual_fn(GRANDE, GRANDE));
+        // NaN em cada posição.
+        assert!(!igual_fn(f64::NAN, 0.0));
+        assert!(!igual_fn(0.0, f64::NAN));
+        assert!(!igual_fn(f64::NAN, f64::NAN));
+        assert!(!nulo_fn(f64::NAN));
+        // Infinitos.
+        assert!(!igual_fn(f64::INFINITY, f64::INFINITY));
+        assert!(!igual_fn(f64::NEG_INFINITY, f64::NEG_INFINITY));
+        assert!(!igual_fn(f64::INFINITY, f64::NEG_INFINITY));
+        assert!(!igual_fn(f64::INFINITY, 0.0));
+        assert!(!igual_fn(0.0, f64::INFINITY));
+        assert!(!nulo_fn(f64::INFINITY));
+        assert!(!nulo_fn(f64::NEG_INFINITY));
+        // -0,0 contra 0,0.
+        assert!(igual_fn(-0.0, 0.0));
+        assert!(igual_fn(0.0, -0.0));
+        // Simetria.
+        for (a, b) in [
+            (0.0, dentro),
+            (0.0, fora),
+            (GRANDE, b_dentro),
+            (GRANDE, b_fora),
+            (3.0, -2.0),
+        ] {
+            assert_eq!(igual_fn(a, b), igual_fn(b, a));
+        }
+    }
+
+    #[test]
+    fn constantes_batem_com_a_arquitetura() {
+        assert_eq!(COMPRIMENTO.to_bits(), 1e-4_f64.to_bits());
+        assert_eq!(AREA.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(VOLUME.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(ANGULO.to_bits(), 1e-9_f64.to_bits());
+        assert_eq!(DECLIVIDADE.to_bits(), 1e-7_f64.to_bits());
+        assert_eq!(VAZAO.to_bits(), 1e-6_f64.to_bits());
+    }
+
+    #[test]
+    fn comprimento() {
+        confere(COMPRIMENTO, igual_comprimento, nulo_comprimento);
+    }
+    #[test]
+    fn area() {
+        confere(AREA, igual_area, nulo_area);
+    }
+    #[test]
+    fn volume() {
+        confere(VOLUME, igual_volume, nulo_volume);
+    }
+    #[test]
+    fn angulo() {
+        confere(ANGULO, igual_angulo, nulo_angulo);
+    }
+    #[test]
+    fn declividade() {
+        confere(DECLIVIDADE, igual_declividade, nulo_declividade);
+    }
+    #[test]
+    fn vazao() {
+        confere(VAZAO, igual_vazao, nulo_vazao);
+    }
+
+    #[test]
+    fn tolerancias_sao_independentes_por_grandeza() {
+        // 5e-7 é igual para área e vazão (1e-6), mas diferente para ângulo e declividade.
+        assert!(igual_area(0.0, 5e-7));
+        assert!(igual_vazao(0.0, 5e-7));
+        assert!(!igual_declividade(0.0, 5e-7));
+        assert!(!igual_angulo(0.0, 5e-7));
+    }
+}
