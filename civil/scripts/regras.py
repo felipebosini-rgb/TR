@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Regras mecânicas da extensão civil (TRSul CAD).
+
+Uso (diretório atual = ``civil/``)::
+
+    python3 -I scripts/regras.py isolamento   # grafo de dependências, lints, forbid
+    python3 -I scripts/regras.py literais     # `== 0.0` e tolerância solta (1e-6)
+    python3 -I scripts/regras.py autoteste    # prova que as regras acima pegam violações
+
+Só biblioteca padrão. Código de saída 0 se tudo conforme; diferente de 0, com
+mensagens em português (uma por violação), caso contrário.
+
+A lógica é separada da entrada e saída: as funções ``verificar_isolamento`` e
+``analisar_literais`` recebem dados (dict de metadados do ``cargo metadata``,
+texto de arquivo) e devolvem a lista de violações. Assim o ``autoteste`` as
+exercita com dados falsos em memória, sem tocar no disco do repositório.
+
+Limitações conhecidas do detector lexical de literais (é texto, não parser):
+  * não pega ``assert_eq!(x, 0.0)``, ``match x { 0.0 => .. }`` nem ``x.eq(&0.0)``;
+  * não pega ``f64::EPSILON`` nem tolerância escrita sem expoente (``0.000001``);
+  * trata só ``#[cfg(test)]`` exato como teste; ``#[cfg(all(test, ..))]`` é lido
+    como código de produção (pode gerar acusação falsa);
+  * só ``crates/civil_base/src/tol.rs`` é isento; ``tests/`` e ``tests.rs`` também.
+
+Fonte das regras: plano da etapa 2 (seção "civil/scripts/regras.py") e seção 2
+do ARCHITECTURE.md (grafo de dependências entre as 8 crates).
+"""
+
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True  # não deixa `__pycache__` em civil/scripts
+
+import contextlib
+import io
+import json
+import re
+import subprocess
+import tempfile
+import tomllib
+from collections import deque
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+# --------------------------------------------------------------------------
+# Tabelas de regras
+# --------------------------------------------------------------------------
+
+#: Crate de plugin: única que pode depender de ``ocs_*`` e não é "de cálculo".
+PLUGIN = "trsul_civil_plugin"
+
+_CALCULO = [
+    "civil_base",
+    "civil_superficie",
+    "civil_alinhamento",
+    "civil_secao",
+    "civil_volume",
+    "civil_hidraulica",
+    "civil_landxml",
+]
+
+#: Dependências diretas permitidas entre crates do workspace (ARCHITECTURE.md, seção 2).
+#: Toda crate prevista está aqui, mesmo que ainda não exista no workspace.
+PERMITIDO: dict[str, frozenset[str]] = {
+    "civil_base": frozenset(),
+    "civil_superficie": frozenset({"civil_base"}),
+    "civil_alinhamento": frozenset({"civil_base"}),
+    "civil_secao": frozenset({"civil_base", "civil_alinhamento", "civil_superficie"}),
+    "civil_volume": frozenset({"civil_base", "civil_secao", "civil_superficie"}),
+    "civil_hidraulica": frozenset({"civil_base"}),
+    "civil_landxml": frozenset({"civil_base", "civil_superficie", "civil_alinhamento"}),
+    PLUGIN: frozenset(_CALCULO),
+}
+
+#: Lista branca de crates externas no fecho transitivo (dependências normais e de
+#: build). ``None`` = sem restrição de lista branca (só a lista negra vale).
+EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
+    "civil_base": frozenset(),
+    "civil_superficie": frozenset(),
+    "civil_alinhamento": frozenset(),
+    "civil_secao": frozenset(),
+    "civil_volume": frozenset(),
+    "civil_hidraulica": frozenset(),
+    "civil_landxml": frozenset({"roxmltree"}),
+    PLUGIN: None,
+}
+
+#: Lista branca de dev-dependencies externas por crate. Hoje vazia para todas.
+DEV_EXTERNAS_PERMITIDAS: dict[str, frozenset[str]] = {nome: frozenset() for nome in PERMITIDO}
+
+#: Lista negra de nomes (comparados com ``-`` normalizado para ``_``, por prefixo).
+#: ``ocs_`` só é aceito na crate do plugin.
+LISTA_NEGRA = re.compile(
+    r"^(ocs_|iced|wgpu|winit|glam|naga|tiny_skia|softbuffer|raw_window_handle"
+    r"|opencaddocument|gtk|x11|wayland)"
+)
+
+
+class Violacao(NamedTuple):
+    """Uma violação de regra de isolamento.
+
+    ``regra`` é a letra do plano ((a) a (f)) ou ``dev`` para dev-dependency.
+    """
+
+    regra: str
+    crate: str
+    mensagem: str
+
+    def __str__(self) -> str:
+        return f"[regra {self.regra}] {self.crate}: {self.mensagem}"
+
+
+def _norm(nome: str) -> str:
+    """Normaliza nome de crate (``-`` e ``_`` são equivalentes no cargo)."""
+    return nome.replace("-", "_").lower()
+
+
+# --------------------------------------------------------------------------
+# Isolamento (lógica pura sobre o dict do `cargo metadata`)
+# --------------------------------------------------------------------------
+
+LerManifesto = Callable[[dict], dict]
+LerLib = Callable[[dict], str | None]
+
+
+def _grafo(meta: dict):
+    """Extrai de ``meta`` os índices usados pelas regras.
+
+    Devolve ``(pacotes_por_id, membros_ids, arestas)``. ``arestas[id]`` é uma lista
+    de ``(id_destino, tipos)`` com ``tipos`` ⊆ {``normal``, ``build``, ``dev``}.
+    """
+    pacotes = {p["id"]: p for p in meta["packages"]}
+    membros = list(meta["workspace_members"])
+    arestas: dict[str, list[tuple[str, set[str]]]] = {}
+    for no in meta.get("resolve", {}).get("nodes", []):
+        lista = []
+        for dep in no.get("deps", []):
+            tipos = {k.get("kind") or "normal" for k in dep.get("dep_kinds", [])} or {"normal"}
+            lista.append((dep["pkg"], tipos))
+        arestas[no["id"]] = lista
+    return pacotes, membros, arestas
+
+
+def verificar_isolamento(meta: dict, ler_manifesto: LerManifesto, ler_lib: LerLib) -> list[Violacao]:
+    """Aplica as regras (a) a (f) e a de dev-dependencies aos metadados.
+
+    ``meta``: saída do ``cargo metadata --format-version 1`` já decodificada.
+    ``ler_manifesto(pacote)``: devolve o ``Cargo.toml`` do membro como dict.
+    ``ler_lib(pacote)``: devolve o texto de ``src/lib.rs`` do membro, ou ``None``.
+    """
+    pacotes, membros, arestas = _grafo(meta)
+    nome_de = {i: p["name"] for i, p in pacotes.items()}
+    eh_membro = set(membros)
+    violacoes: list[Violacao] = []
+
+    for mid in membros:
+        pacote = pacotes[mid]
+        nome = pacote["name"]
+        classificado = nome in PERMITIDO
+
+        # (f) membro não classificado
+        if not classificado:
+            violacoes.append(Violacao(
+                "f", nome,
+                "membro do workspace fora da tabela PERMITIDO de scripts/regras.py; "
+                "classifique-o (e atualize o ARCHITECTURE.md) antes de seguir"))
+
+        # (d) [lints] workspace = true
+        try:
+            manifesto = ler_manifesto(pacote)
+        except (OSError, tomllib.TOMLDecodeError) as erro:
+            violacoes.append(Violacao("d", nome, f"não foi possível ler o Cargo.toml: {erro}"))
+        else:
+            if manifesto.get("lints", {}).get("workspace") is not True:
+                violacoes.append(Violacao(
+                    "d", nome, "falta `[lints] workspace = true` no Cargo.toml do membro"))
+
+        # (e) #![forbid(unsafe_code)] nas crates de cálculo
+        if classificado and nome != PLUGIN:
+            texto = ler_lib(pacote)
+            if texto is None:
+                violacoes.append(Violacao("e", nome, "src/lib.rs não encontrado"))
+            elif not re.search(r"#!\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]", limpar_rust(texto)):
+                violacoes.append(Violacao("e", nome, "falta `#![forbid(unsafe_code)]` no src/lib.rs"))
+
+        diretas = arestas.get(mid, [])
+
+        # (a) dependência direta (normal, build ou dev) em crate do workspace fora do grafo
+        if classificado:
+            for destino, _tipos in diretas:
+                if destino in eh_membro and nome_de[destino] not in PERMITIDO[nome]:
+                    violacoes.append(Violacao(
+                        "a", nome,
+                        f"depende de `{nome_de[destino]}`, que o grafo do ARCHITECTURE.md "
+                        f"(seção 2) não permite (permitidas: {_lista(PERMITIDO[nome])})"))
+
+        # dev-dependencies externas: lista branca própria (hoje vazia)
+        for destino, tipos in diretas:
+            if "dev" in tipos and destino not in eh_membro:
+                if nome_de[destino] not in DEV_EXTERNAS_PERMITIDAS.get(nome, frozenset()):
+                    violacoes.append(Violacao(
+                        "dev", nome,
+                        f"dev-dependency externa `{nome_de[destino]}` fora da lista branca "
+                        f"de dev-dependencies (hoje vazia)"))
+
+        # (b) fecho transitivo (normal + build): externas fora da lista branca
+        # (c) lista negra de nomes
+        branca = EXTERNAS_PERMITIDAS.get(nome, frozenset())
+        anterior = _alcancaveis(mid, arestas, nome_de, eh_membro, parar_em_ocs=False)
+        if nome == PLUGIN:
+            # O plugin só tem `ocs_plugin_api` direto e herda o que ela puxar. Percorre-se
+            # sem atravessar nós `ocs_*` externos: o que sobra é alcançado por caminho que
+            # não passa pela API (ex.: plugin -> serde -> iced) e conta como violação.
+            ant_c = _alcancaveis(mid, arestas, nome_de, eh_membro, parar_em_ocs=True)
+        else:
+            ant_c = anterior
+        for destino in ant_c:
+            if destino == mid or destino in eh_membro:
+                continue
+            externa = nome_de[destino]
+            if not LISTA_NEGRA.match(_norm(externa)):
+                continue
+            if nome == PLUGIN and ant_c[destino] == mid and _norm(externa) == "ocs_plugin_api":
+                continue
+            violacoes.append(Violacao(
+                "c", nome, f"depende de `{externa}` (lista negra: base gráfica/UI); "
+                           f"caminho: {_caminho(destino, ant_c, nome_de)}"))
+        for destino in anterior:
+            if destino == mid or destino in eh_membro:
+                continue
+            externa = nome_de[destino]
+            if branca is not None and externa not in branca:
+                violacoes.append(Violacao(
+                    "b", nome,
+                    f"crate externa `{externa}` fora da lista branca "
+                    f"({_lista(branca) if branca else 'nenhuma permitida'}); "
+                    f"caminho: {_caminho(destino, anterior, nome_de)}"))
+    return violacoes
+
+
+def _alcancaveis(mid, arestas, nome_de, eh_membro, parar_em_ocs: bool) -> dict:
+    """BFS por arestas normal/build; devolve ``alcançado -> predecessor``.
+
+    Com ``parar_em_ocs`` não se expande a partir de crate externa ``ocs_*``.
+    """
+    anterior: dict[str, str | None] = {mid: None}
+    fila = deque([mid])
+    while fila:
+        atual = fila.popleft()
+        if (parar_em_ocs and atual != mid and atual not in eh_membro
+                and _norm(nome_de[atual]).startswith("ocs_")):
+            continue
+        for destino, tipos in arestas.get(atual, []):
+            if not (tipos & {"normal", "build"}) or destino in anterior:
+                continue
+            anterior[destino] = atual
+            fila.append(destino)
+    return anterior
+
+
+def _lista(conjunto) -> str:
+    """Formata um conjunto de nomes em ordem estável."""
+    return ", ".join(sorted(conjunto)) if conjunto else "nenhuma"
+
+
+def _caminho(destino: str, anterior: dict[str, str | None], nome_de: dict[str, str]) -> str:
+    """Reconstrói ``raiz -> ... -> destino`` a partir do mapa de predecessores."""
+    nomes = []
+    atual: str | None = destino
+    while atual is not None:
+        nomes.append(nome_de[atual])
+        atual = anterior[atual]
+    return " -> ".join(reversed(nomes))
+
+
+# --------------------------------------------------------------------------
+# Literais de float (lógica pura sobre texto)
+# --------------------------------------------------------------------------
+
+def limpar_rust(texto: str) -> str:
+    """Troca comentários, strings e caracteres por espaços, mantendo quebras de linha.
+
+    O resultado tem o mesmo tamanho e as mesmas linhas de ``texto``, então os números
+    de linha continuam valendo. Trata ``//``, ``/* */`` aninhado, ``"..."`` com escape,
+    strings cruas (``r#"..."#``), literais de caractere e o apóstrofo de lifetime.
+    """
+    n = len(texto)
+    saida = list(texto)
+
+    def apagar(ini: int, fim: int) -> None:
+        for k in range(ini, min(fim, n)):
+            if saida[k] != "\n":
+                saida[k] = " "
+
+    i = 0
+    while i < n:
+        c = texto[i]
+        if texto.startswith("//", i):
+            fim = texto.find("\n", i)
+            fim = n if fim < 0 else fim
+            apagar(i, fim)
+            i = fim
+        elif texto.startswith("/*", i):
+            nivel, j = 1, i + 2
+            while j < n and nivel:
+                if texto.startswith("/*", j):
+                    nivel, j = nivel + 1, j + 2
+                elif texto.startswith("*/", j):
+                    nivel, j = nivel - 1, j + 2
+                else:
+                    j += 1
+            apagar(i, j)
+            i = j
+        elif c in "rb" and (i == 0 or not (texto[i - 1].isalnum() or texto[i - 1] == "_")) \
+                and (m := re.compile(r'b?r(#*)"').match(texto, i)):
+            fecho = '"' + m.group(1)
+            fim = texto.find(fecho, m.end())
+            fim = n if fim < 0 else fim + len(fecho)
+            apagar(i, fim)
+            i = fim
+        elif c == '"':
+            j = i + 1
+            while j < n and texto[j] != '"':
+                j += 2 if texto[j] == "\\" else 1
+            apagar(i, j + 1)
+            i = j + 1
+        elif c == "'":
+            if i + 1 < n and texto[i + 1] == "\\":
+                fim = texto.find("'", i + 3)
+                fim = n if fim < 0 else fim + 1
+                apagar(i, fim)
+                i = fim
+            elif i + 2 < n and texto[i + 2] == "'":
+                apagar(i, i + 3)
+                i += 3
+            else:  # lifetime: o apóstrofo não abre literal
+                i += 1
+        else:
+            i += 1
+    return "".join(saida)
+
+
+_ATRIBUTO_CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_ATRIBUTO_INTERNO_CFG_TEST = re.compile(r"#\s*!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def _pular_atributos(texto: str, pos: int) -> int:
+    """Avança ``pos`` além de espaços e de atributos ``#[...]`` consecutivos."""
+    n = len(texto)
+    while True:
+        while pos < n and texto[pos].isspace():
+            pos += 1
+        if texto.startswith("#[", pos):
+            nivel = 0
+            while pos < n:
+                if texto[pos] == "[":
+                    nivel += 1
+                elif texto[pos] == "]":
+                    nivel -= 1
+                    if nivel == 0:
+                        pos += 1
+                        break
+                pos += 1
+        else:
+            return pos
+
+
+def remover_codigo_de_teste(limpo: str) -> str:
+    """Apaga (com espaços) todo item marcado ``#[cfg(test)]`` em texto já limpo.
+
+    Cobre ``mod``, ``fn``, ``impl`` etc.: do atributo até o ``}`` que fecha o bloco,
+    ou até o ``;`` quando o item não tem corpo (``mod testes;``). ``#![cfg(test)]``
+    interno apaga o arquivo inteiro.
+    """
+    if _ATRIBUTO_INTERNO_CFG_TEST.search(limpo):
+        return re.sub(r"[^\n]", " ", limpo)
+    saida = list(limpo)
+    for m in _ATRIBUTO_CFG_TEST.finditer(limpo):
+        pos = _pular_atributos(limpo, m.end())
+        n = len(limpo)
+        while pos < n and limpo[pos] not in "{;":
+            pos += 1
+        if pos < n and limpo[pos] == "{":
+            nivel = 0
+            while pos < n:
+                if limpo[pos] == "{":
+                    nivel += 1
+                elif limpo[pos] == "}":
+                    nivel -= 1
+                    if nivel == 0:
+                        break
+                pos += 1
+        fim = min(pos + 1, n)
+        for k in range(m.start(), fim):
+            if saida[k] != "\n":
+                saida[k] = " "
+    return "".join(saida)
+
+
+# Zero em ponto flutuante: `0.0`, `0.`, `0.00`, `0.0_f64`, `0f64`, `0_f32`, `0.0e0`.
+_ZERO_SEM_FIM = (r"(?:0[0_]*\.[0_]*(?:[eE][+-]?\d+)?(?:_?f(?:32|64))?"
+                 r"|0[0_]*(?:_?f(?:32|64)))")
+_ZERO = _ZERO_SEM_FIM + r"(?![\w.])"
+_IGUALDADE_DIREITA = re.compile(r"(==|!=)\s*[-+]?\s*" + _ZERO)
+_IGUALDADE_ESQUERDA = re.compile(r"(?<![\w.])" + _ZERO + r"\s*(==|!=)")
+# Literal float com expoente negativo: `1e-6`, `2.5E-3`, `1.0e-9_f64`.
+_EXPOENTE_NEGATIVO = re.compile(
+    r"(?<![\w.])\d[\d_]*(?:\.[\d_]*)?[eE]-[\d_]*\d(?:_?f(?:32|64))?(?![\w.])")
+
+
+def analisar_literais(texto: str) -> list[tuple[int, str]]:
+    """Procura comparação exata com zero e tolerância solta num arquivo ``.rs``.
+
+    Ignora comentários, strings e código ``#[cfg(test)]``. Devolve pares
+    ``(linha, mensagem)`` com linha contada de 1. Não decide nada sobre nomes de
+    arquivo (``tol.rs``, ``tests/``): isso é da função de varredura.
+    """
+    limpo = remover_codigo_de_teste(limpar_rust(texto))
+    achados: dict[tuple[int, str], None] = {}
+    for padrao in (_IGUALDADE_DIREITA, _IGUALDADE_ESQUERDA):
+        for m in padrao.finditer(limpo):
+            linha = limpo.count("\n", 0, m.start()) + 1
+            achados[(linha, "comparação exata de float com zero (`== 0.0`/`!= 0.0`); "
+                            "use `civil_base::tol::igual_*`")] = None
+    for m in _EXPOENTE_NEGATIVO.finditer(limpo):
+        linha = limpo.count("\n", 0, m.start()) + 1
+        achados[(linha, f"tolerância solta `{m.group(0)}` (literal com expoente negativo); "
+                        f"use uma constante de `civil_base::tol`")] = None
+    return sorted(achados)
+
+
+def arquivo_ignorado_em_literais(crate: str, rel: Path) -> bool:
+    """``True`` para ``civil_base/src/tol.rs`` (único lugar das tolerâncias) e testes.
+
+    ``rel`` é relativo a ``src/`` da crate. ``tol.rs`` em outra crate ou subpasta
+    não é isento.
+    """
+    if crate == "civil_base" and rel.parts == ("tol.rs",):
+        return True
+    return rel.name == "tests.rs" or "tests" in rel.parts
+
+
+# --------------------------------------------------------------------------
+# Ligação com o disco e o cargo
+# --------------------------------------------------------------------------
+
+RAIZ_CIVIL = Path(__file__).resolve().parent.parent  # civil/
+
+
+def _metadados_reais() -> dict:
+    """Roda ``cargo metadata --format-version 1 --locked`` e devolve o JSON."""
+    comando = ["cargo", "metadata", "--format-version", "1", "--locked",
+               "--all-features", "--manifest-path", str(RAIZ_CIVIL / "Cargo.toml")]
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, cwd=RAIZ_CIVIL, check=False)
+    except FileNotFoundError:
+        raise SystemExit("ERRO: `cargo` não encontrado no PATH")
+    if r.returncode != 0:
+        raise SystemExit(f"ERRO: `cargo metadata` falhou (código {r.returncode}):\n{r.stderr.strip()}")
+    return json.loads(r.stdout)
+
+
+def _ler_manifesto_disco(pacote: dict) -> dict:
+    with open(pacote["manifest_path"], "rb") as f:
+        return tomllib.load(f)
+
+
+def _ler_lib_disco(pacote: dict) -> str | None:
+    lib = Path(pacote["manifest_path"]).parent / "src" / "lib.rs"
+    return lib.read_text(encoding="utf-8") if lib.is_file() else None
+
+
+def comando_isolamento() -> int:
+    """Subcomando ``isolamento``: aplica as regras ao workspace real."""
+    meta = _metadados_reais()
+    violacoes = verificar_isolamento(meta, _ler_manifesto_disco, _ler_lib_disco)
+    nomes = [p["name"] for p in meta["packages"] if p["id"] in set(meta["workspace_members"])]
+    if violacoes:
+        print(f"FALHA no isolamento: {len(violacoes)} violação(ões)", file=sys.stderr)
+        for v in violacoes:
+            print(f"  {v}", file=sys.stderr)
+        return 1
+    print(f"isolamento: OK ({len(nomes)} membro(s): {', '.join(sorted(nomes))})")
+    return 0
+
+
+def comando_literais(raiz: Path = RAIZ_CIVIL) -> int:
+    """Subcomando ``literais``: varre ``crates/<calculo>/src/**/*.rs`` sob ``raiz``."""
+    if not (raiz / "crates" / "civil_base" / "src" / "lib.rs").is_file():
+        print(f"ERRO: {raiz}/crates/civil_base/src/lib.rs não existe (raiz errada?)", file=sys.stderr)
+        return 1
+    total, falhas = 0, []
+    for nome in _CALCULO:
+        src = raiz / "crates" / nome / "src"
+        for arq in sorted(src.rglob("*.rs")):
+            rel = arq.relative_to(src)
+            if arquivo_ignorado_em_literais(nome, rel):
+                continue
+            total += 1
+            texto = arq.read_text(encoding="utf-8")
+            for linha, msg in analisar_literais(texto):
+                falhas.append(f"{arq.relative_to(raiz)}:{linha}: {msg}")
+    if total == 0:
+        print("ERRO: nenhum arquivo .rs conferido (0 arquivos)", file=sys.stderr)
+        return 1
+    if falhas:
+        print(f"FALHA nos literais: {len(falhas)} ocorrência(s)", file=sys.stderr)
+        for f in falhas:
+            print(f"  {f}", file=sys.stderr)
+        return 1
+    print(f"literais: OK ({total} arquivo(s) conferido(s))")
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Autoteste (tudo em memória)
+# --------------------------------------------------------------------------
+
+def montar_metadados(pacotes: dict[str, dict]) -> tuple[dict, dict[str, dict], dict[str, str]]:
+    """Monta metadados falsos no formato do ``cargo metadata``.
+
+    ``pacotes``: ``nome -> {"membro": bool, "deps": [(nome, tipo)], "lints": bool,
+    "forbid": bool|"comentario"|"string", "sem_lib": bool}`` com ``tipo`` em ``normal``/``build``/``dev``. Padrões: não
+    membro, sem deps, com lints e com forbid. Devolve ``(meta, manifestos, libs)``
+    com manifestos e libs indexados pelo ``id``.
+    """
+    def pid(nome: str) -> str:
+        return f"{nome} 0.1.0 (path+file:///falso/{nome})"
+
+    meta = {"packages": [], "workspace_members": [], "resolve": {"nodes": []}}
+    manifestos, libs = {}, {}
+    for nome, d in pacotes.items():
+        meta["packages"].append({"id": pid(nome), "name": nome,
+                                 "manifest_path": f"/falso/{nome}/Cargo.toml"})
+        if d.get("membro"):
+            meta["workspace_members"].append(pid(nome))
+            manifestos[pid(nome)] = {"lints": {"workspace": True}} if d.get("lints", True) else {}
+            forbid = d.get("forbid", True)
+            texto = {True: "//! doc\n#![forbid(unsafe_code)]\n",
+                     "comentario": "//! doc\n// #![forbid(unsafe_code)]\n/* #![forbid(unsafe_code)] */\n",
+                     "string": '//! doc\nconst S: &str = "#![forbid(unsafe_code)]";\n'}.get(forbid, "//! doc\n")
+            if not d.get("sem_lib"):
+                libs[pid(nome)] = texto
+        deps = []
+        for alvo, tipo in d.get("deps", []):
+            deps.append({"name": alvo, "pkg": pid(alvo),
+                         "dep_kinds": [{"kind": None if tipo == "normal" else tipo, "target": None}]})
+        meta["resolve"]["nodes"].append({"id": pid(nome), "deps": deps})
+    return meta, manifestos, libs
+
+
+def _verificar_falso(pacotes: dict[str, dict]) -> set[str]:
+    """Roda ``verificar_isolamento`` sobre metadados falsos; devolve o conjunto de regras."""
+    meta, manifestos, libs = montar_metadados(pacotes)
+    return {v.regra for v in verificar_isolamento(
+        meta, lambda p: manifestos[p["id"]], lambda p: libs.get(p["id"]))}
+
+
+def _workspace_limpo() -> dict[str, dict]:
+    """Workspace falso conforme: 4 crates, com roxmltree e ocs_plugin_api."""
+    return {
+        "civil_base": {"membro": True},
+        "civil_superficie": {"membro": True, "deps": [("civil_base", "normal")]},
+        "civil_landxml": {"membro": True, "deps": [
+            ("civil_base", "normal"), ("civil_superficie", "normal"), ("roxmltree", "normal")]},
+        PLUGIN: {"membro": True, "deps": [
+            ("civil_base", "normal"), ("civil_superficie", "normal"),
+            ("civil_landxml", "normal"), ("ocs_plugin_api", "normal")]},
+        "roxmltree": {},
+        "ocs_plugin_api": {},
+        "iced": {}, "ocs_model": {}, "serde": {}, "proptest": {}, "obscura": {}, "civil_extra": {},
+    }
+
+
+def _casos_isolamento() -> list[tuple[str, Callable[[dict], None], set[str]]]:
+    """Casos do autoteste de isolamento: (descrição, alteração do cenário, regras esperadas)."""
+    def dep(crate: str, alvo: str, tipo: str = "normal"):
+        return lambda w: w[crate].setdefault("deps", []).append((alvo, tipo))
+
+    def mudar(crate: str, **campos):
+        return lambda w: w[crate].update(campos)
+
+    def classe_extra(w):
+        w["civil_extra"].update({"membro": True, "deps": [("civil_base", "normal")]})
+
+    def iced_transitivo(w):
+        w["civil_base"].setdefault("deps", []).append(("serde", "normal"))
+        w["serde"].setdefault("deps", []).append(("iced", "normal"))
+
+    def plugin_via_api_iced(w):
+        w["ocs_plugin_api"].setdefault("deps", []).append(("iced", "normal"))
+
+    def plugin_via_serde_iced(w):
+        w[PLUGIN]["deps"].append(("serde", "normal"))
+        w["serde"].setdefault("deps", []).append(("iced", "normal"))
+
+    return [
+        ("caso limpo (workspace conforme) passa", lambda w: None, set()),
+        ("civil_base depende de `iced`", dep("civil_base", "iced"), {"b", "c"}),
+        ("civil_superficie depende de `ocs_model`", dep("civil_superficie", "ocs_model"), {"b", "c"}),
+        ("membro sem `[lints] workspace = true`", mudar("civil_superficie", lints=False), {"d"}),
+        ("crate externa fora da lista branca (`serde` em civil_landxml)",
+         dep("civil_landxml", "serde"), {"b"}),
+        ("dependência interna fora do grafo (civil_base -> civil_superficie)",
+         dep("civil_base", "civil_superficie"), {"a"}),
+        ("membro não classificado", classe_extra, {"f"}),
+        ("falta `#![forbid(unsafe_code)]` em crate de cálculo", mudar("civil_base", forbid=False), {"e"}),
+        ("`iced` transitivo (civil_base -> serde -> iced)", iced_transitivo, {"b", "c"}),
+        ("dev-dependency externa fora da lista branca", dep("civil_base", "proptest", "dev"), {"dev"}),
+        ("plugin -> ocs_plugin_api -> iced não gera violação", plugin_via_api_iced, set()),
+        ("plugin com `ocs_model` direto falha em `c`", dep(PLUGIN, "ocs_model"), {"c"}),
+        ("plugin sem `forbid(unsafe_code)` passa", mudar(PLUGIN, forbid=False), set()),
+        ("`lib.rs` ausente em crate de cálculo gera `e`", mudar("civil_base", sem_lib=True), {"e"}),
+        ("`forbid` só em comentário gera `e`", mudar("civil_base", forbid="comentario"), {"e"}),
+        ("`forbid` só em string gera `e`", mudar("civil_base", forbid="string"), {"e"}),
+        ("plugin -> serde -> iced falha em `c`", plugin_via_serde_iced, {"c"}),
+        ("plugin depende direto de `iced`", dep(PLUGIN, "iced"), {"c"}),
+        ("build-dependency externa conta no fecho", dep("civil_base", "serde", "build"), {"b"}),
+    ]
+
+
+def _teste_literais() -> list[tuple[str, bool]]:
+    """Casos do detector de literais. Cada item: (descrição, passou)."""
+    def acha(trecho: str) -> list[int]:
+        return [linha for linha, _ in analisar_literais(trecho)]
+
+    resultados: list[tuple[str, bool]] = []
+
+    def exige(desc: str, condicao: bool) -> None:
+        resultados.append((desc, bool(condicao)))
+
+    for trecho in ["if x == 0.0 {}", "if x != 0.0 {}", "if x==0.0 {}", "if x ==  0. {}",
+                   "if x == 0.0_f64 {}", "if x == 0f64 {}", "if x == 0.00 {}",
+                   "if 0.0 == x {}", "if x == -0.0 {}"]:
+        exige(f"literais: detecta `{trecho}`", acha(trecho) == [1])
+    for trecho in ["let t = 1e-6;", "let t = 2.5E-3;", "let t = 1.0e-9_f64;", "let t = 1_0e-3;"]:
+        exige(f"literais: detecta tolerância solta `{trecho}`", acha(trecho) == [1])
+
+    for trecho in ["if x <= 0.0 {}", "if x >= 0.0 {}", "if x == 0 {}", "if x == 0.5 {}",
+                   "if x == 10.0 {}", "if x == 0.0001 {}", "let a = 1e6;", "let a = 1e+6;",
+                   "let a = 0x1e-3;", "let n = v.len() == 0;", "let m = 0.max(1);",
+                   "if x.abs() < tol::COMPRIMENTO {}"]:
+        exige(f"literais: aceita `{trecho}`", acha(trecho) == [])
+
+    exige("literais: ignora comentário de linha", acha("// x == 0.0 e 1e-6\nlet a = 1;") == [])
+    exige("literais: ignora comentário de bloco aninhado", acha("/* a /* 1e-6 */ x == 0.0 */") == [])
+    exige("literais: ignora string", acha('let s = "x == 0.0 e 1e-6";') == [])
+    exige("literais: ignora string crua", acha('let s = r#"x == 0.0 "q" 1e-6"#;') == [])
+    exige("literais: ignora caractere e lifetime", acha("fn f<'a>(x: &'a f64) { let c = '0'; }") == [])
+    exige("literais: string com aspas escapadas não vaza",
+          acha('let s = "a\\" == 0.0"; let t = 1e-6;') == [1])
+
+    bloco_teste = ("fn real() {}\n#[cfg(test)]\nmod testes {\n    fn t() { assert!(x == 0.0); let e = 1e-6; }\n"
+                   "    mod interno { fn u() { if y != 0.0 {} } }\n}\nfn depois() { if z == 0.0 {} }\n")
+    exige("literais: ignora `#[cfg(test)] mod` (inclusive aninhado) e acusa o que vem depois, com a linha certa",
+          acha(bloco_teste) == [7])
+    exige("literais: `#[cfg(test)]` com outro atributo no meio",
+          acha("#[cfg(test)]\n#[allow(dead_code)]\nmod t { fn a() { x == 0.0; } }\n") == [])
+    exige("literais: `#[cfg(test)] mod testes;` sem corpo não apaga o resto",
+          acha("#[cfg(test)]\nmod testes;\nfn f() { x == 0.0; }\n") == [3])
+    exige("literais: `#![cfg(test)]` interno ignora o arquivo", acha("#![cfg(test)]\nfn f() { x == 0.0; }\n") == [])
+    exige("literais: chaves em string dentro de teste não confundem o bloco",
+          acha('#[cfg(test)]\nmod t { fn a() { let s = "}"; x == 0.0; } }\nfn b() { y == 0.0; }\n') == [3])
+    exige("literais: dois achados em linhas distintas",
+          acha("fn a() {\n  if x == 0.0 {}\n  let t = 1e-9;\n}\n") == [2, 3])
+
+    ig = arquivo_ignorado_em_literais
+    exige("literais: `civil_base/src/tol.rs` é isento", ig("civil_base", Path("tol.rs")))
+    exige("literais: `tol.rs` em subpasta de civil_base NÃO é isento", not ig("civil_base", Path("x/tol.rs")))
+    exige("literais: `tol.rs` em outra crate NÃO é isento", not ig("civil_volume", Path("tol.rs")))
+    exige("literais: pasta `tests/` é ignorada", ig("civil_volume", Path("tests/limites.rs")))
+    exige("literais: `tests.rs` é ignorado", ig("civil_volume", Path("tests.rs")))
+    exige("literais: `lib.rs` não é ignorado", not ig("civil_base", Path("lib.rs")))
+    exige("literais: `estaca.rs` não é ignorado", not ig("civil_base", Path("estaca.rs")))
+
+    # Varredura em disco (diretório temporário fora do repositório).
+    def arvore(arquivos: dict[str, str]) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            for rel, conteudo in arquivos.items():
+                alvo = raiz / rel
+                alvo.parent.mkdir(parents=True, exist_ok=True)
+                alvo.write_text(conteudo, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return comando_literais(raiz)
+
+    lib = "crates/civil_base/src/lib.rs"
+    exige("literais em disco: árvore limpa passa", arvore({lib: "fn f(x: f64) -> bool { x < 1.0 }\n"}) == 0)
+    exige("literais em disco: `x == 0.0` num .rs falha",
+          arvore({lib: "fn f() {}\n", "crates/civil_volume/src/a.rs": "fn g(x: f64) { if x == 0.0 {} }\n"}) == 1)
+    exige("literais em disco: `tol.rs` fora de civil_base falha",
+          arvore({lib: "fn f() {}\n", "crates/civil_volume/src/tol.rs": "const T: f64 = 1e-6;\n"}) == 1)
+    exige("literais em disco: `civil_base/src/tol.rs` é isento",
+          arvore({lib: "fn f() {}\n", "crates/civil_base/src/tol.rs": "const T: f64 = 1e-6;\n"}) == 0)
+    exige("literais em disco: árvore vazia dá erro", arvore({}) == 1)
+    return resultados
+
+
+def comando_autoteste() -> int:
+    """Subcomando ``autoteste``: exige que cada violação injetada seja pega."""
+    resultados: list[tuple[str, bool, str]] = []
+
+    for desc, alterar, esperado in _casos_isolamento():
+        cenario = _workspace_limpo()
+        alterar(cenario)
+        obtido = _verificar_falso(cenario)
+        resultados.append((f"isolamento: {desc}", obtido == esperado,
+                           f"esperado {sorted(esperado) or 'nenhuma violação'}, obtido {sorted(obtido) or 'nenhuma violação'}"))
+
+    # Mensagem em português cita o culpado (conferência além do código da regra).
+    cenario = _workspace_limpo()
+    cenario["civil_base"].setdefault("deps", []).append(("iced", "normal"))
+    meta, man, libs = montar_metadados(cenario)
+    textos = [str(v) for v in verificar_isolamento(meta, lambda p: man[p["id"]], lambda p: libs.get(p["id"]))]
+    resultados.append(("isolamento: mensagem cita a crate e o culpado",
+                       any("civil_base" in t and "`iced`" in t and "lista negra" in t for t in textos),
+                       "; ".join(textos)))
+
+    for desc, ok in _teste_literais():
+        resultados.append((desc, ok, ""))
+
+    falhas = [r for r in resultados if not r[1]]
+    for desc, ok, detalhe in resultados:
+        print(f"  [{'ok' if ok else 'FALHOU'}] {desc}" + ("" if ok or not detalhe else f"  ({detalhe})"))
+    if falhas:
+        print(f"autoteste: FALHA ({len(falhas)} de {len(resultados)} caso(s))", file=sys.stderr)
+        return 1
+    print(f"autoteste: OK ({len(resultados)} caso(s))")
+    return 0
+
+
+# --------------------------------------------------------------------------
+
+SUBCOMANDOS = {
+    "isolamento": comando_isolamento,
+    "literais": lambda: comando_literais(),
+    "autoteste": comando_autoteste,
+}
+
+
+def main(argv: list[str]) -> int:
+    """Ponto de entrada: ``regras.py <isolamento|literais|autoteste>``."""
+    if len(argv) != 2 or argv[1] not in SUBCOMANDOS:
+        print(f"uso: regras.py <{'|'.join(SUBCOMANDOS)}>", file=sys.stderr)
+        return 2
+    return SUBCOMANDOS[argv[1]]()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

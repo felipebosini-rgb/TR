@@ -1,0 +1,236 @@
+//! Tipos de erro da extensão civil.
+//!
+//! Sem `String` e sem `f64` nas variantes: todos os tipos são `Copy` e `Eq`.
+
+use std::fmt;
+
+/// Grandeza física ou de projeto a que um erro se refere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grandeza {
+    /// Comprimento, em metros.
+    Comprimento,
+    /// Área, em metros quadrados.
+    Area,
+    /// Volume, em metros cúbicos.
+    Volume,
+    /// Ângulo, em radianos.
+    Angulo,
+    /// Declividade, em m/m.
+    Declividade,
+    /// Vazão, em m³/s.
+    Vazao,
+    /// Estaca (distância ao longo do eixo).
+    Estaca,
+    /// Intervalo de estaqueamento.
+    Intervalo,
+    /// Talude (horizontal por vertical).
+    Talude,
+}
+
+/// Tipo de degeneração geométrica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Degeneracao {
+    /// Segmento de comprimento nulo.
+    SegmentoNulo,
+    /// Pontos coincidentes dentro da tolerância.
+    PontosCoincidentes,
+    /// Pontos colineares onde se exigia área.
+    Colineares,
+    /// Triângulo de área nula.
+    TrianguloDegenerado,
+    /// Superfície sem triângulos.
+    SuperficieVazia,
+    /// Vetor nulo, sem direção.
+    VetorNulo,
+}
+
+/// Consulta fora do domínio onde o resultado existe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ForaDoDominio {
+    /// Ponto fora do limite da superfície.
+    PontoForaDaSuperficie,
+    /// Estaca fora do comprimento do eixo.
+    EstacaForaDoEixo,
+}
+
+/// Motivo pelo qual uma entrada foi rejeitada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Invalida {
+    /// Valor NaN ou infinito.
+    NaoFinito(Grandeza),
+    /// Valor que deveria ser maior que zero.
+    NaoPositivo(Grandeza),
+    /// Valor fora da faixa aceita.
+    ForaDaFaixa(Grandeza),
+    /// Texto de estaca que não segue o formato `E 12+7,350`.
+    TextoDeEstaca,
+}
+
+/// Erro comum a todas as crates de cálculo da extensão civil.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErroCivil {
+    /// Geometria degenerada.
+    Degenerada(Degeneracao),
+    /// Consulta fora do domínio.
+    ForaDoDominio(ForaDoDominio),
+    /// Método iterativo que não convergiu.
+    NaoConvergiu {
+        /// Iterações executadas antes de desistir.
+        iteracoes: u32,
+    },
+    /// Entrada inválida.
+    EntradaInvalida(Invalida),
+}
+
+impl Grandeza {
+    fn nome(self) -> &'static str {
+        match self {
+            Self::Comprimento => "comprimento",
+            Self::Area => "área",
+            Self::Volume => "volume",
+            Self::Angulo => "ângulo",
+            Self::Declividade => "declividade",
+            Self::Vazao => "vazão",
+            Self::Estaca => "estaca",
+            Self::Intervalo => "intervalo",
+            Self::Talude => "talude",
+        }
+    }
+}
+
+impl fmt::Display for ErroCivil {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Degenerada(d) => match d {
+                Degeneracao::SegmentoNulo => write!(f, "geometria degenerada: segmento nulo"),
+                Degeneracao::PontosCoincidentes => {
+                    write!(f, "geometria degenerada: pontos coincidentes")
+                }
+                Degeneracao::Colineares => write!(f, "geometria degenerada: pontos colineares"),
+                Degeneracao::TrianguloDegenerado => {
+                    write!(f, "geometria degenerada: triângulo degenerado")
+                }
+                Degeneracao::SuperficieVazia => {
+                    write!(f, "geometria degenerada: superfície vazia")
+                }
+                Degeneracao::VetorNulo => write!(f, "geometria degenerada: vetor nulo"),
+            },
+            Self::ForaDoDominio(d) => match d {
+                ForaDoDominio::PontoForaDaSuperficie => {
+                    write!(f, "fora do domínio: ponto fora da superfície")
+                }
+                ForaDoDominio::EstacaForaDoEixo => {
+                    write!(f, "fora do domínio: estaca fora do eixo")
+                }
+            },
+            Self::NaoConvergiu { iteracoes } => {
+                write!(f, "o cálculo não convergiu após {iteracoes} iterações")
+            }
+            Self::EntradaInvalida(i) => match i {
+                Invalida::NaoFinito(g) => {
+                    write!(f, "entrada inválida: {} não é um número finito", g.nome())
+                }
+                Invalida::NaoPositivo(g) => {
+                    write!(f, "entrada inválida: {} deve ser positivo", g.nome())
+                }
+                Invalida::ForaDaFaixa(g) => {
+                    write!(f, "entrada inválida: {} fora da faixa aceita", g.nome())
+                }
+                Invalida::TextoDeEstaca => {
+                    write!(f, "entrada inválida: texto de estaca fora do formato")
+                }
+            },
+        }
+    }
+}
+
+impl std::error::Error for ErroCivil {}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::collections::HashSet;
+
+    const GRANDEZAS: [Grandeza; 9] = [
+        Grandeza::Comprimento,
+        Grandeza::Area,
+        Grandeza::Volume,
+        Grandeza::Angulo,
+        Grandeza::Declividade,
+        Grandeza::Vazao,
+        Grandeza::Estaca,
+        Grandeza::Intervalo,
+        Grandeza::Talude,
+    ];
+
+    fn todas_as_variantes() -> Vec<ErroCivil> {
+        let mut v = vec![
+            ErroCivil::Degenerada(Degeneracao::SegmentoNulo),
+            ErroCivil::Degenerada(Degeneracao::PontosCoincidentes),
+            ErroCivil::Degenerada(Degeneracao::Colineares),
+            ErroCivil::Degenerada(Degeneracao::TrianguloDegenerado),
+            ErroCivil::Degenerada(Degeneracao::SuperficieVazia),
+            ErroCivil::Degenerada(Degeneracao::VetorNulo),
+            ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
+            ErroCivil::ForaDoDominio(ForaDoDominio::EstacaForaDoEixo),
+            ErroCivil::NaoConvergiu { iteracoes: 50 },
+            ErroCivil::EntradaInvalida(Invalida::TextoDeEstaca),
+        ];
+        for g in GRANDEZAS {
+            v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));
+            v.push(ErroCivil::EntradaInvalida(Invalida::NaoPositivo(g)));
+            v.push(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(g)));
+        }
+        v
+    }
+
+    #[test]
+    fn display_nao_vazio_e_distinto_por_variante() {
+        let todas = todas_as_variantes();
+        let textos: HashSet<String> = todas.iter().map(ToString::to_string).collect();
+        assert!(todas.iter().all(|e| !e.to_string().trim().is_empty()));
+        assert_eq!(textos.len(), todas.len());
+    }
+
+    #[test]
+    fn nao_convergiu_mostra_iteracoes() {
+        let a = ErroCivil::NaoConvergiu { iteracoes: 7 }.to_string();
+        let b = ErroCivil::NaoConvergiu { iteracoes: 8 }.to_string();
+        assert_ne!(a, b);
+        assert!(a.contains('7'));
+    }
+
+    #[test]
+    fn erro_civil_e_copy_e_eq() {
+        fn exige<T: Copy + Eq>() {}
+        exige::<ErroCivil>();
+        exige::<Grandeza>();
+        exige::<Degeneracao>();
+        exige::<ForaDoDominio>();
+        exige::<Invalida>();
+        let e = ErroCivil::NaoConvergiu { iteracoes: 3 };
+        let copia = e;
+        assert_eq!(e, copia);
+        assert_ne!(e, ErroCivil::NaoConvergiu { iteracoes: 4 });
+    }
+
+    #[test]
+    fn funciona_como_box_dyn_error() {
+        fn falha() -> Result<(), Box<dyn std::error::Error>> {
+            Err(ErroCivil::Degenerada(Degeneracao::VetorNulo))?
+        }
+        let r = falha();
+        assert!(r.is_err());
+        if let Err(e) = r {
+            assert_eq!(
+                e.to_string(),
+                ErroCivil::Degenerada(Degeneracao::VetorNulo).to_string()
+            );
+            assert!(e.downcast_ref::<ErroCivil>().is_some());
+        }
+    }
+}
