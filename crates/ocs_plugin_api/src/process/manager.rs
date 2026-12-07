@@ -1,0 +1,1303 @@
+//! Process manager for out-of-process plugins.
+//!
+//! `PluginManager` is the host's owner of every loaded plugin process. It is
+//! responsible for:
+//!
+//! - Spawning plugins via [`PluginProcess::spawn`] and building their ribbon
+//!   modules.
+//! - Routing commands to plugins through [`PluginManager::dispatch`].
+//! - Broadcasting host notifications to every alive V4 plugin via
+//!   [`PluginManager::broadcast_notification`].
+//! - Surfacing dead plugins and per-plugin errors in [`DispatchResult`].
+//!
+//! Notifications are V4-only: `broadcast_notification` skips non-V4 processes.
+//! The plugin-to-host notification handler (set via
+//! [`PluginManager::set_notification_handler`]) runs on the V4 reader thread
+//! and must not block. For heavy work, forward the notification to a channel.
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::host::{HostApi, HostNotification, PluginNotification};
+use crate::process::{PluginError, PluginProcess};
+use crate::ribbon::owned::{to_shared_module, OwnedEntityClasses, SharedCadModule};
+
+/// Maximum notifications parked in the boot-window `attach.pending` queue
+/// (review finding 6): a plugin that never acks its ChannelReady cannot grow
+/// host memory without bound during the grace period.
+const MAX_PENDING_ATTACH: usize = 256;
+
+/// Callback the host installs to receive plugin-to-host notifications.
+pub type NotificationHandler = Arc<dyn Fn(&str, Option<u64>, PluginNotification) + Send + Sync>;
+
+/// Owner of every spawned plugin process.
+pub struct PluginManager {
+    plugins: Vec<LoadedPlugin>,
+    notification_handler: Option<NotificationHandler>,
+}
+
+thread_local! {
+    /// Ids of plugins whose spawn/bootstrap is IN FLIGHT (`load_with_expected_id`
+    /// began and has not returned): owner-scoped declarations (entity classes,
+    /// quad panels, custom grips) arrive as nested requests during that window —
+    /// the host is actively authenticated with the very process making them —
+    /// but the registry entry does not exist until the load returns, and the
+    /// empty-identity manifest call used to refuse them. Cleared when the load
+    /// finishes (entry inserted) or fails, so a marker never outlives a plugin.
+    ///
+    /// Kept per THREAD, not per manager (#3602): the host's startup load fills
+    /// a local manager and installs it only after every plugin has loaded, so
+    /// a marker on that manager was invisible to the installed (empty) one the
+    /// declaration law asks. Boot and its nested requests run on one thread.
+    static BOOTING: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+struct LoadedPlugin {
+    process: Arc<PluginProcess>,
+    /// The library and expected id it was loaded with, to start it again
+    /// ([`PluginManager::restart_all`]).
+    library: std::path::PathBuf,
+    expected_id: Option<String>,
+    module: SharedCadModule,
+    /// Extra tabs (API v27), in `process.ribbon_tabs()` order; ids are
+    /// `<plugin id>:<tab id>`.
+    tabs: Vec<SharedCadModule>,
+    /// API v13 notification-attach state (interior: broadcasts reach the
+    /// manager through a shared reference): notifications to this process
+    /// are deferred (parked) until its runner acks
+    /// `PluginNotification::ChannelReady` — the main loop entered and is
+    /// draining — or the boot grace window expires (an older runner never
+    /// acks; the host cannot distinguish it from a slow boot, so after the
+    /// grace the queue flushes, exactly like the dispatch table's boot
+    /// retry heals the command side).
+    attach: std::sync::Mutex<NotificationAttach>,
+}
+
+/// Per-plugin notification-attach bookkeeping (API v13).
+#[derive(Default)]
+struct NotificationAttach {
+    attached: bool,
+    /// Boot grace deadline (set at spawn); `None` once attached or expired.
+    grace_deadline: Option<std::time::Instant>,
+    /// Set when the grace expired without an ack (logged once).
+    grace_expired: bool,
+    /// Deferred boot-window notifications, flushed on attach or grace.
+    pending: Vec<(Option<u64>, HostNotification)>,
+}
+
+/// The boot-grace window a runner has to ack `ChannelReady` before the
+/// host treats it as an older (never-acking) runner and flushes anyway.
+fn notification_boot_grace() -> std::time::Duration {
+    std::time::Duration::from_millis(NOTIFICATION_BOOT_GRACE_MS.load(Ordering::Relaxed))
+}
+
+static NOTIFICATION_BOOT_GRACE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(60_000);
+
+impl Default for PluginManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Outcome of [`PluginManager::dispatch`].
+#[derive(Default)]
+pub struct DispatchResult {
+    /// A plugin handled the command.
+    pub handled: bool,
+    /// An interactive command was started by a plugin.
+    pub started: Option<(Arc<PluginProcess>, u64)>,
+    /// Plugins whose process died before or during dispatch.
+    pub dead_plugins: Vec<String>,
+    /// Plugins that returned an error while trying to handle the command.
+    pub errors: Vec<(String, String)>,
+}
+
+/// The outcome of [`PluginManager::attach_notification_channel`] — honest
+/// diagnostics for the ChannelReady drain: the ambiguous case used to be
+/// indistinguishable from a successful attach in the log (both printed as
+/// "attached (0 deferred flushed)"), which masked the boot-death class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachOutcome {
+    /// The plugin's channel attached; N deferred boot notifications flushed.
+    Attached(usize),
+    /// A duplicate ack for an already-live channel; nothing to do.
+    AlreadyAttached,
+    /// An empty-id ack with several unattached candidates: ambiguous — the
+    /// ack cannot name its plugin, nothing attached; the boot grace is the
+    /// fallback (its flush path logs separately).
+    Ambiguous(usize),
+    /// No loaded plugin carries this id (a stale ack after an unload).
+    UnknownPlugin,
+}
+
+impl PluginManager {
+    /// Create an empty manager.
+    pub fn new() -> Self {
+        Self {
+            plugins: Vec::new(),
+            notification_handler: None,
+        }
+    }
+
+    /// Install a handler for plugin-to-host notifications. The handler runs on
+    /// the V4 reader thread and must not block or allocate heavily; forward to
+    /// a channel if heavy work is required. Should be set before [`load`] is
+    /// called so notifications from newly loaded plugins are delivered.
+    pub fn set_notification_handler(&mut self, handler: NotificationHandler) {
+        self.notification_handler = Some(handler);
+    }
+
+    /// Spawn `cdylib_path` as a separate plugin process, build its ribbon
+    /// module, and store it. Returns the plugin id on success.
+    pub fn load(
+        &mut self,
+        cdylib_path: &Path,
+        host: &mut dyn HostApi,
+    ) -> Result<String, PluginError> {
+        self.load_with_expected_id(cdylib_path, None, host)
+    }
+
+    /// Like [`PluginManager::load`], but with the package's expected plugin id:
+    /// the runner's self-declared manifest id must match (the transport stays
+    /// the verified identity), the id must not collide with an already-loaded
+    /// plugin, and the spawn bootstrap's declaration window carries it.
+    /// Unload a running plugin by id (case-insensitive), shutting down its
+    /// runner subprocess and removing its shadow-copied binary.
+    pub fn unload(&mut self, id: &str) -> bool {
+        let before = self.plugins.len();
+        self.plugins
+            .retain(|p| !p.process.id().eq_ignore_ascii_case(id));
+        self.plugins.len() != before
+    }
+
+    pub fn load_with_expected_id(
+        &mut self,
+        cdylib_path: &Path,
+        expected_id: Option<&str>,
+        host: &mut dyn HostApi,
+    ) -> Result<String, PluginError> {
+        if let Some(expected) = expected_id {
+            if self
+                .plugins
+                .iter()
+                .any(|p| p.process.id().eq_ignore_ascii_case(expected))
+            {
+                return Err(PluginError::Runner(format!(
+                    "a plugin with id `{expected}` is already loaded; refusing duplicate \
+                     registration"
+                )));
+            }
+        }
+        let handler: NotificationHandler = match self.notification_handler.as_ref() {
+            Some(h) => Arc::clone(h),
+            None => Arc::new(|_id, _cmd, _notif| {}),
+        };
+        // A notification that arrives before the spawn pins the manifest id
+        // carries the empty placeholder. The package-declared id names this
+        // process from the start, so the ChannelReady ack of one of several
+        // plugins booting together is not ambiguous (#3581).
+        let handler: NotificationHandler = match expected_id {
+            Some(expected) if !expected.is_empty() => {
+                let expected = expected.to_string();
+                Arc::new(move |id, command, notification| {
+                    let id = if id.is_empty() { expected.as_str() } else { id };
+                    handler(id, command, notification)
+                })
+            }
+            _ => handler,
+        };
+        // The spawn bootstrap IS the declaration window: quad panels/classes/
+        // grips register while GetManifest is still in flight (the spawn
+        // attributes them to the package-declared id). Mark the boot so the
+        // declaration law sees a live transport; every exit path closes it.
+        let booting: Option<String> = expected_id.map(str::to_string);
+        if let Some(id) = &booting {
+            self.begin_boot(id);
+        }
+        let load = (|| {
+            let process = PluginProcess::spawn(cdylib_path, host, handler, expected_id)?;
+            let id = process.id().to_string();
+            if self
+                .plugins
+                .iter()
+                .any(|p| p.process.id().eq_ignore_ascii_case(&id))
+            {
+                process.shutdown();
+                return Err(PluginError::Runner(format!(
+                    "a plugin with id `{id}` is already loaded; refusing duplicate registration"
+                )));
+            }
+            let module = to_shared_module(
+                id.clone(),
+                process.tab_title().to_string(),
+                process.ribbon().to_vec(),
+            );
+            let tabs = process
+                .ribbon_tabs()
+                .iter()
+                .map(|tab| {
+                    to_shared_module(
+                        format!("{id}:{}", tab.id),
+                        tab.title.clone(),
+                        tab.groups.clone(),
+                    )
+                })
+                .collect();
+            self.plugins.push(LoadedPlugin {
+                process: Arc::new(process),
+                library: cdylib_path.to_path_buf(),
+                expected_id: expected_id.map(str::to_string),
+                module,
+                tabs,
+                attach: std::sync::Mutex::new(NotificationAttach {
+                    grace_deadline: Some(std::time::Instant::now() + notification_boot_grace()),
+                    ..Default::default()
+                }),
+            });
+            Ok(id)
+        })();
+        if let Some(id) = &booting {
+            self.end_boot(id);
+        }
+        load
+    }
+
+    /// Fan out a host notification to every alive V4 plugin. Per-process errors
+    /// are logged; this is best-effort.
+    ///
+    /// API v13 attach determinism: a process whose runner has not acked
+    /// `PluginNotification::ChannelReady` yet gets the notification DEFERRED
+    /// (parked, flushed on attach) — a fresh boot's notifications can never
+    /// race the runner's startup and vanish. The boot grace bounds the
+    /// deferral for older runners that never ack: past the deadline the
+    /// queue flushes once (logged), and the process is treated as attached
+    /// from then on.
+    pub fn broadcast_notification(&self, command_id: Option<u64>, notification: HostNotification) {
+        self.broadcast_for_api(command_id, &|_| Some(notification.clone()));
+    }
+
+    /// Fan out a notification chosen PER PLUGIN by its manifest API major
+    /// (`None` skips the endpoint entirely). Same deferral/boot-window
+    /// semantics and best-effort error handling as
+    /// [`Self::broadcast_notification`]; the per-endpoint choice lets a v22+
+    /// plugin receive an O(1) digest while pre-v22 plugins keep the exact
+    /// legacy streams.
+    pub fn broadcast_for_api(
+        &self,
+        command_id: Option<u64>,
+        for_api: &dyn Fn(u32) -> Option<HostNotification>,
+    ) {
+        for p in &self.plugins {
+            if !p.process.is_alive() || !p.process.is_v4() {
+                continue;
+            }
+            let notification = match for_api(p.process.manifest().api_version) {
+                Some(notification) => notification,
+                None => continue,
+            };
+            let flush_now = {
+                let mut attach = p.attach.lock().unwrap_or_else(|e| e.into_inner());
+                if attach.attached {
+                    false
+                } else if attach
+                    .grace_deadline
+                    .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+                {
+                    // Boot grace expired: an older runner never acks. Flush
+                    // the parked boot window once (logged) and treat the
+                    // channel as live from here on.
+                    if !attach.grace_expired {
+                        attach.grace_expired = true;
+                        eprintln!(
+                            "[plugin] {} did not ack ChannelReady within the boot grace; \
+                             flushing {} deferred notifications (older runner assumed)",
+                            p.process.id(),
+                            attach.pending.len()
+                        );
+                    }
+                    attach.attached = true;
+                    attach.grace_deadline = None;
+                    let pending = std::mem::take(&mut attach.pending);
+                    for (cid, deferred) in pending {
+                        if let Err(e) = p.process.notify_plugin(cid, deferred) {
+                            eprintln!(
+                                "[plugin] deferred notification flush failed for {}: {e}",
+                                p.process.id()
+                            );
+                        }
+                    }
+                    // The new notification follows below through the normal
+                    // send path.
+                    true
+                } else {
+                    // Bounded park (review finding 6): a never-acking plugin
+                    // during the boot grace cannot grow host memory without
+                    // bound; the OLDEST parked is dropped (the plugin's
+                    // listener never saw it anyway).
+                    if attach.pending.len() >= MAX_PENDING_ATTACH {
+                        attach.pending.remove(0);
+                        if crate::process::verbose() {
+                            eprintln!(
+                                "[plugin] dropped the oldest boot-window notification for {} \
+                                 ({} parked)",
+                                p.process.id(),
+                                attach.pending.len()
+                            );
+                        }
+                    }
+                    attach.pending.push((command_id, notification.clone()));
+                    if crate::process::verbose() {
+                        eprintln!(
+                            "[plugin] deferring notification for {} until ChannelReady \
+                             ({} parked)",
+                            p.process.id(),
+                            attach.pending.len()
+                        );
+                    }
+                    continue;
+                }
+            };
+            let _ = flush_now;
+            if let Err(e) = p.process.notify_plugin(command_id, notification.clone()) {
+                eprintln!(
+                    "[plugin] broadcast_notification failed for {}: {e}",
+                    p.process.id()
+                );
+            }
+        }
+    }
+
+    /// Selection-boundary router (v22): API-22+ endpoints receive the O(1)
+    /// `SelectionChangedDigest`; older endpoints keep the tab-tagged handle
+    /// list (`SelectionChangedV4`) and, when `legacy_plain` is set (the app's
+    /// own selection boundary), the plain `SelectionChanged` after it, as
+    /// before v22.
+    pub fn broadcast_selection_changed(
+        &self,
+        tab_id: u64,
+        handles: &[crate::ipc::protocol::Handle],
+        revision: u64,
+        legacy_plain: bool,
+    ) {
+        let count = handles.len() as u64;
+        self.broadcast_for_api(None, &|api: u32| match api {
+            22.. => Some(HostNotification::SelectionChangedDigest {
+                tab_id,
+                revision,
+                count,
+            }),
+            _ => Some(HostNotification::SelectionChangedV4 {
+                tab_id,
+                handles: handles.to_vec(),
+            }),
+        });
+        if legacy_plain {
+            self.broadcast_for_api(None, &|api: u32| {
+                (api < 22).then(|| HostNotification::SelectionChanged {
+                    handles: handles.to_vec(),
+                })
+            });
+        }
+    }
+
+    /// Mark a plugin's notification channel verifiably live and flush every
+    /// notification deferred during its boot window (API v13). Called when
+    /// the runner acks `PluginNotification::ChannelReady`.
+    pub fn attach_notification_channel(&self, plugin_id: &str) -> AttachOutcome {
+        // A handshake-window ack may reach the reader thread before the spawn
+        // thread has pinned the manifest id (the empty placeholder id): the
+        // ack itself is what proves the channel is live, so attach by
+        // elimination — but only when exactly one plugin waits. With several
+        // booting at once the ack is ambiguous; the boot grace covers them.
+        if plugin_id.is_empty() {
+            let unattached =
+                |p: &&LoadedPlugin| !p.attach.lock().unwrap_or_else(|e| e.into_inner()).attached;
+            let mut waiting = self
+                .plugins
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| unattached(p))
+                .map(|(index, _)| index);
+            return match (waiting.next(), waiting.next()) {
+                (Some(index), None) => self.attach_by_index(index),
+                (None, _) => AttachOutcome::AlreadyAttached,
+                (_, _) => AttachOutcome::Ambiguous(self.plugins.iter().filter(unattached).count()),
+            };
+        }
+        match self
+            .plugins
+            .iter()
+            .position(|p| p.process.id().eq_ignore_ascii_case(plugin_id))
+        {
+            Some(index) => self.attach_by_index(index),
+            None => AttachOutcome::UnknownPlugin,
+        }
+    }
+
+    /// Attach one plugin by index (shared helper).
+    fn attach_by_index(&self, index: usize) -> AttachOutcome {
+        let p = &self.plugins[index];
+        let pending = {
+            let mut attach = p.attach.lock().unwrap_or_else(|e| e.into_inner());
+            if attach.attached {
+                // A second ack (runner restart on the same process, a
+                // duplicate frame): idempotent, nothing deferred.
+                return AttachOutcome::AlreadyAttached;
+            }
+            attach.attached = true;
+            attach.grace_deadline = None;
+            std::mem::take(&mut attach.pending)
+        };
+        let flushed = pending.len();
+        if flushed > 0 {
+            eprintln!(
+                "[plugin] {} acked ChannelReady; flushing {} deferred boot notifications",
+                p.process.id(),
+                flushed
+            );
+        }
+        for (command_id, notification) in pending {
+            if let Err(e) = p.process.notify_plugin(command_id, notification) {
+                eprintln!(
+                    "[plugin] deferred notification flush failed for {}: {e}",
+                    p.process.id()
+                );
+            }
+        }
+        AttachOutcome::Attached(flushed)
+    }
+
+    /// Whether a plugin's notification channel has been acked live (or the
+    /// boot grace has passed for an older runner).
+    pub fn notification_channel_attached(&self, plugin_id: &str) -> Option<bool> {
+        self.plugins
+            .iter()
+            .find(|p| p.process.id() == plugin_id)
+            .map(|p| p.attach.lock().unwrap_or_else(|e| e.into_inner()).attached)
+    }
+
+    /// Deferred-boot-notification count for one plugin (diagnostics).
+    pub fn pending_notification_count(&self, plugin_id: &str) -> Option<usize> {
+        self.plugins
+            .iter()
+            .find(|p| p.process.id() == plugin_id)
+            .map(|p| {
+                p.attach
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending
+                    .len()
+            })
+    }
+
+    /// Ribbon modules for alive, non-disabled plugins, sorted by `ribbon_order`.
+    pub fn ribbon_modules<F: Fn(&str) -> bool>(
+        &self,
+        is_disabled: F,
+    ) -> Vec<(i32, SharedCadModule)> {
+        let mut out: Vec<(i32, SharedCadModule)> = self
+            .plugins
+            .iter()
+            .filter(|p| !is_disabled(p.process.id()) && p.process.is_alive())
+            .flat_map(|p| {
+                let order = p.process.manifest().ribbon_order;
+                std::iter::once(&p.module)
+                    .chain(&p.tabs)
+                    .map(move |module| (order, module.clone()))
+            })
+            .collect();
+        out.sort_by_key(|(order, _)| *order);
+        out
+    }
+
+    /// The contextual tabs (API v27) of alive, non-disabled plugins, as
+    /// `(ribbon module id, rule)`.
+    pub fn contextual_tabs<F: Fn(&str) -> bool>(
+        &self,
+        is_disabled: F,
+    ) -> Vec<(&'static str, crate::ribbon::ContextualTab)> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            if is_disabled(p.process.id()) || !p.process.is_alive() {
+                continue;
+            }
+            for (module, tab) in p.tabs.iter().zip(p.process.ribbon_tabs()) {
+                if let Some(rule) = &tab.contextual {
+                    out.push((crate::ribbon::CadModule::id(module), rule.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Dispatch `cmd` to each plugin until one handles it.
+    ///
+    /// `is_disabled` is called for each plugin id so the host can filter
+    /// disabled plugins without exposing its set type to the crate.
+    pub fn dispatch<F: Fn(&str) -> bool>(
+        &self,
+        host: &mut dyn HostApi,
+        cmd: &str,
+        is_disabled: F,
+    ) -> DispatchResult {
+        let mut result = DispatchResult::default();
+        for p in &self.plugins {
+            let id = p.process.id().to_string();
+            if is_disabled(&id) {
+                continue;
+            }
+            if !p.process.is_alive() {
+                result.dead_plugins.push(id);
+                continue;
+            }
+            let process = Arc::clone(&p.process);
+            let mut on_start = |command_id: u64| {
+                result.started = Some((Arc::clone(&process), command_id));
+            };
+            match p.process.dispatch(host, cmd, &mut on_start) {
+                Ok(true) => {
+                    result.handled = true;
+                    return result;
+                }
+                Ok(false) => {}
+                Err(e) => result.errors.push((id, e.to_string())),
+            }
+        }
+        result
+    }
+
+    /// Plugin ids currently loaded.
+    pub fn ids(&self) -> Vec<String> {
+        self.plugins
+            .iter()
+            .map(|p| p.process.id().to_string())
+            .collect()
+    }
+
+    /// Legacy runners have no reader thread to signal a disconnect.
+    pub fn has_legacy_runners(&self) -> bool {
+        self.plugins.iter().any(|p| !p.process.is_v4())
+    }
+
+    /// The process of the loaded plugin `id`, for host calls that outlive a
+    /// manager borrow (AI tool calls serve nested HostApi requests).
+    pub fn process(&self, id: &str) -> Option<Arc<PluginProcess>> {
+        self.plugins
+            .iter()
+            .find(|p| p.process.id() == id)
+            .map(|p| Arc::clone(&p.process))
+    }
+
+    /// Ids of loaded plugins whose processes are currently alive (API v11).
+    pub fn alive_ids(&self) -> Vec<String> {
+        self.plugins
+            .iter()
+            .filter(|p| p.process.is_alive())
+            .map(|p| p.process.id().to_string())
+            .collect()
+    }
+
+    /// Live endpoint of one loaded plugin for custom-grip event routing (API
+    /// v11): its process handle, its declared API version, and whether the
+    /// process is alive. `None` when no plugin with that id is loaded.
+    pub fn grip_endpoint(&self, id: &str) -> Option<(Arc<PluginProcess>, u32, bool)> {
+        self.plugins.iter().find(|p| p.process.id() == id).map(|p| {
+            (
+                Arc::clone(&p.process),
+                p.process.manifest().api_version,
+                p.process.is_alive(),
+            )
+        })
+    }
+
+    /// Mark a plugin's boot as in flight: between this and [`Self::end_boot`],
+    /// the owner-scoped declaration laws treat `id` as a live, authenticated
+    /// transport (the spawn is actively talking to that process — see the
+    /// docs on `BOOTING`). Callers must pair this with `end_boot` on
+    /// every return path (a leaked marker would make a never-loaded id
+    /// declare owner-scoped state forever).
+    pub fn begin_boot(&self, id: &str) {
+        BOOTING.with(|b| b.borrow_mut().insert(id.to_string()));
+    }
+
+    /// Close the in-flight boot marker for `id` (idempotent).
+    pub fn end_boot(&self, id: &str) {
+        BOOTING.with(|b| b.borrow_mut().remove(id));
+    }
+
+    /// Whether owner-scoped declarations from `id` are attributable to a real,
+    /// current transport: either the loaded registry entry is alive, or the
+    /// plugin's spawn/bootstrap is in flight right now (its manifest will
+    /// confirm the id before the load returns). This is the declaration law's
+    /// gate ONLY — grip event routing keeps the stricter live-channel check.
+    pub fn declaration_endpoint_alive(&self, id: &str) -> bool {
+        if self.grip_endpoint(id).is_some_and(|(_, _, alive)| alive) {
+            return true;
+        }
+        BOOTING.with(|b| b.borrow().contains(id))
+    }
+
+    /// Command names advertised by every alive, non-disabled plugin: each
+    /// ribbon tool's command id plus the manifest's `command_prefixes`. The
+    /// host merges these into command-line autocomplete so plugin commands are
+    /// discoverable by typing (#272).
+    pub fn command_names<F: Fn(&str) -> bool>(&self, is_disabled: F) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            if is_disabled(p.process.id()) || !p.process.is_alive() {
+                continue;
+            }
+            for group in p.process.ribbon() {
+                out.append(&mut group.command_ids());
+            }
+            for tab in p.process.ribbon_tabs() {
+                for group in &tab.groups {
+                    out.append(&mut group.command_ids());
+                }
+            }
+            out.extend(p.process.manifest().command_prefixes.iter().cloned());
+        }
+        out
+    }
+
+    /// Whether an alive, non-disabled plugin advertises `verb`: a ribbon
+    /// tool's command id, or a word that starts with one of its manifest's
+    /// `command_prefixes` (case-insensitive). The host asks this before a
+    /// command runs, so that it can draw a frame first: a plugin command keeps
+    /// the UI thread until it returns. A plugin may handle commands it does not
+    /// advertise; those run without that frame.
+    pub fn advertises_command<F: Fn(&str) -> bool>(&self, verb: &str, is_disabled: F) -> bool {
+        self.command_advertiser(verb, is_disabled).is_some()
+    }
+
+    /// The name of the plugin that advertises `verb`
+    /// ([`Self::advertises_command`]).
+    pub fn command_advertiser<F: Fn(&str) -> bool>(
+        &self,
+        verb: &str,
+        is_disabled: F,
+    ) -> Option<String> {
+        let verb = verb.to_ascii_uppercase();
+        if verb.is_empty() {
+            return None;
+        }
+        let plugin =
+            self.plugins.iter().find(|p| {
+                if is_disabled(p.process.id()) || !p.process.is_alive() {
+                    return false;
+                }
+                p.process.manifest().command_prefixes.iter().any(|prefix| {
+                    !prefix.is_empty() && verb.starts_with(&prefix.to_ascii_uppercase())
+                }) || p
+                    .process
+                    .ribbon()
+                    .iter()
+                    .flat_map(|group| group.command_ids())
+                    .any(|id| id.eq_ignore_ascii_case(&verb))
+            })?;
+        Some(plugin.process.manifest().name.clone())
+    }
+
+    /// The plugin to dispatch `verb` to without waiting (#3650): the one
+    /// alive, non-disabled plugin that advertises it, if it speaks V4 and its
+    /// notification channel is attached. `None` when no plugin or more than
+    /// one advertises it, or that one cannot: dispatch the waiting way.
+    pub fn detached_dispatch_target<F: Fn(&str) -> bool>(
+        &self,
+        verb: &str,
+        is_disabled: F,
+    ) -> Option<Arc<PluginProcess>> {
+        let verb = verb.to_ascii_uppercase();
+        if verb.is_empty() {
+            return None;
+        }
+        let mut advertising = self.plugins.iter().filter(|p| {
+            !is_disabled(p.process.id())
+                && p.process.is_alive()
+                && (p.process.manifest().command_prefixes.iter().any(|prefix| {
+                    !prefix.is_empty() && verb.starts_with(&prefix.to_ascii_uppercase())
+                }) || p
+                    .process
+                    .ribbon()
+                    .iter()
+                    .flat_map(|group| group.command_ids())
+                    .any(|id| id.eq_ignore_ascii_case(&verb)))
+        });
+        let target = advertising.next()?;
+        if advertising.next().is_some()
+            || !target.process.is_v4()
+            || self.notification_channel_attached(target.process.id()) != Some(true)
+        {
+            return None;
+        }
+        Some(Arc::clone(&target.process))
+    }
+
+    /// Entity-class declarations of every alive, non-disabled plugin that
+    /// made one (API v10), in load order, as `(plugin id, declaration)`.
+    ///
+    /// The host consults this at display time only — never cached — so the
+    /// result always mirrors the live loaded set: a plugin that failed to
+    /// load, is disabled, was removed, or whose process has died contributes
+    /// nothing, and entities it stamped fall back to their native type names.
+    pub fn entity_class_declarations<F: Fn(&str) -> bool>(
+        &self,
+        is_disabled: F,
+    ) -> Vec<(String, OwnedEntityClasses)> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            if is_disabled(p.process.id()) || !p.process.is_alive() {
+                continue;
+            }
+            if let Some(classes) = p.process.manifest().entity_classes.clone() {
+                out.push((p.process.id().to_string(), classes));
+            }
+        }
+        out
+    }
+
+    /// Drain any plugin→host requests that have arrived asynchronously across
+    /// all loaded plugins. Errors are logged; this is best-effort.
+    pub fn drain_requests(
+        &self,
+        host: &mut dyn HostApi,
+        on_start_interactive: &mut dyn FnMut(u64),
+    ) {
+        for p in &self.plugins {
+            if !p.process.is_alive() {
+                continue;
+            }
+            if let Err(e) = p.process.drain_requests(host, on_start_interactive) {
+                // An early error can leave additional frames in the queue.
+                crate::process::note_background_work();
+                eprintln!("[plugin] drain_requests failed for {}: {e}", p.process.id());
+            }
+        }
+    }
+
+    /// Show the command-line messages plugins sent during calls that had no
+    /// host surface (an interactive step, a prompt query).
+    pub fn replay_held_messages(&self, host: &mut dyn HostApi) {
+        for p in &self.plugins {
+            p.process.replay_held_messages(host);
+        }
+    }
+
+    /// Drain any plugin stdout/stderr lines that have accumulated across all
+    /// loaded plugins. Errors are logged; this is best-effort.
+    pub fn drain_io(&self) -> Vec<crate::process::PluginIoLine> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            // NO is_alive gate: the "dead" flag can be set by a mere call
+            // timeout while the OS runner is alive and its stderr holds the
+            // ONLY trace of the hang (e.g. a plugin's dispatch echo never
+            // printed anywhere else). A dead process's pipes drain EOF
+            // instantly, so the un-gated drain costs nothing.
+            out.extend(p.process.drain_io());
+        }
+        out
+    }
+
+    /// Shut down and remove the plugin with `id` from the manager.
+    ///
+    /// Returns `true` if a plugin with that id was found and removed. The
+    /// process is killed and waited on so its DLL is released; this is intended
+    /// for uninstall, where the caller needs the files to become deletable on
+    /// Windows.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(index) = self.plugins.iter().position(|p| p.process.id() == id) else {
+            return false;
+        };
+        let plugin = self.plugins.remove(index);
+        plugin
+            .process
+            .shutdown_and_wait(Duration::from_secs(5))
+            .is_some()
+    }
+
+    /// Start every loaded plugin again from its library, in load order. A
+    /// runner reads what the host passes at spawn (the UI language,
+    /// `OCS_LANGUAGE`) once, so this is how a change of it reaches plugins.
+    /// Each old runner is shut down before its new one starts; a plugin that
+    /// fails to start again is dropped and its error returned.
+    pub fn restart_all(
+        &mut self,
+        host: &mut dyn HostApi,
+    ) -> Vec<(String, Result<(), PluginError>)> {
+        let plugins = std::mem::take(&mut self.plugins);
+        let mut results = Vec::with_capacity(plugins.len());
+        for plugin in plugins {
+            let id = plugin.process.id().to_string();
+            plugin.process.shutdown();
+            let result = self
+                .load_with_expected_id(&plugin.library, plugin.expected_id.as_deref(), host)
+                .map(|_| ());
+            results.push((id, result));
+        }
+        results
+    }
+
+    /// Begin asynchronous shutdown of every plugin process.
+    ///
+    /// Kills every child synchronously on the calling thread and moves the
+    /// blocking `wait()` calls into a single detached reaper thread, so host
+    /// shutdown is fast regardless of how many plugins are loaded.
+    pub fn shutdown_all(&mut self) {
+        let plugins = std::mem::take(&mut self.plugins);
+        for p in plugins {
+            p.process.shutdown();
+        }
+    }
+}
+
+impl Drop for PluginManager {
+    fn drop(&mut self) {
+        self.shutdown_all();
+    }
+}
+
+#[cfg(all(test, feature = "host"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_with_no_plugins_is_not_handled() {
+        struct EmptyReader;
+        impl crate::host::DocumentReader for EmptyReader {
+            fn entity_count(&self) -> usize {
+                0
+            }
+            fn for_each_entity(&self, _f: &mut dyn FnMut(crate::host::ReaderEntity<'_>)) {}
+            fn layer_name(&self, _handle: document::Handle) -> Option<&str> {
+                None
+            }
+            fn app_id_name(&self, _handle: document::Handle) -> Option<&str> {
+                None
+            }
+        }
+
+        struct DummyHost;
+        impl HostApi for DummyHost {
+            fn tab_index(&self) -> usize {
+                0
+            }
+            fn document(&self) -> &document::Document {
+                panic!("not used")
+            }
+            fn document_mut(&mut self) -> &mut document::Document {
+                panic!("not used")
+            }
+            fn document_reader(&self) -> Box<dyn crate::host::DocumentReader + '_> {
+                Box::new(EmptyReader)
+            }
+            fn add_entity(&mut self, _entity: document::EntityType) -> document::Handle {
+                panic!("not used")
+            }
+            fn bump_geometry(&mut self) {}
+            fn read_record(
+                &self,
+                _handle: document::Handle,
+                _app_name: &str,
+            ) -> Option<&document::xdata::ExtendedDataRecord> {
+                None
+            }
+            fn write_record(
+                &mut self,
+                _handle: document::Handle,
+                _record: document::xdata::ExtendedDataRecord,
+            ) -> bool {
+                false
+            }
+            fn remove_record(&mut self, _handle: document::Handle, _app_name: &str) -> bool {
+                false
+            }
+            fn push_undo(&mut self, _label: &str) {}
+            fn set_dirty(&mut self) {}
+            fn push_info(&mut self, _msg: &str) {}
+            fn push_output(&mut self, _msg: &str) {}
+            fn push_error(&mut self, _msg: &str) {}
+            fn start_interactive(&mut self, _command: Box<dyn crate::host::InteractiveCommand>) {}
+            fn plugin_state_any(
+                &self,
+                _plugin_id: &str,
+            ) -> Option<&(dyn std::any::Any + Send + Sync)> {
+                None
+            }
+            fn plugin_state_any_mut(
+                &mut self,
+                _plugin_id: &str,
+            ) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+                None
+            }
+            fn ensure_plugin_state_any(
+                &mut self,
+                _plugin_id: &'static str,
+                _init: &mut dyn FnMut() -> Box<dyn std::any::Any + Send + Sync>,
+            ) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+                None
+            }
+        }
+
+        let manager = PluginManager::new();
+        let mut host = DummyHost;
+        let result = manager.dispatch(&mut host, "FOO", |_| false);
+        assert!(!result.handled);
+        assert!(result.started.is_none());
+    }
+
+    fn manifest_with_entity_classes(id: &str) -> crate::ribbon::owned::OwnedPluginManifest {
+        crate::ribbon::owned::OwnedPluginManifest {
+            id: id.to_string(),
+            name: format!("{id} name"),
+            version: "0.1.0".to_string(),
+            description: "test".to_string(),
+            api_version: 10,
+            ribbon_order: 0,
+            xdata_apps: vec![],
+            command_prefixes: vec![],
+            entity_classes: Some(OwnedEntityClasses {
+                app_id: "CVIFC".to_string(),
+                class_prefix: "CVIFC-CLASS:".to_string(),
+                labels: [("LINE".to_string(), "Linear Element".to_string())]
+                    .into_iter()
+                    .collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_plugin_tab_takes_its_ribbon_module_title_or_else_the_name() {
+        let mut titled = PluginProcess::fake(plain_manifest("test.titled"));
+        titled.ribbon_title = Some("Hola".to_string());
+        assert_eq!(titled.tab_title(), "Hola");
+        // A plugin declaring v33 or older sends no title.
+        let older = PluginProcess::fake(plain_manifest("test.older"));
+        assert_eq!(older.tab_title(), "test.older name");
+    }
+
+    fn plain_manifest(id: &str) -> crate::ribbon::owned::OwnedPluginManifest {
+        crate::ribbon::owned::OwnedPluginManifest {
+            id: id.to_string(),
+            name: format!("{id} name"),
+            version: "0.1.0".to_string(),
+            description: "test".to_string(),
+            api_version: 10,
+            ribbon_order: 0,
+            xdata_apps: vec![],
+            command_prefixes: vec![],
+            entity_classes: None,
+        }
+    }
+
+    #[test]
+    fn entity_class_declarations_skip_disabled_and_undeclaring_plugins() {
+        let mut manager = PluginManager::new();
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(PluginProcess::fake(manifest_with_entity_classes(
+                "test.live",
+            ))),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.live".into(), "Live".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                grace_deadline: Some(std::time::Instant::now() + notification_boot_grace()),
+                ..Default::default()
+            }),
+        });
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(PluginProcess::fake(plain_manifest("test.plain"))),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.plain".into(), "Plain".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                grace_deadline: Some(std::time::Instant::now() + notification_boot_grace()),
+                ..Default::default()
+            }),
+        });
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(PluginProcess::fake(manifest_with_entity_classes(
+                "test.off",
+            ))),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.off".into(), "Off".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                grace_deadline: Some(std::time::Instant::now() + notification_boot_grace()),
+                ..Default::default()
+            }),
+        });
+
+        // Alive + enabled + declaring → reported, with the declaration intact.
+        let declarations = manager.entity_class_declarations(|id| id == "test.off");
+        assert_eq!(
+            declarations.len(),
+            1,
+            "only the live, enabled plugin reports"
+        );
+        assert_eq!(declarations[0].0, "test.live");
+        assert_eq!(declarations[0].1.app_id, "CVIFC");
+        assert_eq!(declarations[0].1.class_prefix, "CVIFC-CLASS:");
+        assert_eq!(
+            declarations[0].1.labels.get("LINE").map(String::as_str),
+            Some("Linear Element")
+        );
+
+        // Everything disabled → nothing contributes.
+        assert!(manager.entity_class_declarations(|_| true).is_empty());
+    }
+
+    #[test]
+    fn entity_class_declarations_revert_when_the_plugin_process_dies() {
+        let mut manager = PluginManager::new();
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(PluginProcess::fake(manifest_with_entity_classes(
+                "test.live",
+            ))),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.live".into(), "Live".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                grace_deadline: Some(std::time::Instant::now() + notification_boot_grace()),
+                ..Default::default()
+            }),
+        });
+        assert_eq!(
+            manager.entity_class_declarations(|_| false).len(),
+            1,
+            "declaration visible while the process is alive"
+        );
+
+        manager.plugins[0]
+            .process
+            .shutdown_and_wait(Duration::from_secs(5))
+            .expect("child shut down");
+
+        assert!(
+            manager.entity_class_declarations(|_| false).is_empty(),
+            "a dead plugin process must contribute no declarations"
+        );
+    }
+
+    fn owned_manifest_with_api(
+        id: &str,
+        api_version: u32,
+    ) -> crate::ribbon::owned::OwnedPluginManifest {
+        crate::ribbon::owned::OwnedPluginManifest {
+            id: id.to_string(),
+            name: format!("{id} name"),
+            version: "0.1.0".to_string(),
+            description: "test".to_string(),
+            api_version,
+            ribbon_order: 0,
+            xdata_apps: vec![],
+            command_prefixes: vec![],
+            entity_classes: None,
+        }
+    }
+
+    /// A V4-connected fake like [`crate::process::PluginProcess::fake`], but
+    /// with a real `V4Connection` over a local socket pair (no subprocess, no
+    /// cdylib): the sibling of the plain fake that `broadcast_for_api` can
+    /// fan out to. Returns the runner-side peer stream the test reads the
+    /// delivered frames from.
+    fn v4_connected_process(
+        manifest: crate::ribbon::owned::OwnedPluginManifest,
+    ) -> (PluginProcess, interprocess::local_socket::Stream) {
+        use interprocess::local_socket::{
+            traits::{Listener, Stream as StreamTrait},
+            GenericNamespaced, ListenerOptions, ToNsName,
+        };
+
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!(
+            "ocs_manager_v4_test_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let name_ref = name
+            .clone()
+            .to_ns_name::<GenericNamespaced>()
+            .expect("valid name");
+        let listener = ListenerOptions::new()
+            .name(name_ref)
+            .create_sync()
+            .expect("listener");
+        let client_name = name.clone();
+        let client = std::thread::spawn(move || {
+            StreamTrait::connect(client_name.to_ns_name::<GenericNamespaced>().unwrap())
+                .expect("connect")
+        });
+        let host_stream = listener.accept().expect("accept");
+        let runner_stream = client.join().expect("client thread");
+
+        // No runner child to watch (the test peer keeps the socket open), and
+        // the V3 stream cell stays empty: the V4 path moved the stream into
+        // the connection, exactly like `PluginProcess::spawn` does.
+        let v4_connection = crate::process::v4::V4Connection::new(
+            host_stream,
+            Arc::new(|_: Option<u64>, _: PluginNotification| {}),
+            None,
+        )
+        .expect("V4 connection over the socket pair");
+        let process = PluginProcess {
+            stream: Arc::new(std::sync::Mutex::new(None)),
+            v4: Some(v4_connection),
+            child: Arc::new(std::sync::Mutex::new(None)),
+            id: manifest.id.clone(),
+            manifest,
+            ribbon: vec![],
+            ribbon_tabs: vec![],
+            ribbon_title: None,
+            io_lines: std::sync::Mutex::new(None),
+            held_messages: std::sync::Mutex::new(Vec::new()),
+            shadow_copy: None,
+        };
+        (process, runner_stream)
+    }
+
+    /// Read the host→plugin frames the way a REAL runner would: notifications
+    /// are collected, and the graceful `HostRequest::Shutdown` directive ends
+    /// the connection (the peer closing its own socket is what unblocks the
+    /// host's reader, so EOF-awaiting would deadlock the harness).
+    fn collect_delivered_notifications(
+        mut socket: interprocess::local_socket::Stream,
+    ) -> Vec<HostNotification> {
+        use crate::ipc::protocol::HostRequest;
+        use crate::ipc::transport::recv;
+        use crate::ipc::v4::protocol::{HostToPluginV4, NotificationEnvelope};
+
+        let mut notifications = Vec::new();
+        loop {
+            match recv::<HostToPluginV4>(&mut socket) {
+                Ok(HostToPluginV4::Notification(NotificationEnvelope {
+                    command_id: _,
+                    payload,
+                })) => notifications.push(payload),
+                Ok(HostToPluginV4::Request {
+                    payload: HostRequest::Shutdown,
+                    ..
+                }) => return notifications,
+                Ok(_) => continue,
+                Err(_) => return notifications,
+            }
+        }
+    }
+
+    /// The per-endpoint routing of one document boundary ([`LoadedPlugin`]
+    /// manifest api majors: 26 keeps the exact legacy v13 Regions stream, 27
+    /// receives the categorized `DocumentChangedDelta` instead — and neither
+    /// endpoint ever receives both).
+    #[test]
+    fn document_delta_broadcast_routes_per_endpoint_api_version() {
+        let mut manager = PluginManager::new();
+        let (pre27_process, pre27_peer) =
+            v4_connected_process(owned_manifest_with_api("test.delta.pre27", 26));
+        let (v27_process, v27_peer) =
+            v4_connected_process(owned_manifest_with_api("test.delta.v27", 27));
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(pre27_process),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.delta.pre27".into(), "Pre27".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                attached: true,
+                ..Default::default()
+            }),
+        });
+        manager.plugins.push(LoadedPlugin {
+            process: Arc::new(v27_process),
+            library: std::path::PathBuf::new(),
+            expected_id: None,
+            module: to_shared_module("test.delta.v27".into(), "V27".into(), vec![]),
+            tabs: Vec::new(),
+            attach: std::sync::Mutex::new(NotificationAttach {
+                attached: true,
+                ..Default::default()
+            }),
+        });
+        let handle_pre27 = std::thread::spawn(move || collect_delivered_notifications(pre27_peer));
+        let handle_v27 = std::thread::spawn(move || collect_delivered_notifications(v27_peer));
+
+        // One boundary, both representations — the exact pair
+        // `publish_document_delta` offers to `broadcast_for_api`.
+        let regions = HostNotification::DocumentChangedRegions {
+            tab_id: 7,
+            version: 41,
+            entities: vec![document::Handle::from(0x2A)],
+            records: vec![(document::Handle::from(0x8A), "CVIFC".to_owned())],
+        };
+        let delta = HostNotification::DocumentChangedDelta {
+            tab_id: 7,
+            version: 41,
+            added: vec![document::Handle::from(5)],
+            modified: vec![document::Handle::from(9)],
+            deleted: vec![document::Handle::from(11)],
+            records: Vec::new(),
+            snapshot: Some(crate::host::DocumentDeltaSnapshot {
+                version: 41,
+                generation: 2,
+            }),
+            full_refresh_required: false,
+        };
+        manager.broadcast_for_api(None, &|api: u32| {
+            if api >= 27 {
+                Some(delta.clone())
+            } else {
+                Some(regions.clone())
+            }
+        });
+
+        // Dropping the manager requests the graceful shutdown (a
+        // `HostRequest::Shutdown` frame per endpoint); the peer collectors end
+        // on it — mirroring a real runner — and return what they gathered.
+        // Every frame written above is still readable (the socket buffers
+        // hold it), so nothing is lost to the teardown.
+        drop(manager);
+        let pre27 = handle_pre27.join().expect("pre-27 collector thread");
+        let v27 = handle_v27.join().expect("v27 collector thread");
+
+        // A pre-27 endpoint receives EXACTLY the legacy v13 Regions stream —
+        // never the new variant.
+        assert_eq!(
+            pre27.len(),
+            1,
+            "a pre-27 endpoint receives exactly one notification: {pre27:?}"
+        );
+        assert!(
+            matches!(pre27[0], HostNotification::DocumentChangedRegions { .. }),
+            "a pre-27 endpoint keeps the v13 Regions stream: {pre27:?}"
+        );
+        assert!(
+            !pre27
+                .iter()
+                .any(|n| matches!(n, HostNotification::DocumentChangedDelta { .. })),
+            "a pre-27 endpoint must never receive the delta: {pre27:?}"
+        );
+
+        // A v27 endpoint receives EXACTLY the categorized delta — the
+        // Regions stream is replaced, never duplicated.
+        assert_eq!(
+            v27.len(),
+            1,
+            "a v27 endpoint receives exactly one notification: {v27:?}"
+        );
+        assert!(
+            matches!(v27[0], HostNotification::DocumentChangedDelta { .. }),
+            "a v27 endpoint receives the categorized delta: {v27:?}"
+        );
+        assert!(
+            !v27.iter()
+                .any(|n| matches!(n, HostNotification::DocumentChangedRegions { .. })),
+            "a v27 endpoint must never receive the legacy Regions stream: {v27:?}"
+        );
+    }
+}
