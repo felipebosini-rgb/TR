@@ -9,7 +9,7 @@ Estado em 07/12/2026: D1, D2, D3, D4, D9 e D10 decididas. D5 a D8 decididas pelo
 | D3 | Objetos nativos do Civil 3D | Decidida pelo Felipe em 07/12/2026: ler os existentes; objetos de usina com entidades comuns e XDATA |
 | D4 | Tolerâncias por grandeza | Decidida pelo Felipe em 07/12/2026: adotar a tabela da seção 4, com revisão no primeiro gabarito |
 | D5 | Tolerância contra o gabarito | Decidida pelo Felipe em 07/12/2026: adotar a seção 8 e rever com o primeiro relatório |
-| D6 | Versão da base | Decidida pelo Felipe em 07/12/2026: fixar na revisão `9664d83` e atualizar só quando precisar (a recomendação era mensal) |
+| D6 | Versão da base | Decidida pelo Felipe em 07/12/2026: fixar na revisão `9664d83` e atualizar só quando precisar (a recomendação era mensal). Atualizada em 07/12/2026 para `5b40868`: correções da base nos PRs 2, 3 e 4 (página DYNPROMPT, regra do `design_center` e confinamento do `output_path` no MCP) |
 | D7 | Plugins de terceiros (Land Survey, Terén, Open Infra) | Decidida pelo Felipe em 07/12/2026: motor próprio; os deles só como referência |
 | D8 | `roxmltree` 0.21 em `civil_landxml` | Decidida pelo Felipe em 07/12/2026: aceitar; é a mesma que a base já usa |
 | D9 | Ordem das entradas de dados | Felipe em 07/12/2026: LandXML primeiro. No MVP, superfície, eixo e perfil entram por LandXML; a leitura direta do DWG do Civil 3D vem depois, após teste com o DWG de exemplo |

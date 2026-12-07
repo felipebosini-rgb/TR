@@ -104,8 +104,9 @@ const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
 /// `plot_printer`, `plot_commit`, `context_menu_customize` and the `pointer_*` events.
 /// `ocs_capture` and `ocs_render` gained optional `output_path` to write rendered PNGs directly to disk.
 /// `pointer` gained optional `settle`: the rollover is picked while its modifier keys are held.
+/// `design_center` joined `ocs_read` for the open Design Center window's sources, content kind and item names.
 #[cfg(test)]
-const TOOL_SCHEMA_DIGEST: &str = "8dadcb10db23351e0314be1799a0f40d0651d6b4171f45d20f7b9d046d954f77";
+const TOOL_SCHEMA_DIGEST: &str = "a6b59084bfc5e54182d479d549051598989329127d317086266af836fbe61d40";
 const MAX_REQUEST: usize = 1_048_576;
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 const CACHE_TTL_MS: u64 = 3_600_000;
@@ -1548,6 +1549,38 @@ fn private_capture_dir() -> Result<PathBuf, String> {
         }
     }
     Ok(dir)
+}
+
+/// The file `ocs_capture` (and `ocs_render`) writes a copy of the PNG to:
+/// `None` without `output_path`. In managed mode its real path inside the
+/// work folder, or why not; outside managed mode the path as given.
+fn capture_output_path(
+    mode: &crate::mcp_managed::Mode,
+    arguments: &Value,
+) -> Result<Option<String>, String> {
+    let Some(out) = arguments
+        .get("output_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    mode.confine(out)
+        .map(Some)
+        .map_err(|error| format!("managed mode: output_path: {error}"))
+}
+
+/// Write a capture to `out` (from [`capture_output_path`]), making its folder.
+fn write_capture_output(out: &str, bytes: &[u8]) -> Result<(), String> {
+    let out_path = PathBuf::from(out);
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!("Failed to create parent directory for output_path '{out}': {e}")
+        })?;
+    }
+    std::fs::write(&out_path, bytes)
+        .map_err(|e| format!("Failed to write output_path '{out}': {e}"))
 }
 
 fn read_private_capture(path: &Path) -> Result<Vec<u8>, String> {
@@ -3394,6 +3427,10 @@ fn call_tool(
         "ocs_capture" => {
             let session_id = resolve_intent_session(arguments, clients)?;
             let session_id = session_id.as_str();
+            // Managed mode confines output_path before anything is captured
+            // or written.
+            let output_path = capture_output_path(&crate::mcp_managed::Mode::from_env(), arguments)
+                .map_err(CallError::Tool)?;
             let path = private_capture_dir()?.join(format!("ocs-capture-{}.png", random_id()?));
             let _capture_guard = TempCaptureFile(path.clone());
             let scope = arguments["scope"].as_str().unwrap_or("viewport");
@@ -3510,24 +3547,9 @@ fn call_tool(
             });
             let bytes = read_private_capture(&path).map_err(CallError::from)?;
             drop(_capture_guard);
-            let saved_output_path = if let Some(out) = arguments
-                .get("output_path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let out_path = PathBuf::from(out);
-                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        CallError::Tool(format!(
-                            "Failed to create parent directory for output_path '{out}': {e}"
-                        ))
-                    })?;
-                }
-                std::fs::write(&out_path, &bytes).map_err(|e| {
-                    CallError::Tool(format!("Failed to write output_path '{out}': {e}"))
-                })?;
-                Some(out.to_string())
+            let saved_output_path = if let Some(out) = output_path {
+                write_capture_output(&out, &bytes).map_err(CallError::Tool)?;
+                Some(out)
             } else {
                 None
             };
@@ -7053,6 +7075,58 @@ mod tests {
         release_startup_lock(&dir);
         assert!(!startup_lock_path_for(&dir).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_output_path_stays_in_the_work_folder_in_managed_mode() {
+        use crate::mcp_managed::Mode;
+        // As the ocs_capture handler does: the path first, then the write.
+        let save = |mode: &Mode, out: &str| -> Result<Option<String>, String> {
+            let target = capture_output_path(mode, &json!({ "output_path": out }))?;
+            if let Some(target) = &target {
+                write_capture_output(target, b"png")?;
+            }
+            Ok(target)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let outside = dir.path().canonicalize().unwrap().join("outside");
+        let managed = Mode::Managed(Ok(root.clone()));
+
+        // Inside, relative to the work folder or absolute: written there.
+        let saved = save(&managed, "shots/plan.png").unwrap().unwrap();
+        assert_eq!(saved, root.join("shots/plan.png").to_string_lossy());
+        assert_eq!(std::fs::read(root.join("shots/plan.png")).unwrap(), b"png");
+        let absolute = root.join("abs.png").to_string_lossy().into_owned();
+        assert_eq!(save(&managed, &absolute).unwrap().unwrap(), absolute);
+        assert!(root.join("abs.png").is_file());
+
+        // Outside, absolute or by `..`: refused, and nothing is made.
+        let elsewhere = outside.join("sub/x.png").to_string_lossy().into_owned();
+        let climb = root
+            .join("new/../../outside/y.png")
+            .to_string_lossy()
+            .into_owned();
+        for out in [elsewhere.as_str(), "../outside/z.png", climb.as_str()] {
+            let error = save(&managed, out).unwrap_err();
+            assert!(error.starts_with("managed mode: output_path: "), "{error}");
+            assert!(!outside.exists(), "{out} made {}", outside.display());
+        }
+        assert!(!root.join("new").exists());
+
+        // Without a work folder no output_path is allowed; none is fine.
+        let no_folder = Mode::Managed(Err("no work folder".into()));
+        assert!(save(&no_folder, "shots/a.png").is_err());
+        assert_eq!(capture_output_path(&no_folder, &json!({})).unwrap(), None);
+
+        // Not managed: any path, as given.
+        assert_eq!(
+            save(&Mode::Free, &elsewhere).unwrap(),
+            Some(elsewhere.clone())
+        );
+        assert!(outside.join("sub/x.png").is_file());
     }
 
     #[test]
