@@ -1,7 +1,8 @@
-//! Base da extensão civil do TRSul CAD: tolerâncias, unidades, ponto, origem, estaca,
-//! talude e erros. Depende apenas da biblioteca padrão.
+//! Base da extensão civil do TRSul CAD: tolerâncias, constantes, unidades, ponto, origem,
+//! estaca, talude e erros. Depende apenas da biblioteca padrão.
 #![forbid(unsafe_code)]
 
+pub mod constantes;
 pub mod erro;
 pub mod estaca;
 pub mod origem;

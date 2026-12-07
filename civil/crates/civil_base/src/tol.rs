@@ -1,7 +1,8 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
-//! Todas as tolerâncias são absolutas. A comparação é inclusiva (`|a - b| <= TOL`) e
-//! devolve `false` se qualquer argumento for NaN ou infinito (inclusive `+inf` contra `+inf`).
+//! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], que é adimensional.
+//! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
+//! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
 /// Tolerância de comprimento, em metros.
 pub const COMPRIMENTO: f64 = 1e-4;
@@ -15,6 +16,9 @@ pub const ANGULO: f64 = 1e-9;
 pub const DECLIVIDADE: f64 = 1e-7;
 /// Tolerância de vazão, em m³/s.
 pub const VAZAO: f64 = 1e-6;
+/// Tolerância relativa (adimensional) dos cálculos hidráulicos: parada da bisseção, quando a
+/// largura do intervalo cai a esta fração da altura máxima da seção.
+pub const RELATIVA_HIDRAULICA: f64 = 1e-10;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -72,6 +76,13 @@ pub fn igual_vazao(a: f64, b: f64) -> bool {
 /// Indica se uma vazão é nula (`|a| <= VAZAO`); `false` se NaN ou infinito.
 pub fn nulo_vazao(a: f64) -> bool {
     nulo(a, VAZAO)
+}
+/// Indica se dois valores hidráulicos diferem no máximo de [`RELATIVA_HIDRAULICA`] vezes o
+/// maior dos módulos (`|a - b| <= RELATIVA_HIDRAULICA * max(|a|, |b|)`); `false` se NaN ou
+/// infinito. Perto de zero a comparação é quase exata: dois valores só são iguais a 0 se
+/// forem idênticos.
+pub fn igual_relativa_hidraulica(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= RELATIVA_HIDRAULICA * a.abs().max(b.abs())
 }
 
 #[cfg(test)]
@@ -169,6 +180,43 @@ mod testes {
         assert_eq!(ANGULO.to_bits(), 1e-9_f64.to_bits());
         assert_eq!(DECLIVIDADE.to_bits(), 1e-7_f64.to_bits());
         assert_eq!(VAZAO.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(RELATIVA_HIDRAULICA.to_bits(), 1e-10_f64.to_bits());
+    }
+
+    #[test]
+    fn relativa_hidraulica() {
+        // Escala 1: dentro e fora do limite, nos dois sentidos.
+        assert!(igual_relativa_hidraulica(1.0, 1.0));
+        assert!(igual_relativa_hidraulica(
+            1.0,
+            1.0 + 0.5 * RELATIVA_HIDRAULICA
+        ));
+        assert!(!igual_relativa_hidraulica(
+            1.0,
+            1.0 + 2.0 * RELATIVA_HIDRAULICA
+        ));
+        assert!(igual_relativa_hidraulica(
+            1.0 + 0.5 * RELATIVA_HIDRAULICA,
+            1.0
+        ));
+        // Escala 1e6: o mesmo erro relativo vale em valor absoluto 1e6 vezes maior.
+        let grande = 1.0e6;
+        assert!(igual_relativa_hidraulica(
+            grande,
+            grande * (1.0 + 0.5 * RELATIVA_HIDRAULICA)
+        ));
+        assert!(!igual_relativa_hidraulica(
+            grande,
+            grande * (1.0 + 2.0 * RELATIVA_HIDRAULICA)
+        ));
+        // Perto de zero é quase exata.
+        assert!(igual_relativa_hidraulica(0.0, 0.0));
+        assert!(!igual_relativa_hidraulica(0.0, 1.0e-300));
+        // NaN e infinitos.
+        assert!(!igual_relativa_hidraulica(f64::NAN, 1.0));
+        assert!(!igual_relativa_hidraulica(1.0, f64::NAN));
+        assert!(!igual_relativa_hidraulica(f64::INFINITY, f64::INFINITY));
+        assert!(!igual_relativa_hidraulica(f64::NEG_INFINITY, 1.0));
     }
 
     #[test]
