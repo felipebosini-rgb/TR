@@ -381,7 +381,7 @@ cannot carry a file. Its `client_id` is set to the adapter's own.
 
 | Operations | In managed mode |
 |---|---|
-| Every read except `capture` | Allowed: they name no file. `audit` uses its `path` only for the extension. `ocs_capture` and `ocs_render` work; the bare `capture` read op is refused. |
+| Every read except `capture` | Allowed: they name no file. `audit` uses its `path` only for the extension. `ocs_capture` and `ocs_render` work, and their `output_path` is confined; the bare `capture` read op is refused. |
 | `new` (`template`), `open`, `embed_image`, `dgn_import`, `xref_set_path`, `save_verified` (`path`), `wblock` (`path`, `template`), `block_import` (`source_path`), `batch` (`steps_file`), `takeoff` (`output_path`) | The file fields are confined. A `batch` is also checked step by step as its steps run. |
 | `save` | With `path`: confined. Without: the drawing's own file is looked up, confined and named in the request. A drawing that has no file yet needs a `path`. |
 | `plot`, `page_setup_set` | `path` is confined. A `plot_style` that is a bare name (`monochrome.ctb`) stays a name; one with a folder is confined. |
