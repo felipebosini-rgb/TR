@@ -1,0 +1,16 @@
+# Decisões que dependem do Felipe (Passo 1)
+
+Estado em 07/12/2026: D1, D2, D3, D4, D9 e D10 decididas. D5 a D8 decididas pelo Felipe em 07/12/2026, por cards, na thread da Etapa 1.
+
+| # | Decisão | Recomendação |
+|---|---|---|
+| D1 | Forma da extensão | Decidida pelo Felipe em 07/12/2026: plugin fora da árvore; não mexer no módulo Civil embutido |
+| D2 | Onde mora o código | Resolvida: repositório privado `felipebosini-rgb/TRsul-cad` (registrado em outra thread em 07/12/2026). Proposta: pasta `civil/` com workspace próprio, sem tocar nas pastas da base |
+| D3 | Objetos nativos do Civil 3D | Decidida pelo Felipe em 07/12/2026: ler os existentes; objetos de usina com entidades comuns e XDATA |
+| D4 | Tolerâncias por grandeza | Decidida pelo Felipe em 07/12/2026: adotar a tabela da seção 4, com revisão no primeiro gabarito |
+| D5 | Tolerância contra o gabarito | Decidida pelo Felipe em 07/12/2026: adotar a seção 8 e rever com o primeiro relatório |
+| D6 | Versão da base | Decidida pelo Felipe em 07/12/2026: fixar na revisão `9664d83` e atualizar só quando precisar (a recomendação era mensal) |
+| D7 | Plugins de terceiros (Land Survey, Terén, Open Infra) | Decidida pelo Felipe em 07/12/2026: motor próprio; os deles só como referência |
+| D8 | `roxmltree` 0.21 em `civil_landxml` | Decidida pelo Felipe em 07/12/2026: aceitar; é a mesma que a base já usa |
+| D9 | Ordem das entradas de dados | Felipe em 07/12/2026: LandXML primeiro. No MVP, superfície, eixo e perfil entram por LandXML; a leitura direta do DWG do Civil 3D vem depois, após teste com o DWG de exemplo |
+| D10 | Volta ao Civil 3D | Confirmada pelo Felipe em 07/12/2026 (ficha da seção-tipo e superfície final em LandXML ficam, se o custo for baixo). Requisito: o projeto não pode gerar problema ao voltar para o Civil 3D. Proposta: nunca gravar no DWG original; trabalho em DWG TRSul próprio; saída por LandXML e geometria comum; teste de ida e volta com o Juliano antes de usar em projeto real. A exportação inclui ficha da seção-tipo (tabela de parâmetros) e a superfície final do canal em LandXML, para remontar o corredor no Civil 3D; transição em paralelo até o teste passar |

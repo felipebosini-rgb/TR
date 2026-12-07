@@ -1,0 +1,150 @@
+# TRSul CAD — extensão civil: arquitetura
+
+Versão de 07/12/2026, com as decisões D1 a D10 do Felipe (`decisoes.md`).
+Fatos da base, com arquivo e linha,
+estão em `levantamento-base.md`. O que só interessa a uma crate está em `docs/<crate>.md`.
+
+## 1. Fronteira com a base
+
+A base é o Open CAD Studio (GPL-3.0-or-later). A extensão é um **plugin fora da árvore**:
+uma `cdylib` carregada pela base em outro processo, mais crates de cálculo só com `std`.
+
+- Sentido único: civil depende da base. A base nunca depende do civil e não é editada.
+- Único ponto de contato: a crate `ocs_plugin_api` (feature `host`), numa revisão fixa
+  da base. Só a crate `trsul_civil_plugin` depende dela.
+- A extensão usa: `HostApi` (documento, entidades, XDATA, XRecords, undo, seleção,
+  diálogos, painéis, sólidos), `BuiltinPlugin`, `InteractiveCommand`, faixa e
+  `run_command` para pedir à base um comando dela.
+- A extensão nunca toca: `src/`, `ocs_model`, `ocs_render`, `ocs_ui`, `ocs_commands`,
+  `iced`, `wgpu`, `glam`, nem os comandos civis embutidos da base.
+- Objetos nativos do Civil 3D (`AECC_*`): a extensão **lê** (superfície, alinhamento,
+  perfil de projeto em andamento) e, quando precisa criar um, chama o comando da base.
+  Os objetos de usina (canal de desvio, ensecadeira etc.) são entidades comuns
+  (polilinhas, faces, sólidos) carimbadas com XDATA, com parâmetros em XRecord.
+- **Volta ao Civil 3D sem dano (requisito do Felipe, 07/12/2026).** O DWG original do
+  Civil 3D nunca é gravado pela extensão: os dados entram por LandXML ou por cópia, e
+  o trabalho TRSul fica em DWG próprio. A saída para o Civil 3D é LandXML (superfície,
+  eixo, perfil) mais geometria comum, que qualquer AutoCAD abre.
+
+## 2. Crates e dependências
+
+```
+civil_base ◄── civil_superficie ◄──┐
+    ▲   ▲── civil_alinhamento ◄── civil_secao ◄── civil_volume
+    │   ▲── civil_hidraulica (usa a seção só pela trait SecaoMolhada)
+    │   ▲── civil_landxml (lê para superficie e alinhamento)
+    └────── trsul_civil_plugin (cdylib; depende de todas e de ocs_plugin_api)
+```
+
+| Crate | O que faz | Depende de |
+|---|---|---|
+| `civil_base` | tolerâncias, unidades, ponto, estaca, erros | `std` |
+| `civil_superficie` | TIN, cota em ponto, curvas de nível, diferença entre superfícies | base |
+| `civil_alinhamento` | eixo em planta, estaqueamento, perfil longitudinal | base |
+| `civil_secao` | seção-tipo do canal, taludes por material, seções transversais | base, alinhamento, superficie |
+| `civil_volume` | semissoma por estaca e volume entre superfícies, por material | base, secao, superficie |
+| `civil_hidraulica` | Manning, profundidade normal, perda de carga por trecho e localizada | base |
+| `civil_landxml` | leitura e escrita de LandXML (gabarito, importação, volta ao Civil 3D) | base, superficie, alinhamento, `roxmltree` |
+| `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `ocs_plugin_api` |
+
+As sete primeiras não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
+`cargo test`. Sem ciclo. O plugin não faz conta: converte, chama o motor e grava.
+
+## 3. Tipos na fronteira
+
+- Ponto: o motor usa `civil_base::Ponto3 { x, y, z: f64 }` e `Ponto2`. O plugin converte
+  de e para `[f64; 3]`, que é o que a `HostApi` entrega.
+- Identidade: só o plugin conhece `Handle`. O motor recebe `IdObjeto(u64)` opaco.
+- Coordenadas UTM (10^6 a 10^7 m): área, volume e interseção são calculados em
+  **coordenadas locais**, subtraindo uma origem de trabalho (`civil_base::Origem`) antes
+  da conta. Em coordenada absoluta, um produto vetorial perde a casa do cm².
+
+## 4. Tolerâncias (`civil_base::tol`, único lugar)
+
+| Grandeza | Constante | Valor | Uso |
+|---|---|---|---|
+| Comprimento | `COMPRIMENTO` | 1e-4 m | pontos coincidentes, segmento nulo |
+| Área | `AREA` | 1e-6 m² | triângulo degenerado, seção vazia |
+| Volume | `VOLUME` | 1e-6 m³ | prisma nulo |
+| Ângulo | `ANGULO` | 1e-9 rad | paralelismo, colinearidade (igual à base) |
+| Declividade | `DECLIVIDADE` | 1e-7 m/m | fundo de canal, rampa de perfil |
+| Vazão | `VAZAO` | 1e-6 m³/s | parada de iteração hidráulica |
+
+O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
+absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
+
+## 5. Unidades e convenções
+
+- Comprimento em m, área em m², volume em m³, vazão em m³/s, ângulo interno em rad.
+- Estaca: internamente a distância em metros desde o início do eixo (`Estaca(f64)`).
+  Na tela e nas pranchas, estaca de 20 m: `E 12+7,350`. Igualdades de estaca ficam na
+  crate de alinhamento.
+- Afastamento do eixo: negativo à esquerda de quem anda no sentido crescente das
+  estacas (igual à base). Em rio, o eixo corre de montante para jusante, então
+  esquerda do eixo é margem esquerda.
+- Talude: guardado como `h_por_v` (horizontal por 1 vertical, nunca negativo; 0 é talude vertical), com o
+  tipo `Corte` ou `Aterro` e a classe de material. Na tela: `1V:1,5H`.
+- Declividade longitudinal: m/m, positiva quando o fundo desce para jusante.
+
+## 6. Traits de contrato (assinaturas)
+
+```rust
+// civil_superficie
+pub trait Superficie {
+    fn cota(&self, p: Ponto2) -> Option<f64>;
+    fn limite(&self) -> Option<Retangulo>;
+    fn triangulos(&self) -> Box<dyn Iterator<Item = [Ponto3; 3]> + '_>;
+}
+// civil_alinhamento
+pub trait Eixo {
+    fn comprimento(&self) -> f64;
+    fn ponto(&self, e: Estaca) -> Result<PontoNoEixo, ErroCivil>;   // posição e azimute
+    fn projetar(&self, p: Ponto2) -> Option<(Estaca, f64)>;         // estaca e afastamento
+}
+pub trait Perfil {
+    fn cota(&self, e: Estaca) -> Option<f64>;
+    fn declividade(&self, e: Estaca) -> Option<f64>;
+}
+// civil_secao
+pub trait SecaoTipo {
+    fn aplicar(&self, terreno: &PerfilTransversal, cota_fundo: f64)
+        -> Result<SecaoCalculada, ErroCivil>;   // áreas por material, off-sets
+}
+// civil_hidraulica (não depende de civil_secao)
+pub trait SecaoMolhada {
+    fn area(&self, y: f64) -> f64;
+    fn perimetro(&self, y: f64) -> f64;
+    fn largura_superficial(&self, y: f64) -> f64;
+}
+pub trait PerdaDeCarga {
+    fn perda(&self, vazao: f64) -> Result<f64, ErroCivil>;          // m
+}
+// civil_volume
+pub trait MetodoDeVolume {
+    fn calcular(&self, entrada: &EntradaVolume) -> Result<RelatorioVolume, ErroCivil>;
+}
+```
+Geometria degenerada devolve `Err(ErroCivil::...)` ou `None`; nenhuma função entra em pânico.
+
+## 7. Persistência, undo e comandos (só no plugin)
+
+- Dado de domínio fica no DWG: carimbo XDATA na entidade (app `TRSUL_CIVIL`, classe e
+  versão do esquema) e parâmetros em XRecord. Nada de arquivo lateral.
+- Cada comando é um passo de undo com rótulo em português (`push_undo`); comando que
+  grava em várias mensagens abre `begin_undo_group`.
+- Comandos com prefixo `TRS_` e nome de usina (`TRS_CANALDESVIO`, `TRS_ENSECADEIRA`).
+  Os atalhos do Civil 3D vêm de um `trsul.pgp` importado por `ALIASEDIT`.
+
+## 8. Conferência contra o gabarito do Civil 3D
+
+- Entrada: LandXML das superfícies TOPOGRAFIA e Rocha, do eixo e do perfil; relatório
+  de volumes do corredor do desvio de 1ª fase. Arquivos em `tests/gabarito/`.
+- `civil_landxml` lê; os testes de `civil_volume`, `civil_alinhamento` e `civil_secao`
+  comparam com o relatório.
+- Tolerância aceita (proposta): volume entre superfícies, 0,1% do total; semissoma por
+  estaca, 0,5% do total e 1% por material; cota de perfil, 1 mm; área de seção, 0,01 m².
+- Diferença acima disso reprova o teste. Não se ajusta tolerância para passar.
+
+## 9. Decisões
+
+D1 a D10, com recomendação ou resposta, estão em `decisoes.md`.
