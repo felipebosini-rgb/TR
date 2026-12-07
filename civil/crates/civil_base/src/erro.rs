@@ -73,6 +73,16 @@ pub enum Invalida {
     ForaDaFaixa(Grandeza),
     /// Texto de estaca que não segue o formato `E 12+7,350`.
     TextoDeEstaca,
+    /// Lista com menos elementos que o mínimo (eixo sem elementos, perfil com menos de 2 PIVs).
+    ElementosInsuficientes,
+    /// Elementos consecutivos do eixo cujo fim e início não coincidem.
+    ElementosDescontinuos,
+    /// Arco cujo raio inicial difere do raio final.
+    RaiosDiferentes,
+    /// Estacas que não crescem estritamente.
+    EstacasNaoCrescentes,
+    /// Curva vertical que se sobrepõe a outra ou ultrapassa as pontas do perfil.
+    CurvaVerticalSobreposta,
 }
 
 /// Erro comum a todas as crates de cálculo da extensão civil.
@@ -163,6 +173,24 @@ impl fmt::Display for ErroCivil {
                 Invalida::TextoDeEstaca => {
                     write!(f, "entrada inválida: texto de estaca fora do formato")
                 }
+                Invalida::ElementosInsuficientes => {
+                    write!(f, "entrada inválida: elementos insuficientes")
+                }
+                Invalida::ElementosDescontinuos => {
+                    write!(f, "entrada inválida: elementos consecutivos descontínuos")
+                }
+                Invalida::RaiosDiferentes => {
+                    write!(f, "entrada inválida: raio inicial diferente do raio final")
+                }
+                Invalida::EstacasNaoCrescentes => {
+                    write!(f, "entrada inválida: estacas não crescentes")
+                }
+                Invalida::CurvaVerticalSobreposta => {
+                    write!(
+                        f,
+                        "entrada inválida: curva vertical sobreposta ou fora do perfil"
+                    )
+                }
             },
         }
     }
@@ -204,6 +232,11 @@ mod testes {
             ErroCivil::AcimaDaCapacidade,
             ErroCivil::ForaDoAlcance,
             ErroCivil::EntradaInvalida(Invalida::TextoDeEstaca),
+            ErroCivil::EntradaInvalida(Invalida::ElementosInsuficientes),
+            ErroCivil::EntradaInvalida(Invalida::ElementosDescontinuos),
+            ErroCivil::EntradaInvalida(Invalida::RaiosDiferentes),
+            ErroCivil::EntradaInvalida(Invalida::EstacasNaoCrescentes),
+            ErroCivil::EntradaInvalida(Invalida::CurvaVerticalSobreposta),
         ];
         for g in GRANDEZAS {
             v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));
