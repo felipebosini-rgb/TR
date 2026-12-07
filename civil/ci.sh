@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 JOBS="${CIVIL_JOBS:-3}"
-BASE_REV="${BASE_REV:-9664d83}"
+BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
 # Guarda: nada fora de civil/ difere da base fixada (D6)
