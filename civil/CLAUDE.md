@@ -10,8 +10,10 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repeti
   força, canal de desvio); atalhos iguais aos do Civil 3D.
 
 ## Quem programa
-- Quando o diretor julgar válido, a programação é passada a um Sonnet em esforço alto,
-  para economizar tokens.
+- Toda programação, exceto a realmente crítica, é feita por um Sonnet em esforço alto e
+  revisada por um Opus em esforço alto.
+- Casos críticos: programados por um Opus em esforço médio e revisados por um Opus em
+  esforço alto.
 
 ## O que ler
 - `ARCHITECTURE.md` (curto) e o `docs/<crate>.md` da crate em que a tarefa mexe.
