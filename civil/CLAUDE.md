@@ -9,6 +9,10 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repeti
 - Responder em português. Funções com nomes de usina (ensecadeira, barragem, casa de
   força, canal de desvio); atalhos iguais aos do Civil 3D.
 
+## Quem programa
+- Quando o diretor julgar válido, a programação é passada a um Sonnet em esforço alto,
+  para economizar tokens.
+
 ## O que ler
 - `ARCHITECTURE.md` (curto) e o `docs/<crate>.md` da crate em que a tarefa mexe.
 - Só os arquivos listados no contrato de tarefa. Não varrer o repositório.
