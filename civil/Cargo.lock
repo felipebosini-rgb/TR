@@ -14,6 +14,13 @@ name = "civil_base"
 version = "0.1.0"
 
 [[package]]
+name = "civil_hidraulica"
+version = "0.1.0"
+dependencies = [
+ "civil_base",
+]
+
+[[package]]
 name = "civil_landxml"
 version = "0.1.0"
 dependencies = [

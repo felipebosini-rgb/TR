@@ -25,6 +25,12 @@ pub enum Grandeza {
     Intervalo,
     /// Talude (horizontal por vertical).
     Talude,
+    /// Rugosidade: n de Manning (adimensional) ou rugosidade absoluta (m).
+    Rugosidade,
+    /// Coeficiente de perda de carga localizada (K, adimensional).
+    CoeficienteDePerda,
+    /// Viscosidade cinemática, em m²/s.
+    Viscosidade,
 }
 
 /// Tipo de degeneração geométrica.
@@ -92,6 +98,10 @@ pub enum ErroCivil {
         /// Iterações executadas antes de desistir.
         iteracoes: u32,
     },
+    /// A vazão não cabe na seção até a altura máxima.
+    AcimaDaCapacidade,
+    /// Nível acima da primeira berma: seção composta fora do alcance do cálculo.
+    ForaDoAlcance,
     /// Entrada inválida.
     EntradaInvalida(Invalida),
 }
@@ -108,6 +118,9 @@ impl Grandeza {
             Self::Estaca => "estaca",
             Self::Intervalo => "intervalo",
             Self::Talude => "talude",
+            Self::Rugosidade => "rugosidade",
+            Self::CoeficienteDePerda => "coeficiente de perda",
+            Self::Viscosidade => "viscosidade",
         }
     }
 }
@@ -140,6 +153,13 @@ impl fmt::Display for ErroCivil {
             Self::NaoConvergiu { iteracoes } => {
                 write!(f, "o cálculo não convergiu após {iteracoes} iterações")
             }
+            Self::AcimaDaCapacidade => {
+                write!(f, "a vazão não cabe na seção até a altura máxima")
+            }
+            Self::ForaDoAlcance => write!(
+                f,
+                "nível acima da primeira berma: seção composta fora do alcance do cálculo"
+            ),
             Self::EntradaInvalida(i) => match i {
                 Invalida::NaoFinito(g) => {
                     write!(f, "entrada inválida: {} não é um número finito", g.nome())
@@ -183,7 +203,7 @@ mod testes {
     use super::*;
     use std::collections::HashSet;
 
-    const GRANDEZAS: [Grandeza; 9] = [
+    const GRANDEZAS: [Grandeza; 12] = [
         Grandeza::Comprimento,
         Grandeza::Area,
         Grandeza::Volume,
@@ -193,6 +213,9 @@ mod testes {
         Grandeza::Estaca,
         Grandeza::Intervalo,
         Grandeza::Talude,
+        Grandeza::Rugosidade,
+        Grandeza::CoeficienteDePerda,
+        Grandeza::Viscosidade,
     ];
 
     fn todas_as_variantes() -> Vec<ErroCivil> {
@@ -206,6 +229,8 @@ mod testes {
             ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
             ErroCivil::ForaDoDominio(ForaDoDominio::EstacaForaDoEixo),
             ErroCivil::NaoConvergiu { iteracoes: 50 },
+            ErroCivil::AcimaDaCapacidade,
+            ErroCivil::ForaDoAlcance,
             ErroCivil::EntradaInvalida(Invalida::TextoDeEstaca),
             ErroCivil::EntradaInvalida(Invalida::ElementosInsuficientes),
             ErroCivil::EntradaInvalida(Invalida::ElementosDescontinuos),

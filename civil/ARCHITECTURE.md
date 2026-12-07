@@ -68,7 +68,8 @@ As sete primeiras não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam 
 | Volume | `VOLUME` | 1e-6 m³ | prisma nulo |
 | Ângulo | `ANGULO` | 1e-9 rad | paralelismo, colinearidade (igual à base) |
 | Declividade | `DECLIVIDADE` | 1e-7 m/m | fundo de canal, rampa de perfil |
-| Vazão | `VAZAO` | 1e-6 m³/s | parada de iteração hidráulica |
+| Vazão | `VAZAO` | 1e-6 m³/s | comparação e vazão nula |
+| Relativa hidráulica | `RELATIVA_HIDRAULICA` | 1e-10 (adimensional) | parada da bisseção: largura do intervalo relativa à altura máxima da seção |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
@@ -115,6 +116,7 @@ pub trait SecaoMolhada {
     fn area(&self, y: f64) -> f64;
     fn perimetro(&self, y: f64) -> f64;
     fn largura_superficial(&self, y: f64) -> f64;
+    fn altura_maxima(&self) -> f64;                                  // y válido: [0, altura_maxima]
 }
 pub trait PerdaDeCarga {
     fn perda(&self, vazao: f64) -> Result<f64, ErroCivil>;          // m
