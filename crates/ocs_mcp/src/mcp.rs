@@ -104,8 +104,9 @@ const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
 /// `plot_printer`, `plot_commit`, `context_menu_customize` and the `pointer_*` events.
 /// `ocs_capture` and `ocs_render` gained optional `output_path` to write rendered PNGs directly to disk.
 /// `pointer` gained optional `settle`: the rollover is picked while its modifier keys are held.
+/// `design_center` joined `ocs_read` for the open Design Center window's sources, content kind and item names.
 #[cfg(test)]
-const TOOL_SCHEMA_DIGEST: &str = "8dadcb10db23351e0314be1799a0f40d0651d6b4171f45d20f7b9d046d954f77";
+const TOOL_SCHEMA_DIGEST: &str = "a6b59084bfc5e54182d479d549051598989329127d317086266af836fbe61d40";
 const MAX_REQUEST: usize = 1_048_576;
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 const CACHE_TTL_MS: u64 = 3_600_000;

@@ -233,6 +233,13 @@ pub(crate) fn rule(op: &str) -> Option<Rule> {
         | "plugin_panels"
         | "check_clearances"
         | "measure_text" => Free,
+        // What the Design Center window lists right now: its sources, the
+        // content kind and the item names. The op takes no field and loads
+        // nothing; only a person fills the window (ADCENTER is not in
+        // [`HOST_COMMANDS`], and its Browse button is no action an agent can
+        // send), like the drawings a person opened that `state` and `blocks`
+        // already answer.
+        "design_center" => Free,
         // Answered by the adapter itself: the built-in hatch catalog, and a
         // comparison of captures it cached.
         "hatch_patterns" | "compare_captures" => Free,
@@ -994,6 +1001,20 @@ mod tests {
             assert!(guard(&mode, undo.as_object_mut().unwrap(), "me", &mut no_gui).is_ok());
         }
         assert_eq!(Mode::Free.confine("/anywhere").unwrap(), "/anywhere");
+    }
+
+    /// `design_center` only reads the window a person filled; an agent cannot
+    /// open that window or load a drawing into it.
+    #[test]
+    fn design_center_reads_only_what_a_person_opened() {
+        let (_dir, root) = folder();
+        let mode = managed(&root);
+        assert_eq!(rule("design_center"), Some(Rule::Free));
+        let mut read = json!({"op":"design_center"});
+        assert!(guard(&mode, read.as_object_mut().unwrap(), "me", &mut no_gui).is_ok());
+        for name in ["ADCENTER", "ADC", "CONTENTBROWSER"] {
+            assert!(!HOST_COMMANDS.contains(&name), "{name}");
+        }
     }
 
     /// Every op the adapter forwards has a rule: a new op is refused in
