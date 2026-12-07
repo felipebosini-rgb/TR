@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
+license = "GPL-3.0-or-later"   # a mesma da base (LICENSE na raiz do repositório)
 
 [workspace.lints.rust]
 unsafe_code = "deny"          # forbid fica no lib.rs de cada crate de cálculo
