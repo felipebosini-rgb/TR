@@ -20,7 +20,9 @@ Limitações conhecidas do detector lexical de literais (é texto, não parser):
   * não pega ``f64::EPSILON`` nem tolerância escrita sem expoente (``0.000001``);
   * trata só ``#[cfg(test)]`` exato como teste; ``#[cfg(all(test, ..))]`` é lido
     como código de produção (pode gerar acusação falsa);
-  * só ``crates/civil_base/src/tol.rs`` é isento; ``tests/`` e ``tests.rs`` também.
+  * só ``crates/civil_base/src/tol.rs`` (tolerâncias) e ``crates/civil_base/src/constantes.rs``
+    (constantes físicas padrão, como a viscosidade 1e-6) são isentos; ``tests/`` e
+    ``tests.rs`` também.
 
 Fonte das regras: plano da etapa 2 (seção "civil/scripts/regras.py") e seção 2
 do ARCHITECTURE.md (grafo de dependências entre as 8 crates).
@@ -431,12 +433,13 @@ def analisar_literais(texto: str) -> list[tuple[int, str]]:
 
 
 def arquivo_ignorado_em_literais(crate: str, rel: Path) -> bool:
-    """``True`` para ``civil_base/src/tol.rs`` (único lugar das tolerâncias) e testes.
+    """``True`` para ``civil_base/src/tol.rs`` (único lugar das tolerâncias),
+    ``civil_base/src/constantes.rs`` (constantes físicas padrão) e testes.
 
-    ``rel`` é relativo a ``src/`` da crate. ``tol.rs`` em outra crate ou subpasta
-    não é isento.
+    ``rel`` é relativo a ``src/`` da crate. ``tol.rs`` e ``constantes.rs`` em outra
+    crate ou em subpasta não são isentos.
     """
-    if crate == "civil_base" and rel.parts == ("tol.rs",):
+    if crate == "civil_base" and rel.parts in (("tol.rs",), ("constantes.rs",)):
         return True
     return rel.name == "tests.rs" or "tests" in rel.parts
 
@@ -669,6 +672,11 @@ def _teste_literais() -> list[tuple[str, bool]]:
     exige("literais: `civil_base/src/tol.rs` é isento", ig("civil_base", Path("tol.rs")))
     exige("literais: `tol.rs` em subpasta de civil_base NÃO é isento", not ig("civil_base", Path("x/tol.rs")))
     exige("literais: `tol.rs` em outra crate NÃO é isento", not ig("civil_volume", Path("tol.rs")))
+    exige("literais: `civil_base/src/constantes.rs` é isento", ig("civil_base", Path("constantes.rs")))
+    exige("literais: `constantes.rs` em subpasta de civil_base NÃO é isento",
+          not ig("civil_base", Path("x/constantes.rs")))
+    exige("literais: `constantes.rs` em outra crate NÃO é isento",
+          not ig("civil_hidraulica", Path("constantes.rs")))
     exige("literais: pasta `tests/` é ignorada", ig("civil_volume", Path("tests/limites.rs")))
     exige("literais: `tests.rs` é ignorado", ig("civil_volume", Path("tests.rs")))
     exige("literais: `lib.rs` não é ignorado", not ig("civil_base", Path("lib.rs")))
@@ -693,6 +701,10 @@ def _teste_literais() -> list[tuple[str, bool]]:
           arvore({lib: "fn f() {}\n", "crates/civil_volume/src/tol.rs": "const T: f64 = 1e-6;\n"}) == 1)
     exige("literais em disco: `civil_base/src/tol.rs` é isento",
           arvore({lib: "fn f() {}\n", "crates/civil_base/src/tol.rs": "const T: f64 = 1e-6;\n"}) == 0)
+    exige("literais em disco: `constantes.rs` fora de civil_base falha",
+          arvore({lib: "fn f() {}\n", "crates/civil_hidraulica/src/constantes.rs": "const T: f64 = 1e-6;\n"}) == 1)
+    exige("literais em disco: `civil_base/src/constantes.rs` é isento",
+          arvore({lib: "fn f() {}\n", "crates/civil_base/src/constantes.rs": "const T: f64 = 1e-6;\n"}) == 0)
     exige("literais em disco: árvore vazia dá erro", arvore({}) == 1)
     return resultados
 
