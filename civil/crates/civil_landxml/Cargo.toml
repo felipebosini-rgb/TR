@@ -1,0 +1,17 @@
+[package]
+name = "civil_landxml"
+description = "Leitura de LandXML (superfície, eixo e perfil) para a extensão civil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+civil_base = { path = "../civil_base" }
+civil_superficie = { path = "../civil_superficie" }
+civil_alinhamento = { path = "../civil_alinhamento" }
+roxmltree = "0.21"

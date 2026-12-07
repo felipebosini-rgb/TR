@@ -82,7 +82,8 @@ EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     "civil_secao": frozenset(),
     "civil_volume": frozenset(),
     "civil_hidraulica": frozenset(),
-    "civil_landxml": frozenset({"roxmltree"}),
+    # memchr: dependência obrigatória do roxmltree desde a 0.21 (conferido em 07/12/2026)
+    "civil_landxml": frozenset({"roxmltree", "memchr"}),
     PLUGIN: None,
 }
 
@@ -567,7 +568,8 @@ def _workspace_limpo() -> dict[str, dict]:
         PLUGIN: {"membro": True, "deps": [
             ("civil_base", "normal"), ("civil_superficie", "normal"),
             ("civil_landxml", "normal"), ("ocs_plugin_api", "normal")]},
-        "roxmltree": {},
+        "roxmltree": {"deps": [("memchr", "normal")]},
+        "memchr": {},
         "ocs_plugin_api": {},
         "iced": {}, "ocs_model": {}, "serde": {}, "proptest": {}, "obscura": {}, "civil_extra": {},
     }
@@ -617,6 +619,7 @@ def _casos_isolamento() -> list[tuple[str, Callable[[dict], None], set[str]]]:
         ("plugin -> serde -> iced falha em `c`", plugin_via_serde_iced, {"c"}),
         ("plugin depende direto de `iced`", dep(PLUGIN, "iced"), {"c"}),
         ("build-dependency externa conta no fecho", dep("civil_base", "serde", "build"), {"b"}),
+        ("`memchr` direto em civil_base reprova em `b`", dep("civil_base", "memchr"), {"b"}),
     ]
 
 
