@@ -418,8 +418,7 @@ fn perfil_com_estacoes_relativas_ao_inicio_e_erro() {
     );
     let texto = e.to_string();
     assert!(texto.contains("relativas"), "{texto}");
-    assert!(texto.contains("antes do início do eixo"), "{texto}");
-    assert!(texto.contains("depois do fim"), "{texto}");
+    assert!(texto.contains("termina antes do início dele"), "{texto}");
     // Estações absolutas, dentro do eixo (e na borda), são aceitas.
     assert!(
         ler(
@@ -436,9 +435,15 @@ fn perfil_com_estacoes_relativas_ao_inicio_e_erro() {
         )
         .is_ok()
     );
-    // Começa antes do eixo.
-    let e = falha(&com_sta_start("<PVI>999 10</PVI><PVI>1010 12</PVI>"));
-    assert!(matches!(e.motivo, MotivoErro::PerfilForaDoEixo { .. }));
+    // Começa antes do eixo e termina dentro dele (999..1010, eixo 1000..1010): tem
+    // sobreposição, então é aceito e o perfil fica com a estação inicial do arquivo.
+    assert!(
+        ler(
+            &com_sta_start("<PVI>999 10</PVI><PVI>1010 12</PVI>"),
+            origem0()
+        )
+        .is_ok()
+    );
 }
 
 /// Eixo reta (0,0)-(0,10) e perfil de `inicio` a 10, para o limite de tolerância.
@@ -450,11 +455,41 @@ fn perfil_comecando_em(inicio: f64) -> String {
     ))
 }
 
+/// Eixo reta (0,0)-(0,10) e perfil de `inicio` a `fim` (estações de PVI, sem curva).
+fn perfil_entre(inicio: f64, fim: f64) -> String {
+    doc(&format!(
+        "<Alignments>\n<Alignment name=\"A\"><CoordGeom>{RETA}</CoordGeom>\n\
+         <Profile><ProfAlign name=\"G\"><PVI>{inicio} 10</PVI><PVI>{fim} 12</PVI></ProfAlign>\
+         </Profile></Alignment></Alignments>"
+    ))
+}
+
 #[test]
-fn perfil_comecando_na_tolerancia_le_e_alem_dela_e_erro() {
+fn perfil_que_comeca_antes_do_eixo_le_e_termina_antes_dele_e_erro() {
     use civil_base::tol;
+    // Começa antes do eixo e termina dentro dele: lê, e o perfil fica com a estação
+    // inicial do arquivo (sem alterar o perfil).
+    let inicio = -2.0 * tol::COMPRIMENTO;
+    let arquivo = ler(&perfil_comecando_em(inicio), origem0()).unwrap();
+    let estaca = arquivo.alinhamentos[0].perfis[0].perfil.estaca_inicial().0;
+    assert!((estaca - inicio).abs() < 1e-12, "{estaca}");
     assert!(ler(&perfil_comecando_em(-0.5 * tol::COMPRIMENTO), origem0()).is_ok());
-    let e = ler(&perfil_comecando_em(-2.0 * tol::COMPRIMENTO), origem0()).unwrap_err();
+    // Termina antes do início do eixo, além da tolerância: erro.
+    let e = ler(&perfil_entre(-20.0, -15.0), origem0()).unwrap_err();
+    assert!(
+        matches!(e.motivo, MotivoErro::PerfilForaDoEixo { .. }),
+        "{e}"
+    );
+    assert!(
+        e.to_string().contains("termina antes do início dele"),
+        "{e}"
+    );
+    // Termina exatamente no início do eixo (0): ainda tem a borda, aceito.
+    assert!(ler(&perfil_entre(-10.0, 0.0), origem0()).is_ok());
+    // Termina dentro da tolerância antes do início do eixo: aceito.
+    assert!(ler(&perfil_entre(-10.0, -0.5 * tol::COMPRIMENTO), origem0()).is_ok());
+    // Termina mais de uma tolerância antes do início do eixo: erro.
+    let e = ler(&perfil_entre(-10.0, -2.0 * tol::COMPRIMENTO), origem0()).unwrap_err();
     assert!(
         matches!(e.motivo, MotivoErro::PerfilForaDoEixo { .. }),
         "{e}"

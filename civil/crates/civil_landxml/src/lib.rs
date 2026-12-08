@@ -18,13 +18,21 @@
 //!   `origem.para_global2`.
 //! - Estaca: `Alignment@staStart` (0 se ausente) é a estaca inicial do eixo. As estações
 //!   de `PVI` e `ParaCurve` do perfil são tomadas como ABSOLUTAS (suposição do plano, a
-//!   confirmar com o arquivo real do Civil 3D). Para não aceitar calado um arquivo de
-//!   estações relativas, o perfil cuja estação inicial é menor que
-//!   `estaca inicial do eixo - tol` ou maior que `estaca final do eixo + tol` (sem
-//!   sobreposição com o eixo) é [`MotivoErro::PerfilForaDoEixo`]. O fim do perfil não é
-//!   conferido (o comprimento do eixo vem de coordenadas arredondadas, e o perfil além
-//!   do eixo não estraga o cálculo). `staStart` negativo com perfil relativo (por exemplo
-//!   -100 e PVI de 0 a 10) continua passando calado; só o gabarito confirma a convenção.
+//!   confirmar com o arquivo real do Civil 3D). Perfil SEM sobreposição com o eixo é
+//!   [`MotivoErro::PerfilForaDoEixo`]: ele começa depois do fim do eixo (estação inicial
+//!   maior que `estaca final do eixo + tol`) ou termina antes do início dele (estação
+//!   final menor que `estaca inicial do eixo - tol`). Perfil que começa antes do eixo e
+//!   termina dentro dele (ou depois) é aceito SEM alterar o perfil; o cálculo usa só o
+//!   trecho comum. Assim um arquivo com estações relativas ao início (0 em diante, com
+//!   `staStart > 0`) é recusado quando não sobrepõe o eixo. `staStart` negativo com perfil
+//!   relativo (por exemplo -100 e PVI de 0 a 10) continua passando calado, pois o perfil
+//!   cai dentro do eixo; só o gabarito confirma a convenção. Perfil com estações relativas
+//!   que sobrepõe o eixo passa em [`ler`]; a CLI avisa quando ele começa depois do início
+//!   do eixo ou termina antes do fim dele.
+//! - Leitura tolerante: [`ler_tolerante`] pula alinhamento ou perfil com defeito (de leitura
+//!   ou sem sobreposição com o eixo), anota cada um em [`ArquivoLandXml::ignorados`] e
+//!   segue. [`ler`] é estrito: qualquer defeito de alinhamento ou perfil é erro. Erro de
+//!   arquivo (tamanho, XML, unidade, sem superfície) e de superfície é fatal nas duas.
 //! - Posição de erro: linha e coluna contam caracteres; o BOM no início do texto não conta.
 //!
 //! # O que é lido e o que é erro
@@ -63,7 +71,7 @@ use civil_alinhamento::{AvisoEixo, EixoPlanta, PerfilProjeto};
 use civil_base::{Degeneracao, ErroCivil, Origem, Retangulo};
 use civil_superficie::{AvisosTin, Tin};
 
-use crate::xml::{abrir_com_limite, erro_em};
+use crate::xml::{abrir_com_limite, erro_em, nome_atributo};
 
 /// Tamanho máximo do texto aceito, em bytes (300 MB).
 ///
@@ -72,15 +80,28 @@ use crate::xml::{abrir_com_limite, erro_em};
 /// fazer o parse.
 pub const LIMITE_BYTES: usize = 300 * 1024 * 1024;
 
-/// Resultado de [`ler`].
+/// Resultado de [`ler`] e [`ler_tolerante`].
 #[derive(Debug, Clone)]
 pub struct ArquivoLandXml {
     /// Origem única do arquivo (a informada, ou a escolhida pela primeira superfície).
     pub origem: Origem,
     /// Superfícies, na ordem do arquivo.
     pub superficies: Vec<SuperficieLida>,
-    /// Alinhamentos, na ordem do arquivo.
+    /// Alinhamentos lidos, na ordem do arquivo.
     pub alinhamentos: Vec<AlinhamentoLido>,
+    /// O que [`ler_tolerante`] pulou, na ordem do arquivo; sempre vazio com [`ler`].
+    pub ignorados: Vec<Ignorado>,
+}
+
+/// Um alinhamento ou perfil que [`ler_tolerante`] pulou por defeito.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ignorado {
+    /// Nome do alinhamento.
+    pub alinhamento: String,
+    /// Nome do perfil; `None` quando o alinhamento inteiro foi ignorado.
+    pub perfil: Option<String>,
+    /// Por que foi ignorado (mesmo erro, linha e coluna que `ler` daria).
+    pub erro: ErroLandXml,
 }
 
 /// Uma `Surface` convertida em TIN.
@@ -167,14 +188,31 @@ pub struct AlinhamentoSumario {
 /// # Erros
 /// [`ErroLandXml`], com linha e coluna do elemento causador. Nunca entra em pânico.
 pub fn ler(texto: &str, origem: Option<Origem>) -> Result<ArquivoLandXml, ErroLandXml> {
-    ler_com_limite(texto, origem, LIMITE_BYTES)
+    ler_com_limite(texto, origem, LIMITE_BYTES, false)
 }
 
-/// [`ler`] com o limite de tamanho dado (para testar o corte sem alocar 300 MB).
+/// Como [`ler`], mas pula alinhamento ou perfil com defeito em vez de falhar.
+///
+/// Erro de alinhamento (inclusive o eixo) vira [`Ignorado`] com `perfil: None`; erro de
+/// perfil (leitura ou [`MotivoErro::PerfilForaDoEixo`]) vira [`Ignorado`] com o nome do
+/// perfil. Os dois vão para [`ArquivoLandXml::ignorados`], na ordem do arquivo, e a leitura
+/// segue. Erro de arquivo (tamanho, XML, unidade, sem superfície) e de superfície continuam
+/// fatais, como em [`ler`].
+///
+/// # Erros
+/// [`ErroLandXml`], só para os casos fatais acima. Nunca entra em pânico.
+pub fn ler_tolerante(texto: &str, origem: Option<Origem>) -> Result<ArquivoLandXml, ErroLandXml> {
+    ler_com_limite(texto, origem, LIMITE_BYTES, true)
+}
+
+/// [`ler`] e [`ler_tolerante`] com o limite de tamanho dado (para testar o corte sem alocar
+/// 300 MB). `tolerante` escolhe entre pular defeitos (anotando em `ignorados`) e falhar no
+/// primeiro.
 pub(crate) fn ler_com_limite(
     texto: &str,
     origem: Option<Origem>,
     limite: usize,
+    tolerante: bool,
 ) -> Result<ArquivoLandXml, ErroLandXml> {
     let doc = abrir_com_limite(texto, limite)?;
     let mut origem = origem;
@@ -205,13 +243,41 @@ pub(crate) fn ler_com_limite(
     let origem =
         origem.ok_or_else(|| erro_em(&doc, doc.root_element(), MotivoErro::SemSuperficie))?;
     let mut alinhamentos_lidos = Vec::new();
+    let mut ignorados = Vec::new();
     for al in alinhamento::alinhamentos(&doc) {
-        alinhamentos_lidos.push(alinhamento::ler_alinhamento(&doc, al, &origem)?);
+        match alinhamento::ler_alinhamento(&doc, al, &origem) {
+            Ok((lido, erros_de_perfil)) => {
+                if !tolerante && let Some((_, erro)) = erros_de_perfil.first() {
+                    // Estrito: o primeiro erro na ordem do arquivo (perfis vêm depois do eixo).
+                    return Err(erro.clone());
+                }
+                let alinhamento_lido = lido.nome.clone();
+                for (perfil, erro) in erros_de_perfil {
+                    ignorados.push(Ignorado {
+                        alinhamento: alinhamento_lido.clone(),
+                        perfil: Some(perfil),
+                        erro,
+                    });
+                }
+                alinhamentos_lidos.push(lido);
+            }
+            Err(erro) => {
+                if !tolerante {
+                    return Err(erro);
+                }
+                ignorados.push(Ignorado {
+                    alinhamento: nome_atributo(al),
+                    perfil: None,
+                    erro,
+                });
+            }
+        }
     }
     Ok(ArquivoLandXml {
         origem,
         superficies: superficies_lidas,
         alinhamentos: alinhamentos_lidos,
+        ignorados,
     })
 }
 
@@ -259,7 +325,7 @@ mod testes {
             tamanho: texto.len(),
             limite,
         };
-        let e = ler_com_limite(texto, None, limite).unwrap_err();
+        let e = ler_com_limite(texto, None, limite, false).unwrap_err();
         assert_eq!(e.motivo, esperado);
         assert_eq!((e.linha, e.coluna), (0, 0));
         let e = sumario::montar_com_limite(texto, limite).unwrap_err();
@@ -267,7 +333,7 @@ mod testes {
         let e = xml::abrir_com_limite(texto, limite).unwrap_err();
         assert_eq!(e.motivo, esperado);
         // No limite exato passa pelo tamanho (e então falha por não ter superfície).
-        let e = ler_com_limite(texto, None, texto.len()).unwrap_err();
+        let e = ler_com_limite(texto, None, texto.len(), false).unwrap_err();
         assert_eq!(e.motivo, MotivoErro::SemSuperficie);
         assert!(sumario::montar_com_limite(texto, texto.len()).is_ok());
         // As funções públicas usam o limite de 300 MB.

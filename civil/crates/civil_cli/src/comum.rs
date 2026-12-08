@@ -7,7 +7,7 @@ use std::path::Path;
 
 use civil_alinhamento::{AvisoEixo, EixoPlanta, PerfilProjeto, estacas_de_calculo};
 use civil_base::{ErroCivil, Estaca, Material, Talude, TipoTalude, tol};
-use civil_landxml::{AlinhamentoLido, ArquivoLandXml, PerfilLido, SuperficieLida};
+use civil_landxml::{AlinhamentoLido, ArquivoLandXml, Ignorado, PerfilLido, SuperficieLida};
 use civil_secao::{
     AvisoCorredor, Bermas, Corredor, ErroNoCorredor, ParametrosLado, Revestimento, SecaoTipoCanal,
 };
@@ -139,24 +139,86 @@ fn superficie<'a>(
         })
 }
 
+/// Erro do eixo ou do perfil escolhido que `ler_tolerante` pulou. Diz qual item foi e o motivo
+/// que `ler` daria (com o caminho do arquivo, como nos outros erros de leitura).
+fn erro_ignorado(caminho: &Path, i: &Ignorado) -> ErroCli {
+    match &i.perfil {
+        None => ErroCli::dados(format!(
+            "`eixo`: o alinhamento «{}» foi ignorado na leitura: {}: {}",
+            i.alinhamento,
+            caminho.display(),
+            i.erro
+        )),
+        Some(p) => ErroCli::dados(format!(
+            "`perfil`: o perfil «{p}» do alinhamento «{}» foi ignorado na leitura: {}: {}",
+            i.alinhamento,
+            caminho.display(),
+            i.erro
+        )),
+    }
+}
+
+/// Alinhamentos que `ler_tolerante` pulou (os `Ignorado` sem perfil).
+fn alinhamentos_ignorados(arquivo: &ArquivoLandXml) -> Vec<&Ignorado> {
+    arquivo
+        .ignorados
+        .iter()
+        .filter(|i| i.perfil.is_none())
+        .collect()
+}
+
+/// Perfis que `ler_tolerante` pulou no alinhamento `alinhamento`.
+fn perfis_ignorados<'a>(arquivo: &'a ArquivoLandXml, alinhamento: &str) -> Vec<&'a Ignorado> {
+    arquivo
+        .ignorados
+        .iter()
+        .filter(|i| i.alinhamento == alinhamento && i.perfil.is_some())
+        .collect()
+}
+
+/// Escolhe o alinhamento pelo nome ou, sem nome, o único do arquivo. Quem foi pulado por
+/// `ler_tolerante` conta como item: escolhido, dá o erro dele.
 fn alinhamento<'a>(
     arquivo: &'a ArquivoLandXml,
     nome: Option<&str>,
+    caminho: &Path,
 ) -> Result<&'a AlinhamentoLido, ErroCli> {
-    let lista = nomes(arquivo.alinhamentos.iter().map(|a| a.nome.as_str()));
-    match nome {
-        Some(n) => arquivo
+    let ignorados = alinhamentos_ignorados(arquivo);
+    let lista = nomes(
+        arquivo
             .alinhamentos
             .iter()
-            .find(|a| a.nome == n)
-            .ok_or_else(|| {
-                ErroCli::dados(format!(
-                    "`eixo`: o alinhamento «{n}» não existe no LandXML; existentes: {lista}"
-                ))
-            }),
-        None => match arquivo.alinhamentos.as_slice() {
-            [unico] => Ok(unico),
-            [] => Err(ErroCli::dados("o LandXML não tem alinhamento")),
+            .map(|a| a.nome.as_str())
+            .chain(ignorados.iter().map(|i| i.alinhamento.as_str())),
+    );
+    match nome {
+        Some(n) => {
+            // Nome repetido (lido ou ignorado) deixa a escolha ambígua. Sem nome, o único item
+            // não se repete: com um só, não há o que comparar.
+            let repetidos = arquivo.alinhamentos.iter().filter(|a| a.nome == n).count()
+                + ignorados.iter().filter(|i| i.alinhamento == n).count();
+            if repetidos > 1 {
+                return Err(ErroCli::dados(format!(
+                    "`eixo`: nome de alinhamento repetido no LandXML: «{n}»"
+                )));
+            }
+            if let Some(i) = ignorados.iter().find(|i| i.alinhamento == n) {
+                return Err(erro_ignorado(caminho, i));
+            }
+            arquivo
+                .alinhamentos
+                .iter()
+                .find(|a| a.nome == n)
+                .ok_or_else(|| {
+                    ErroCli::dados(format!(
+                        "`eixo`: o alinhamento «{n}» não existe no LandXML; existentes: {lista}"
+                    ))
+                })
+        }
+        None => match (arquivo.alinhamentos.as_slice(), ignorados.as_slice()) {
+            ([unico], []) => Ok(unico),
+            ([], [unico]) => Err(erro_ignorado(caminho, unico)),
+            ([], []) => Err(ErroCli::dados("o LandXML não tem alinhamento")),
             _ => Err(ErroCli::dados(format!(
                 "o LandXML tem mais de um alinhamento: informe `eixo`; existentes: {lista}"
             ))),
@@ -164,18 +226,51 @@ fn alinhamento<'a>(
     }
 }
 
-fn perfil<'a>(al: &'a AlinhamentoLido, nome: Option<&str>) -> Result<&'a PerfilLido, ErroCli> {
-    let lista = nomes(al.perfis.iter().map(|p| p.nome.as_str()));
+/// Escolhe o perfil pelo nome ou, sem nome, o único do alinhamento. Quem foi pulado por
+/// `ler_tolerante` conta como item: escolhido, dá o erro dele.
+fn perfil<'a>(
+    arquivo: &ArquivoLandXml,
+    al: &'a AlinhamentoLido,
+    nome: Option<&str>,
+    caminho: &Path,
+) -> Result<&'a PerfilLido, ErroCli> {
+    // Só os perfis ignorados do alinhamento escolhido. Nome de alinhamento repetido já falhou em
+    // `alinhamento`, então `al.nome` identifica um único alinhamento.
+    let ignorados = perfis_ignorados(arquivo, &al.nome);
+    let lista = nomes(
+        al.perfis
+            .iter()
+            .map(|p| p.nome.as_str())
+            .chain(ignorados.iter().filter_map(|i| i.perfil.as_deref())),
+    );
     match nome {
-        Some(n) => al.perfis.iter().find(|p| p.nome == n).ok_or_else(|| {
-            ErroCli::dados(format!(
-                "`perfil`: o perfil «{n}» não existe no alinhamento «{}»; existentes: {lista}",
-                al.nome
-            ))
-        }),
-        None => match al.perfis.as_slice() {
-            [unico] => Ok(unico),
-            [] => Err(ErroCli::dados(format!(
+        Some(n) => {
+            // Nome repetido (lido ou ignorado) deixa a escolha ambígua, como no alinhamento.
+            let repetidos = al.perfis.iter().filter(|p| p.nome == n).count()
+                + ignorados
+                    .iter()
+                    .filter(|i| i.perfil.as_deref() == Some(n))
+                    .count();
+            if repetidos > 1 {
+                return Err(ErroCli::dados(format!(
+                    "`perfil`: nome de perfil repetido no alinhamento «{}» do LandXML: «{n}»",
+                    al.nome
+                )));
+            }
+            if let Some(i) = ignorados.iter().find(|i| i.perfil.as_deref() == Some(n)) {
+                return Err(erro_ignorado(caminho, i));
+            }
+            al.perfis.iter().find(|p| p.nome == n).ok_or_else(|| {
+                ErroCli::dados(format!(
+                    "`perfil`: o perfil «{n}» não existe no alinhamento «{}»; existentes: {lista}",
+                    al.nome
+                ))
+            })
+        }
+        None => match (al.perfis.as_slice(), ignorados.as_slice()) {
+            ([unico], []) => Ok(unico),
+            ([], [unico]) => Err(erro_ignorado(caminho, unico)),
+            ([], []) => Err(ErroCli::dados(format!(
                 "o alinhamento «{}» não tem perfil de projeto",
                 al.nome
             ))),
@@ -202,6 +297,13 @@ fn estacas(
         ));
     };
     let (a, b) = (primeira.metros(), ultima.metros());
+    // Trecho comum de comprimento zero: o eixo e o perfil só se encostam num ponto.
+    if b - a <= tol::COMPRIMENTO {
+        return Err(ErroCli::dados(format!(
+            "o eixo e o perfil se sobrepõem só num ponto (estaca {})",
+            estaca_texto(*primeira, projeto.comprimento_estaca)
+        )));
+    }
     let intervalo_comum = format!(
         "{} a {}",
         estaca_texto(*primeira, projeto.comprimento_estaca),
@@ -340,15 +442,15 @@ pub(crate) struct Calculo {
 /// Lê o LandXML, escolhe superfícies, eixo e perfil, monta as estacas e calcula o corredor.
 pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     let texto = ler_texto(&projeto.landxml, "o LandXML")?;
-    let arquivo = civil_landxml::ler(&texto, None)
+    let arquivo = civil_landxml::ler_tolerante(&texto, None)
         .map_err(|e| ErroCli::dados(format!("{}: {e}", projeto.landxml.display())))?;
     let terreno = superficie(&arquivo, &projeto.superficie_terreno, "superficie.terreno")?;
     let rocha = match &projeto.superficie_rocha {
         Some(nome) => Some(superficie(&arquivo, nome, "superficie.rocha")?),
         None => None,
     };
-    let al = alinhamento(&arquivo, projeto.eixo.as_deref())?;
-    let pf = perfil(al, projeto.perfil.as_deref())?;
+    let al = alinhamento(&arquivo, projeto.eixo.as_deref(), &projeto.landxml)?;
+    let pf = perfil(&arquivo, al, projeto.perfil.as_deref(), &projeto.landxml)?;
     let estacas = estacas(&al.eixo, &pf.perfil, projeto)?;
     let secao = secao_tipo(projeto)
         .map_err(|e| ErroCli::dados(format!("parâmetros da seção inválidos: {e}")))?;
@@ -365,6 +467,51 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     let mut avisos = Vec::new();
     if rocha.is_none() {
         avisos.push("sem superfície de rocha (`superficie.rocha`): todo o corte é solo".to_owned());
+    }
+    for i in &arquivo.ignorados {
+        avisos.push(match &i.perfil {
+            None => format!("alinhamento «{}» ignorado: {}", i.alinhamento, i.erro),
+            Some(p) => format!(
+                "perfil «{p}» do alinhamento «{}» ignorado: {}",
+                i.alinhamento, i.erro
+            ),
+        });
+    }
+    // Avisos de estaca do perfil em relação ao eixo. Se o texto da estaca do perfil e o do eixo
+    // forem iguais (mesmo arredondados), não há o que avisar.
+    let c = projeto.comprimento_estaca;
+    let (ini_perfil, ini_eixo) = (pf.perfil.estaca_inicial(), al.eixo.estaca_inicial());
+    let (fim_perfil, fim_eixo) = (pf.perfil.estaca_final(), al.eixo.estaca_final());
+    let (txt_ini_perfil, txt_ini_eixo) = (estaca_texto(ini_perfil, c), estaca_texto(ini_eixo, c));
+    let (txt_fim_perfil, txt_fim_eixo) = (estaca_texto(fim_perfil, c), estaca_texto(fim_eixo, c));
+    let comeca_antes =
+        ini_perfil.0 < ini_eixo.0 - tol::COMPRIMENTO && txt_ini_perfil != txt_ini_eixo;
+    if let (true, Some(primeira), Some(ultima)) = (comeca_antes, estacas.first(), estacas.last()) {
+        avisos.push(format!(
+            "perfil «{}» começa na estaca {txt_ini_perfil}, antes do início do eixo (estaca {txt_ini_eixo}); calculado só de {} a {}",
+            pf.nome,
+            estaca_texto(*primeira, c),
+            estaca_texto(*ultima, c),
+        ));
+    }
+    // Sem aviso no lado que o usuário recortou com `estacas.inicio` / `estacas.fim`: `estacas()`
+    // já recusa recorte fora do trecho comum, então o recorte informado cobre o trecho sem cálculo.
+    let comeca_depois =
+        ini_perfil.0 > ini_eixo.0 + tol::COMPRIMENTO && txt_ini_perfil != txt_ini_eixo;
+    if comeca_depois && projeto.estaca_inicio.is_none() {
+        avisos.push(format!(
+            "atenção: perfil «{}» começa na estaca {txt_ini_perfil}, depois do início do eixo (estaca {txt_ini_eixo}); de {txt_ini_eixo} a {txt_ini_perfil} não há cálculo",
+            pf.nome,
+        ));
+    }
+    let termina_antes =
+        fim_perfil.0 < fim_eixo.0 - tol::COMPRIMENTO && txt_fim_perfil != txt_fim_eixo;
+    // Mesma regra do início: sem aviso quando o usuário recortou o fim com `estacas.fim`.
+    if termina_antes && projeto.estaca_fim.is_none() {
+        avisos.push(format!(
+            "atenção: perfil «{}» termina na estaca {txt_fim_perfil}, antes do fim do eixo (estaca {txt_fim_eixo}); de {txt_fim_perfil} a {txt_fim_eixo} não há cálculo",
+            pf.nome,
+        ));
     }
     avisos.extend(
         al.avisos

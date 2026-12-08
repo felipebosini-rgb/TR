@@ -51,8 +51,8 @@ LandXML sintético dos testes: `exemplos/projeto-exemplo.txt`.
 | `landxml` | sim | caminho do LandXML |
 | `superficie.terreno` | sim | nome da superfície (veja `sumario`) |
 | `superficie.rocha` | não | sem ela, todo o corte é solo e sai um aviso |
-| `eixo` | não | nome do alinhamento; se omitido, vale o único do arquivo (senão erro listando os nomes) |
-| `perfil` | não | nome do `ProfAlign`; mesma regra |
+| `eixo` | não | nome do alinhamento; se omitido, vale o único do arquivo (senão erro listando os nomes); nome repetido no arquivo é erro; alinhamento com defeito pulado na leitura, quando escolhido, dá o erro dele com o nome |
+| `perfil` | não | nome do `ProfAlign`; mesma regra; nome repetido no alinhamento escolhido (entre perfis lidos e ignorados) é erro; perfil com defeito pulado, quando escolhido, dá o erro dele com o nome |
 | `estacas.intervalo` | não | m; padrão 20; de quanto em quanto se calcula uma seção (frequência do cálculo) |
 | `estacas.comprimento` | não | m; padrão 20; comprimento da estaca, usado SÓ para ler (`estacas.inicio`, `estacas.fim`) e escrever (CSV, avisos, erros) estacas no formato `E n+d`; independente de `estacas.intervalo`; só vale o que `Estaca::formatar`/`Estaca::ler` aceitam (de 1 mm a 1e12 m), senão erro com a linha |
 | `estacas.inicio`, `estacas.fim` | não | em metros ou no formato de estaca de `Estaca::ler` (`E 12+10,000`, com o `estacas.comprimento`); início e fim entram como estacas também |
@@ -93,6 +93,18 @@ os que existem); monta as estacas com `civil_alinhamento::estacas_de_calculo` re
 eixo e do perfil, ou fim ≤ início, é erro); calcula o `Corredor`, `EntradaVolume::do_corredor` e a
 semissoma de `civil_volume`. No máximo `MAX_ESTACAS` = 100 000 estacas (acima, erro pedindo
 intervalo maior).
+
+Leitura tolerante: a CLI usa `ler_tolerante`. Alinhamento ou perfil com defeito que não foi
+escolhido é pulado e vira aviso: `aviso: alinhamento «N» ignorado: {erro}` ou
+`aviso: perfil «P» do alinhamento «A» ignorado: {erro}`. Se o eixo ou o perfil escolhido foi
+pulado, o erro diz «foi ignorado na leitura», com o nome e o motivo. Eixo e perfil que só se
+encostam num ponto (sobreposição de comprimento zero) dão erro com a estaca. Avisos de perfil
+(quando o eixo e o perfil têm trechos diferentes): `atenção: perfil «P» começa na estaca X, depois
+do início do eixo (estaca Y)` ou `atenção: perfil «P» termina na estaca X, antes do fim do eixo
+(estaca Y)`, com o trecho sem cálculo; perfil que começa antes do eixo calcula só do trecho comum
+e avisa. Os avisos de `atenção` não aparecem no lado que o usuário recortou com `estacas.inicio`
+ou `estacas.fim`. Se a estaca do perfil e a do eixo saem com o mesmo texto (diferença abaixo da
+casa decimal exibida), não há aviso.
 
 CSV: uma linha por estaca — `estaca;estaca_m;` cinco áreas (`area_corte_total_m2`,
 `area_corte_solo_m2`, `area_corte_rocha_m2`, `area_aterro_m2`, `area_revestimento_m2`), cinco

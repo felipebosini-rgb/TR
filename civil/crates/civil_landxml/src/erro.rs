@@ -56,11 +56,12 @@ pub enum MotivoErro {
         /// Valor do atributo `pntRef`.
         referencia: String,
     },
-    /// A estação inicial do perfil `perfil` fica antes do início do eixo do alinhamento
-    /// `alinhamento` ou depois do fim dele (sem sobreposição com o eixo). Em geral as estações do arquivo são relativas ao início do alinhamento
-    /// (0 em diante), e esta leitura espera estações absolutas (que já contam o `staStart`).
-    /// O fim do perfil além do eixo não é conferido. `staStart` negativo com perfil relativo
-    /// (por exemplo -100 e PVI de 0 a 10) passa sem erro; só o gabarito confirma a convenção.
+    /// O perfil `perfil` não tem sobreposição com o eixo do alinhamento `alinhamento`: ele
+    /// começa depois do fim do eixo ou termina antes do início dele. Perfil que começa antes
+    /// do eixo e termina dentro dele é aceito. Em geral as estações relativas ao início do
+    /// alinhamento (0 em diante) caem fora do eixo, e esta leitura espera estações absolutas
+    /// (que já contam o `staStart`). `staStart` negativo com perfil relativo (por exemplo
+    /// -100 e PVI de 0 a 10) passa sem erro; só o gabarito confirma a convenção.
     PerfilForaDoEixo {
         /// Atributo `name` do `ProfAlign`.
         perfil: String,
@@ -121,10 +122,10 @@ impl fmt::Display for MotivoErro {
                 alinhamento,
             } => write!(
                 f,
-                "perfil \"{perfil}\" não começa dentro do eixo do alinhamento \"{alinhamento}\": \
-                 a estação inicial do perfil está antes do início do eixo ou depois do fim \
-                 dele; as estações podem estar relativas ao início (esta leitura espera \
-                 estações absolutas, que já contam o staStart)"
+                "perfil \"{perfil}\" sem sobreposição com o eixo do alinhamento \"{alinhamento}\": \
+                 o perfil começa depois do fim do eixo ou termina antes do início dele; as \
+                 estações podem estar relativas ao início (esta leitura espera estações \
+                 absolutas, que já contam o staStart)"
             ),
             Self::AtributoInvalido { atributo, valor } => {
                 write!(f, "valor inválido \"{valor}\" no atributo \"{atributo}\"")
