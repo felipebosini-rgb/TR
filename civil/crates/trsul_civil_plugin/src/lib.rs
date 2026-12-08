@@ -1,0 +1,41 @@
+//! Extensão civil do TRSul CAD, como plugin da base Open CAD Studio.
+//!
+//! Esta é a única crate do workspace civil que depende de `ocs_plugin_api` (feature
+//! `host`). As crates de cálculo não sabem que a base existe. O `unsafe` só aparece
+//! na expansão do `export_plugin!`, dentro do módulo `exportar` deste arquivo: é a
+//! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
+
+mod comandos;
+mod faixa;
+mod manifesto;
+#[cfg(feature = "sondas")]
+mod sondas;
+
+use ocs_plugin_api::host::{BuiltinPlugin, HostApi};
+use ocs_plugin_api::manifest::PluginManifest;
+use ocs_plugin_api::ribbon::CadModule;
+
+/// Plugin civil: liga o manifesto, a aba "Usina" e o despacho de comandos à base.
+#[derive(Debug, Default)]
+pub struct TrsulCivil;
+
+impl BuiltinPlugin for TrsulCivil {
+    fn manifest(&self) -> &'static PluginManifest {
+        &manifesto::MANIFESTO
+    }
+
+    fn ribbon(&self) -> Box<dyn CadModule> {
+        Box::new(faixa::Faixa)
+    }
+
+    fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {
+        comandos::despachar(host, cmd)
+    }
+}
+
+/// Símbolos C que a base procura ao carregar o plugin. Única exceção de `unsafe` do
+/// workspace civil: a expansão do `export_plugin!` (ocs_plugin_api, host.rs:1715).
+#[allow(unsafe_code)]
+mod exportar {
+    ocs_plugin_api::export_plugin!(super::TrsulCivil);
+}
