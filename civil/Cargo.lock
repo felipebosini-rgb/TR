@@ -65,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "civil_base",
  "civil_secao",
+ "civil_superficie",
 ]
 
 [[package]]

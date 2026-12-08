@@ -9,7 +9,31 @@ Superfícies TIN: terreno natural (TOPOGRAFIA), topo de rocha (Rocha) e superfí
   linhas obrigatórias e contorno.
 - Índice espacial em grade para achar o triângulo de um ponto.
 - Cota em ponto, perfil ao longo de uma polilinha, curvas de nível.
-- `diferenca(base, comparacao)`: malha da diferença para o volume entre superfícies.
+- `integrar(terreno, rocha, escavacao)`: volume entre superfícies (corte total, solo, rocha, aterro e
+  áreas), em `VolumesEntreSuperficies`. Algoritmo:
+  1. Para cada triângulo `e` da escavação E e cada triângulo `t` do terreno T que toca a caixa de `e`
+     (pelo índice em grade), o pedaço `P = e ∩ t` é recortado em planta (Sutherland–Hodgman, convexo
+     contra convexo). Em P, T e E são planos, então `T − E` é afim.
+  2. Em P, a reta `T = E` divide o polígono; `max(T − E, 0)` é integrado nas partes por leque
+     (área × média dos três vértices, exata para função afim). Sem a rocha, isso é o corte total.
+  3. Com a rocha R: `Q = P ∩ r` para cada triângulo `r` de R. Em Q, a reta `R = T` divide o polígono:
+     onde `R ≤ T` integra-se `max(R − E, 0)` e onde `R > T` integra-se `max(T − E, 0)`, cada uma com o
+     `max` cortado na reta de zero (`R = E` ou `T = E`).
+  4. Conferência de área: para cada `e`, a soma das áreas de `e ∩ t` não pode passar da área de `e`
+     (com a folga de `tol::area_cabe`); idem para cada `P` contra os triângulos de R. Se passar, erro
+     `AreaInconsistente` (triângulos sobrepostos em planta). Essa soma não vê a sobreposição quando `e`
+     (ou `P`) não está todo coberto por T (ou R), então há uma checagem única, depois do laço: os
+     triângulos de T que dão pedaço dentro de E não podem se sobrepor entre si, e o mesmo para os de R
+     que dão pedaço. Confere-se par a par, pelo índice em grade da própria TIN, só entre os triângulos
+     usados. Dois triângulos de T (ou de R) que tocam E e se sobrepõem são erro `AreaInconsistente`,
+     mesmo que a sobreposição fique fora de E; triângulos sobrepostos todos fora de E não são olhados.
+     Os triângulos de E também não podem se sobrepor: a checagem é par a par, pelo índice em grade,
+     antes do cálculo.
+  5. Troca de origem: se T e R têm a mesma origem (bit a bit), nada muda; se não, cada vértice passa
+     pela coordenada global, uma vez, na entrada.
+  6. Resultado não finito (corte, aterro, rocha, áreas) ou coeficiente de plano não finito (cotas tão
+     grandes que a conta estoura): erro `EntradaInvalida(ForaDaFaixa(Volume))`, nunca `Ok` com 0.
+- Área de E fora do terreno não é integrada: sai em `area_fora_do_terreno`.
 
 ## O que só quem mexe aqui precisa saber
 - No MVP, a triangulação própria é a segunda prioridade. O caso do canal de desvio

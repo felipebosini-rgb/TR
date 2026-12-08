@@ -157,6 +157,31 @@ impl Grade {
         }
     }
 
+    /// Índices (sem repetição, em ordem crescente) dos triângulos das células tocadas pelo
+    /// retângulo `r` acrescido de [`tol::COMPRIMENTO`]. Conservador: pode incluir triângulos
+    /// que não tocam o retângulo. Vazio se o retângulo estiver fora da grade.
+    pub(crate) fn candidatos_retangulo(&self, r: &Retangulo) -> Vec<usize> {
+        let mut saida = Vec::new();
+        let (min, max) = (r.min(), r.max());
+        let xmin = min.x - tol::COMPRIMENTO;
+        let xmax = max.x + tol::COMPRIMENTO;
+        let ymin = min.y - tol::COMPRIMENTO;
+        let ymax = max.y + tol::COMPRIMENTO;
+        let fim_x = self.min.x + self.nx as f64 * self.lado;
+        let fim_y = self.min.y + self.ny as f64 * self.lado;
+        if xmax < self.min.x || xmin > fim_x || ymax < self.min.y || ymin > fim_y {
+            return saida;
+        }
+        for iy in self.linha(ymin)..=self.linha(ymax) {
+            for ix in self.coluna(xmin)..=self.coluna(xmax) {
+                saida.extend_from_slice(self.celula(ix, iy));
+            }
+        }
+        saida.sort_unstable();
+        saida.dedup();
+        saida
+    }
+
     /// Índices (sem repetição, em ordem crescente) dos triângulos das células que o
     /// segmento `a`-`b` pode tocar. Conservador: pode incluir triângulos que não tocam.
     pub(crate) fn candidatos_segmento(&self, a: Ponto2, b: Ponto2) -> Vec<usize> {

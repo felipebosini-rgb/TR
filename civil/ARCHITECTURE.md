@@ -46,7 +46,7 @@ civil_base ◄── civil_superficie ◄──┐
 | `civil_volume` | semissoma por estaca e volume entre superfícies, por material | base, secao, superficie |
 | `civil_hidraulica` | Manning, profundidade normal, perda de carga por trecho e localizada | base |
 | `civil_landxml` | leitura e escrita de LandXML (gabarito, importação, volta ao Civil 3D) | base, superficie, alinhamento, `roxmltree` |
-| `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `hidraulica`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV | todas as de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`) |
+| `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `superficies`, `hidraulica`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV | todas as de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`) |
 | `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `ocs_plugin_api` |
 
 As sete primeiras (as "de cálculo") não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
@@ -76,6 +76,8 @@ de cálculo; nenhuma outra crate depende dela. Sem `ocs_*`, janela, GPU ou UI (`
 | Vazão | `VAZAO` | 1e-6 m³/s | comparação e vazão nula |
 | Relativa hidráulica | `RELATIVA_HIDRAULICA` | 1e-10 (adimensional) | parada da bisseção: largura do intervalo relativa à altura máxima da seção |
 | Relativa de teste | `RELATIVA_TESTE` | 1e-9 (adimensional) | testes que comparam um resultado com a conta à mão (`tol::igual_relativa_teste`) |
+| Relativa de área | `RELATIVA_AREA` | 1e-4 (adimensional) | conferência de área do volume entre superfícies: soma dos pedaços recortados ≤ área · (1 + 1e-4) + `AREA`, senão `AreaInconsistente` (`tol::area_cabe`) |
+| Relativa entre métodos | `RELATIVA_METODOS` | 5e-3 (adimensional) | aviso de volume entre superfícies (descontado) divergente da semissoma, igual a 0,5% do total de D5 (`tol::dentro_relativa_metodos`); com semissoma nula, avisa só acima de `RELATIVA_METODOS·(corte_total + aterro)` da semissoma |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
@@ -127,13 +129,18 @@ pub trait SecaoMolhada {
 pub trait PerdaDeCarga {
     fn perda(&self, vazao: f64) -> Result<f64, ErroCivil>;          // m
 }
-// civil_volume (implementada: SemissomaPorEstaca; EntreSuperficies fica para o passo 3C2)
+// civil_volume (implementada por SemissomaPorEstaca; o volume entre superfícies não a implementa)
 pub trait MetodoDeVolume {
     fn calcular(&self, entrada: &EntradaVolume) -> Result<RelatorioVolume, ErroCivil>;
 }
 ```
 `EntradaVolume` = seções (estaca e `AreasSecao`) em ordem, validadas; `RelatorioVolume` = método, linhas
 por estaca (áreas, parciais, acumulados), totais e avisos. A assinatura da trait não mudou no passo 3C1.
+O volume entre superfícies (passo 3C2) **não** implementa `MetodoDeVolume`: a entrada dele são
+superfícies (terreno, rocha e a TIN de escavação do corredor), não seções. É a função
+`civil_volume::entre_superficies(corredor, terreno, rocha, semissoma)`, que chama
+`civil_superficie::integrar` e devolve um `RelatorioEntreSuperficies` (bruto, cunha, descontado e a
+semissoma lado a lado, só totais por material).
 Geometria degenerada devolve `Err(ErroCivil::...)` ou `None`; nenhuma função entra em pânico.
 
 ## 7. Persistência, undo e comandos (só no plugin)

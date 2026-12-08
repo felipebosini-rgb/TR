@@ -5,6 +5,8 @@
 //! - `trsul-civil sumario ARQUIVO.xml`: superfícies e alinhamentos do LandXML;
 //! - `trsul-civil volumes PROJETO.txt`: semissoma por estaca (corte em solo e rocha, aterro,
 //!   revestimento);
+//! - `trsul-civil superficies PROJETO.txt`: volume entre superfícies (TIN), bruto e descontado
+//!   da cunha, lado a lado com a semissoma (só totais);
 //! - `trsul-civil hidraulica PROJETO.txt`: tabela do canal e perda de carga da adução;
 //! - `trsul-civil ajuda`.
 //!
@@ -15,6 +17,7 @@
 
 mod cmd_hidraulica;
 mod cmd_sumario;
+mod cmd_superficies;
 mod cmd_volumes;
 mod comum;
 pub mod formato;
@@ -22,6 +25,7 @@ pub mod projeto;
 
 pub use cmd_hidraulica::{LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica};
 pub use cmd_sumario::{csv_do_sumario, sumario};
+pub use cmd_superficies::{csv_das_superficies, superficies};
 pub use cmd_volumes::{csv_do_volume, volumes};
 pub use comum::{Corpo, ErroCli, MAX_ESTACAS};
 
@@ -33,6 +37,8 @@ uso:
   trsul-civil sumario ARQUIVO.xml     lista superfícies e alinhamentos do LandXML
   trsul-civil volumes PROJETO.txt     volumes por semissoma (corte em solo e rocha, aterro,
                                       revestimento), por estaca
+  trsul-civil superficies PROJETO.txt volume entre superfícies (TIN), bruto e descontado da
+                                      cunha, lado a lado com a semissoma (só totais)
   trsul-civil hidraulica PROJETO.txt  tabela hidráulica do canal e perda de carga da adução
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
@@ -69,12 +75,13 @@ pub fn executar(args: &[String]) -> Saida {
         [c, arquivo] => match c.as_str() {
             "sumario" => sumario(arquivo),
             "volumes" => volumes(arquivo),
+            "superficies" => superficies(arquivo),
             "hidraulica" => hidraulica(arquivo),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
             outro => Err(ErroCli::uso(format!("comando desconhecido: `{outro}`"))),
         },
         [c, ..] => match c.as_str() {
-            "sumario" | "volumes" | "hidraulica" => Err(ErroCli::uso(format!(
+            "sumario" | "volumes" | "superficies" | "hidraulica" => Err(ErroCli::uso(format!(
                 "`{c}` leva exatamente um argumento (o arquivo)"
             ))),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
@@ -92,7 +99,9 @@ pub fn executar(args: &[String]) -> Saida {
             let mut stderr: String = e.avisos.iter().map(|a| linha("aviso", a)).collect();
             stderr.push_str(&linha("erro", &e.mensagem));
             if e.codigo == 2 {
-                stderr.push_str("uso: trsul-civil <sumario|volumes|hidraulica|ajuda> [ARQUIVO]\n");
+                stderr.push_str(
+                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|ajuda> [ARQUIVO]\n",
+                );
             }
             Saida {
                 stdout: e.parcial,

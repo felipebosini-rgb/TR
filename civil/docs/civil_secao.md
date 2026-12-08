@@ -158,8 +158,11 @@ medindo pelo laço:
   altura do corte acima do revestimento. Com o pé entre Q e H a cunha inclui a faixa sob T
   além do pé (ex.: 1:1, e = 0,5 até 3, T = 3,3 subindo 0,5/m depois de 5,3: 0,2086 por
   lado).
-  O 3C2 deve descontar a cunha (por lado e estaca) do volume pela TIN para bater com a
-  semissoma das áreas.
+  O 3C2 desconta a cunha (por lado e estaca) do volume pela TIN para bater com a
+  semissoma das áreas. A parte em rocha da cunha sai em `SecaoCalculada::area_cunha_tin_rocha`
+  (mesmo cálculo com R = mín(rocha, T), todos os trechos de rocha, como em `areas`); a parte
+  em solo é total − rocha (a montagem confere: negativa além de `tol::AREA` é
+  `AreaInconsistente`). Sem rocha: 0.
 - `SecoesSeCruzam` (com as duas estacas e o lado da primeira; vale o par de menor estaca):
   (a) duas seções quaisquer se tocam em planta (meias seções do eixo à ponta, inclusive
   de lados opostos); (b) duas faixas da TIN não vizinhas (meia faixa entre seções

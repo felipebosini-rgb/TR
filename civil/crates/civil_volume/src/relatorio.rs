@@ -12,7 +12,9 @@ use civil_secao::AreasSecao;
 pub enum MetodoVolume {
     /// Média das áreas de seções vizinhas vezes a distância entre elas, no eixo.
     Semissoma,
-    /// Integração da diferença entre superfícies (ainda não implementada: passo 3C2).
+    /// Integração da diferença entre superfícies (passo 3C2): ver
+    /// [`crate::entre_superficies`], que dá um [`crate::RelatorioEntreSuperficies`] (não um
+    /// [`RelatorioVolume`]: o método não implementa [`crate::MetodoDeVolume`]).
     EntreSuperficies,
 }
 

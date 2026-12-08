@@ -15,15 +15,25 @@
 //! - Triângulos que se sobrepõem em planta não são detectados: a consulta devolve a cota
 //!   do primeiro triângulo (na ordem de carga) que contém o ponto.
 //! - Não há triangulação própria nesta versão: a malha chega pronta.
+//!
+//! # Volume entre superfícies
+//!
+//! [`integrar`] dá o corte (total, solo e rocha) e o aterro entre o terreno, a rocha e uma
+//! superfície de escavação, na planta da escavação. Triângulos sobrepostos na escavação são
+//! erro. No terreno ou na rocha, dois triângulos que tocam a planta da escavação e se sobrepõem
+//! são erro, mesmo que a sobreposição fique fora dela (`AreaInconsistente`).
 #![forbid(unsafe_code)]
 
 mod corte;
 mod grade;
+mod integracao;
+mod soma;
 mod tin;
 
 use civil_base::{Ponto2, Ponto3, Retangulo};
 
 pub use corte::Polilinha2;
+pub use integracao::{VolumesEntreSuperficies, integrar};
 pub use tin::{AvisosTin, Tin};
 
 /// Superfície que responde cota em ponto, limite e lista de triângulos.
