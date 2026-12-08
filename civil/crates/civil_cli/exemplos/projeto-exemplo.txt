@@ -1,0 +1,136 @@
+# projeto-exemplo.txt: exemplo comentado do arquivo de projeto do trsul-civil.
+#
+# Como rodar (a partir da pasta civil/crates/civil_cli):
+#   trsul-civil sumario    tests/dados/sintetico.xml
+#   trsul-civil volumes    exemplos/projeto-exemplo.txt
+#   trsul-civil hidraulica exemplos/projeto-exemplo.txt
+#
+# Formato: uma linha `chave = valor`. Linhas vazias são ignoradas. Chave desconhecida ou
+# repetida é erro, com o número da linha.
+#
+# Comentário: `#` só é comentário quando é o PRIMEIRO caractere não branco da linha (como nas
+# linhas deste arquivo). No meio de uma linha o `#` faz parte do valor: por isso os
+# comentários abaixo ficam sempre numa linha só deles, acima da chave. Escrever
+# `estacas.intervalo = 20 # m` dá erro (o valor «20 # m» não é um número).
+#
+# Números aceitam vírgula ou ponto decimal (1,5 ou 1.5). O ponto é SEMPRE decimal, nunca
+# separador de milhar: `1.000` vale 1 (o programa avisa quando vê um número assim); para mil,
+# escreva 1000. Caminhos relativos valem a partir da pasta deste arquivo.
+#
+# Este exemplo roda sobre o LandXML sintético dos testes (terreno ondulado, rocha, eixo com
+# uma curva e um PIV no perfil), gerado por código com semente fixa. Os números são de teste,
+# não de projeto.
+
+# ---------------------------------------------------------------------------------------
+# Arquivo e superfícies (os nomes vêm do comando `sumario`)
+# ---------------------------------------------------------------------------------------
+landxml = ../tests/dados/sintetico.xml
+
+# Obrigatória.
+superficie.terreno = TOPOGRAFIA
+
+# Opcional; sem ela todo o corte é solo (e sai um aviso).
+superficie.rocha = Rocha
+
+# Nome do alinhamento (opcional se o arquivo tem um só).
+eixo = Eixo Desvio
+
+# Nome do perfil de projeto (opcional se o eixo tem um só).
+perfil = Greide
+
+# ---------------------------------------------------------------------------------------
+# Estacas
+# ---------------------------------------------------------------------------------------
+# Intervalo do cálculo, em m (padrão 20): de quanto em quanto se calcula uma seção. Também
+# entram o início e o fim do eixo, o início e o fim de cada curva e os PIVs do perfil.
+estacas.intervalo = 20
+
+# Comprimento da estaca, em m (padrão 20): só serve para ler e escrever estacas no formato
+# `E n+d` (E 2+0,000 = 2 · comprimento). NÃO depende do intervalo: calcular a cada 10 m não
+# faz `E 2+0,000` virar 20 m.
+# estacas.comprimento = 20
+
+# Opcionais: em metros ou no formato de estaca (que usa o comprimento acima).
+# estacas.inicio = 40
+# estacas.fim = E 8+0,000
+
+# ---------------------------------------------------------------------------------------
+# Seção-tipo (parâmetros da FACE ACABADA, simétrica ao eixo no fundo)
+# Talude = H por V (1,5 significa 1,5H:1V; 0 é vertical).
+# Cada valor vale para os dois lados em `secao.X`; `secao.esquerdo.X` e `secao.direito.X`
+# sobrescrevem só aquele lado.
+# ---------------------------------------------------------------------------------------
+# Largura do fundo, em m (obrigatória).
+secao.largura_fundo = 6
+
+# Faixa de busca do talude, em m para cada lado do eixo (padrão 200).
+secao.faixa_busca = 100
+
+# Obrigatório se há superfície de rocha.
+secao.talude_rocha = 0,25
+
+# Obrigatório.
+secao.talude_solo = 1,5
+
+# O lado direito é mais abatido.
+secao.direito.talude_solo = 2
+
+# Obrigatório.
+secao.talude_aterro = 2
+
+# Bermas em rocha: altura entre bermas contada do fundo, em m (0 desliga a berma), e largura
+# da berma, em m. Altura e largura vêm juntas, ou nenhuma das duas.
+secao.berma_rocha_altura = 5
+secao.berma_rocha_largura = 3
+secao.berma_solo_altura = 4
+secao.berma_solo_largura = 2
+
+# Berma no topo da rocha, em m (0 ou ausente: sem berma).
+secao.largura_transicao = 1,5
+
+# ---------------------------------------------------------------------------------------
+# Revestimento (opcional). As três chaves de espessura e altura são obrigatórias se qualquer
+# chave `revestimento.*` aparece; só `revestimento.material` é opcional (padrão `revestimento`).
+# ---------------------------------------------------------------------------------------
+# Espessura no fundo, em m.
+revestimento.espessura_fundo = 0,15
+
+# Espessura nos taludes, em m (vale também para as bermas).
+revestimento.espessura_taludes = 0,10
+
+# Altura revestida, contada do fundo, em m.
+revestimento.altura = 3
+
+# Nome do material, só para o relatório. Um `#` no meio do valor faz parte do nome (por exemplo
+# `concreto #2`); só um `#` no começo da linha comenta.
+revestimento.material = concreto projetado
+
+# ---------------------------------------------------------------------------------------
+# Hidráulica do canal (comando `hidraulica`)
+# ---------------------------------------------------------------------------------------
+# Vazão do canal de desvio, em m³/s.
+hidraulica.vazao = 40
+
+# n de Manning do canal.
+canal.n = 0,018
+
+# Padrão `crescente`: a água corre para as estacas maiores.
+# canal.sentido = decrescente
+
+# ---------------------------------------------------------------------------------------
+# Adução (opcional): perda de carga do circuito, na ordem da água.
+# Havendo qualquer chave `aducao.*`, `aducao.vazao` e `aducao.queda_bruta` são obrigatórias.
+# A vazão do circuito (`aducao.vazao`, por exemplo a turbinada) é própria: o circuito nunca usa
+# a `hidraulica.vazao` do canal de desvio.
+# `aducao.1`, `aducao.2`, ... são contíguos e em ordem. Valor: `tipo; campo=valor; ...`
+# ---------------------------------------------------------------------------------------
+# Vazão do circuito, em m³/s.
+aducao.vazao = 30
+
+# Queda bruta, em m.
+aducao.queda_bruta = 30
+
+aducao.1 = conduto; rotulo=Tomada; comprimento=100; diametro=4; formula=manning; n=0,012
+aducao.2 = localizada; rotulo=Grade; k=0,3; area=12
+aducao.3 = conduto; rotulo=Forçado; comprimento=200; diametro=3,5; formula=darcy; rugosidade=0,0003
+aducao.4 = canal; rotulo=Fuga; comprimento=150; largura_fundo=8; talude_esquerdo=1,5; talude_direito=1,5; altura_maxima=4; n=0,025; declividade=0,001

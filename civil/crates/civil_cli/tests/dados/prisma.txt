@@ -1,0 +1,9 @@
+# Prisma de teste: terreno plano (10), rocha plana (7), eixo reto, perfil em rampa.
+landxml = prisma.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+
+secao.largura_fundo = 4
+secao.talude_solo = 1
+secao.talude_rocha = 0,5
+secao.talude_aterro = 2

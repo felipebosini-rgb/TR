@@ -1,0 +1,3 @@
+estaca_inicial;estaca_final;comprimento_m;declividade_m_m;n;largura_fundo_m;talude_esquerdo_hv;talude_direito_hv;altura_maxima_m;profundidade_normal_m;profundidade_critica_m;velocidade_ms;froude;regime;folga_m;perda_m;erro
+E 0+0,000;E 5+0,000;100,000;0,002000;0,0180;6,000;0,250;0,250;2,504;2,063;1,617;2,9760;0,6874;subcritico;0,442;0,200;
+E 5+0,000;E 10+2,832;102,832;0,003890;0,0180;6,000;0,250;0,250;2,445;1,659;1,617;3,7585;0,9615;subcritico;0,785;0,400;
