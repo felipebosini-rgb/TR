@@ -1,0 +1,16 @@
+[package]
+name = "civil_secao"
+description = "Seção-tipo do canal de desvio, seções transversais e corredor da extensão civil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+civil_base = { path = "../civil_base" }
+civil_alinhamento = { path = "../civil_alinhamento" }
+civil_superficie = { path = "../civil_superficie" }

@@ -3,27 +3,230 @@
 Seção-tipo e seções transversais. É aqui que mora o canal de desvio de 1ª fase.
 
 ## O que tem
-- `PerfilTransversal`: terreno e topo de rocha cortados por uma linha normal ao eixo.
-- `SecaoTipoCanal`: largura de fundo, taludes por classe de material (solo, rocha
-  alterada, rocha sã), bermas, revestimento. Implementa `SecaoTipo`.
-- `SecaoCalculada`: polígonos de corte e aterro por material, off-sets e áreas.
-- `Corredor`: aplica a seção-tipo ao longo do eixo, nas estacas do estaqueamento e em
-  estacas extras (início e fim de curva, mudança de seção).
+- `PerfilTransversal`: terreno (um trecho contínuo) e topo de rocha (zero ou mais trechos)
+  cortados por uma linha normal ao eixo, em (afastamento, cota). Trechos de rocha que se
+  sobrepõem em x (além da folga) são `EntradaInvalida(TrechosSobrepostos)`: a rocha seria
+  contada duas vezes. Encostados ou fora de ordem são aceitos.
+- `SecaoTipoCanal`: largura de fundo total (simétrica ao eixo), parâmetros por lado
+  (`ParametrosLado`, `Lado { Esquerdo, Direito }`), revestimento e faixa de busca
+  (padrão 200 m). Implementa `SecaoTipo`; `montar` devolve o erro com o lado
+  (`ErroNaSecao`).
+- `SecaoCalculada`: face acabada, linha de escavação E, terreno e rocha usados, off-sets,
+  regime inicial por lado, áreas (`AreasSecao`), avisos (`AvisoSecao`), linha de superfície
+  por lado e a cunha da TIN (`area_cunha_tin(lado)`, `area_cunha_tin_total()`).
+- `Corredor::calcular(eixo, perfil, terreno, rocha, secao, estacas)`: seções nas estacas e
+  a superfície de escavação como `Tin`. Erro com posição: `ErroNoCorredor { estaca,
+  outra_estaca, lado, erro }`. Avisos: `AvisoCorredor::CunhaNaSuperficie { estaca, lado,
+  area }`.
+
+Materiais: **solo e rocha** (as duas superfícies do gabarito). Os parâmetros descrevem a
+**face acabada**; tudo em coordenada local da origem do terreno; afastamento positivo à
+direita de quem anda no sentido crescente das estacas.
+
+## Parâmetros (por lado)
+Rocha: talude (`Corte`, `Rocha`), bermas (altura entre bermas, largura). Berma de
+transição no topo da rocha (largura própria; zero = sem). Solo: talude (`Corte`, `Solo`),
+bermas. Talude de aterro (`Aterro`). Altura ou largura de berma nula desliga as bermas.
+Revestimento (um só, vale para os dois lados): espessura no fundo, espessura nos taludes
+(vale também para as bermas), altura revestida contada do fundo, nome do material.
+Espessura nula desliga aquela parte; as duas nulas desligam o revestimento.
+Bermas ligadas precisam de largura ≥ faixa / `MAX_BERMAS` (100 000; 2 mm com a faixa
+padrão): cada berma avança pelo menos a largura, então isso limita o número de vértices
+por lado (berma com altura logo acima da folga não gera milhões de vértices).
+
+## Montagem de cada lado (sobre a face acabada)
+T = terreno; R = rocha limitada a T (R = mín(rocha, T)); folga `tol::COMPRIMENTO`.
+1. Parte da borda do fundo, na cota do perfil.
+2. Borda acima de T além da folga: aterro, desce com o talude de aterro até T. Aviso
+   "margem sem contenção". Sem bermas.
+3. Borda abaixo de R além da folga: regime de rocha, berma a cada altura contada do fundo.
+   No primeiro encontro com R (em talude ou berma): berma de transição e regime de solo.
+   Se no ponto R = T (dentro da folga), é encontro com o terreno: o lado acaba.
+4. Senão (inclusive borda sobre a rocha dentro da folga): regime de solo, berma a cada
+   altura contada do início do regime.
+5. Qualquer segmento que encontre T encerra o lado ali (berma no ar termina no terreno).
+   Borda sobre T (dentro da folga) com T descendo para fora: o lado acaba na borda.
+   Ponto da face na cota máxima do terreno (dentro da folga) está sobre T: o lado acaba
+   ali (ex.: terreno plano na cota do fundo, ou 5e-5 abaixo dela — não é aterro).
+6. No regime de solo a rocha é ignorada; se ficar acima da face (além da folga), aviso.
+   A conferência vale para taludes, bermas e a berma de transição (no início dela a
+   rocha está na cota da face, sem aviso).
+7. Fim da cobertura da rocha no regime de rocha: encontro com R naquele ponto, com aviso.
+   Sem rocha na seção: tudo solo, com aviso.
+8. Não fechou dentro da faixa de busca: `TaludeNaoFecha`. Terreno que acaba antes:
+   `ForaDoDominio(PontoForaDaSuperficie)` (erro, não chute).
+   Caso de borda conhecido (revisão 2, D): T paralelo ao talude e acima dele por menos
+   que a folga (ex.: 5e-5 acima da borda, subindo 1:1 com talude 1:1) conta como corte,
+   mas a face nunca cruza T: `TaludeNaoFecha`. É o resultado esperado (o talude de fato
+   não encontra o terreno); mudar exigiria tratar "T a menos da folga ao longo de todo o
+   talude" como encontro, e fica para quando houver caso real.
+
+## Linha de escavação E (revestimento)
+- Cada segmento revestido vira uma paralela deslocada para o lado do material
+  (à direita de quem percorre a face do eixo para fora): fundo com a espessura do fundo,
+  taludes e bermas com a dos taludes. Paralelas vizinhas se ligam pela interseção (canto
+  vivo). Paralela que se dobra sobre si (espessura maior que o segmento comporta — ex.:
+  berma de transição estreita entre talude vertical e talude inclinado —, ou os cantos do
+  fundo se cruzando no eixo) é `RevestimentoNaoCabe`.
+- **Sem talude revestido** (altura revestida nula, ou o lado acaba na borda — face de um
+  ponto): E é a paralela do fundo até a borda e sobe na vertical até ela; depois, a face.
+  Vale em corte e em aterro (em aterro com altura 0 o talude fica sem revestimento e a
+  parte dele acima de T é aterro).
+- **Regras do diretor (revisões 3 e 4; provisórias até o gabarito, 3E)**:
+  (i) sob a face acabada do FUNDO (afastamento ≤ meia largura) o revestimento é sempre
+  integral (concreto sobre aterro ou corte): o caminho de E nunca é recortado por T ali, e
+  T só separa corte de aterro abaixo de E (vale de T sob o fundo abaixo de E é aterro);
+  (ii) quando a face não alcança a altura revestida, a última paralela é prolongada e E
+  termina no PRIMEIRO encontro com T (mesma lógica da regra 5; toque tangente conta).
+  **A regra (i) prevalece sob o fundo**: o primeiro encontro da regra (ii) é procurado só
+  a partir da vertical da borda para fora; se o último canto está sob o fundo, E segue a
+  paralela sem recorte até a vertical da borda e só dali procura T (revisão 4, F).
+- **Eixo**: E de cada lado começa no eixo, na cota do seu primeiro ponto — em corte,
+  (0; zf − ef). Com o outro lado em aterro e a faixa dele passando do eixo abaixo de
+  zf − ef, a junção é vertical no eixo, sem triângulo a mais (revisão 4, G). Canto do
+  fundo antes do eixo (permitido quando o outro lado compensa): E fica como está.
+- **Corte** (a face sobe). Do eixo até a borda o caminho (paralela do fundo e, se C1 cai
+  antes da borda, a do primeiro talude) não é recortado (regra (i)). Da vertical da borda
+  para fora, onde o caminho passaria acima de T, E segue T (mín(caminho, T)); trechos
+  seguidos sobre T viram o trecho de T entre as pontas, desde que T fique abaixo do caminho entre eles (conferido no ponto médio, com folga de
+  `tol::COMPRIMENTO`). Com lombada de T (o caminho passa sob T entre dois cruzamentos do
+  mesmo segmento), E segue o caminho sob a lombada e volta a T depois: na volta H→Q, E não
+  sobe acima da altura revestida; no fundo além da borda, o bolsão sob a lombada é
+  revestimento e corte, e E acaba no início do último trecho sobre T (revisão 3, E). Se C1
+  cai além da borda (corte raso,
+  talude suave, fundo fino ou sem revestimento), o recorte começa na vertical da borda, em
+  (borda, cota do fundo − espessura do fundo): T que desce abaixo da paralela do fundo
+  depois do pé é seguido por E (com os vértices de T), sem aterro falso (revisão 2, A).
+  - A face alcança a altura revestida em Q: E sobe pela paralela até a cota de Q (H),
+    volta a Q na horizontal (reentrância) e segue a face. Na encosta (a paralela encontra
+    T em X abaixo da altura revestida), E segue T de X até a cota do topo (A) e volta a Q:
+    revestimento e corte ficam limitados à altura revestida.
+  - Não alcança (revestimento mais alto que o talude): a última paralela é prolongada até
+    o primeiro encontro com T além da vertical da borda (regra (ii) com a (i)). Se a
+    paralela já termina sobre T (além da borda), E acaba no início desse trecho. Sem
+    encontro dentro da faixa: `TaludeNaoFecha`.
+- **Aterro** (a face desce; altura revestida > 0 reveste o talude inteiro). Faixa do
+  talude: paralela a e por baixo da face, fechada pela normal no pé (N = pé deslocado).
+  Até a borda (afastamento ≤ meia largura), E é a envoltória inferior da faixa do fundo e
+  da faixa do talude, sem recorte. Além da borda, E = máx(faixa, T): o revestimento do
+  talude não entra no terreno natural; E termina onde passa a seguir T até o pé. Assim:
+  aterro espesso → E desce pela paralela até cruzar T (X) e o revestimento fecha por T até
+  o pé; aterro mais fino que o revestimento → E sobe na vertical na borda até T e o
+  revestimento do talude é só o que fica entre a face e T. As áreas variam sem salto
+  quando T passa pelo canto do fundo. Faixa do talude além do eixo (fundo estreito) é
+  limitada ao próprio lado (afastamento ≥ 0).
+- E fora do domínio do terreno é `ForaDoDominio(PontoForaDaSuperficie)` (nunca fecha em
+  silêncio).
+- Pontos seguidos de E (e da face) só se fundem se forem iguais, sem folga: um degrau
+  menor que `tol::COMPRIMENTO` (ex.: a paralela do talude em aterro começando 0,05 mm
+  abaixo da paralela do fundo) fica, porque tirá-lo muda a área em até tolerância ×
+  comprimento do lado. Era a divergência de 1,1e-5 m² em aterro dos dois lados da revisão
+  3 (crate, não oráculo; conferido refazendo a seção: a crate passou a bater com o oráculo).
+
+## Áreas (por polígono: recorte e laço)
+Laço L = E da esquerda para a direita e T de volta. O número de voltas de L é +1 onde T
+está acima de E e −1 onde E está acima de T. Cada área é a integral dele numa região,
+calculada recortando L (Sutherland–Hodgman) em cada faixa entre vértices da curva e
+medindo pelo laço:
+- corte total: abaixo de T; corte em rocha: abaixo de R; corte em solo = total − rocha;
+- aterro: acima de T (com sinal trocado);
+- revestimento: laço E, T até o pé da face, face de volta, T até o início de E.
+Área negativa além de `tol::AREA` é `AreaInconsistente` (defeito, não arredonda).
+
+## Corredor
+- Para cada estaca: ponto e azimute do eixo, cota do perfil, corte do terreno (o trecho
+  que contém o eixo) e da rocha (todos os trechos; a rocha pode ter outra origem) na
+  normal ao eixo, de −faixa a +faixa.
+- Ligação entre seções vizinhas por lado, entre as linhas de superfície (do eixo para
+  fora), **avançando sempre na linha cujo próximo vértice tem a menor distância acumulada
+  relativa** (empate: a seção de menor estaca). Triângulo com área em planta até
+  `tol::AREA` (paredes verticais) é descartado e contado.
+- A linha de superfície é a envoltória inferior de E (a TIN tem uma cota por ponto e não
+  representa a reentrância do topo do revestimento). Se E termina dentro da reentrância, a
+  linha sobe na vertical no ponto mais externo até o terreno nesse ponto (a superfície
+  acaba no terreno, nunca abaixo dele, mesmo com T subindo depois do pé).
+- **Cunha da TIN** (decisão do diretor, provisória até o gabarito do 3E): a área oficial é
+  a da seção (E com o degrau horizontal). A diferença entre a envoltória e E é exposta por
+  lado em `SecaoCalculada::area_cunha_tin` (e a soma em `area_cunha_tin_total`),
+  calculada como **corte sob a envoltória − corte sob E (com o ponto do eixo), os dois
+  recortados por T** — o que a TIN conta a mais, com T inclinado ou com vértice entre o pé
+  e o fim da envoltória (revisão 2, B); nunca negativa além de `tol::AREA`; o
+  corredor emite `AvisoCorredor::CunhaNaSuperficie` com estaca, lado e área quando ela
+  passa de `tol::AREA`. Casos fechados, com espessura e no talude, θ o ângulo do talude
+  com a horizontal e T acima do triângulo: **e²/sen 2θ** (0,25 m² com e = 0,5 a 45°);
+  talude vertical: **e·(T − cota do topo do revestimento)** — sem limite, cresce com a
+  altura do corte acima do revestimento. Com o pé entre Q e H a cunha inclui a faixa sob T
+  além do pé (ex.: 1:1, e = 0,5 até 3, T = 3,3 subindo 0,5/m depois de 5,3: 0,2086 por
+  lado).
+  O 3C2 deve descontar a cunha (por lado e estaca) do volume pela TIN para bater com a
+  semissoma das áreas.
+- `SecoesSeCruzam` (com as duas estacas e o lado da primeira; vale o par de menor estaca):
+  (a) duas seções quaisquer se tocam em planta (meias seções do eixo à ponta, inclusive
+  de lados opostos); (b) duas faixas da TIN não vizinhas (meia faixa entre seções
+  vizinhas, por lado) se sobrepõem em planta — pega eixos que voltam perto de si
+  (espiral) mesmo sem seções cruzadas; (c) triângulo da ligação invertido (seção seguinte
+  atrás da anterior). (a) e (b) usam grade uniforme sobre as caixas envolventes (célula =
+  mediana do tamanho das peças, no mínimo 1/64 da maior): custo ~ n·(peças por célula), não
+  n² (10 km a cada 1 m: milhões de testes de caixa, não 5e7 pares).
 
 ## O que só quem mexe aqui precisa saber
-- O talude muda quando a escavação cruza o topo de rocha. O ponto de troca é a
-  interseção do talude com a linha de rocha da seção, não uma cota fixa.
-- As classes de material e os taludes ainda vão sair das seções-tipo do DWG de exemplo
-  (decisão Q6 do briefing). Até lá, tudo é parâmetro; nenhum valor fixo no código.
-- Talude que não encontra o terreno dentro da faixa de busca é erro com a estaca e o
-  lado, para o plugin mostrar onde foi.
-- Área por material é calculada em coordenada da seção (afastamento, cota), que já é
-  local e pequena.
-- Ensecadeira, barragem e casa de força são seções-tipo novas sobre a mesma trait,
-  em fases seguintes.
+- `ErroCivil` não carrega posição: `SecaoTipo::aplicar` devolve `ErroCivil`; o lado vem
+  em `ErroNaSecao`, e estaca(s) e lado em `ErroNoCorredor`.
+- Ensecadeira, barragem e casa de força são seções-tipo novas sobre a mesma trait.
+
+## Pendências
+- Gabarito do Civil 3D (área de seção, 0,01 m²): passo 3E.
+- 3C2: descontar a cunha da TIN (ver Corredor); conferir com o gabarito no 3E.
+- Coordenadas absurdas (ex.: 1e300) perdem precisão na interpolação do terreno; não há
+  limite de faixa de coordenadas no perfil.
+- Regras (i) e (ii) (ver Linha de escavação) são provisórias: conferir com o gabarito
+  no 3E. Terreno de alta frequência resolvido na revisão 4 (F e G).
 
 ## Testes
-- Terreno plano e canal trapezoidal: área exata.
-- Seção toda em solo, toda em rocha e mista.
-- Terreno abaixo do fundo (aterro), talude que não fecha, largura zero.
-- Gabarito: áreas de seções do relatório do Civil 3D (0,01 m²).
+- Terreno plano: trapézio, bermas em solo, bermas em rocha, transição, revestimento (com e
+  sem altura alcançada), revestimento em aterro, todos com área à mão no comentário.
+- Correções da revisão 1 (`tests/correcoes.rs`, `tests/cunha_e_perfil.rs`): borda sobre T
+  no topo e dentro da folga, lado que acaba na borda com revestimento, aterro mais fino que
+  o revestimento, altura 0 em aterro, continuidade no canto, encosta, E fora do domínio,
+  trechos de rocha sobrepostos, cunha (45°, vertical, encosta), aviso na transição, limite
+  de bermas; e um teste por mutante vivo da revisão.
+- Uma regra de 2 a 8 por teste; talude vertical em solo, rocha e aterro; fundo zero.
+- Propriedade com semente fixa (gerador congruencial): corte − aterro = laço direto sobre
+  E e T; sem revestimento, corte = integral por faixas; também com vértices a menos de 1 m.
+- Oráculo independente (`tests/oraculo_revestimento.rs`, porte do oráculo da revisão 2):
+  corte, aterro e revestimento montados por peças a partir só da face, de T e dos
+  parâmetros (sem a E da crate), e a cunha de cada lado = corte sob a linha de superfície
+  − corte sob E, pelo recorte do próprio oráculo. 4 × 1500 seções (passos de 0,05 a 15 m,
+  bermas, verticais, aterro e corte mistos, com e sem rocha); ~5760 conferidas a 1e-6
+  relativo, ~5850 cunhas.
+  Mais 1500 seções com terreno de lombadas estreitas (passos de 0,05 a 0,3 m, variação de
+  até 0,4 m), que falham sem a correção E (`oraculo_terreno_com_lombadas`). Desde a
+  revisão 4 o oráculo segue as regras (i) e (ii) como o `oraculo4.py` do revisor (peças
+  partidas na vertical da borda; encontro procurado além dela), e confere a cunha com E
+  partida no eixo. Mais 1000 seções de terreno de alta frequência (vértice a cada 0,05 a
+  0,3 m, saltos de 0,3 a 1,5 m; `oraculo_terreno_de_alta_frequencia`, ~900 conferidas),
+  que falham sem a correção F.
+- Correções da revisão 2 (`tests/correcoes2.rs`, e testes de unidade em `corredor.rs`):
+  paralela do fundo além do pé recortada por T (queda a −0,05 e −1, fundo revestido, vale
+  de T com vértice), cunha com T subindo depois do pé e com T plano, cunhas assimétricas,
+  corredor com TIN = áreas + cunha em terreno não plano, T paralelo ao talude dentro da
+  folga; e um teste por mutante vivo (altura revestida na cota da berma, Q abaixo das
+  bermas, aterro vertical revestido, talude vertical revestido mais alto que o talude,
+  canto além do eixo de um lado só, faixas a distância 2, par de menor estaca com vários
+  cruzamentos, quadrilátero horário).
+- Corredor: eixo reto em terreno plano (volume pela TIN), seções que se cruzam em curva,
+  faixas que se sobrepõem em espiral, triângulo nulo descartado, `TaludeNaoFecha` com
+  estaca e lado, revestimento (volume da TIN = áreas + cunha, avisos), ligação com número
+  de bermas diferente, rocha com outra origem (inclinada), terreno com buraco.
+- Correções da revisão 3 (`tests/correcoes3.rs`): as duas provas do achado E (lombada na
+  volta H→Q: revestimento 6,6886869; lombada no fundo além da borda: 0,1574286), ramo com
+  Q com o canto além da borda e T descendo (mutante N5), canto pouco além da borda, a
+  0,04 m (mutante N11), e degrau de E menor que a tolerância em aterro (divergência de
+  1,1e-5).
+- Correções da revisão 4 (`tests/correcoes4.rs`): F — vale de T sob C1 com altura revestida
+  acima da face (revestimento 3,9443297, aterro 0,0057588, corte 7,2950885; E termina no
+  encontro além da borda, também o M7), vale entre C1 e a borda no ramo com Q (3,7827747;
+  aterro 0,0250342), casos 356372 e 197992 com os números do oráculo 4; M7 com C1 além da
+  borda acima de T (E acaba no encontro da paralela do fundo); G — E do lado em corte
+  começa em (0; zf − ef) com o outro lado em aterro vertical (0,048 a menos em corte e
+  revestimento: 0,6209423 / 0,7714423).

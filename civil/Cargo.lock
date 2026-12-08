@@ -31,6 +31,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "civil_secao"
+version = "0.1.0"
+dependencies = [
+ "civil_alinhamento",
+ "civil_base",
+ "civil_superficie",
+]
+
+[[package]]
 name = "civil_superficie"
 version = "0.1.0"
 dependencies = [
