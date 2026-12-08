@@ -1,0 +1,20 @@
+# Adução sobre o prisma (prisma.xml): canal em escoamento uniforme e circuito com os três
+# tipos de elemento. Usado pelos testes de hidráulica.
+landxml = prisma.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+secao.largura_fundo = 4
+secao.talude_solo = 1
+secao.talude_rocha = 0,5
+secao.talude_aterro = 2
+
+hidraulica.vazao = 5
+canal.n = 0,03
+
+# Vazão do circuito: própria (turbinada), diferente da do canal (hidraulica.vazao = 5).
+aducao.vazao = 8
+aducao.queda_bruta = 30
+aducao.1 = conduto; rotulo=Tubulação forçada; comprimento=100; diametro=2; formula=manning; n=0,012
+aducao.2 = localizada; rotulo=Grade; k=0,3; area=6
+aducao.3 = conduto; rotulo=Conduto Darcy; comprimento=200; diametro=1,5; formula=darcy; rugosidade=0,0003
+aducao.4 = canal; rotulo=Canal de fuga; comprimento=150; largura_fundo=4; talude_esquerdo=1; talude_direito=1; altura_maxima=3; n=0,025; declividade=0,001

@@ -25,7 +25,7 @@ Limitações conhecidas do detector lexical de literais (é texto, não parser):
     ``tests.rs`` também.
 
 Fonte das regras: plano da etapa 2 (seção "civil/scripts/regras.py") e seção 2
-do ARCHITECTURE.md (grafo de dependências entre as 8 crates).
+do ARCHITECTURE.md (grafo de dependências entre as crates).
 """
 
 from __future__ import annotations
@@ -52,6 +52,12 @@ from typing import Callable, NamedTuple
 #: Crate de plugin: única que pode depender de ``ocs_*`` e não é "de cálculo".
 PLUGIN = "trsul_civil_plugin"
 
+#: Crate de aplicação (programa de linha de comando ``trsul-civil``): pode depender de todas as
+#: crates de cálculo, mas não de ``ocs_*``, de janela, GPU ou UI, nem do plugin. Nenhuma outra
+#: crate pode depender dela. Tem ``lib.rs`` com ``#![forbid(unsafe_code)]`` (a lógica fica
+#: nele; o ``main.rs`` só escreve a saída) e entra na regra de literais.
+APLICACAO = "civil_cli"
+
 _CALCULO = [
     "civil_base",
     "civil_superficie",
@@ -61,6 +67,9 @@ _CALCULO = [
     "civil_hidraulica",
     "civil_landxml",
 ]
+
+#: Crates cujo ``src/`` a regra de literais varre: as de cálculo e a de aplicação.
+_VARRIDAS = [*_CALCULO, APLICACAO]
 
 #: Dependências diretas permitidas entre crates do workspace (ARCHITECTURE.md, seção 2).
 #: Toda crate prevista está aqui, mesmo que ainda não exista no workspace.
@@ -72,6 +81,7 @@ PERMITIDO: dict[str, frozenset[str]] = {
     "civil_volume": frozenset({"civil_base", "civil_secao", "civil_superficie"}),
     "civil_hidraulica": frozenset({"civil_base"}),
     "civil_landxml": frozenset({"civil_base", "civil_superficie", "civil_alinhamento"}),
+    APLICACAO: frozenset(_CALCULO),
     PLUGIN: frozenset(_CALCULO),
 }
 
@@ -86,6 +96,9 @@ EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     "civil_hidraulica": frozenset(),
     # memchr: dependência obrigatória do roxmltree desde a 0.21 (conferido em 07/12/2026)
     "civil_landxml": frozenset({"roxmltree", "memchr"}),
+    # as mesmas transitivas do civil_landxml, de que o civil_cli depende; sem dependência
+    # externa direta e sem `ocs_*`
+    APLICACAO: frozenset({"roxmltree", "memchr"}),
     PLUGIN: None,
 }
 
@@ -495,7 +508,7 @@ def comando_literais(raiz: Path = RAIZ_CIVIL) -> int:
         print(f"ERRO: {raiz}/crates/civil_base/src/lib.rs não existe (raiz errada?)", file=sys.stderr)
         return 1
     total, falhas = 0, []
-    for nome in _CALCULO:
+    for nome in _VARRIDAS:
         src = raiz / "crates" / nome / "src"
         for arq in sorted(src.rglob("*.rs")):
             rel = arq.relative_to(src)
@@ -562,12 +575,15 @@ def _verificar_falso(pacotes: dict[str, dict]) -> set[str]:
 
 
 def _workspace_limpo() -> dict[str, dict]:
-    """Workspace falso conforme: 4 crates, com roxmltree e ocs_plugin_api."""
+    """Workspace falso conforme: 5 crates (inclui a de aplicação), com roxmltree e ocs_plugin_api."""
     return {
         "civil_base": {"membro": True},
         "civil_superficie": {"membro": True, "deps": [("civil_base", "normal")]},
         "civil_landxml": {"membro": True, "deps": [
             ("civil_base", "normal"), ("civil_superficie", "normal"), ("roxmltree", "normal")]},
+        APLICACAO: {"membro": True, "deps": [
+            ("civil_base", "normal"), ("civil_superficie", "normal"),
+            ("civil_landxml", "normal")]},
         PLUGIN: {"membro": True, "deps": [
             ("civil_base", "normal"), ("civil_superficie", "normal"),
             ("civil_landxml", "normal"), ("ocs_plugin_api", "normal")]},
@@ -623,6 +639,21 @@ def _casos_isolamento() -> list[tuple[str, Callable[[dict], None], set[str]]]:
         ("plugin depende direto de `iced`", dep(PLUGIN, "iced"), {"c"}),
         ("build-dependency externa conta no fecho", dep("civil_base", "serde", "build"), {"b"}),
         ("`memchr` direto em civil_base reprova em `b`", dep("civil_base", "memchr"), {"b"}),
+        ("civil_cli depende de crate de cálculo e de `roxmltree` transitivo: passa",
+         dep(APLICACAO, "civil_landxml"), set()),
+        ("civil_cli depende de `ocs_model`", dep(APLICACAO, "ocs_model"), {"b", "c"}),
+        ("civil_cli depende de `iced`", dep(APLICACAO, "iced"), {"b", "c"}),
+        ("civil_cli depende de externa fora da lista (`serde`)", dep(APLICACAO, "serde"), {"b"}),
+        ("civil_cli depende de `roxmltree` direto: passa (está na lista)",
+         dep(APLICACAO, "roxmltree"), set()),
+        ("civil_cli depende do plugin (e, por ele, de `ocs_plugin_api`)",
+         dep(APLICACAO, PLUGIN), {"a", "b", "c"}),
+        ("o plugin depende de civil_cli", dep(PLUGIN, APLICACAO), {"a"}),
+        ("crate de cálculo depende de civil_cli (civil_landxml -> civil_cli)",
+         dep("civil_landxml", APLICACAO), {"a"}),
+        ("civil_cli sem `forbid(unsafe_code)`", mudar(APLICACAO, forbid=False), {"e"}),
+        ("civil_cli sem `[lints] workspace = true`", mudar(APLICACAO, lints=False), {"d"}),
+        ("civil_cli com dev-dependency externa", dep(APLICACAO, "proptest", "dev"), {"dev"}),
     ]
 
 
@@ -683,6 +714,8 @@ def _teste_literais() -> list[tuple[str, bool]]:
     exige("literais: pasta `tests/` é ignorada", ig("civil_volume", Path("tests/limites.rs")))
     exige("literais: `tests.rs` é ignorado", ig("civil_volume", Path("tests.rs")))
     exige("literais: `lib.rs` não é ignorado", not ig("civil_base", Path("lib.rs")))
+    exige("literais: `main.rs` do civil_cli não é ignorado", not ig("civil_cli", Path("main.rs")))
+    exige("literais: `tol.rs` no civil_cli NÃO é isento", not ig("civil_cli", Path("tol.rs")))
     exige("literais: `estaca.rs` não é ignorado", not ig("civil_base", Path("estaca.rs")))
 
     # Varredura em disco (diretório temporário fora do repositório).
@@ -708,6 +741,12 @@ def _teste_literais() -> list[tuple[str, bool]]:
           arvore({lib: "fn f() {}\n", "crates/civil_hidraulica/src/constantes.rs": "const T: f64 = 1e-6;\n"}) == 1)
     exige("literais em disco: `civil_base/src/constantes.rs` é isento",
           arvore({lib: "fn f() {}\n", "crates/civil_base/src/constantes.rs": "const T: f64 = 1e-6;\n"}) == 0)
+    exige("literais em disco: `x == 0.0` no civil_cli falha",
+          arvore({lib: "fn f() {}\n", "crates/civil_cli/src/main.rs": "fn g(x: f64) { if x == 0.0 {} }\n"}) == 1)
+    exige("literais em disco: tolerância solta no civil_cli falha",
+          arvore({lib: "fn f() {}\n", "crates/civil_cli/src/lib.rs": "const T: f64 = 1e-6;\n"}) == 1)
+    exige("literais em disco: o civil_cli em `tests/` é ignorado",
+          arvore({lib: "fn f() {}\n", "crates/civil_cli/src/tests/a.rs": "const T: f64 = 1e-6;\n"}) == 0)
     exige("literais em disco: árvore vazia dá erro", arvore({}) == 1)
     return resultados
 

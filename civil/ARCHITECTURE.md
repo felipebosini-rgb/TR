@@ -33,6 +33,7 @@ civil_base ◄── civil_superficie ◄──┐
     ▲   ▲── civil_alinhamento ◄── civil_secao ◄── civil_volume
     │   ▲── civil_hidraulica (usa a seção só pela trait SecaoMolhada)
     │   ▲── civil_landxml (lê para superficie e alinhamento)
+    ├────── civil_cli (binário trsul-civil; depende de todas as de cálculo, sem ocs_*)
     └────── trsul_civil_plugin (cdylib; depende de todas e de ocs_plugin_api)
 ```
 
@@ -45,10 +46,14 @@ civil_base ◄── civil_superficie ◄──┐
 | `civil_volume` | semissoma por estaca e volume entre superfícies, por material | base, secao, superficie |
 | `civil_hidraulica` | Manning, profundidade normal, perda de carga por trecho e localizada | base |
 | `civil_landxml` | leitura e escrita de LandXML (gabarito, importação, volta ao Civil 3D) | base, superficie, alinhamento, `roxmltree` |
+| `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `hidraulica`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV | todas as de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`) |
 | `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `ocs_plugin_api` |
 
-As sete primeiras não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
+As sete primeiras (as "de cálculo") não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
 `cargo test`. Sem ciclo. O plugin não faz conta: converte, chama o motor e grava.
+A `civil_cli` é crate de aplicação: tem `lib.rs` com toda a lógica (testável, sem `print_*`) e um
+`main.rs` fino, o único arquivo que escreve na saída padrão e na de erro. Pode depender de todas as
+de cálculo; nenhuma outra crate depende dela. Sem `ocs_*`, janela, GPU ou UI (`scripts/regras.py`).
 
 ## 3. Tipos na fronteira
 
@@ -70,6 +75,7 @@ As sete primeiras não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam 
 | Declividade | `DECLIVIDADE` | 1e-7 m/m | fundo de canal, rampa de perfil |
 | Vazão | `VAZAO` | 1e-6 m³/s | comparação e vazão nula |
 | Relativa hidráulica | `RELATIVA_HIDRAULICA` | 1e-10 (adimensional) | parada da bisseção: largura do intervalo relativa à altura máxima da seção |
+| Relativa de teste | `RELATIVA_TESTE` | 1e-9 (adimensional) | testes que comparam um resultado com a conta à mão (`tol::igual_relativa_teste`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
@@ -121,11 +127,13 @@ pub trait SecaoMolhada {
 pub trait PerdaDeCarga {
     fn perda(&self, vazao: f64) -> Result<f64, ErroCivil>;          // m
 }
-// civil_volume
+// civil_volume (implementada: SemissomaPorEstaca; EntreSuperficies fica para o passo 3C2)
 pub trait MetodoDeVolume {
     fn calcular(&self, entrada: &EntradaVolume) -> Result<RelatorioVolume, ErroCivil>;
 }
 ```
+`EntradaVolume` = seções (estaca e `AreasSecao`) em ordem, validadas; `RelatorioVolume` = método, linhas
+por estaca (áreas, parciais, acumulados), totais e avisos. A assinatura da trait não mudou no passo 3C1.
 Geometria degenerada devolve `Err(ErroCivil::...)` ou `None`; nenhuma função entra em pânico.
 
 ## 7. Persistência, undo e comandos (só no plugin)

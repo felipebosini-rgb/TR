@@ -14,6 +14,19 @@ name = "civil_base"
 version = "0.1.0"
 
 [[package]]
+name = "civil_cli"
+version = "0.1.0"
+dependencies = [
+ "civil_alinhamento",
+ "civil_base",
+ "civil_hidraulica",
+ "civil_landxml",
+ "civil_secao",
+ "civil_superficie",
+ "civil_volume",
+]
+
+[[package]]
 name = "civil_hidraulica"
 version = "0.1.0"
 dependencies = [
@@ -44,6 +57,14 @@ name = "civil_superficie"
 version = "0.1.0"
 dependencies = [
  "civil_base",
+]
+
+[[package]]
+name = "civil_volume"
+version = "0.1.0"
+dependencies = [
+ "civil_base",
+ "civil_secao",
 ]
 
 [[package]]

@@ -1,0 +1,189 @@
+# civil_cli
+
+Programa de linha de comando `trsul-civil` (passo 3C1). Crate de aplicação: pode depender de todas
+as crates de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`), nunca de
+`ocs_*`. `src/lib.rs` tem toda a lógica (sem `print_*`, testável); `src/main.rs` só lê os argumentos,
+chama `civil_cli::executar`, escreve a saída e devolve o código de saída (usa `write_all`, para não
+entrar em pânico com pipe fechado) e é o único arquivo com `#![allow(clippy::print_stdout,
+clippy::print_stderr)]`.
+
+## Comandos
+```
+trsul-civil sumario ARQUIVO.xml
+trsul-civil volumes PROJETO.txt
+trsul-civil hidraulica PROJETO.txt
+trsul-civil ajuda          (também -h e --help)
+```
+- Resultado (CSV) na saída padrão; avisos e erros na de erro, em português, uma linha cada,
+  prefixados `aviso:` e `erro:`.
+- Código de saída: **0** ok; **1** erro nos dados (mensagem com arquivo, linha, estaca e lado quando
+  houver); **2** uso errado (comando desconhecido, número de argumentos errado).
+- CSV: separador `;`, vírgula decimal, sem separador de milhar, cabeçalho na primeira linha. 3 casas
+  para cota, comprimento, área e volume; 4 para velocidade, Froude e `n`; 6 para declividade.
+  Nunca sai NaN nem infinito: valor não finito vira célula vazia, e erro de trecho vai na coluna
+  `erro`. Textos de célula não levam `;` (vira vírgula) nem quebra de linha. Zero negativo vira `0,000`.
+- Números em mensagens (metros, ângulos, áreas) também levam vírgula decimal. Estaca que a notação
+  `E n+d` não escreve (acima de 1e12 m) aparece em metros, como `10000000000000,000 m`.
+- Estaca formatada: `E 12+7,350`, com o **comprimento da estaca** (`estacas.comprimento`, padrão 20 m),
+  que não depende do intervalo de cálculo (`estacas.intervalo`): calcular a cada 10 m não faz
+  `E 2+0,000` valer 20 m (vale 40 m).
+- O LandXML precisa estar em UTF-8 (o leitor lê o arquivo como texto UTF-8).
+
+## `projeto.txt`
+Linhas `chave = valor`; linha vazia é ignorada. **`#` só é comentário quando é o primeiro caractere
+não branco da linha** (a linha inteira é comentário); no meio de uma linha o `#` faz parte do valor
+(`revestimento.material = concreto #2 (fck 25)` passa inteiro). Por isso comentário no fim da linha
+de uma chave não existe: depois de um número ele deixa lixo e dá erro de número com a linha; depois
+de um nome vira parte do nome. **Chave desconhecida, repetida, linha sem `=`, valor vazio ou número
+inválido: erro com o número da linha.**
+Números aceitam vírgula ou ponto decimal (`1,5` ou `1.5`); `1.000,5`, NaN e infinito são recusados.
+**O ponto é sempre decimal**: um número com ponto seguido de exatamente 3 dígitos e parte inteira de
+1 a 3 dígitos sem zero à esquerda (`1.000`, `12.500`), que parece separador de milhar, é lido como 1
+e 12,5 e sai um aviso (`aviso: linha N: ...`) dizendo isso e o que escrever para dizer mil. O aviso
+sai também quando o comando falha depois da leitura (por exemplo `secao.faixa_busca = 1.000` e o
+corredor recusa a seção): os avisos da leitura vêm antes da linha `erro:`, que é a última.
+Caminhos relativos são relativos à pasta do `projeto.txt`. Exemplo comentado, que roda sobre o
+LandXML sintético dos testes: `exemplos/projeto-exemplo.txt`.
+
+| Chave | Obrigatória | Padrão e observações |
+|---|---|---|
+| `landxml` | sim | caminho do LandXML |
+| `superficie.terreno` | sim | nome da superfície (veja `sumario`) |
+| `superficie.rocha` | não | sem ela, todo o corte é solo e sai um aviso |
+| `eixo` | não | nome do alinhamento; se omitido, vale o único do arquivo (senão erro listando os nomes) |
+| `perfil` | não | nome do `ProfAlign`; mesma regra |
+| `estacas.intervalo` | não | m; padrão 20; de quanto em quanto se calcula uma seção (frequência do cálculo) |
+| `estacas.comprimento` | não | m; padrão 20; comprimento da estaca, usado SÓ para ler (`estacas.inicio`, `estacas.fim`) e escrever (CSV, avisos, erros) estacas no formato `E n+d`; independente de `estacas.intervalo`; só vale o que `Estaca::formatar`/`Estaca::ler` aceitam (de 1 mm a 1e12 m), senão erro com a linha |
+| `estacas.inicio`, `estacas.fim` | não | em metros ou no formato de estaca de `Estaca::ler` (`E 12+10,000`, com o `estacas.comprimento`); início e fim entram como estacas também |
+| `secao.largura_fundo` | sim | m |
+| `secao.faixa_busca` | não | m; padrão `FAIXA_PADRAO` (200) |
+| `secao.X` | ver abaixo | valor para os dois lados |
+| `secao.esquerdo.X`, `secao.direito.X` | não | sobrescrevem só aquele lado |
+| `revestimento.espessura_fundo`, `.espessura_taludes`, `.altura` | juntas | m; se qualquer chave `revestimento.*` existe, as três são obrigatórias |
+| `revestimento.material` | não | texto; padrão `revestimento` |
+| `hidraulica.vazao` | no `hidraulica` | m³/s |
+| `canal.n` | no `hidraulica` | n de Manning |
+| `canal.sentido` | não | `crescente` (padrão: a água corre para as estacas maiores) ou `decrescente` |
+| `aducao.vazao` | se há qualquer `aducao.*` | m³/s; vazão do circuito de adução (por exemplo a turbinada). O circuito usa só ela, nunca `hidraulica.vazao` (a do canal de desvio). Falta dá erro com a chave |
+| `aducao.queda_bruta` | se há qualquer `aducao.*` | m |
+| `aducao.1`, `aducao.2`, ... | não | elementos do circuito, contíguos e em ordem |
+
+`X` por lado (talude = H por V, `1,5` = 1,5H:1V): `talude_rocha`, `berma_rocha_altura`,
+`berma_rocha_largura`, `largura_transicao`, `talude_solo`, `berma_solo_altura`,
+`berma_solo_largura`, `talude_aterro`. Decisões sobre o que é obrigatório (o plano era omisso):
+`talude_solo` e `talude_aterro` são obrigatórios; `talude_rocha` só se há `superficie.rocha` (sem
+rocha, vale o de solo, que não é usado); as bermas e a transição são opcionais (zero ou ausente
+desliga); altura e largura de berma vêm juntas (uma só, positiva, é erro dizendo a que falta).
+
+`aducao.N` = `tipo; campo=valor; ...` (campo desconhecido, repetido ou faltando é erro com a linha;
+`rotulo` é opcional e, sem ele, o rótulo é `aducao.N`):
+- `conduto; rotulo=..; comprimento=..; diametro=..; formula=manning; n=..` ou
+  `formula=darcy; rugosidade=..` (m; o campo da outra fórmula é recusado);
+- `localizada; rotulo=..; k=..; area=..`;
+- `canal; rotulo=..; comprimento=..; largura_fundo=..; talude_esquerdo=..; talude_direito=..;
+  altura_maxima=..; n=..; declividade=..`.
+`aducao.N` fora de ordem (começar em 2, pular um número, o 3 antes do 2) é erro na linha do
+elemento errado; `aducao.0` e `aducao.01` não são elementos.
+
+## `volumes`
+Lê o LandXML; escolhe terreno, rocha, eixo e perfil por nome (nome que não existe é erro listando
+os que existem); monta as estacas com `civil_alinhamento::estacas_de_calculo` recortadas por
+`estacas.inicio` e `estacas.fim` (início e fim entram também; início ou fim fora do trecho comum do
+eixo e do perfil, ou fim ≤ início, é erro); calcula o `Corredor`, `EntradaVolume::do_corredor` e a
+semissoma de `civil_volume`. No máximo `MAX_ESTACAS` = 100 000 estacas (acima, erro pedindo
+intervalo maior).
+
+CSV: uma linha por estaca — `estaca;estaca_m;` cinco áreas (`area_corte_total_m2`,
+`area_corte_solo_m2`, `area_corte_rocha_m2`, `area_aterro_m2`, `area_revestimento_m2`), cinco
+parciais (`parcial_*_m3`), cinco acumulados (`acumulado_*_m3`) e `material_revestimento` — e a linha
+final `TOTAL`: áreas vazias, parciais e acumulados iguais aos totais, e o nome do material do
+revestimento na última coluna. Avisos (todos com a estaca quando há uma): do projeto (sem rocha),
+do eixo (quebra de direção), das superfícies (faces descartadas), das seções (por exemplo "margem
+sem contenção", "rocha acima do talude em solo"; o aviso "sem Rocha" por seção é suprimido quando
+o projeto não tem rocha, porque já saiu uma vez), do corredor (cunha da TIN, por estaca e lado) e do
+volume.
+
+## `hidraulica`
+Tabela do canal e, se o projeto tem `aducao.*`, o circuito.
+- **Trechos = rampas entre PIVs consecutivos** do perfil, recortadas ao intervalo de estacas. As
+  **curvas verticais são ignoradas** (a rampa vale de PIV a PIV; as seções do corredor, porém, usam
+  a cota real do perfil). Declividade = −rampa no sentido crescente e +rampa no decrescente
+  (positiva quando o fundo desce a jusante); trecho de fundo plano ou adverso falha com o erro da
+  `civil_hidraulica` (`declividade deve ser positivo`). As linhas saem sempre em ordem crescente de
+  estaca, com estaca inicial < final, qualquer que seja o sentido.
+- **Seção hidráulica do trecho** (trapezoidal, até a primeira quebra da face), tirada da **face
+  acabada** das seções do corredor com estaca dentro do trecho (pontas incluídas): por lado, o
+  primeiro segmento da face a partir da borda do fundo dá o talude (|Δx|/Δy) e a altura até a
+  primeira quebra (berma, transição, troca de talude ou fim no terreno; segmentos seguintes de
+  mesmo talude contam como o mesmo). Por trecho: talude de cada lado = o **menor** H/V entre as
+  seções (o mais íngreme tem menos área); altura máxima = a menor das alturas dos dois lados em
+  todas as seções; largura de fundo = `secao.largura_fundo`. Se o talude varia mais que
+  `tol::DECLIVIDADE` (ou a altura mais que `tol::COMPRIMENTO`) dentro do trecho, sai um aviso.
+- **Margem sem contenção:** lado cuja face não sobe a partir da borda (aterro, ou lado que acaba na
+  borda) tem altura 0: o trecho falha sozinho (`erro` = "nível acima da primeira berma ... (margem
+  sem contenção)", que é o `ForaDoAlcance` da `civil_hidraulica`) e sai um aviso com a estaca e o
+  lado. Os outros trechos seguem. Quando a primeira quebra da face (berma ou transição) cai no
+  próprio fundo (a face sobe no máximo `tol::COMPRIMENTO` e quebra), o trecho também falha com
+  `ForaDoAlcance`, mas a mensagem e o aviso dizem "a primeira quebra da face está no fundo, sem
+  altura acima dele", e não "margem sem contenção". Quando a menor altura adotada do trecho é menor que 1 mm (a primeira berma, transição ou troca
+  de talude está logo acima do fundo, por exemplo o topo da rocha 0,4 mm acima dele), sai um aviso
+  que diz isso, com a estaca e o lado, porque o CSV (3 casas) escreveria `0,000` e o trecho falharia com
+  «nível acima da primeira berma» sem explicação. Trecho com erro **não** muda o código de saída (continua 0), por
+  ser resultado da tabela; fica na coluna `erro` e num aviso.
+- CSV do canal: `estaca_inicial;estaca_final;comprimento_m;declividade_m_m;n;largura_fundo_m;
+  talude_esquerdo_hv;talude_direito_hv;altura_maxima_m;profundidade_normal_m;
+  profundidade_critica_m;velocidade_ms;froude;regime;folga_m;perda_m;erro` (regime:
+  `subcritico`, `critico` ou `supercritico`; perda = declividade × comprimento).
+- Circuito (vazão `aducao.vazao`): linha em branco e CSV `rotulo;tipo;perda_m;aviso` (tipo: `conduto`, `canal`,
+  `localizada`) com as linhas `TOTAL` e `QUEDA_LIQUIDA`; queda líquida negativa leva o aviso na
+  linha e em stderr. Erro num elemento (`aducao.N «rótulo» (linha L): ...`) dá código 1, mas a
+  tabela do canal já calculada sai na saída padrão.
+- Viscosidade do Darcy-Weisbach: a padrão da água (`civil_base::constantes`); não há chave para ela.
+
+## `sumario`
+CSV de superfícies (`superficie;pontos;faces;faces_invisiveis`) e, depois de uma linha em branco,
+de alinhamentos (`alinhamento;elementos;perfis_projeto;perfis_superficie;nao_suportados`; listas de
+nomes separadas por ` | `).
+
+## Testes
+`tests/` (dados gerados por código com semente fixa em `tests/comum/mod.rs`, gravados em
+`tests/dados/` e conferidos a cada execução):
+- `projeto.rs`: leitor (chave desconhecida, repetida, sem `=`, valor vazio, número inválido, vírgula
+  e ponto, aviso de ponto que parece milhar, comentário só no começo da linha (`#` no meio do
+  valor), BOM e CRLF, caminho relativo e absoluto, `aducao.N` fora de ordem, `aducao.vazao` e
+  `aducao.queda_bruta` obrigatórias, campos da adução, estacas em metros e em formato de estaca com
+  `estacas.comprimento` independente do intervalo) e texto aleatório sem pânico.
+- `prisma.rs`: terreno plano (10), rocha plana (7), eixo reto, perfil em rampa constante;
+  `volumes` pela biblioteca e pelo binário contra a conta à mão (corte 5167 m³ = solo 3150 + rocha
+  2017) e formato do CSV.
+- `sintetico.rs`: projeto completo (terreno ondulado, rocha, eixo com uma curva, perfil com um PIV,
+  bermas, transição, revestimento); CSV de `volumes` e de `hidraulica` comparados com
+  `esperado_volumes.csv` e `esperado_hidraulica.csv`; o exemplo comentado.
+- `hidraulica.rs`: Manning do trapézio conferido à mão numa linha do canal; taludes diferentes nos
+  dois lados; terreno inclinado na transversal (menor altura); topo da rocha cruzando o fundo (menor
+  talude, avisos de variação); recorte por `estacas.inicio`/`estacas.fim` (comprimento, declividade
+  e perda); trecho em aterro que falha sozinho; sentido decrescente; rótulos e erro "fora do trecho" com `estacas.comprimento` 25 e `estacas.intervalo` 10;
+  altura quase nula (aviso); `volumes` do projeto em aterro
+  (1838,4 m³ de corte e 198,4 m³ de aterro, à mão); adução com Manning, Darcy, localizada e canal
+  (conta à mão no comentário), vazão própria `aducao.vazao`, canal com taludes diferentes; queda
+  líquida negativa; erro no circuito. A mensagem de "quebra no fundo" é coberta por teste unitário
+  de `cmd_hidraulica.rs` (o corredor não gera esse caso por LandXML).
+- `binario.rs`: códigos de saída 0, 1 e 2 pelo binário (`CARGO_BIN_EXE_trsul-civil`), ajuda,
+  recorte `estacas.inicio`/`estacas.fim`, `estacas.comprimento` contra `estacas.intervalo` e seus
+  limites (1 mm a 1e12 m), aviso de milhar (com sucesso e com erro depois da leitura), vírgula
+  decimal nas mensagens, quebra do eixo, valores absurdos sem pânico, limite de estacas.
+- Os arquivos temporários dos testes ficam numa pasta própria por teste, sob `temp_dir`, e são
+  apagados ao fim (guarda `Drop` em `tests/comum/mod.rs`).
+- `sumario.rs` e `corredor_volume.rs` (a semissoma sobre corredores reais; ver `civil_volume.md`).
+
+**Regerar os arquivos de `tests/dados/`** (só quando a mudança for intencional, e depois de conferir
+o resultado à mão): `CIVIL_CLI_REGERAR=1 cargo test -p civil_cli -j 3 -- --test-threads=1`. Sem a
+variável, os testes só comparam e reprovam se o arquivo difere. O sintético não prova que o leitor
+entende o arquivo do Civil 3D nem que os números batem com os da equipe (passo 3E).
+
+## Pendências
+- Gabarito do Civil 3D (passo 3E): volumes, áreas e a convenção da face acabada.
+- Volume entre superfícies (3C2) e o desconto da cunha da TIN.
+- Curvas verticais ignoradas no trecho hidráulico; seção composta (nível acima da primeira berma),
+  remanso e dique em aterro estão fora da etapa 3.
+- Leitura de LandXML só em UTF-8.

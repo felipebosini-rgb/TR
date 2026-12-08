@@ -1,0 +1,8 @@
+# Terreno descendo para o norte; o trecho de 50 a 100 m passa de corte a aterro.
+landxml = aterro.xml
+superficie.terreno = TOPOGRAFIA
+secao.largura_fundo = 4
+secao.talude_solo = 1
+secao.talude_aterro = 2
+hidraulica.vazao = 5
+canal.n = 0,025

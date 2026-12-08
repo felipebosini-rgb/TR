@@ -1,0 +1,28 @@
+# Projeto sintético completo (terreno ondulado, rocha, eixo com uma curva, um PIV).
+landxml = sintetico.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+eixo = Eixo Desvio
+perfil = Greide
+
+estacas.intervalo = 20
+
+secao.largura_fundo = 6
+secao.faixa_busca = 100
+secao.talude_rocha = 0,25
+secao.talude_solo = 1,5
+secao.direito.talude_solo = 2
+secao.talude_aterro = 2
+secao.berma_rocha_altura = 5
+secao.berma_rocha_largura = 3
+secao.berma_solo_altura = 4
+secao.berma_solo_largura = 2
+secao.largura_transicao = 1,5
+
+revestimento.espessura_fundo = 0,15
+revestimento.espessura_taludes = 0,10
+revestimento.altura = 3
+revestimento.material = concreto projetado
+
+hidraulica.vazao = 40
+canal.n = 0,018

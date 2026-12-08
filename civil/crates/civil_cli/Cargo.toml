@@ -1,0 +1,28 @@
+[package]
+name = "civil_cli"
+description = "Programa de linha de comando trsul-civil: sumário de LandXML, volumes e hidráulica do canal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "civil_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "trsul-civil"
+path = "src/main.rs"
+
+[dependencies]
+civil_base = { path = "../civil_base" }
+civil_superficie = { path = "../civil_superficie" }
+civil_alinhamento = { path = "../civil_alinhamento" }
+civil_secao = { path = "../civil_secao" }
+civil_volume = { path = "../civil_volume" }
+civil_hidraulica = { path = "../civil_hidraulica" }
+civil_landxml = { path = "../civil_landxml" }

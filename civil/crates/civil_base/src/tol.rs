@@ -1,6 +1,7 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
-//! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], que é adimensional.
+//! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`] e [`RELATIVA_TESTE`],
+//! que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -19,6 +20,9 @@ pub const VAZAO: f64 = 1e-6;
 /// Tolerância relativa (adimensional) dos cálculos hidráulicos: parada da bisseção, quando a
 /// largura do intervalo cai a esta fração da altura máxima da seção.
 pub const RELATIVA_HIDRAULICA: f64 = 1e-10;
+/// Tolerância relativa (adimensional) dos testes que comparam um resultado calculado com a
+/// conta feita à mão (volume de um prisma, área de um trapézio): `1e-9` do maior módulo.
+pub const RELATIVA_TESTE: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -83,6 +87,14 @@ pub fn nulo_vazao(a: f64) -> bool {
 /// forem idênticos.
 pub fn igual_relativa_hidraulica(a: f64, b: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= RELATIVA_HIDRAULICA * a.abs().max(b.abs())
+}
+
+/// Indica se dois valores diferem no máximo de [`RELATIVA_TESTE`] vezes o maior dos módulos
+/// (`|a - b| <= RELATIVA_TESTE * max(|a|, |b|)`); `false` se NaN ou infinito. Perto de zero a
+/// comparação é quase exata: dois valores só são iguais a 0 se forem idênticos (para esperado
+/// nulo, use `nulo_*` da grandeza).
+pub fn igual_relativa_teste(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= RELATIVA_TESTE * a.abs().max(b.abs())
 }
 
 #[cfg(test)]
@@ -181,6 +193,38 @@ mod testes {
         assert_eq!(DECLIVIDADE.to_bits(), 1e-7_f64.to_bits());
         assert_eq!(VAZAO.to_bits(), 1e-6_f64.to_bits());
         assert_eq!(RELATIVA_HIDRAULICA.to_bits(), 1e-10_f64.to_bits());
+        assert_eq!(RELATIVA_TESTE.to_bits(), 1e-9_f64.to_bits());
+    }
+
+    #[test]
+    fn relativa_teste() {
+        // Escala 1: dentro e fora do limite, nos dois sentidos.
+        assert!(igual_relativa_teste(1.0, 1.0));
+        assert!(igual_relativa_teste(1.0, 1.0 + 0.5 * RELATIVA_TESTE));
+        assert!(igual_relativa_teste(1.0 + 0.5 * RELATIVA_TESTE, 1.0));
+        assert!(!igual_relativa_teste(1.0, 1.0 + 2.0 * RELATIVA_TESTE));
+        assert!(!igual_relativa_teste(1.0 + 2.0 * RELATIVA_TESTE, 1.0));
+        // Escala 1e6 (volume de um prisma grande): o mesmo erro relativo vale mais em absoluto.
+        let grande = 1.0e6;
+        assert!(igual_relativa_teste(
+            grande,
+            grande * (1.0 + 0.5 * RELATIVA_TESTE)
+        ));
+        assert!(!igual_relativa_teste(
+            grande,
+            grande * (1.0 + 2.0 * RELATIVA_TESTE)
+        ));
+        // Sinais opostos nunca são iguais fora do zero.
+        assert!(!igual_relativa_teste(1.0, -1.0));
+        // Perto de zero é quase exata.
+        assert!(igual_relativa_teste(0.0, 0.0));
+        assert!(igual_relativa_teste(-0.0, 0.0));
+        assert!(!igual_relativa_teste(0.0, 1.0e-300));
+        // NaN e infinitos.
+        assert!(!igual_relativa_teste(f64::NAN, 1.0));
+        assert!(!igual_relativa_teste(1.0, f64::NAN));
+        assert!(!igual_relativa_teste(f64::INFINITY, f64::INFINITY));
+        assert!(!igual_relativa_teste(f64::NEG_INFINITY, 1.0));
     }
 
     #[test]
