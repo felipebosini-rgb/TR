@@ -83,6 +83,8 @@ pub enum Invalida {
     EstacasNaoCrescentes,
     /// Curva vertical que se sobrepõe a outra ou ultrapassa as pontas do perfil.
     CurvaVerticalSobreposta,
+    /// Trechos de uma mesma linha (ex.: topo de rocha numa seção) que se sobrepõem em x.
+    TrechosSobrepostos,
 }
 
 /// Erro comum a todas as crates de cálculo da extensão civil.
@@ -104,6 +106,16 @@ pub enum ErroCivil {
     ForaDoAlcance,
     /// Entrada inválida.
     EntradaInvalida(Invalida),
+    /// O talude da seção não encontrou o terreno dentro da faixa de busca.
+    TaludeNaoFecha,
+    /// Duas seções transversais vizinhas se cruzam em planta (lado de dentro de curva).
+    SecoesSeCruzam,
+    /// A espessura do revestimento não cabe na geometria da face acabada (as paralelas
+    /// deslocadas se dobram sobre si).
+    RevestimentoNaoCabe,
+    /// Áreas calculadas por caminhos diferentes não fecham entre si (defeito interno ou
+    /// geometria fora do previsto); o resultado não é confiável.
+    AreaInconsistente,
 }
 
 impl Grandeza {
@@ -160,6 +172,23 @@ impl fmt::Display for ErroCivil {
                 f,
                 "nível acima da primeira berma: seção composta fora do alcance do cálculo"
             ),
+            Self::TaludeNaoFecha => {
+                write!(
+                    f,
+                    "o talude não encontra o terreno dentro da faixa de busca"
+                )
+            }
+            Self::SecoesSeCruzam => write!(f, "seções transversais vizinhas se cruzam em planta"),
+            Self::RevestimentoNaoCabe => write!(
+                f,
+                "a espessura do revestimento não cabe na geometria da face acabada"
+            ),
+            Self::AreaInconsistente => {
+                write!(
+                    f,
+                    "áreas da seção não fecham entre si: resultado não confiável"
+                )
+            }
             Self::EntradaInvalida(i) => match i {
                 Invalida::NaoFinito(g) => {
                     write!(f, "entrada inválida: {} não é um número finito", g.nome())
@@ -190,6 +219,9 @@ impl fmt::Display for ErroCivil {
                         f,
                         "entrada inválida: curva vertical sobreposta ou fora do perfil"
                     )
+                }
+                Invalida::TrechosSobrepostos => {
+                    write!(f, "entrada inválida: trechos sobrepostos")
                 }
             },
         }
@@ -231,12 +263,17 @@ mod testes {
             ErroCivil::NaoConvergiu { iteracoes: 50 },
             ErroCivil::AcimaDaCapacidade,
             ErroCivil::ForaDoAlcance,
+            ErroCivil::TaludeNaoFecha,
+            ErroCivil::SecoesSeCruzam,
+            ErroCivil::RevestimentoNaoCabe,
+            ErroCivil::AreaInconsistente,
             ErroCivil::EntradaInvalida(Invalida::TextoDeEstaca),
             ErroCivil::EntradaInvalida(Invalida::ElementosInsuficientes),
             ErroCivil::EntradaInvalida(Invalida::ElementosDescontinuos),
             ErroCivil::EntradaInvalida(Invalida::RaiosDiferentes),
             ErroCivil::EntradaInvalida(Invalida::EstacasNaoCrescentes),
             ErroCivil::EntradaInvalida(Invalida::CurvaVerticalSobreposta),
+            ErroCivil::EntradaInvalida(Invalida::TrechosSobrepostos),
         ];
         for g in GRANDEZAS {
             v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));
