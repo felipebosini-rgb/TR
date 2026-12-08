@@ -13,11 +13,19 @@ if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil'; then
   exit 1
 fi
 if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil')" ]; then echo "ERRO: arquivos novos fora de civil/"; git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil'; exit 1; fi
-cargo fmt --all --check
+cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')
 cargo clippy --workspace --all-targets --locked -j "$JOBS" -- -D warnings
 cargo test   --workspace --locked -j "$JOBS"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked -j "$JOBS"
 python3 -I scripts/regras.py autoteste
 python3 -I scripts/regras.py isolamento
 python3 -I scripts/regras.py literais
+python3 -I scripts/regras.py lock
+cargo clippy -p trsul_civil_plugin --features sondas --all-targets --locked -j "$JOBS" -- -D warnings
+if [ -n "${OCS_BIN:-}" ]; then
+  cargo build -p trsul_civil_plugin --locked -j "$JOBS"
+  python3 -I scripts/plugin_carga.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so"
+else
+  echo "plugin: carga no CAD pulada (defina OCS_BIN com o executável da base)"
+fi
 echo "CI civil: OK"

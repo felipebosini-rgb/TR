@@ -3,8 +3,9 @@
 
 Uso (diretório atual = ``civil/``)::
 
-    python3 -I scripts/regras.py isolamento   # grafo de dependências, lints, forbid
+    python3 -I scripts/regras.py isolamento   # grafo de dependências, lints, forbid, unsafe do plugin
     python3 -I scripts/regras.py literais     # `== 0.0` e tolerância solta (1e-6)
+    python3 -I scripts/regras.py lock         # Cargo.lock do civil igual ao da raiz (pacotes comuns)
     python3 -I scripts/regras.py autoteste    # prova que as regras acima pegam violações
 
 Só biblioteca padrão. Código de saída 0 se tudo conforme; diferente de 0, com
@@ -291,6 +292,139 @@ def _caminho(destino: str, anterior: dict[str, str | None], nome_de: dict[str, s
 
 
 # --------------------------------------------------------------------------
+# Unsafe do plugin (regra (g); lógica pura sobre texto)
+# --------------------------------------------------------------------------
+
+_PALAVRA_UNSAFE = re.compile(r"\bunsafe\b")
+_ATRIBUTO_UNSAFE = re.compile(r"\b(?:allow|expect|warn)\s*\([^)]*\bunsafe_code\b[^)]*\)")
+_ATRIBUTO_UNSAFE_INTERNO = re.compile(r"#\s*!\s*\[[^\]]*\bunsafe_code\b")
+_ALLOW_NO_EXPORTAR = re.compile(
+    r"#\s*\[\s*allow\s*\([^)]*\bunsafe_code\b[^)]*\)\s*\]\s*mod\s+exportar\s*\{")
+_FONTE_DE_FORA = re.compile(r"\binclude\s*!|#\s*\[\s*path\s*=")
+
+
+def verificar_unsafe_plugin(arquivos: dict[str, str]) -> list[Violacao]:
+    """Regra (g): o ``unsafe`` do plugin só pode vir da expansão do ``export_plugin!``.
+
+    ``arquivos``: caminho relativo a ``src/`` do plugin (``"lib.rs"``, ``"comandos.rs"``)
+    -> texto. Sobre o texto limpo por ``limpar_rust``:
+      0. ``include!`` ou ``#[path = ...]`` em qualquer arquivo (traz código de fora de
+         ``src/``, que a regra não lê) -> violação;
+      1. arquivo que não é ``lib.rs`` com ``unsafe`` ou atributo ``allow/expect/warn(unsafe_code)``
+         -> violação;
+      2. ``lib.rs`` com atributo interno ``#![...]`` que menciona ``unsafe_code`` (inclusive
+         dentro de ``cfg_attr``; libera a crate inteira) -> violação;
+      3. ``lib.rs``: se há mais de um atributo ``unsafe_code``, violação; se há um só e ele não
+         está direto em ``mod exportar {``, violação;
+      4. ``unsafe`` escrito em ``lib.rs`` (só a expansão do macro pode ter) -> violação.
+    O ``unsafe`` de um arquivo que não é ``lib.rs`` já cai em (1), então não se conta duas vezes.
+    """
+    violacoes: list[Violacao] = []
+    for rel, texto in sorted(arquivos.items()):
+        limpo = limpar_rust(texto)
+        if _FONTE_DE_FORA.search(limpo):
+            violacoes.append(Violacao(
+                "g", PLUGIN, f"{rel}: include! ou #[path] traz código de fora de src/, "
+                             f"que a regra (g) não lê"))
+        if rel != "lib.rs":
+            if _PALAVRA_UNSAFE.search(limpo):
+                violacoes.append(Violacao(
+                    "g", PLUGIN, f"{rel}: palavra `unsafe` fora de lib.rs; o unsafe só pode "
+                                 f"vir da expansão do export_plugin! em lib.rs"))
+            if _ATRIBUTO_UNSAFE.search(limpo):
+                violacoes.append(Violacao(
+                    "g", PLUGIN, f"{rel}: atributo `allow/expect/warn(unsafe_code)` fora de lib.rs"))
+            continue
+        if _ATRIBUTO_UNSAFE_INTERNO.search(limpo):
+            violacoes.append(Violacao(
+                "g", PLUGIN, "lib.rs: atributo interno `#![...]` com `unsafe_code` libera a crate "
+                             "inteira; use `#[allow(unsafe_code)]` só no módulo exportar"))
+        n = len(_ATRIBUTO_UNSAFE.findall(limpo))
+        if n > 1:
+            violacoes.append(Violacao(
+                "g", PLUGIN, f"lib.rs: {n} atributos `unsafe_code`; só pode haver um, no módulo exportar"))
+        elif n == 1 and not _ALLOW_NO_EXPORTAR.search(limpo):
+            violacoes.append(Violacao(
+                "g", PLUGIN, "lib.rs: o único allow(unsafe_code) tem de estar direto em `mod exportar {`"))
+        if _PALAVRA_UNSAFE.search(limpo):
+            violacoes.append(Violacao(
+                "g", PLUGIN, "lib.rs: palavra `unsafe` escrita no código; só a expansão do "
+                             "export_plugin! pode ter unsafe"))
+    return violacoes
+
+
+def _ler_fontes_plugin() -> dict[str, str]:
+    """Textos dos ``.rs`` de ``crates/trsul_civil_plugin/src/`` (recursivo), com caminho relativo a ``src/``.
+
+    Pasta ausente: dicionário vazio (a regra (g) não se aplica).
+    """
+    src = RAIZ_CIVIL / "crates" / PLUGIN / "src"
+    if not src.is_dir():
+        return {}
+    return {arq.relative_to(src).as_posix(): arq.read_text(encoding="utf-8")
+            for arq in sorted(src.rglob("*.rs"))}
+
+
+# --------------------------------------------------------------------------
+# Cargo.lock do civil igual ao da raiz (comando ``lock``; lógica pura sobre dicts TOML)
+# --------------------------------------------------------------------------
+
+def _linha_semver(versao: str) -> tuple[str, str]:
+    """``major.minor`` de uma versão (ignora build e ``+metadados``): ``1.2.3+x`` -> ``("1", "2")``."""
+    partes = versao.split("+")[0].split(".")
+    return (partes[0], partes[1] if len(partes) > 1 else "")
+
+
+def verificar_lock(raiz: dict, civil: dict) -> list[str]:
+    """Pacotes externos comuns aos dois locks têm de ter o mesmo ``(version, source)``.
+
+    ``raiz`` e ``civil``: ``Cargo.lock`` lidos com ``tomllib``. Só pacotes com ``source``
+    contam; pacote que existe só no civil (ex.: ``roxmltree``) passa.
+    """
+    da_raiz: dict[str, set[tuple[str, str]]] = {}
+    for pacote in raiz.get("package", []):
+        if "source" in pacote:
+            da_raiz.setdefault(pacote["name"], set()).add((pacote["version"], pacote["source"]))
+    problemas: list[str] = []
+    for pacote in civil.get("package", []):
+        if "source" not in pacote or pacote["name"] not in da_raiz:
+            continue
+        nome, versao, fonte = pacote["name"], pacote["version"], pacote["source"]
+        pares = da_raiz[nome]
+        if (versao, fonte) in pares:
+            continue
+        versoes = sorted({v for v, _ in pares})
+        candidatas = sorted({v for v, s in pares if s == fonte}) or versoes
+        # preferência: a versão da raiz na mesma linha (major.minor) da versão do civil
+        mesma_linha = [v for v in candidatas if _linha_semver(v) == _linha_semver(versao)]
+        alvo = (mesma_linha or candidatas)[-1]
+        problemas.append(
+            f"Cargo.lock do civil: {nome} {versao} difere da raiz ({', '.join(versoes)}); "
+            f"fixe com cargo update -p {nome}@{versao} --precise {alvo}")
+    return problemas
+
+
+def comando_lock() -> int:
+    """Subcomando ``lock``: confere ``../Cargo.lock`` (raiz) contra ``Cargo.lock`` (civil)."""
+    locks: list[dict] = []
+    for caminho in (RAIZ_CIVIL.parent / "Cargo.lock", RAIZ_CIVIL / "Cargo.lock"):
+        if not caminho.is_file():
+            print(f"ERRO: {caminho} não existe", file=sys.stderr)
+            return 1
+        with open(caminho, "rb") as f:
+            locks.append(tomllib.load(f))
+    problemas = verificar_lock(locks[0], locks[1])
+    if problemas:
+        print(f"FALHA no lock: {len(problemas)} divergência(s)", file=sys.stderr)
+        for p in problemas:
+            print(f"  {p}", file=sys.stderr)
+        return 1
+    externos = sum(1 for p in locks[1].get("package", []) if "source" in p)
+    print(f"lock: OK ({externos} pacote(s) externo(s) do civil conferido(s))")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # Literais de float (lógica pura sobre texto)
 # --------------------------------------------------------------------------
 
@@ -492,6 +626,7 @@ def comando_isolamento() -> int:
     """Subcomando ``isolamento``: aplica as regras ao workspace real."""
     meta = _metadados_reais()
     violacoes = verificar_isolamento(meta, _ler_manifesto_disco, _ler_lib_disco)
+    violacoes += verificar_unsafe_plugin(_ler_fontes_plugin())
     nomes = [p["name"] for p in meta["packages"] if p["id"] in set(meta["workspace_members"])]
     if violacoes:
         print(f"FALHA no isolamento: {len(violacoes)} violação(ões)", file=sys.stderr)
@@ -751,6 +886,89 @@ def _teste_literais() -> list[tuple[str, bool]]:
     return resultados
 
 
+def _teste_unsafe_plugin() -> list[tuple[str, bool]]:
+    """Casos da regra (g) com dados em memória. Cada item: (descrição, passou)."""
+    resultados: list[tuple[str, bool]] = []
+
+    def exige(desc: str, condicao: bool) -> None:
+        resultados.append((desc, bool(condicao)))
+
+    def regras(arquivos: dict[str, str]) -> set[str]:
+        return {v.regra for v in verificar_unsafe_plugin(arquivos)}
+
+    lib_certo = ("//! doc\n#[allow(unsafe_code)]\nmod exportar {\n"
+                 "    ocs_plugin_api::export_plugin!(super::TrsulCivil);\n}\n")
+    exige("unsafe (g): passa com o lib.rs correto (allow no módulo exportar)",
+          verificar_unsafe_plugin({"lib.rs": lib_certo, "comandos.rs": "fn f() {}\n"}) == [])
+    exige("unsafe (g): falha com `unsafe {}` em comandos.rs",
+          regras({"lib.rs": lib_certo, "comandos.rs": "fn f() { unsafe {} }\n"}) == {"g"})
+    exige("unsafe (g): falha com `#![allow(unsafe_code)]` no lib.rs",
+          regras({"lib.rs": "#![allow(unsafe_code)]\n" + lib_certo}) == {"g"})
+    exige("unsafe (g): falha com dois `allow(unsafe_code)`",
+          regras({"lib.rs": lib_certo + "#[allow(unsafe_code)]\nmod outro {}\n"}) == {"g"})
+    exige("unsafe (g): falha com `unsafe` escrito no lib.rs (fora da expansão)",
+          regras({"lib.rs": lib_certo + "fn f() { unsafe { } }\n"}) == {"g"})
+    exige("unsafe (g): `unsafe` em comentário não conta",
+          verificar_unsafe_plugin({"lib.rs": lib_certo,
+                                   "comandos.rs": "// unsafe nunca usado\nfn f() {}\n"}) == [])
+    exige("unsafe (g): `unsafe_code` (nome do lint) não conta como palavra unsafe",
+          verificar_unsafe_plugin({"lib.rs": lib_certo,
+                                   "faixa.rs": "const X: &str = \"unsafe_code\";\n"}) == [])
+    exige("unsafe (g): passa com allow(unsafe_code) junto de outros lints no módulo exportar",
+          verificar_unsafe_plugin({"lib.rs": "#[allow(unsafe_code, clippy::print_stderr, missing_docs)]\n"
+                                             "mod exportar {\n"
+                                             "    ocs_plugin_api::export_plugin!(super::TrsulCivil);\n}\n",
+                                   "comandos.rs": "fn f() {}\n"}) == [])
+    exige("unsafe (g): falha com `allow( unsafe_code )` com espaços em comandos.rs",
+          regras({"lib.rs": lib_certo, "comandos.rs": "#[allow( unsafe_code )]\nfn f() {}\n"}) == {"g"})
+    exige("unsafe (g): falha com `unsafe` em submódulo sondas/sub.rs",
+          regras({"lib.rs": lib_certo, "sondas/sub.rs": "fn f() { unsafe {} }\n"}) == {"g"})
+    exige("unsafe (g): falha com o único allow fora do módulo exportar",
+          regras({"lib.rs": "#[allow(unsafe_code)]\nfn outro() {}\nmod exportar {\n"
+                            "    ocs_plugin_api::export_plugin!(super::TrsulCivil);\n}\n"}) == {"g"})
+    exige("unsafe (g): falha com `#![cfg_attr(all(), allow(unsafe_code))]` no lib.rs",
+          regras({"lib.rs": "#![cfg_attr(all(), allow(unsafe_code))]\nmod exportar {\n"
+                            "    ocs_plugin_api::export_plugin!(super::TrsulCivil);\n}\n"}) == {"g"})
+    exige("unsafe (g): falha com `#[expect(unsafe_code)]` em comandos.rs",
+          regras({"lib.rs": lib_certo, "comandos.rs": "#[expect(unsafe_code)]\nfn f() {}\n"}) == {"g"})
+    exige("unsafe (g): falha com `include!` de fora de src/ no lib.rs",
+          regras({"lib.rs": lib_certo + "include!(\"../../fora.rs\");\n"}) == {"g"})
+    exige("unsafe (g): falha com `#[path]` de fora de src/ no lib.rs",
+          regras({"lib.rs": lib_certo + "#[path = \"../../fora.rs\"]\nmod fora;\n"}) == {"g"})
+    return resultados
+
+
+def _teste_lock() -> list[tuple[str, bool]]:
+    """Casos do comando ``lock`` com dados em memória. Cada item: (descrição, passou)."""
+    resultados: list[tuple[str, bool]] = []
+
+    def exige(desc: str, condicao: bool) -> None:
+        resultados.append((desc, bool(condicao)))
+
+    reg = "registry+https://github.com/rust-lang/crates.io-index"
+    git_a = "git+https://github.com/HakanSeven12/opencaddocument.git?rev=a#a"
+    git_b = "git+https://github.com/outro/acadrust.git?rev=b#b"
+
+    def pacote(nome: str, versao: str, fonte: str | None = None) -> dict:
+        p: dict = {"name": nome, "version": versao}
+        if fonte is not None:
+            p["source"] = fonte
+        return p
+
+    raiz = {"package": [pacote("serde", "1.0.200", reg), pacote("acadrust", "0.9.1", git_a)]}
+    igual = {"package": [pacote("civil_base", "0.1.0"), pacote("serde", "1.0.200", reg),
+                         pacote("acadrust", "0.9.1", git_a)]}
+    exige("lock: passa com locks iguais", verificar_lock(raiz, igual) == [])
+    outra_fonte = {"package": [pacote("acadrust", "0.9.1", git_b)]}
+    exige("lock: falha com `acadrust` em outra source", len(verificar_lock(raiz, outra_fonte)) == 1)
+    outra_versao = {"package": [pacote("serde", "1.0.100", reg)]}
+    exige("lock: falha com `serde` em outra versão", len(verificar_lock(raiz, outra_versao)) == 1)
+    so_civil = {"package": [pacote("roxmltree", "0.21.2", reg)]}
+    exige("lock: passa com pacote que só existe no civil (roxmltree)",
+          verificar_lock(raiz, so_civil) == [])
+    return resultados
+
+
 def comando_autoteste() -> int:
     """Subcomando ``autoteste``: exige que cada violação injetada seja pega."""
     resultados: list[tuple[str, bool, str]] = []
@@ -774,6 +992,9 @@ def comando_autoteste() -> int:
     for desc, ok in _teste_literais():
         resultados.append((desc, ok, ""))
 
+    for desc, ok in _teste_unsafe_plugin() + _teste_lock():
+        resultados.append((desc, ok, ""))
+
     falhas = [r for r in resultados if not r[1]]
     for desc, ok, detalhe in resultados:
         print(f"  [{'ok' if ok else 'FALHOU'}] {desc}" + ("" if ok or not detalhe else f"  ({detalhe})"))
@@ -789,12 +1010,13 @@ def comando_autoteste() -> int:
 SUBCOMANDOS = {
     "isolamento": comando_isolamento,
     "literais": lambda: comando_literais(),
+    "lock": comando_lock,
     "autoteste": comando_autoteste,
 }
 
 
 def main(argv: list[str]) -> int:
-    """Ponto de entrada: ``regras.py <isolamento|literais|autoteste>``."""
+    """Ponto de entrada: ``regras.py <isolamento|literais|lock|autoteste>``."""
     if len(argv) != 2 or argv[1] not in SUBCOMANDOS:
         print(f"uso: regras.py <{'|'.join(SUBCOMANDOS)}>", file=sys.stderr)
         return 2

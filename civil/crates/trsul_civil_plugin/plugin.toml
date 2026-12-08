@@ -1,0 +1,13 @@
+[plugin]
+id = "br.trsul.civil"
+name = "TRSul Civil"
+version = "0.1.0"
+description = "Extensão civil do TRSul CAD (PCHs e UHEs)"
+author = "TRSul"
+license = "GPL-3.0-or-later"
+
+[opencad]
+api_version = 46
+ribbon_order = 90
+command_prefixes = ["TRS_"]
+xdata_apps = ["TRSUL_CIVIL"]

@@ -1,0 +1,21 @@
+[package]
+name = "trsul_civil_plugin"
+description = "Plugin TRSul civil para o CAD (Open CAD Studio): a única crate que conhece a base."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Comandos TRS_SONDA_* do passo 4.0 (prova das sondagens). Fora do produto.
+sondas = []
+
+[dependencies]
+ocs_plugin_api = { path = "../../../crates/ocs_plugin_api", features = ["host"] }
+
+[lints]
+workspace = true
