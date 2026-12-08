@@ -1,7 +1,7 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
-//! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`] e [`RELATIVA_TESTE`],
-//! que são adimensionais.
+//! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], [`RELATIVA_TESTE`],
+//! [`RELATIVA_AREA`] e [`RELATIVA_METODOS`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -23,6 +23,15 @@ pub const RELATIVA_HIDRAULICA: f64 = 1e-10;
 /// Tolerância relativa (adimensional) dos testes que comparam um resultado calculado com a
 /// conta feita à mão (volume de um prisma, área de um trapézio): `1e-9` do maior módulo.
 pub const RELATIVA_TESTE: f64 = 1e-9;
+/// Tolerância relativa (adimensional) da conferência de área do volume entre superfícies: a
+/// soma das áreas dos pedaços de um triângulo (ou pedaço) recortado pelos triângulos de outra
+/// TIN não pode passar da área dele vezes `1 + RELATIVA_AREA` (mais [`AREA`]); acima disso a
+/// outra TIN tem triângulos sobrepostos em planta.
+pub const RELATIVA_AREA: f64 = 1e-4;
+/// Tolerância relativa (adimensional) entre os métodos de volume (entre superfícies contra
+/// semissoma): `5e-3` (0,5%, igual à tolerância da semissoma contra o gabarito, D5). Acima
+/// disso o relatório avisa que os métodos divergem.
+pub const RELATIVA_METODOS: f64 = 5e-3;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -95,6 +104,20 @@ pub fn igual_relativa_hidraulica(a: f64, b: f64) -> bool {
 /// nulo, use `nulo_*` da grandeza).
 pub fn igual_relativa_teste(a: f64, b: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= RELATIVA_TESTE * a.abs().max(b.abs())
+}
+
+/// Indica se a área `parte` cabe em `todo`: `parte <= todo · (1 + RELATIVA_AREA) + AREA`;
+/// `false` se NaN ou infinito. Usada na conferência de área do volume entre superfícies (a
+/// soma dos pedaços recortados não pode passar da área do que foi recortado).
+pub fn area_cabe(parte: f64, todo: f64) -> bool {
+    parte.is_finite() && todo.is_finite() && parte <= todo * (1.0 + RELATIVA_AREA) + AREA
+}
+
+/// Indica se uma diferença relativa entre métodos de volume (adimensional, por exemplo
+/// `(a - b) / b`) está dentro de [`RELATIVA_METODOS`] (`|relativa| <= RELATIVA_METODOS`);
+/// `false` se NaN ou infinita.
+pub fn dentro_relativa_metodos(relativa: f64) -> bool {
+    nulo(relativa, RELATIVA_METODOS)
 }
 
 #[cfg(test)]
@@ -194,6 +217,35 @@ mod testes {
         assert_eq!(VAZAO.to_bits(), 1e-6_f64.to_bits());
         assert_eq!(RELATIVA_HIDRAULICA.to_bits(), 1e-10_f64.to_bits());
         assert_eq!(RELATIVA_TESTE.to_bits(), 1e-9_f64.to_bits());
+        assert_eq!(RELATIVA_AREA.to_bits(), 1e-4_f64.to_bits());
+        assert_eq!(RELATIVA_METODOS.to_bits(), 5e-3_f64.to_bits());
+    }
+
+    #[test]
+    fn area_cabe_na_outra() {
+        // 100 m²: cabe até 100 · (1 + 1e-4) + 1e-6 = 100,010001 m².
+        assert!(area_cabe(100.0, 100.0));
+        assert!(area_cabe(100.01, 100.0));
+        assert!(!area_cabe(100.0101, 100.0));
+        // Perto de zero vale a folga absoluta de AREA.
+        assert!(area_cabe(0.5 * AREA, 0.0));
+        assert!(!area_cabe(2.0 * AREA, 0.0));
+        assert!(area_cabe(0.0, 1.0));
+        assert!(!area_cabe(f64::NAN, 1.0));
+        assert!(!area_cabe(1.0, f64::NAN));
+        assert!(!area_cabe(f64::INFINITY, f64::INFINITY));
+    }
+
+    #[test]
+    fn relativa_metodos() {
+        assert!(dentro_relativa_metodos(0.0));
+        assert!(dentro_relativa_metodos(0.004));
+        assert!(dentro_relativa_metodos(-0.004));
+        assert!(dentro_relativa_metodos(RELATIVA_METODOS));
+        assert!(!dentro_relativa_metodos(0.006));
+        assert!(!dentro_relativa_metodos(-0.006));
+        assert!(!dentro_relativa_metodos(f64::NAN));
+        assert!(!dentro_relativa_metodos(f64::INFINITY));
     }
 
     #[test]

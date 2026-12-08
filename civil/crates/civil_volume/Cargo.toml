@@ -1,6 +1,6 @@
 [package]
 name = "civil_volume"
-description = "Volumes por semissoma por estaca (corte em solo e rocha, aterro, revestimento) da extensão civil"
+description = "Volumes por semissoma por estaca e entre superfícies (corte em solo e rocha, aterro, revestimento) da extensão civil"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 civil_base = { path = "../civil_base" }
 civil_secao = { path = "../civil_secao" }
+civil_superficie = { path = "../civil_superficie" }

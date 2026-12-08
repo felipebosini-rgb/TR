@@ -1,5 +1,7 @@
 //! A superfície TIN: carga de triângulos prontos e consulta de cota.
 
+use std::borrow::Cow;
+
 use civil_base::{
     Degeneracao, ErroCivil, Grandeza, Invalida, Origem, Ponto2, Ponto3, Retangulo, tol,
 };
@@ -201,6 +203,43 @@ impl Tin {
 
     pub(crate) fn grade(&self) -> &Grade {
         &self.grade
+    }
+
+    /// Triângulos em coordenada local (anti-horários, não degenerados).
+    pub(crate) fn lista_de_triangulos(&self) -> &[[Ponto3; 3]] {
+        &self.triangulos
+    }
+
+    /// A mesma TIN com os vértices em coordenada local de `origem`, passando pela coordenada
+    /// global (`para_global` da origem própria, depois `para_local` da nova). Se a origem for
+    /// a mesma (bit a bit), devolve a própria TIN sem cópia: a ida e volta pela global
+    /// arredondaria os vértices sem necessidade.
+    ///
+    /// Erro: [`Invalida::ForaDaFaixa`] (comprimento) se uma coordenada convertida deixar de
+    /// ser finita, ou os do índice espacial.
+    pub(crate) fn na_origem(&self, origem: Origem) -> Result<Cow<'_, Tin>, ErroCivil> {
+        let (a, b) = (self.origem.ponto(), origem.ponto());
+        if a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() {
+            return Ok(Cow::Borrowed(self));
+        }
+        let conv = |p: Ponto3| origem.para_local(self.origem.para_global(p));
+        let triangulos: Vec<[Ponto3; 3]> = self
+            .triangulos
+            .iter()
+            .map(|&[p, q, r]| [conv(p), conv(q), conv(r)])
+            .collect();
+        if !triangulos.iter().flatten().all(|p| p.e_finito()) {
+            return Err(fora_da_faixa());
+        }
+        let limite = Retangulo::de_pontos(triangulos.iter().flatten().map(|p| p.xy()))
+            .ok_or(ErroCivil::Degenerada(Degeneracao::SuperficieVazia))?;
+        let grade = Grade::nova(&triangulos, &limite)?;
+        Ok(Cow::Owned(Tin {
+            origem,
+            triangulos,
+            limite,
+            grade,
+        }))
     }
 }
 

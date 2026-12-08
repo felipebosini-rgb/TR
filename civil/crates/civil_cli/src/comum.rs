@@ -11,7 +11,7 @@ use civil_landxml::{AlinhamentoLido, ArquivoLandXml, PerfilLido, SuperficieLida}
 use civil_secao::{
     AvisoCorredor, Bermas, Corredor, ErroNoCorredor, ParametrosLado, Revestimento, SecaoTipoCanal,
 };
-use civil_superficie::AvisosTin;
+use civil_superficie::{AvisosTin, Tin};
 
 use crate::formato::{CASAS_ANGULO, CASAS_FINAS, CASAS_METRICAS, fixo};
 use crate::projeto::{ParametrosDoLado, Projeto};
@@ -331,6 +331,10 @@ pub(crate) struct Calculo {
     /// Avisos do carregamento e do corredor, com a estaca (sem os da leitura do projeto, que
     /// ficam em `Projeto::avisos`).
     pub avisos: Vec<String>,
+    /// TIN do terreno usada no corredor (para o volume entre superfícies).
+    pub terreno: Tin,
+    /// TIN da rocha usada no corredor, se houver.
+    pub rocha: Option<Tin>,
 }
 
 /// Lê o LandXML, escolhe superfícies, eixo e perfil, monta as estacas e calcula o corredor.
@@ -399,5 +403,7 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
         perfil: pf.perfil.clone(),
         estacas,
         avisos,
+        terreno: terreno.tin.clone(),
+        rocha: rocha.map(|r| r.tin.clone()),
     })
 }

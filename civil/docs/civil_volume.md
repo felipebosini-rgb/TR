@@ -1,11 +1,11 @@
 # civil_volume
 
-Volumes pelos dois métodos pedidos (decisão Q7 do briefing). **Passo 3C1: só a semissoma por
-estaca está feita.** O volume entre superfícies é o passo 3C2 (crítico) e ainda não existe;
-`MetodoVolume::EntreSuperficies` só reserva o nome.
+Volumes pelos dois métodos pedidos (decisão Q7 do briefing). **Passo 3C1: semissoma por estaca
+(`SemissomaPorEstaca`). Passo 3C2: volume entre superfícies (`entre_superficies`, seção abaixo).**
+`MetodoVolume::EntreSuperficies` existe, mas o relatório da semissoma sempre diz `Semissoma`; o
+resultado do método entre superfícies é o `RelatorioEntreSuperficies`.
 
-Depende de `civil_base` e `civil_secao` (o grafo do `ARCHITECTURE.md` também prevê
-`civil_superficie`, para o 3C2).
+Depende de `civil_base`, `civil_secao` e `civil_superficie` (esta para o 3C2).
 
 ## O que tem
 - `EntradaVolume`: lista de `(Estaca, AreasSecao)` em ordem, mais o nome do material do
@@ -48,6 +48,43 @@ Depende de `civil_base` e `civil_secao` (o grafo do `ARCHITECTURE.md` também pr
     `calcular`. Nunca sai NaN nem infinito.
 - Uma estaca só: relatório de uma linha, parciais e totais zero, aviso `UmaEstacaSo`.
 - Os dois métodos nunca dão o mesmo número. O relatório informa o método; o plugin não mistura.
+
+## Entre superfícies (3C2)
+`entre_superficies(corredor, terreno, rocha, semissoma) -> RelatorioEntreSuperficies`. Recebe o
+`Corredor`, as TINs do terreno e da rocha (opcional) usadas nele e o `RelatorioVolume` da semissoma
+do mesmo corredor (o método não confere que é o mesmo: documentado). A rocha pode ter outra origem;
+a conversão pela coordenada global é feita em `civil_superficie::integrar`.
+
+- `bruto` (`VolumesEntreSuperficies`, de `civil_superficie`): integral de `T − E` (corte, com a
+  escavação `E` do corredor, `Corredor::escavacao`) sobre a planta de E, com o corte separado em
+  rocha pela superfície R quando dada. Sem a cunha.
+- `cunha` (`Volumes`): volume da cunha = semissoma das áreas de cunha entre estacas vizinhas, com a
+  fórmula de trapézio `0,5 · (A1 + A2) · d` (a da semissoma). É exata se a área da cunha varia
+  linearmente entre estacas; com seção constante é exata em eixo reto; em curva cada lado erra
+  ±x̄/R (x̄ = afastamento do centroide da cunha) e os erros só se cancelam com cunhas simétricas.
+  Separada em solo e rocha: a cunha
+  em rocha é a soma de `area_cunha_tin_rocha` dos dois lados; a em solo é total − rocha. Aterro e
+  revestimento 0.
+- `descontado` (`Volumes`): bruto − cunha por material; aterro igual ao bruto; revestimento 0 (não
+  se aplica). Negativo além de `tol::VOLUME` é `AreaInconsistente` (superfícies que não são as do
+  corredor); negativo dentro da tolerância vira 0.
+- `semissoma`: os totais da semissoma dada, para comparar lado a lado.
+- `diferenca_relativa() -> [Option<f64>; 4]`: (descontado − semissoma) / semissoma para corte total,
+  corte em solo, corte em rocha e aterro, nessa ordem; `None` quando o volume da semissoma é nulo
+  (dentro de `tol::VOLUME`).
+- Avisos (`AvisoEntreSuperficies`, `non_exhaustive`): `SemRocha` (todo o corte é solo);
+  `EscavacaoForaDoTerreno { area }` (parte da escavação fora do terreno, sem volume ali);
+  `AreaSemRocha { area }` (escavação dentro do terreno sem rocha embaixo, corte em solo ali);
+  `MetodosDivergem { grandeza, relativa }` (descontado difere da semissoma além de
+  `tol::RELATIVA_METODOS` = 0,5%; com semissoma nula numa grandeza, `relativa` é infinita, com o
+  sinal do descontado, e o texto é próprio; esse aviso sai só quando o descontado passa de
+  `tol::RELATIVA_METODOS · (semissoma.corte_total + semissoma.aterro)`, a referência do volume total
+  da semissoma; se essa referência for nula dentro de `tol::VOLUME`, o limite é `tol::VOLUME`. Assim
+  o aterro de 0,416 m³ do sintético, que é 2,3e-5 do corte, não avisa); `RevestimentoSoNaSemissoma` (a semissoma tem revestimento acima de
+  `tol::VOLUME`, que o método não calcula). Com semissoma muito pequena mas não nula, a diferença relativa pode sair enorme (ex.: 1e-5 m³ contra 0,4 m³); o aviso é informativo, os volumes não mudam. O `Display` escreve ponto decimal; o CLI formata por conta
+  própria.
+- Não há `impl MetodoDeVolume` para ele: a trait recebe `EntradaVolume` (estacas e áreas de seção), e
+  a entrada deste método são superfícies.
 
 ## Testes
 - `tests/semissoma.rs`, com o resultado esperado escrito à mão no comentário de cada teste: prisma de

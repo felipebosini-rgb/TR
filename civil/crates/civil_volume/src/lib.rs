@@ -1,20 +1,24 @@
-//! Volumes da extensão civil: semissoma por estaca, por material.
+//! Volumes da extensão civil: semissoma por estaca e volume entre superfícies, por material.
 //!
-//! Depende de `civil_base` e `civil_secao`. O volume entre superfícies (passo 3C2) ainda
-//! não existe; [`MetodoVolume::EntreSuperficies`] só reserva o nome.
+//! Depende de `civil_base`, `civil_secao` e `civil_superficie`.
 //!
 //! - [`EntradaVolume`]: seções em ordem de estaca com suas áreas, validadas.
 //! - [`MetodoDeVolume`]: contrato de um método; [`SemissomaPorEstaca`] o implementa.
 //! - [`RelatorioVolume`]: linhas por estaca (áreas, parciais e acumulados), totais, avisos.
+//! - [`entre_superficies`]: volume entre o terreno (e a rocha) e a superfície de escavação do
+//!   corredor, com o desconto da cunha, ao lado da semissoma ([`RelatorioEntreSuperficies`]).
+//!   Não implementa [`MetodoDeVolume`]: a entrada são superfícies, não seções.
 //!
 //! As decisões estão em `docs/civil_volume.md`.
 #![forbid(unsafe_code)]
 
 mod entrada;
+mod entre_superficies;
 mod relatorio;
 mod semissoma;
 mod soma;
 
 pub use entrada::EntradaVolume;
+pub use entre_superficies::{AvisoEntreSuperficies, RelatorioEntreSuperficies, entre_superficies};
 pub use relatorio::{AvisoVolume, LinhaVolume, MetodoVolume, RelatorioVolume, Volumes};
 pub use semissoma::{FATOR_DISTANCIA_GRANDE, MetodoDeVolume, SemissomaPorEstaca};

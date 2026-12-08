@@ -102,6 +102,7 @@ pub struct SecaoCalculada {
     regimes: [Regime; 2],
     superficie: [Vec<Ponto2>; 2],
     cunha: [f64; 2],
+    cunha_rocha: [f64; 2],
     areas: AreasSecao,
     avisos: Vec<AvisoSecao>,
 }
@@ -162,6 +163,19 @@ impl SecaoCalculada {
         match lado {
             Lado::Esquerdo => self.cunha[0],
             Lado::Direito => self.cunha[1],
+        }
+    }
+
+    /// Parte em rocha da cunha de um lado ([`SecaoCalculada::area_cunha_tin`]), em m²: o
+    /// mesmo cálculo com a rocha limitada ao terreno (R = mín(rocha, T), todos os trechos de
+    /// rocha, como em [`SecaoCalculada::areas`]) no lugar do terreno: corte em rocha sob a
+    /// linha de superfície menos corte em rocha sob E. Zero sem rocha. A parte em solo é
+    /// `area_cunha_tin(lado) − area_cunha_tin_rocha(lado)` (a montagem confere que não é
+    /// negativa além de [`tol::AREA`]).
+    pub fn area_cunha_tin_rocha(&self, lado: Lado) -> f64 {
+        match lado {
+            Lado::Esquerdo => self.cunha_rocha[0],
+            Lado::Direito => self.cunha_rocha[1],
         }
     }
 
@@ -319,6 +333,14 @@ impl SecaoTipoCanal {
             cunha(&com_eixo_e, &superficie[0], &t_e)?,
             cunha(&com_eixo_d, &superficie[1], t_d)?,
         ];
+        let cunha_rocha = [
+            cunha_rocha(&com_eixo_e, &superficie[0], &t_e, &rochas_e)?,
+            cunha_rocha(&com_eixo_d, &superficie[1], t_d, &rochas_d)?,
+        ];
+        // a parte em solo (total − rocha) não pode ser negativa além da tolerância
+        for (total, rocha) in cunha.iter().zip(&cunha_rocha) {
+            nao_negativa(total - rocha)?;
+        }
         let areas = areas(
             &face,
             &escavacao,
@@ -343,6 +365,7 @@ impl SecaoTipoCanal {
             regimes: [me.regime, md.regime],
             superficie,
             cunha,
+            cunha_rocha,
             areas,
             avisos,
         })
@@ -356,9 +379,32 @@ fn cunha(e: &[Ponto2], env: &[Ponto2], t: &Curva) -> Result<f64, ErroNaSecao> {
     nao_negativa(corte_sob(env, t)? - corte_sob(e, t)?)
 }
 
+/// Parte em rocha da cunha de um lado: o mesmo cálculo de [`cunha`], com cada trecho de
+/// rocha (já limitado ao terreno) no lugar do terreno como curva de recorte. O laço continua
+/// fechado pelo terreno (como em [`areas`]): a região entre a linha e T, recortada abaixo de
+/// R = mín(rocha, T), é a região entre a linha e R.
+fn cunha_rocha(
+    e: &[Ponto2],
+    env: &[Ponto2],
+    t: &Curva,
+    rochas: &[Curva],
+) -> Result<f64, ErroNaSecao> {
+    let mut total = 0.0;
+    for r in rochas {
+        total += corte_sob_curva(env, t, r)? - corte_sob_curva(e, t, r)?;
+    }
+    nao_negativa(total)
+}
+
 /// Área onde o terreno fica acima da linha `l` (de x = l₀ até o fim), pelo laço da linha
 /// com o terreno de volta.
 fn corte_sob(l: &[Ponto2], t: &Curva) -> Result<f64, ErroNaSecao> {
+    corte_sob_curva(l, t, t)
+}
+
+/// Área do laço da linha `l` com o terreno `t` de volta, recortada abaixo da curva `c`
+/// (`c = t`: corte sob `l`; `c` = rocha limitada a T: corte em rocha sob `l`).
+fn corte_sob_curva(l: &[Ponto2], t: &Curva, c: &Curva) -> Result<f64, ErroNaSecao> {
     let (Some(l0), Some(l1)) = (l.first(), l.last()) else {
         return Ok(0.0);
     };
@@ -368,7 +414,7 @@ fn corte_sob(l: &[Ponto2], t: &Curva) -> Result<f64, ErroNaSecao> {
             civil_base::ForaDoDominio::PontoForaDaSuperficie,
         ))
     })?);
-    Ok(area_relativa_a_curva(&laco, t, true))
+    Ok(area_relativa_a_curva(&laco, c, true))
 }
 
 fn escavacao_min(e: &[Ponto2]) -> f64 {

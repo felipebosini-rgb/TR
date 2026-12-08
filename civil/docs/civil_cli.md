@@ -1,6 +1,6 @@
 # civil_cli
 
-Programa de linha de comando `trsul-civil` (passo 3C1). Crate de aplicação: pode depender de todas
+Programa de linha de comando `trsul-civil` (passos 3C1 e 3C2). Crate de aplicação: pode depender de todas
 as crates de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`), nunca de
 `ocs_*`. `src/lib.rs` tem toda a lógica (sem `print_*`, testável); `src/main.rs` só lê os argumentos,
 chama `civil_cli::executar`, escreve a saída e devolve o código de saída (usa `write_all`, para não
@@ -11,6 +11,7 @@ clippy::print_stderr)]`.
 ```
 trsul-civil sumario ARQUIVO.xml
 trsul-civil volumes PROJETO.txt
+trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
 trsul-civil ajuda          (também -h e --help)
 ```
@@ -102,6 +103,46 @@ do eixo (quebra de direção), das superfícies (faces descartadas), das seçõe
 sem contenção", "rocha acima do talude em solo"; o aviso "sem Rocha" por seção é suprimido quando
 o projeto não tem rocha, porque já saiu uma vez), do corredor (cunha da TIN, por estaca e lado) e do
 volume.
+
+## `superficies`
+Volume entre superfícies (passo 3C2): integra a diferença entre a TIN do terreno (e da rocha) e a
+superfície de escavação do corredor, e desconta a cunha da TIN. Só totais, por decisão do Felipe em
+08/12/2026: não há linha por estaca. O cálculo é o mesmo do `volumes` (mesmas estacas, mesma
+semissoma, mesmos avisos), e as TINs são as que o corredor usou (`superficie.terreno` e, se houver,
+`superficie.rocha`), chamando `civil_volume::entre_superficies`.
+
+CSV: cabeçalho exato `grandeza;semissoma_m3;tin_bruto_m3;cunha_m3;tin_descontado_m3;diferenca_pct`
+e cinco linhas, nesta ordem:
+
+| grandeza | semissoma | tin_bruto | cunha | tin_descontado | diferenca_pct |
+|---|---|---|---|---|---|
+| `corte_total` | semissoma.corte_total | bruto.corte_total | cunha.corte_total | descontado.corte_total | dif[0] |
+| `corte_solo` | semissoma.corte_solo | bruto.corte_solo | cunha.corte_solo | descontado.corte_solo | dif[1] |
+| `corte_rocha` | semissoma.corte_rocha | bruto.corte_rocha | cunha.corte_rocha | descontado.corte_rocha | dif[2] |
+| `aterro` | semissoma.aterro | bruto.aterro | vazio | descontado.aterro | dif[3] |
+| `revestimento` | semissoma.revestimento | vazio | vazio | vazio | vazio |
+
+- `tin_bruto` é a integral entre o terreno (e a rocha) e a escavação, sem descontar a cunha;
+  `cunha` é o volume da cunha (semissoma das áreas de cunha entre estacas vizinhas, por material);
+  `tin_descontado` é bruto menos cunha, e no aterro é igual ao bruto.
+- `diferenca_pct` = (descontado − semissoma) / semissoma × 100, na ordem corte total, solo, rocha e
+  aterro. Vazio quando a semissoma é nula.
+- Valores com `fixo`: 3 casas, vírgula decimal. Nunca sai NaN; célula sem valor fica vazia.
+- Revestimento só na semissoma: as TINs não o calculam, então a coluna `revestimento` tem só o
+  volume da semissoma.
+- Avisos do comando (com `aviso:` na saída de erro, em português e vírgula decimal):
+  - `superfície de escavação fora do terreno em X m² (sem volume ali)`: parte da escavação cai fora
+    do terreno;
+  - `escavação sem rocha embaixo em X m² (corte em solo ali)`;
+  - `{grandeza}: entre superfícies (descontado) difere da semissoma em X%`, quando a diferença passa
+    de `tol::RELATIVA_METODOS` (0,5%); a grandeza é `corte total`, `corte em solo`, `corte em rocha`
+    ou `aterro`. Com semissoma nula sai `{grandeza}: semissoma nula e volume entre superfícies não
+    nulo`;
+  - `revestimento só na semissoma: o método entre superfícies não o calcula`, quando o revestimento
+    da semissoma passa de `tol::VOLUME`.
+  - O aviso "sem superfície de rocha" não sai aqui de novo: o cálculo do corredor já o deu.
+- Erro do volume entre superfícies (por exemplo `AreaInconsistente`, com sobreposição de triângulos
+  da TIN) sai como `volume entre superfícies: ...`, código 1.
 
 ## `hidraulica`
 Tabela do canal e, se o projeto tem `aducao.*`, o circuito.
