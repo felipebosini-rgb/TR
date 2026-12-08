@@ -575,6 +575,360 @@ fn aviso_de_quebra_do_eixo_usa_virgula_decimal() {
     );
 }
 
+/// Alinhamento de 100 m em reta sobre o eixo Norte, com os perfis já escritos em `perfis`.
+fn alinhamento_reto(nome: &str, perfis: &str) -> String {
+    format!(
+        "<Alignment name=\"{nome}\" length=\"100\" staStart=\"0\"><CoordGeom>\n\
+         <Line><Start>{}</Start><End>{}</End></Line>\n\
+         </CoordGeom><Profile name=\"Perfis\">\n{perfis}\n\
+         </Profile></Alignment>\n",
+        ponto_xml(0.0, 0.0),
+        ponto_xml(0.0, 100.0),
+    )
+}
+
+/// Arquivo com um eixo bom ("Eixo") e um alinhamento "Outro" cujo `ProfAlign` está vazio.
+fn arquivo_com_alinhamento_defeituoso() -> String {
+    let xs = [-100.0, 100.0];
+    let ys = [-30.0, 200.0];
+    let terreno = xml_superficie("TOPOGRAFIA", &xs, &ys, |_, _| 10.0);
+    let bom = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let defeituoso = alinhamento_reto("Outro", "<ProfAlign name=\"Vazio\"></ProfAlign>");
+    xml_arquivo(&[terreno], &[bom, defeituoso])
+}
+
+#[test]
+fn defeitos_em_alinhamento_nao_usado_viram_aviso() {
+    let p = projeto_temporario(
+        "defeito-nao-usado",
+        "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+         secao.talude_solo = 1\nsecao.talude_aterro = 2\neixo = Eixo\n",
+    );
+    p.grava("eixo.xml", &arquivo_com_alinhamento_defeituoso());
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(
+        err.lines()
+            .any(|l| l.starts_with("aviso: perfil «Vazio» do alinhamento «Outro» ignorado: ")),
+        "{err}"
+    );
+}
+
+#[test]
+fn perfil_escolhido_com_defeito_e_erro() {
+    let p = projeto_temporario(
+        "defeito-escolhido",
+        "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+         secao.talude_solo = 1\nsecao.talude_aterro = 2\neixo = Outro\n",
+    );
+    p.grava("eixo.xml", &arquivo_com_alinhamento_defeituoso());
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("`perfil`: o perfil «Vazio» do alinhamento «Outro» foi ignorado na leitura: "),
+        "{err}"
+    );
+    assert!(err.contains("elementos insuficientes"), "{err}");
+}
+
+#[test]
+fn alinhamento_escolhido_ignorado_inteiro_da_erro_com_o_nome() {
+    // Linha de comprimento zero (início e fim no mesmo ponto): o eixo não se monta.
+    let terreno = xml_superficie("TOPOGRAFIA", &[-100.0, 100.0], &[-30.0, 200.0], |_, _| 10.0);
+    let eixo = format!(
+        "<Alignment name=\"Eixo\" length=\"100\" staStart=\"0\"><CoordGeom>\n\
+         <Line><Start>{}</Start><End>{}</End></Line>\n\
+         </CoordGeom><Profile name=\"Perfis\">\n\
+         <ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>\n\
+         </Profile></Alignment>\n",
+        ponto_xml(0.0, 0.0),
+        ponto_xml(0.0, 0.0),
+    );
+    let p = projeto_temporario(
+        "eixo-ignorado",
+        "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+         secao.talude_solo = 1\nsecao.talude_aterro = 2\neixo = Eixo\n",
+    );
+    p.grava("eixo.xml", &xml_arquivo(&[terreno], &[eixo]));
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("`eixo`: o alinhamento «Eixo» foi ignorado na leitura: "),
+        "{err}"
+    );
+}
+
+#[test]
+fn perfil_que_termina_antes_do_eixo_avisa_com_atencao() {
+    let terreno = xml_superficie("TOPOGRAFIA", &[-100.0, 100.0], &[-30.0, 200.0], |_, _| 10.0);
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>60 3</PVI></ProfAlign>",
+    );
+    let p = projeto_temporario(
+        "perfil-termina-antes",
+        "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+         secao.talude_solo = 1\nsecao.talude_aterro = 2\n",
+    );
+    p.grava("eixo.xml", &xml_arquivo(&[terreno], &[perfil]));
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(
+        err.lines().any(
+            |l| l.starts_with("aviso: atenção: perfil «Greide» termina na estaca ")
+                && l.contains("não há cálculo")
+        ),
+        "{err}"
+    );
+}
+
+/// Projeto de `volumes` com o LandXML `alinhamentos` (superfície `TOPOGRAFIA` plana a 10 m),
+/// mais as chaves `extra`.
+fn caso_volumes(nome: &str, alinhamentos: &[String], extra: &str) -> ProjetoTemporario {
+    let terreno = xml_superficie("TOPOGRAFIA", &[-100.0, 100.0], &[-30.0, 200.0], |_, _| 10.0);
+    let p = projeto_temporario(
+        nome,
+        &format!(
+            "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+             secao.talude_solo = 1\nsecao.talude_aterro = 2\n{extra}"
+        ),
+    );
+    p.grava("eixo.xml", &xml_arquivo(&[terreno], alinhamentos));
+    p
+}
+
+/// Alinhamento com `Spiral` (elemento que a leitura não converte, `ElementoNaoSuportado`):
+/// `ler_tolerante` o pula inteiro.
+fn alinhamento_degenerado(nome: &str) -> String {
+    format!(
+        "<Alignment name=\"{nome}\" staStart=\"0\"><CoordGeom>\n<Spiral/>\n\
+         </CoordGeom><Profile name=\"Perfis\">\n\
+         <ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>\n\
+         </Profile></Alignment>\n"
+    )
+}
+
+#[test]
+fn perfil_que_comeca_depois_do_eixo_avisa_com_atencao() {
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>20 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes("perfil-comeca-depois", &[perfil], "");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(
+        err.lines().any(
+            |l| l.starts_with("aviso: atenção: perfil «Greide» começa na estaca ")
+                && l.contains("depois do início do eixo (estaca E 0+0,000)")
+                && l.contains("de E 0+0,000 a E 1+0,000 não há cálculo")
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn recorte_no_inicio_nao_avisa_comeca_depois() {
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>20 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes("recorte-inicio", &[perfil], "estacas.inicio = 30\n");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(!err.contains("atenção"), "{err}");
+}
+
+#[test]
+fn recorte_no_fim_nao_avisa_termina_antes() {
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>60 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes("recorte-fim", &[perfil], "estacas.fim = 50\n");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(!err.contains("atenção"), "{err}");
+}
+
+#[test]
+fn diferenca_abaixo_da_casa_do_texto_nao_avisa_estaca() {
+    // Início do perfil em 0,0003 m: passa da tolerância, mas a estaca escrita é a mesma (E 0+0,000).
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0.0003 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes("diferenca-minima", &[perfil], "");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(!err.contains("atenção"), "{err}");
+}
+
+#[test]
+fn sobreposicao_so_num_ponto_da_erro() {
+    // Perfil de -50 a 0 m e eixo de 0 a 100 m: só se encostam em E 0+0,000.
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>-50 4</PVI><PVI>0 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes("sobreposicao-ponto", &[perfil], "");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("o eixo e o perfil se sobrepõem só num ponto (estaca E 0+0,000)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn sem_eixo_com_unico_alinhamento_ignorado_da_erro_com_o_nome() {
+    let p = caso_volumes(
+        "escolha-unico-ignorado",
+        &[alinhamento_degenerado("Degenerado")],
+        "",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("`eixo`: o alinhamento «Degenerado» foi ignorado na leitura: "),
+        "{err}"
+    );
+}
+
+#[test]
+fn sem_eixo_com_um_lido_e_um_ignorado_lista_os_dois() {
+    let bom = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes(
+        "escolha-mais-de-um",
+        &[bom, alinhamento_degenerado("Degenerado")],
+        "",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("mais de um alinhamento") && err.contains("«Eixo», «Degenerado»"),
+        "{err}"
+    );
+}
+
+#[test]
+fn eixo_inexistente_lista_tambem_o_ignorado() {
+    let bom = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes(
+        "eixo-inexistente",
+        &[bom, alinhamento_degenerado("Degenerado")],
+        "eixo = Inexistente\n",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("«Inexistente» não existe no LandXML; existentes: «Eixo», «Degenerado»"),
+        "{err}"
+    );
+}
+
+#[test]
+fn perfil_escolhido_com_nome_ignorado_da_erro_com_o_nome() {
+    let outro = alinhamento_reto("Outro", "<ProfAlign name=\"Vazio\"></ProfAlign>");
+    let bom = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = caso_volumes(
+        "perfil-com-nome",
+        &[bom, outro],
+        "eixo = Outro\nperfil = Vazio\n",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("`perfil`: o perfil «Vazio» do alinhamento «Outro» foi ignorado na leitura: "),
+        "{err}"
+    );
+}
+
+#[test]
+fn alinhamento_com_perfil_bom_e_ignorado_sem_perfil_lista_os_dois() {
+    let perfis = "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>\n\
+                  <ProfAlign name=\"Vazio\"></ProfAlign>";
+    let p = caso_volumes("perfil-mais-de-um", &[alinhamento_reto("Eixo", perfis)], "");
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("mais de um perfil: informe `perfil`; existentes: «Greide», «Vazio»"),
+        "{err}"
+    );
+}
+
+#[test]
+fn alinhamento_repetido_com_eixo_escolhido_da_erro() {
+    let perfis = "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>";
+    let p = caso_volumes(
+        "alinhamento-repetido",
+        &[
+            alinhamento_reto("Eixo", perfis),
+            alinhamento_reto("Eixo", perfis),
+        ],
+        "eixo = Eixo\n",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("`eixo`: nome de alinhamento repetido no LandXML: «Eixo»"),
+        "{err}"
+    );
+}
+
+#[test]
+fn perfil_que_comeca_antes_do_eixo_calcula_e_avisa() {
+    let xs = [-100.0, 100.0];
+    let ys = [-30.0, 200.0];
+    let terreno = xml_superficie("TOPOGRAFIA", &xs, &ys, |_, _| 10.0);
+    let perfil = alinhamento_reto(
+        "Eixo",
+        "<ProfAlign name=\"Greide\"><PVI>-13.5 4</PVI><PVI>50 3.5</PVI><PVI>100 3</PVI></ProfAlign>",
+    );
+    let p = projeto_temporario(
+        "perfil-antes-do-eixo",
+        "landxml = eixo.xml\nsuperficie.terreno = TOPOGRAFIA\nsecao.largura_fundo = 4\n\
+         secao.talude_solo = 1\nsecao.talude_aterro = 2\n",
+    );
+    p.grava("eixo.xml", &xml_arquivo(&[terreno], &[perfil]));
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(0), "{err}");
+    assert!(err.contains("antes do início do eixo"), "{err}");
+    // O eixo vai de 0 a 100 m: o cálculo cobre só esse trecho (E 0+0,000 a E 5+0,000).
+    assert!(
+        err.contains("calculado só de E 0+0,000 a E 5+0,000"),
+        "{err}"
+    );
+}
+
 #[test]
 fn arquivos_temporarios_dos_testes_somem_ao_fim() {
     let (projeto, pasta);
@@ -587,4 +941,26 @@ fn arquivos_temporarios_dos_testes_somem_ao_fim() {
     }
     assert!(!projeto.exists());
     assert!(!pasta.exists(), "a pasta {} ficou", pasta.display());
+}
+
+#[test]
+fn perfil_repetido_no_alinhamento_da_erro() {
+    // Dois perfis «Greide» no mesmo alinhamento: um bom (lido) e um vazio (ignorado).
+    // Escolher «Greide» é ambíguo e dá o erro de nome repetido, não o do ignorado.
+    let perfis = "<ProfAlign name=\"Greide\"><PVI>0 4</PVI><PVI>100 3</PVI></ProfAlign>\n\
+                  <ProfAlign name=\"Greide\"></ProfAlign>";
+    let p = caso_volumes(
+        "perfil-repetido",
+        &[alinhamento_reto("Eixo", perfis)],
+        "perfil = Greide\n",
+    );
+    let s = rodar_binario(&["volumes", &p.caminho]);
+    let err = texto(&s.stderr);
+    assert_eq!(s.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(
+            "`perfil`: nome de perfil repetido no alinhamento «Eixo» do LandXML: «Greide»"
+        ),
+        "{err}"
+    );
 }

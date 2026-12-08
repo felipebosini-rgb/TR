@@ -28,11 +28,22 @@ Leitura de LandXML: conferir contra o Civil 3D e importar projeto em andamento. 
   Civil 3D pedido pelo Felipe em 07/12/2026), mas NÃO está feita. Quando entrar: escrever,
   ler de novo e comparar; importar no Civil 3D de verdade antes de dar por pronto (precisa
   do Juliano).
+- Regra do perfil fora do eixo: só é erro `PerfilForaDoEixo` quando não há sobreposição
+  com o eixo, isto é, o perfil começa depois do fim do eixo ou termina antes do início
+  dele (com a tolerância `tol::COMPRIMENTO`). Perfil que começa antes do eixo e termina
+  dentro dele é lido; o cálculo usa só o trecho comum e a CLI avisa ("antes do início do
+  eixo").
+- Leitura tolerante: `ler_tolerante` pula alinhamento ou perfil com defeito e registra cada
+  item pulado em `ArquivoLandXml::ignorados` (com o mesmo `ErroLandXml` que `ler` daria,
+  e o nome do alinhamento e do perfil). `ler` continua estrito: devolve o primeiro erro na
+  ordem do arquivo. Superfície com defeito continua fatal nos dois casos. A CLI usa
+  `ler_tolerante` e avisa os itens pulados; se o eixo ou o perfil escolhido estiver entre
+  eles, o erro é o do item.
 - SUPOSIÇÕES A CONFIRMAR COM O ARQUIVO REAL DO CIVIL 3D: (1) estações de `PVI` e
-  `ParaCurve` são absolutas (já contam o `staStart`); perfil que começa antes do início do
-  eixo (`estaca_inicial < staStart - tol`) ou depois do fim dele (`estaca_inicial >
-  estaca_final do eixo + tol`, sem sobreposição) é erro `PerfilForaDoEixo`; o fim do perfil
-  NÃO é conferido (coordenadas arredondadas somam erro no comprimento do eixo).
+  `ParaCurve` são absolutas (já contam o `staStart`); o fim do perfil: se termina antes do
+  início do eixo além da tolerância, é erro; se termina antes do fim do eixo, só a CLI avisa
+  (o trecho sem perfil não é calculado); se passa do fim do eixo, o excedente não é usado
+  (coordenadas arredondadas somam erro no comprimento do eixo).
   `staStart` negativo com perfil relativo (ex.: -100 e PVI de 0 a 10) continua passando
   calado e só o gabarito confirma a convenção; (2) `ParaCurve` traz
   estação e cota do PIV, com `length` da parábola; (3) ponto de planta tem 2 números (norte leste); com 3, a cota é descartada.

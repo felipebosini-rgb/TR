@@ -152,12 +152,51 @@ fn ler_perfil(doc: &Doc<'_>, pa: Node<'_, '_>, nome_al: &str) -> Result<PerfilLi
     })
 }
 
+/// Confere um perfil contra o eixo e devolve o perfil lido, sem alterá-lo.
+///
+/// Regra: o perfil só é fora do eixo quando NÃO há sobreposição nenhuma, isto é, ele
+/// começa depois do fim do eixo ou termina antes do início dele (com folga de
+/// [`tol::COMPRIMENTO`] nos dois lados). Perfil que começa antes do início do eixo e
+/// termina dentro dele (ou depois) é aceito; o cálculo usa só o trecho comum
+/// (`estacas_de_calculo`). Aceita, por exemplo, o perfil com PVI em -13,5 quando o eixo
+/// vai de 0 a 145. Estação relativa ao início (`staStart > 0`) continua pega quando o
+/// perfil inteiro cai antes do eixo, como em 0..10 com eixo de 1000 a 1010. Só o gabarito
+/// do Civil 3D confirma a convenção de estações.
+fn conferir_perfil(
+    doc: &Doc<'_>,
+    pa: Node<'_, '_>,
+    nome_al: &str,
+    eixo: &EixoPlanta,
+) -> Result<PerfilLido, ErroLandXml> {
+    let lido = ler_perfil(doc, pa, nome_al)?;
+    let ini = lido.perfil.estaca_inicial().0;
+    let fim = lido.perfil.estaca_final().0;
+    if ini > eixo.estaca_final().0 + tol::COMPRIMENTO
+        || fim < eixo.estaca_inicial().0 - tol::COMPRIMENTO
+    {
+        return Err(erro_em(
+            doc,
+            pa,
+            MotivoErro::PerfilForaDoEixo {
+                perfil: lido.nome,
+                alinhamento: nome_al.to_owned(),
+            },
+        ));
+    }
+    Ok(lido)
+}
+
 /// Lê um `Alignment`: eixo (em coordenadas locais da `origem`) e perfis de projeto.
+///
+/// O `Err` externo é só do alinhamento em si (estação inicial, `StaEquation`, `CoordGeom`,
+/// elementos do eixo e geometria do eixo). Erro de UM perfil (leitura ou
+/// [`MotivoErro::PerfilForaDoEixo`]) não aborta o alinhamento: vai para o `Vec`, com o
+/// nome do perfil, na ordem do arquivo, e o perfil fica de fora de `perfis`.
 pub(crate) fn ler_alinhamento(
     doc: &Doc<'_>,
     al: Node<'_, '_>,
     origem: &Origem,
-) -> Result<AlinhamentoLido, ErroLandXml> {
+) -> Result<(AlinhamentoLido, Vec<(String, ErroLandXml)>), ErroLandXml> {
     let nome = nome_atributo(al);
     if let Some(eq) = equacao_de_estaca(al) {
         return Err(nao_suportado(doc, eq, &nome));
@@ -175,37 +214,22 @@ pub(crate) fn ler_alinhamento(
     let (eixo, avisos) = EixoPlanta::novo(Estaca(sta), elementos)
         .map_err(|e| erro_em(doc, geom, MotivoErro::Geometria(e)))?;
     let mut perfis = Vec::new();
+    let mut erros_de_perfil = Vec::new();
     for profile in filhos(al, "Profile") {
         for pa in filhos(profile, "ProfAlign") {
-            let lido = ler_perfil(doc, pa, &nome)?;
-            // Confere o INÍCIO do perfil: antes do início do eixo pega estações relativas
-            // ao início (`staStart > 0`); depois do fim do eixo é perfil sem sobreposição
-            // alguma com o eixo. O FIM do perfil não bloqueia: o comprimento do eixo vem de
-            // coordenadas arredondadas e o erro soma ao longo dos elementos;
-            // `estacas_de_calculo` usa a interseção. Limite conhecido: `staStart` negativo
-            // com perfil relativo (por exemplo -100 e PVI de 0 a 10) passa calado, pois o
-            // início do perfil cai dentro do eixo; só o gabarito do Civil 3D confirma a
-            // convenção de estações.
-            let inicio = lido.perfil.estaca_inicial().0;
-            if inicio < eixo.estaca_inicial().0 - tol::COMPRIMENTO
-                || inicio > eixo.estaca_final().0 + tol::COMPRIMENTO
-            {
-                return Err(erro_em(
-                    doc,
-                    pa,
-                    MotivoErro::PerfilForaDoEixo {
-                        perfil: lido.nome,
-                        alinhamento: nome,
-                    },
-                ));
+            match conferir_perfil(doc, pa, &nome, &eixo) {
+                Ok(lido) => perfis.push(lido),
+                Err(erro) => erros_de_perfil.push((nome_atributo(pa), erro)),
             }
-            perfis.push(lido);
         }
     }
-    Ok(AlinhamentoLido {
-        nome,
-        eixo,
-        avisos,
-        perfis,
-    })
+    Ok((
+        AlinhamentoLido {
+            nome,
+            eixo,
+            avisos,
+            perfis,
+        },
+        erros_de_perfil,
+    ))
 }
