@@ -392,6 +392,14 @@ def rodar(bin_base: Path, lib: Path) -> bool:
             historico(base)
             fecha_dialogo_aberto(base, "state após submit (b3)", cliente)
             conta_superficies(base, "b3")
+            # (pulso) comando que dorme 45 s e pulsa o status a cada 3 s (plugin deve continuar vivo)
+            registra("\n== (pulso) TRS_SONDA_DEMORA_PULSO")
+            base.pede("new (pulso)", {"op": "new"})
+            base.pede("run TRS_SONDA_DEMORA_PULSO",
+                      {"op": "run", "cmd": "TRS_SONDA_DEMORA_PULSO"}, prazo=PRAZO_DEMORA)
+            historico(base)
+            base.pede("run TRS_VERSAO (após pulso)", {"op": "run", "cmd": "TRS_VERSAO"})
+            historico(base)
             # (prazo) comando que dorme 35 s
             registra("\n== (prazo) TRS_SONDA_DEMORA")
             base.pede("run TRS_SONDA_DEMORA", {"op": "run", "cmd": "TRS_SONDA_DEMORA"},

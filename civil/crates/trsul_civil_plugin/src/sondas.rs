@@ -310,6 +310,36 @@ impl InteractiveCommand for ImportarDiretoJanela {
     }
 }
 
+/// Slot da barra de status do pulso (começa pelo id do plugin).
+const SLOT_PROGRESSO: &str = "br.trsul.civil.progresso";
+
+/// Simula um cálculo de 45 s num fio separado e pulsa o progresso a cada 3 s.
+/// O fio do comando continua no laço, que faz os pedidos à base e renova o prazo.
+fn demora_pulso(host: &mut dyn HostApi) {
+    let inicio = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(45));
+        let _ = tx.send(());
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(()) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let segundos = inicio.elapsed().as_secs();
+                host.set_status_text(
+                    SLOT_PROGRESSO,
+                    Some(&format!("TRSul: calculando... {segundos} s")),
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    host.set_status_text(SLOT_PROGRESSO, None);
+    let decorrido = inicio.elapsed().as_secs_f64();
+    host.push_info(&format!("TRS_SONDA pulso fim {decorrido:.1} s"));
+}
+
 /// Despacha um comando de sonda. Devolve `false` se o nome não for de sonda.
 pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     match cmd.to_ascii_uppercase().as_str() {
@@ -357,6 +387,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         }
         "TRS_SONDA_IMPORTAR_DIRETO_JANELA" => {
             host.start_interactive(Box::new(ImportarDiretoJanela));
+            true
+        }
+        "TRS_SONDA_DEMORA_PULSO" => {
+            demora_pulso(host);
             true
         }
         "TRS_SONDA_DEMORA" => {

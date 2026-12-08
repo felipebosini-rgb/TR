@@ -47,6 +47,28 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Feature `sondas`: comandos `TRS_SONDA_*` descartáveis, fora do produto. Só compilam
   com `--features sondas`; o `ci.sh` os passa pelo clippy com essa feature.
 
+## Prazos e janelas (respostas do passo 4.0)
+- Janela: usar comando interativo (`modal_dialog` / `on_dialog_response`); pode ficar
+  aberta o tempo que for. `on_dialog_response`, `modal_dialog` e ações de diálogo têm
+  teto de 10 s: só guardar os valores e devolver `CommandStep::Dispatch` para um comando
+  `TRS_` que faz o trabalho.
+- `host.show_dialog` dentro de `dispatch` não serve: devolve `Cancelled` na hora e o
+  envio se perde.
+- `run_command` (ex.: `LANDXMLIMPORT <caminho>`) funciona no `dispatch` e via `Dispatch`;
+  exige `SCRIPTCOMMANDS = 1` (padrão).
+- Diálogo: `Number` é cortado no `max` e texto inválido volta como o padrão, sem erro:
+  validar no plugin. `Fields` aninha campos e devolve um mapa. `Table` não é editável pela
+  automação `--serve`.
+- Prazo: 30 s de silêncio por chamada; cada pedido à base renova; teto de 300 s. Estourou,
+  a base mata o plugin e não o reinicia: os `TRS_` viram "Unknown command" até fechar e abrir
+  o CAD (o Gerenciador de plugins continua mostrando o plugin como carregado e não oferece
+  "Reiniciar").
+- **Regra do plugin**: comando que pode passar de 20 s roda a conta num fio separado e
+  "pulsa" `set_status_text("br.trsul.civil.progresso", ...)` a cada 3 s, mostrando o
+  progresso; limpa o slot no fim. Conta que possa passar de 300 s tem de ser dividida.
+  Prova: sonda `TRS_SONDA_DEMORA_PULSO` (45 s, plugin vivo) contra `TRS_SONDA_DEMORA`
+  (35 s sem pulso, plugin morto).
+
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
