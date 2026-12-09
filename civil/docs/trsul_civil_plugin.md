@@ -29,6 +29,12 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `teste_host`: `HostApi` falso, só em `cargo test`, para os caminhos de falha dentro do grupo de
   desfazer do importar (não é código do produto).
 - `pulso`: pulso de 3 s em `set_status_text` para leitura longa num fio separado.
+- `painel`: painéis laterais de resultado (`br.trsul.civil.volumes` e `br.trsul.civil.hidraulica`):
+  montagem pura dos controles a partir dos CSV do `civil_cli`, e `mostrar` (registra, trava as tabelas e
+  mostra).
+- `csv_saida`: CSV ao lado do desenho (`<desenho>-volumes.csv` e `<desenho>-hidraulica.csv`), com BOM.
+- `volumes`: comando `TRS_VOLUMES` (sem janela).
+- `hidraulica`: janela `TRS_HIDRAULICA` (vazão, n e adução) e comando interno `TRS_HIDRAULICA_EXECUTAR`.
 
 ## O que só quem mexe aqui precisa saber
 - O `Document` que a `HostApi` entrega é cópia local. Só valem `add_entity`,
@@ -242,6 +248,58 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Sem projeto TRSul: mesma recusa do `TRS_CANALDESVIO`. Mensagem final: "TRS_SECOES: N seções
   desenhadas".
 - Roteiro: `scripts/plugin_canal.py` (K4 a K6 e K8).
+
+## TRS_VOLUMES
+- Sem janela e sem gravar no desenho (sem grupo de desfazer, sem `set_dirty`). Lê o projeto (`projeto_para_calcular`),
+  calcula volumes e, se deu certo, o volume entre superfícies, num fio com pulso (`volumes_do_projeto` e
+  `superficies_do_projeto`). Os números são os textos do `civil_cli`, célula por célula.
+- Mensagens de erro com prefixo `TRS_VOLUMES: `. Falha de superfícies vira aviso
+  (`volume entre superfícies não calculado: …`) e o painel mostra a semissoma no lugar.
+- CSV gravado ao lado do desenho: `<desenho>-volumes.csv`, com BOM UTF-8. Conteúdo = CSV do volume, linha em
+  branco e CSV das superfícies (só o do volume se as superfícies falharam). Sem o desenho salvo, não grava: o
+  aviso diz para salvar e rodar de novo.
+- Painel `br.trsul.civil.volumes` (título "TRSul: volumes", 600 px): situação, totais por material (`totais`),
+  e por estaca em três tabelas (`areas`, `parciais`, `acumulados`), com a linha `TOTAL` no fim. Botão
+  `recalcular` (ação `TRS_VOLUMES`). Acima de 500 estacas, mostra as 500 primeiras e a `TOTAL`.
+- Células travadas por `Enabled(false)`: o painel mostra resultado, não edita.
+- Mensagem final: `TRS_VOLUMES: N estacas de a a b; corte total c m³ e aterro t m³ (semissoma); painel «TRSul: volumes»`.
+- Roteiro de integração: `scripts/plugin_paineis.py` (casos Q1 a Q4, Q4b, Q8 e Q10).
+
+## TRS_HIDRAULICA
+- Janela "TRSul: hidráulica do canal" (1280 px): vazão do canal e n de Manning, sentido da água (escolha),
+  vazão e queda bruta da adução, e a tabela dos elementos do circuito (na ordem da água). Vírgula ou ponto
+  decimal; tudo da adução vazio = sem adução.
+- A janela só guarda o pedido e devolve `Dispatch("TRS_HIDRAULICA_EXECUTAR")`. O interno valida o pedido e
+  chama `executar_com`: se o pedido venceu (`VALIDADE_PEDIDO`), responde "o pedido de TRS_HIDRAULICA venceu";
+  digitado sem pedido, "TRS_HIDRAULICA_EXECUTAR é interno; use TRS_HIDRAULICA".
+- Valida e grava as chaves `hidraulica.vazao`, `canal.n`, `canal.sentido` (só quando `decrescente`), `aducao.vazao`,
+  `aducao.queda_bruta` e `aducao.1 … aducao.k` no projeto do desenho, num grupo de desfazer
+  "TRSul: hidráulica". Erro de validação (tipo vazio com outra célula cheia, `;` ou caractere de controle em
+  célula, `=` no Tipo, caractere de controle num campo, mais de 200 elementos) recusa antes de gravar. Os `aducao.N`
+  antigos saem e os novos vão para o fim do projeto (o comentário acima deles fica órfão).
+- Mensagens finais (no estilo do 4C): "Vazão, n e adução gravados no projeto do desenho. Salve o desenho para
+  guardar."; "TRS_HIDRAULICA: N trechos, M com erro; painel «TRSul: hidráulica»"; "TRS_HIDRAULICA: adução com perda
+  total p m e queda líquida q m". Se a adução dá erro, o painel e o CSV saem com a tabela do canal e depois sai o
+  erro; a info de adução não aparece.
+- Aviso da leitura do projeto (ex.: vírgula em número) sai uma vez, mesmo que o cálculo também o traga.
+- Depois de gravar, calcula (`hidraulica_do_projeto`) num fio com pulso. Sem projeto completo (por exemplo
+  rascunho sem LandXML), grava e sai o aviso `aviso: hidráulica não calculada: …`.
+- CSV ao lado do desenho: `<desenho>-hidraulica.csv` (com BOM). Conteúdo = `corpo.csv` do `civil_cli`.
+- Painel `br.trsul.civil.hidraulica` ("TRSul: hidráulica", 600 px): situação; tabela de trechos (9 colunas
+  do canal); tabela de resultados (profundidades, velocidade, Froude, regime, folga, perda e erro); texto da
+  adução; tabela do circuito (com `TOTAL` e `QUEDA_LIQUIDA`); botão "Alterar vazão, n e adução" (ação
+  `TRS_HIDRAULICA`). Erro na adução mostra a tabela do canal e "Adução: não calculada. …".
+- Células travadas por `Enabled(false)` (como no volume).
+- Roteiro de integração: `scripts/plugin_paineis.py` (casos Q5 a Q7 e Q9).
+
+## Painéis: limites conhecidos
+- O painel é um por programa, não por desenho, e não se atualiza sozinho: rode o comando ou clique no botão.
+  Erro no cálculo põe "ATENÇÃO: o último cálculo falhou…" na situação.
+- Cada rodada repõe a largura do painel (600 px).
+- Painel de volumes com mais de 500 estacas corta nas 500 primeiras e mostra a `TOTAL`.
+- Os `aducao.N` antigos saem e os novos vão para o fim do projeto; o comentário acima deles fica órfão.
+- Erro de validação do `TRS_HIDRAULICA` fecha a janela e a tabela digitada se perde.
+- A tabela da adução não é editável pela automação `--serve` (o roteiro só confere ida e volta).
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

@@ -3,11 +3,13 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal;
+use crate::hidraulica;
 use crate::importar_landxml;
 use crate::manifesto::texto_versao;
 use crate::projeto;
 use crate::secao_tipo;
 use crate::secoes;
+use crate::volumes;
 
 /// Prefixo dos comandos descartáveis do passo 4.0 (só com a feature `sondas`).
 #[cfg(feature = "sondas")]
@@ -48,6 +50,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secoes::COMANDO) {
         secoes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(volumes::COMANDO) {
+        volumes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(hidraulica::COMANDO) {
+        hidraulica::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(hidraulica::COMANDO_EXECUTAR) {
+        hidraulica::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO) {

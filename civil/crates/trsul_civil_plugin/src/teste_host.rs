@@ -4,7 +4,9 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
+use ocs_plugin_api::dialog::{DialogValue, PanelDef};
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
     ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, XRecordEntry,
@@ -54,6 +56,16 @@ pub(crate) struct FakeHost {
     pub(crate) camadas: Vec<(String, bool)>,
     /// `set_dirty` foi chamado.
     pub(crate) sujo: bool,
+    /// Painéis pedidos a `register_panel`, na ordem.
+    pub(crate) paineis: Vec<PanelDef>,
+    /// Pedidos de `update_panel`: id e valores.
+    pub(crate) atualizacoes: Vec<(String, HashMap<String, DialogValue>)>,
+    /// Pedidos de `toggle_panel`: id e mostrar.
+    pub(crate) mostrados: Vec<(String, Option<bool>)>,
+    /// `register_panel` recusa (devolve `false`).
+    pub(crate) recusa_painel: bool,
+    /// Caminho do desenho em `document_path` (`None` = desenho nunca salvo).
+    pub(crate) caminho: Option<PathBuf>,
 }
 
 impl HostApi for FakeHost {
@@ -188,6 +200,25 @@ impl HostApi for FakeHost {
 
     fn document_reader(&self) -> Box<dyn DocumentReader + '_> {
         Box::new(CadDocumentReader(&self.doc))
+    }
+
+    fn register_panel(&mut self, panel: PanelDef) -> bool {
+        self.paineis.push(panel);
+        !self.recusa_painel
+    }
+
+    fn update_panel(&mut self, panel_id: &str, values: HashMap<String, DialogValue>) -> bool {
+        self.atualizacoes.push((panel_id.to_owned(), values));
+        true
+    }
+
+    fn toggle_panel(&mut self, panel_id: &str, show: Option<bool>) -> bool {
+        self.mostrados.push((panel_id.to_owned(), show));
+        true
+    }
+
+    fn document_path(&self, _tab_id: u64) -> Option<PathBuf> {
+        self.caminho.clone()
     }
 
     fn list_xrecords(&self, _dictionary_path: &[&str]) -> Result<Vec<String>, String> {
