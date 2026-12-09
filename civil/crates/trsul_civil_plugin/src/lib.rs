@@ -8,12 +8,15 @@
 mod canal;
 mod canal_escrita;
 mod comandos;
+mod csv_saida;
 mod desenho_canal;
 mod desenho_eixo;
 mod faixa;
+mod hidraulica;
 mod importar_landxml;
 mod landxml_dwg;
 mod manifesto;
+mod painel;
 mod projeto;
 mod projeto_calculo;
 mod projeto_dwg;
@@ -25,6 +28,7 @@ mod secoes;
 mod sondas;
 #[cfg(test)]
 mod teste_host;
+mod volumes;
 
 use ocs_plugin_api::host::{BuiltinPlugin, HostApi};
 use ocs_plugin_api::manifest::PluginManifest;
