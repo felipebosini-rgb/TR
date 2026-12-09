@@ -25,6 +25,7 @@ cargo clippy -p trsul_civil_plugin --features sondas --all-targets --locked -j "
 if [ -n "${OCS_BIN:-}" ]; then
   cargo build -p trsul_civil_plugin --locked -j "$JOBS"
   python3 -I scripts/plugin_carga.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so"
+  python3 -I scripts/plugin_projeto.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so"
 else
   echo "plugin: carga no CAD pulada (defina OCS_BIN com o executável da base)"
 fi

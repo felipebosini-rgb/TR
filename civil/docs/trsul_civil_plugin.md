@@ -11,6 +11,10 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
 - `paineis`: tabelas de volume e de perda de carga.
+- `projeto_dwg`: esquema 1 do XRecord que guarda o `projeto.txt` no DWG (texto e entradas,
+  sem `HostApi`).
+- `projeto`: comando `TRS_PROJETO` (janela) e `TRS_PROJETO_EXECUTAR` (interno): importar,
+  exportar e mostrar.
 
 ## O que só quem mexe aqui precisa saber
 - O `Document` que a `HostApi` entrega é cópia local. Só valem `add_entity`,
@@ -68,6 +72,48 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   progresso; limpa o slot no fim. Conta que possa passar de 300 s tem de ser dividida.
   Prova: sonda `TRS_SONDA_DEMORA_PULSO` (45 s, plugin vivo) contra `TRS_SONDA_DEMORA`
   (35 s sem pulso, plugin morto).
+
+## Esquema (a partir do 4A)
+- XRecord do projeto: dicionário `TRSUL_CIVIL`, nome `PROJETO`. É o único dado de domínio da
+  extensão civil no desenho para o `projeto.txt`.
+- Entradas: a 1ª é código `70` com `Int16(1)` (versão do esquema); depois uma entrada por linha do
+  texto, código `1` com `String`, sem o `\n`.
+- Normalização na importação: tira o BOM (`\u{feff}`) do início e troca `\r\n` por `\n`. A volta
+  (exportação) é byte a byte com o texto normalizado.
+- Limites: 10.000 linhas e 2000 caracteres por linha; caractere de controle é recusado (só o
+  tabulador passa; um `\r` solto também é recusado).
+- Caminhos relativos (LandXML) valem a partir da pasta do DWG, não da pasta do `projeto.txt`. A
+  importação avisa quando o caminho é relativo.
+- Desenho com objetos `AECC_*` do Civil 3D e sem projeto TRSul: a importação é recusada. O DWG
+  original do Civil 3D não é gravado; a mensagem pede um desenho novo. Limite conhecido: a checagem
+  lê a cópia do documento (`host.document()`); se a base não conseguir entregá-la, a checagem não vê
+  os AECC. Trocar por `query_entities` paginado quando a leitura de TIN (4B) o adotar.
+- Importar com projeto já presente atualiza o XRecord (`update_xrecord`); sem projeto, cria
+  (`create_xrecord`). Cada importação é um passo de desfazer, com o rótulo "TRSul: importar projeto".
+  Importar num desenho cujo projeto está num esquema mais novo que o do plugin é recusado; registro
+  corrompido (sem versão ou com entrada inesperada) é regravado.
+
+## TRS_PROJETO
+- Janela (`modal_dialog`, título "TRSul: projeto do canal"): ação (importar, exportar ou mostrar o
+  projeto do desenho), campo de arquivo para importar e campo para exportar.
+- A janela só guarda o pedido e devolve `CommandStep::Dispatch("TRS_PROJETO_EXECUTAR")`. O trabalho
+  com arquivo e com o host roda no comando interno, fora do teto de 10 s do diálogo; vale o prazo
+  de 30 s por chamada.
+- Precisa de `SCRIPTCOMMANDS = 1` (padrão): a janela entrega o pedido por `Dispatch`.
+- O pedido guardado pela janela vale 10 s (`VALIDADE_PEDIDO`). Se o `Dispatch` foi recusado e
+  `TRS_PROJETO_EXECUTAR` roda depois desse prazo, nada é feito e a resposta é "o pedido de
+  TRS_PROJETO venceu; rode TRS_PROJETO de novo".
+- `TRS_PROJETO_EXECUTAR` é interno: digitado sem pedido, responde "é interno; use TRS_PROJETO".
+- Mensagens de erro começam por `TRS_PROJETO: ` (projeto inválido, sem projeto no desenho, AECC,
+  arquivo que não é UTF-8); as duas do comando interno ("é interno" e "venceu") não têm o
+  prefixo. Avisos do `projeto.txt` saem com o prefixo `aviso:`.
+- Importar valida o texto com `civil_cli::projeto::Projeto::ler` antes de gravar; se falha, nada é
+  gravado.
+- Exportar sobrescreve o arquivo escolhido. Mostrar lista as linhas úteis do projeto do desenho
+  (sem vazias e sem comentários `#`). A linha de comando da base guarda só as últimas 64 linhas:
+  um projeto com mais linhas úteis aparece cortado no começo; para ler tudo, exporte.
+- Roteiro de integração: `scripts/plugin_projeto.py` (casos C1 a C9), rodado pelo `ci.sh` quando
+  `OCS_BIN` está definido.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

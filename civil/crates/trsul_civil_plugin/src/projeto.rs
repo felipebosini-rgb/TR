@@ -1,0 +1,438 @@
+//! Comando `TRS_PROJETO`: importa um `projeto.txt` para o desenho, exporta o projeto do desenho para
+//! um `projeto.txt` e mostra o que está gravado.
+//!
+//! A janela (`TRS_PROJETO`) só guarda o pedido e manda rodar `TRS_PROJETO_EXECUTAR`, o comando
+//! interno que faz o trabalho com arquivo e com o host. Isso mantém a resposta do diálogo dentro do
+//! teto de 10 s. `TRS_PROJETO_EXECUTAR` não é para o usuário digitar.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use civil_cli::projeto::Projeto;
+use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
+use ocs_plugin_api::host::{CommandStep, EntityType, HostApi, InteractiveCommand};
+
+use crate::projeto_dwg::{self, DICIONARIO, NOME};
+
+/// Comando interno que executa o pedido guardado pela janela.
+pub(crate) const COMANDO_EXECUTAR: &str = "TRS_PROJETO_EXECUTAR";
+
+/// Prazo de um pedido guardado. O `Dispatch` roda em milissegundos; depois disso o pedido é tratado
+/// como perdido.
+const VALIDADE_PEDIDO: Duration = Duration::from_secs(10);
+
+/// Nome do grupo de desfazer de uma importação.
+const ROTULO_IMPORTAR: &str = "TRSul: importar projeto";
+
+/// Mensagem quando o desenho não tem projeto.
+const SEM_PROJETO: &str = "este desenho não tem projeto TRSul (use TRS_PROJETO, Importar)";
+
+/// O que o usuário pediu na janela.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pedido {
+    /// Copiar o `projeto.txt` deste caminho para dentro do desenho.
+    Importar(PathBuf),
+    /// Gravar o projeto do desenho neste caminho.
+    Exportar(PathBuf),
+    /// Mostrar o projeto do desenho na linha de comando.
+    Mostrar,
+}
+
+/// Pedido guardado entre a resposta da janela e a execução, com o instante em que foi guardado.
+/// `None` quando nada foi pedido.
+static PENDENTE: Mutex<Option<(Instant, Result<Pedido, String>)>> = Mutex::new(None);
+
+/// Guarda o pedido em `PENDENTE`. Com o lock envenenado, não guarda; `executar` então avisa.
+fn guardar(pedido: Result<Pedido, String>) {
+    if let Ok(mut guarda) = PENDENTE.lock() {
+        *guarda = Some((Instant::now(), pedido));
+    }
+}
+
+/// `true` se o pedido guardado em `desde` já passou de `VALIDADE_PEDIDO` quando visto em `agora`.
+fn vencido(desde: Instant, agora: Instant) -> bool {
+    agora.saturating_duration_since(desde) > VALIDADE_PEDIDO
+}
+
+/// Janela do comando `TRS_PROJETO`: ação (importar, exportar ou mostrar) e os caminhos.
+#[derive(Debug)]
+pub(crate) struct JanelaProjeto;
+
+impl InteractiveCommand for JanelaProjeto {
+    fn prompt(&self) -> String {
+        "TRS_PROJETO".into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(janela_def())
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        match resposta {
+            DialogResponse::Submitted(mapa) => {
+                guardar(pedido_da_resposta(&mapa));
+                CommandStep::Dispatch(COMANDO_EXECUTAR.into())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+/// Diálogo do `TRS_PROJETO`.
+fn janela_def() -> DialogDef {
+    DialogDef::new("TRSul: projeto do canal")
+        .with_row(DialogRow::single(DialogControl::InfoText {
+            text:
+                "Importar copia um projeto.txt para dentro do desenho. Exportar grava o projeto do \
+                   desenho num projeto.txt."
+                    .into(),
+            align_h: None,
+        }))
+        .with_row(DialogRow::single(DialogControl::RadioGroup {
+            id: "acao".into(),
+            label: "Ação".into(),
+            options: vec![
+                "Importar projeto.txt".into(),
+                "Exportar projeto.txt".into(),
+                "Mostrar o projeto do desenho".into(),
+            ],
+            default_index: 0,
+            horizontal: false,
+        }))
+        .with_row(DialogRow::single(DialogControl::FilePicker {
+            id: "importar".into(),
+            label: "Importar de".into(),
+            default_path: String::new(),
+            filter_name: "Projeto TRSul".into(),
+            extensions: vec!["txt".into()],
+            save: false,
+        }))
+        .with_row(DialogRow::single(DialogControl::FilePicker {
+            id: "exportar".into(),
+            label: "Exportar para".into(),
+            default_path: String::new(),
+            filter_name: "Projeto TRSul".into(),
+            extensions: vec!["txt".into()],
+            save: true,
+        }))
+}
+
+/// Caminho do campo `id` (arquivo escolhido ou texto digitado), sem espaços nas pontas. Vazio é
+/// `None`.
+fn caminho_do_campo(mapa: &HashMap<String, DialogValue>, id: &str) -> Option<PathBuf> {
+    let texto = match mapa.get(id) {
+        Some(DialogValue::FilePath(s)) | Some(DialogValue::Text(s)) => s.trim(),
+        _ => return None,
+    };
+    (!texto.is_empty()).then(|| PathBuf::from(texto))
+}
+
+/// Recusa caminho relativo: o CAD o resolveria na pasta do processo, que o usuário não vê.
+fn caminho_completo(caminho: PathBuf) -> Result<PathBuf, String> {
+    if caminho.is_absolute() {
+        Ok(caminho)
+    } else {
+        Err(format!(
+            "use um caminho completo (absoluto): «{}»",
+            caminho.display()
+        ))
+    }
+}
+
+/// Converte a resposta do diálogo num pedido. Não toca em arquivo.
+pub(crate) fn pedido_da_resposta(mapa: &HashMap<String, DialogValue>) -> Result<Pedido, String> {
+    let indice = match mapa.get("acao") {
+        Some(DialogValue::Choice { index, .. }) => *index,
+        _ => return Err("ação inválida".to_owned()),
+    };
+    match indice {
+        0 => caminho_do_campo(mapa, "importar")
+            .ok_or_else(|| "escolha o arquivo para importar".to_owned())
+            .and_then(caminho_completo)
+            .map(Pedido::Importar),
+        1 => caminho_do_campo(mapa, "exportar")
+            .ok_or_else(|| "escolha o arquivo para exportar".to_owned())
+            .and_then(caminho_completo)
+            .map(Pedido::Exportar),
+        2 => Ok(Pedido::Mostrar),
+        _ => Err("ação inválida".to_owned()),
+    }
+}
+
+/// `true` se o desenho tem o XRecord do projeto. Sem o dicionário, ou com erro de leitura, é `false`.
+pub(crate) fn tem_projeto(host: &dyn HostApi) -> bool {
+    match host.list_xrecords(DICIONARIO) {
+        Ok(nomes) => nomes.iter().any(|n| n.eq_ignore_ascii_case(NOME)),
+        Err(_) => false,
+    }
+}
+
+/// `true` se o desenho tem objetos nativos do Civil 3D (classes `AECC*`).
+pub(crate) fn tem_aecc(host: &dyn HostApi) -> bool {
+    host.document()
+        .entities()
+        .any(|e| matches!(e, EntityType::Extended(x) if x.class_name().starts_with("AECC")))
+}
+
+/// Executa o pedido guardado pela janela. Nunca entra em pânico; erros vão para `push_error`.
+pub(crate) fn executar(host: &mut dyn HostApi) {
+    let pendente = match PENDENTE.lock() {
+        Ok(mut guarda) => guarda.take(),
+        Err(_) => {
+            host.push_error("TRS_PROJETO: estado interno envenenado; repita o comando");
+            return;
+        }
+    };
+    match pendente {
+        None => host.push_error("TRS_PROJETO_EXECUTAR é interno; use TRS_PROJETO"),
+        Some((inicio, _)) if vencido(inicio, Instant::now()) => {
+            host.push_error("o pedido de TRS_PROJETO venceu; rode TRS_PROJETO de novo")
+        }
+        Some((_, Err(motivo))) => host.push_error(&format!("TRS_PROJETO: {motivo}")),
+        Some((_, Ok(Pedido::Importar(caminho)))) => importar(host, &caminho),
+        Some((_, Ok(Pedido::Exportar(caminho)))) => exportar(host, &caminho),
+        Some((_, Ok(Pedido::Mostrar))) => mostrar(host),
+    }
+}
+
+/// Importa o `projeto.txt`: lê, valida, confere o desenho e grava o XRecord num grupo de desfazer.
+fn importar(host: &mut dyn HostApi, caminho: &Path) {
+    let bruto = match std::fs::read(caminho) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            host.push_error(&format!(
+                "TRS_PROJETO: não foi possível ler «{}»: {e}",
+                caminho.display()
+            ));
+            return;
+        }
+    };
+    let bruto = match String::from_utf8(bruto) {
+        Ok(texto) => texto,
+        Err(_) => {
+            host.push_error(&format!(
+                "TRS_PROJETO: o arquivo «{}» não é texto UTF-8",
+                caminho.display()
+            ));
+            return;
+        }
+    };
+    let texto = projeto_dwg::normalizar(&bruto);
+
+    // Nada é gravado antes de o projeto ser válido.
+    let projeto = match Projeto::ler(&texto, Path::new("")) {
+        Ok(projeto) => projeto,
+        Err(e) => {
+            host.push_error(&format!("TRS_PROJETO: projeto.txt inválido: {e}"));
+            return;
+        }
+    };
+    for aviso in &projeto.avisos {
+        host.push_info(&format!("aviso: {aviso}"));
+    }
+    if projeto.landxml.is_relative() {
+        host.push_info(&format!(
+            "aviso: o caminho do LandXML «{}» é relativo; dentro do desenho ele vale a partir da pasta do DWG",
+            projeto.landxml.display()
+        ));
+    }
+
+    // Não gravar num DWG do Civil 3D original: só num desenho TRSul (que já tem o projeto) ou sem AECC.
+    if !tem_projeto(host) && tem_aecc(host) {
+        host.push_error(
+            "TRS_PROJETO: este desenho tem objetos do Civil 3D (AECC) e ainda não é um desenho TRSul. \
+             Para não gravar no DWG original do Civil 3D, abra um desenho novo e importe o projeto nele.",
+        );
+        return;
+    }
+
+    let entradas = match projeto_dwg::texto_para_entradas(&texto) {
+        Ok(entradas) => entradas,
+        Err(e) => {
+            host.push_error(&format!("TRS_PROJETO: {e}"));
+            return;
+        }
+    };
+    let linhas = texto.lines().count();
+
+    let existe = tem_projeto(host);
+    // Não rebaixar um projeto gravado por um plugin mais novo.
+    if existe
+        && let Ok(atuais) = host.read_xrecord(DICIONARIO, NOME)
+        && let Some(versao) = projeto_dwg::esquema_mais_novo(&atuais)
+    {
+        host.push_error(&format!(
+            "TRS_PROJETO: o projeto do desenho está no esquema {versao}, mais novo que o deste \
+             plugin (esquema {}); atualize o plugin antes de importar",
+            projeto_dwg::VERSAO_ESQUEMA
+        ));
+        return;
+    }
+    host.begin_undo_group(ROTULO_IMPORTAR);
+    let resultado = if existe {
+        host.update_xrecord(DICIONARIO, NOME, entradas).map(|_| ())
+    } else {
+        host.create_xrecord(DICIONARIO, NOME, entradas).map(|_| ())
+    };
+    host.end_undo_group();
+
+    match resultado {
+        Ok(()) => {
+            host.set_dirty();
+            host.push_info(&format!(
+                "Projeto importado para o desenho ({linhas} linhas). Salve o desenho para guardá-lo."
+            ));
+        }
+        Err(e) => host.push_error(&format!(
+            "TRS_PROJETO: não foi possível gravar o projeto no desenho: {e}"
+        )),
+    }
+}
+
+/// Texto do projeto guardado no desenho, ou o motivo de não haver (sem projeto ou leitura falha).
+fn projeto_do_desenho(host: &dyn HostApi) -> Result<String, String> {
+    if !tem_projeto(host) {
+        return Err(SEM_PROJETO.to_owned());
+    }
+    let entradas = host
+        .read_xrecord(DICIONARIO, NOME)
+        .map_err(|e| format!("não foi possível ler o projeto do desenho: {e}"))?;
+    projeto_dwg::entradas_para_texto(&entradas).map_err(|e| e.to_string())
+}
+
+/// Grava o projeto do desenho no caminho (sobrescreve).
+fn exportar(host: &mut dyn HostApi, caminho: &Path) {
+    let texto = match projeto_do_desenho(host) {
+        Ok(texto) => texto,
+        Err(motivo) => {
+            host.push_error(&format!("TRS_PROJETO: {motivo}"));
+            return;
+        }
+    };
+    if let Err(e) = std::fs::write(caminho, texto) {
+        host.push_error(&format!(
+            "TRS_PROJETO: não foi possível gravar «{}»: {e}",
+            caminho.display()
+        ));
+        return;
+    }
+    host.push_info(&format!("Projeto exportado para «{}».", caminho.display()));
+}
+
+/// Mostra o projeto do desenho: um aviso por linha útil (sem vazias e sem comentários `#`).
+fn mostrar(host: &mut dyn HostApi) {
+    let texto = match projeto_do_desenho(host) {
+        Ok(texto) => texto,
+        Err(motivo) => {
+            host.push_error(&format!("TRS_PROJETO: {motivo}"));
+            return;
+        }
+    };
+    host.push_info("Projeto TRSul do desenho (esquema 1):");
+    for linha in texto.split('\n') {
+        let util = linha.trim();
+        if util.is_empty() || util.starts_with('#') {
+            continue;
+        }
+        host.push_info(util);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+
+    fn mapa(pares: &[(&str, DialogValue)]) -> HashMap<String, DialogValue> {
+        pares
+            .iter()
+            .map(|(id, valor)| ((*id).to_owned(), valor.clone()))
+            .collect()
+    }
+
+    fn escolha(index: usize) -> (&'static str, DialogValue) {
+        (
+            "acao",
+            DialogValue::Choice {
+                index,
+                text: String::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn importar_com_arquivo_escolhido() {
+        let m = mapa(&[
+            escolha(0),
+            ("importar", DialogValue::FilePath("/x/y.txt".into())),
+        ]);
+        assert_eq!(
+            pedido_da_resposta(&m),
+            Ok(Pedido::Importar(PathBuf::from("/x/y.txt")))
+        );
+    }
+
+    #[test]
+    fn exportar_com_texto_aparado() {
+        let m = mapa(&[
+            escolha(1),
+            ("exportar", DialogValue::Text("  /x/y.txt ".into())),
+        ]);
+        assert_eq!(
+            pedido_da_resposta(&m),
+            Ok(Pedido::Exportar(PathBuf::from("/x/y.txt")))
+        );
+    }
+
+    #[test]
+    fn mostrar_ignora_caminhos_vazios() {
+        let m = mapa(&[
+            escolha(2),
+            ("importar", DialogValue::Text(String::new())),
+            ("exportar", DialogValue::Text(String::new())),
+        ]);
+        assert_eq!(pedido_da_resposta(&m), Ok(Pedido::Mostrar));
+    }
+
+    #[test]
+    fn importar_sem_caminho_pede_o_arquivo() {
+        let m = mapa(&[escolha(0), ("importar", DialogValue::Text("   ".into()))]);
+        assert_eq!(
+            pedido_da_resposta(&m),
+            Err("escolha o arquivo para importar".to_owned())
+        );
+    }
+
+    #[test]
+    fn caminho_relativo_e_recusado() {
+        let m = mapa(&[
+            escolha(1),
+            ("exportar", DialogValue::Text("saida.txt".into())),
+        ]);
+        assert_eq!(
+            pedido_da_resposta(&m),
+            Err("use um caminho completo (absoluto): «saida.txt»".to_owned())
+        );
+    }
+
+    #[test]
+    fn pedido_vence_depois_de_dez_segundos() {
+        let inicio = Instant::now();
+        assert!(!vencido(inicio, inicio + Duration::from_secs(9)));
+        assert!(vencido(inicio, inicio + Duration::from_secs(11)));
+    }
+
+    #[test]
+    fn acao_fora_do_intervalo_ou_ausente_e_invalida() {
+        let m = mapa(&[escolha(3)]);
+        assert_eq!(pedido_da_resposta(&m), Err("ação inválida".to_owned()));
+        let vazio = mapa(&[]);
+        assert_eq!(pedido_da_resposta(&vazio), Err("ação inválida".to_owned()));
+    }
+}

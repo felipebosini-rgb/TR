@@ -34,7 +34,7 @@ civil_base ◄── civil_superficie ◄──┐
     │   ▲── civil_hidraulica (usa a seção só pela trait SecaoMolhada)
     │   ▲── civil_landxml (lê para superficie e alinhamento)
     ├────── civil_cli (binário trsul-civil; depende de todas as de cálculo, sem ocs_*)
-    └────── trsul_civil_plugin (cdylib; depende de todas e de ocs_plugin_api)
+    └────── trsul_civil_plugin (cdylib; depende de todas, de civil_cli (lib) e de ocs_plugin_api)
 ```
 
 | Crate | O que faz | Depende de |
@@ -47,13 +47,13 @@ civil_base ◄── civil_superficie ◄──┐
 | `civil_hidraulica` | Manning, profundidade normal, perda de carga por trecho e localizada | base |
 | `civil_landxml` | leitura e escrita de LandXML (gabarito, importação, volta ao Civil 3D) | base, superficie, alinhamento, `roxmltree` |
 | `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `superficies`, `hidraulica`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV | todas as de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`) |
-| `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `ocs_plugin_api` |
+| `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `civil_cli` (lib), `ocs_plugin_api` |
 
 As sete primeiras (as "de cálculo") não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
 `cargo test`. Sem ciclo. O plugin não faz conta: converte, chama o motor e grava.
 A `civil_cli` é crate de aplicação: tem `lib.rs` com toda a lógica (testável, sem `print_*`) e um
 `main.rs` fino, o único arquivo que escreve na saída padrão e na de erro. Pode depender de todas as
-de cálculo; nenhuma outra crate depende dela. Sem `ocs_*`, janela, GPU ou UI (`scripts/regras.py`).
+de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`scripts/regras.py`).
 
 ## 3. Tipos na fronteira
 

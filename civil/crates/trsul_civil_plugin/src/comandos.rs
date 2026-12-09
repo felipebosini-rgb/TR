@@ -3,6 +3,7 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::manifesto::texto_versao;
+use crate::projeto;
 
 /// Prefixo dos comandos descartáveis do passo 4.0 (só com a feature `sondas`).
 #[cfg(feature = "sondas")]
@@ -15,6 +16,14 @@ const PREFIXO_SONDA: &str = "TRS_SONDA_";
 pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     if cmd.eq_ignore_ascii_case("TRS_VERSAO") {
         host.push_info(&texto_versao());
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case("TRS_PROJETO") {
+        host.start_interactive(Box::new(projeto::JanelaProjeto));
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(projeto::COMANDO_EXECUTAR) {
+        projeto::executar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

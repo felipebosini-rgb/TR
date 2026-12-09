@@ -8,6 +8,8 @@
 mod comandos;
 mod faixa;
 mod manifesto;
+mod projeto;
+mod projeto_dwg;
 #[cfg(feature = "sondas")]
 mod sondas;
 
