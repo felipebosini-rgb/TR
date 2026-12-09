@@ -2,8 +2,10 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::importar_landxml;
 use crate::manifesto::texto_versao;
 use crate::projeto;
+use crate::secao_tipo;
 
 /// Prefixo dos comandos descartáveis do passo 4.0 (só com a feature `sondas`).
 #[cfg(feature = "sondas")]
@@ -24,6 +26,26 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(projeto::COMANDO_EXECUTAR) {
         projeto::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(importar_landxml::COMANDO) {
+        importar_landxml::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(importar_landxml::COMANDO_LER) {
+        importar_landxml::ler(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(importar_landxml::COMANDO_EXECUTAR) {
+        importar_landxml::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO) {
+        secao_tipo::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
+        secao_tipo::executar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

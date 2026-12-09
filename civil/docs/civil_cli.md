@@ -248,3 +248,14 @@ entende o arquivo do Civil 3D nem que os números batem com os da equipe (passo 
 - Curvas verticais ignoradas no trecho hidráulico; seção composta (nível acima da primeira berma),
   remanso e dique em aterro estão fora da etapa 3.
 - Leitura de LandXML só em UTF-8.
+
+## Projeto incompleto (rascunho)
+`civil_cli::projeto::conferir_rascunho(texto)` confere um `projeto.txt` que pode estar incompleto:
+aplica as mesmas regras do `Projeto::ler` (chave desconhecida, repetida ou sem valor, número, domínio,
+berma, revestimento, `aducao.N`), mas não exige as chaves de `CHAVES_OBRIGATORIAS` (`landxml`,
+`superficie.terreno`, `secao.largura_fundo`, `secao.talude_solo`, `secao.talude_aterro`,
+`secao.talude_rocha`). As que faltam recebem um valor provisório só para a conferência; o texto não
+muda. Devolve os avisos da leitura (`Ok`) ou o erro com a linha (`Err`). O plugin a usa antes de
+gravar qualquer edição parcial do projeto no desenho (`TRS_IMPORTARLANDXML`, `TRS_SECAOTIPO`), para
+que um erro de linha nunca chegue ao desenho. O cálculo (`volumes`, `superficies`, `hidraulica`)
+continua exigindo o projeto completo.

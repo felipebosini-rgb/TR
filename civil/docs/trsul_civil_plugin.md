@@ -15,6 +15,17 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   sem `HostApi`).
 - `projeto`: comando `TRS_PROJETO` (janela) e `TRS_PROJETO_EXECUTAR` (interno): importar,
   exportar e mostrar.
+- `projeto_texto`: lê e troca chaves no texto do projeto (`valor`, `definir`) sem mexer nas
+  outras linhas nem nos comentários (sem `HostApi`).
+- `landxml_dwg`: XRecord `LANDXML` (caminho, tamanho e data do arquivo), esquema 1 (sem
+  `HostApi` na parte de entradas).
+- `desenho_eixo`: geometria do eixo (vértices com bulge) e do perfil (pontos e quadro); só
+  números, sem entidades.
+- `secao_tipo`: janela `TRS_SECAOTIPO` e a parte pura (campos da janela ↔ chaves do projeto).
+- `importar_landxml`: janelas e comandos internos de `TRS_IMPORTARLANDXML`.
+- `teste_host`: `HostApi` falso, só em `cargo test`, para os caminhos de falha dentro do grupo de
+  desfazer do importar (não é código do produto).
+- `pulso`: pulso de 3 s em `set_status_text` para leitura longa num fio separado.
 
 ## O que só quem mexe aqui precisa saber
 - O `Document` que a `HostApi` entrega é cópia local. Só valem `add_entity`,
@@ -58,7 +69,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   `TRS_` que faz o trabalho.
 - `host.show_dialog` dentro de `dispatch` não serve: devolve `Cancelled` na hora e o
   envio se perde.
-- `run_command` (ex.: `LANDXMLIMPORT <caminho>`) funciona no `dispatch` e via `Dispatch`;
+- `run_command` (ex.: `LANDXMLIMPORT "<caminho>"`) funciona no `dispatch` e via `Dispatch`;
   exige `SCRIPTCOMMANDS = 1` (padrão).
 - Diálogo: `Number` é cortado no `max` e texto inválido volta como o padrão, sem erro:
   validar no plugin. `Fields` aninha campos e devolve um mapa. `Table` não é editável pela
@@ -92,6 +103,17 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   (`create_xrecord`). Cada importação é um passo de desfazer, com o rótulo "TRSul: importar projeto".
   Importar num desenho cujo projeto está num esquema mais novo que o do plugin é recusado; registro
   corrompido (sem versão ou com entrada inesperada) é regravado.
+- XRecord `LANDXML` (dicionário `TRSUL_CIVIL`, nome `LANDXML`, esquema 1): a 1ª entrada é código `70`
+  com `Int16(1)`; depois 3 entradas código `1` com `String`: caminho absoluto do LandXML, tamanho em
+  bytes e data de modificação em segundos desde 1970-01-01 UTC (texto vazio quando o sistema não
+  informa). O caminho é absoluto porque é o que o usuário escolheu (desvio D5 do plano); o 4C procura
+  o arquivo pelo nome na pasta do DWG se o absoluto sumir. Registro de esquema mais novo que o deste
+  plugin não é regravado: sai o aviso e o resto do importar segue.
+- Carimbos XDATA `TRSUL_CIVIL` nas entidades do eixo e do perfil: 1º valor é a classe (`EIXO`,
+  `PERFIL` ou `PERFIL_REF`), 2º é a versão (`Integer16(1)`); `EIXO` e `PERFIL` trazem o nome do
+  alinhamento ou do perfil como 3º valor.
+- Camadas: `TRS-DESVIO-EIXO` (polilinha do eixo) e `TRS-DESVIO-PERFIL` (polilinha do perfil, linha de
+  referência e texto).
 
 ## TRS_PROJETO
 - Janela (`modal_dialog`, título "TRSul: projeto do canal"): ação (importar, exportar ou mostrar o
@@ -114,6 +136,50 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   um projeto com mais linhas úteis aparece cortado no começo; para ler tudo, exporte.
 - Roteiro de integração: `scripts/plugin_projeto.py` (casos C1 a C9), rodado pelo `ci.sh` quando
   `OCS_BIN` está definido.
+
+## TRS_IMPORTARLANDXML
+- Três etapas, cada uma num comando (`Dispatch`, teto de 10 s do diálogo): `TRS_IMPORTARLANDXML`
+  abre a janela do arquivo (título "TRSul: importar LandXML"); `TRS_IMPORTARLANDXML_LER` lê o sumário
+  num fio com pulso e abre a janela de escolha (título "TRSul: superfícies e eixo do LandXML"), com
+  superfície do terreno, superfície do topo da rocha (ou "(sem rocha)") e o par eixo/perfil;
+  `TRS_IMPORTARLANDXML_EXECUTAR` grava e desenha. Leitura longa pulsa o progresso (regra do 4.0).
+- Ordem (D3): a recusa AECC sem projeto TRSul vem antes de qualquer janela. Depois, o projeto e o
+  eixo/perfil são gravados num só grupo de desfazer; só então roda `LANDXMLIMPORT`.
+- O `LANDXMLIMPORT` é chamado por `run_command` com a linha `LANDXMLIMPORT "<caminho>"` (a base respeita
+  aspas; caminho com aspas é recusado já na 1ª janela, antes de gravar). Se o `LANDXMLIMPORT` pede
+  mais entrada, o comando é cancelado e vira falha. `Start` + `Text` trava dentro do plugin (rodada 2 do 4B). Roda
+  dentro da chamada do plugin e conta no prazo de 30 s; medir com o LandXML real (risco aberto para o 4C/4E).
+- Superfícies (D4): o `LANDXMLIMPORT` traz todas as superfícies do arquivo, então só roda se nenhuma
+  delas existe no desenho com o mesmo nome. Se todas existem, pula com aviso; se só parte existe, pula
+  e avisa quais faltam ("apague as superfícies … e rode de novo").
+- Eixo e perfil (D6, D7): entidades comuns carimbadas com XDATA; rodar de novo apaga as anteriores e
+  redesenha. Se o host recusa apagar alguma delas (camada travada), o comando para com erro antes de
+  desenhar. O perfil fica num quadro abaixo da planta, com exagero vertical 10.
+- Projeto incompleto (D1): o comando grava só as chaves do arquivo; entre os comandos o projeto do
+  desenho pode ficar incompleto. `conferir_rascunho` valida o texto antes de gravar (erro: nada é
+  gravado) e os avisos saem como `aviso: ...`.
+- Desfazer: o 1º desfaz o `LANDXMLIMPORT` (superfícies); o 2º desfaz o projeto, o registro `LANDXML`,
+  eixo e perfil.
+- Mensagens de erro começam por `TRS_IMPORTARLANDXML: ` (arquivo sem UTF-8, sumário, objetos AECC,
+  falha do `LANDXMLIMPORT`); os internos respondem "é interno; use TRS_IMPORTARLANDXML" ou, com o
+  pedido vencido, "o pedido de TRS_IMPORTARLANDXML venceu; rode TRS_IMPORTARLANDXML de novo", sem
+  prefixo.
+- Roteiro de integração: `scripts/plugin_landxml.py` (casos L1 a L13, com L10b), rodado pelo `ci.sh`
+  quando `OCS_BIN` está definido.
+
+## TRS_SECAOTIPO
+- Janela "TRSul: seção-tipo do canal" com quatro grupos de campos de texto (Fundo, Lado esquerdo, Lado
+  direito, Revestimento). Campo de texto, não `Number`: o `Number` corta no máximo e devolve o padrão
+  sem aviso (D9). O texto vai para o projeto como está (só `trim`); quem valida é `conferir_rascunho`.
+- Lados iguais gravam `secao.<x>`; lados diferentes gravam `secao.esquerdo.<x>` e `secao.direito.<x>`;
+  campo vazio apaga a chave. Obrigatórios: largura do fundo e, por lado, talude em solo e de aterro, e
+  talude em rocha quando o projeto tem `superficie.rocha`.
+- Comando interno `TRS_SECAOTIPO_EXECUTAR` grava num grupo de desfazer "TRSul: seção-tipo" e segue a
+  mesma recusa AECC e o mesmo tratamento de pedido vencido do `TRS_IMPORTARLANDXML`. Mensagens com
+  prefixo `TRS_SECAOTIPO: `; ex.: "preencha «Largura do fundo (m)»".
+- Projeto incompleto é aceito (D1): com o talude em rocha vazio e sem `superficie.rocha`, a seção grava;
+  importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
+- Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

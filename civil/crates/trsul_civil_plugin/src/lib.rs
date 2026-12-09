@@ -6,12 +6,20 @@
 //! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
 
 mod comandos;
+mod desenho_eixo;
 mod faixa;
+mod importar_landxml;
+mod landxml_dwg;
 mod manifesto;
 mod projeto;
 mod projeto_dwg;
+mod projeto_texto;
+mod pulso;
+mod secao_tipo;
 #[cfg(feature = "sondas")]
 mod sondas;
+#[cfg(test)]
+mod teste_host;
 
 use ocs_plugin_api::host::{BuiltinPlugin, HostApi};
 use ocs_plugin_api::manifest::PluginManifest;

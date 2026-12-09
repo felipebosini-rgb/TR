@@ -21,7 +21,7 @@ pub(crate) const COMANDO_EXECUTAR: &str = "TRS_PROJETO_EXECUTAR";
 
 /// Prazo de um pedido guardado. O `Dispatch` roda em milissegundos; depois disso o pedido é tratado
 /// como perdido.
-const VALIDADE_PEDIDO: Duration = Duration::from_secs(10);
+pub(crate) const VALIDADE_PEDIDO: Duration = Duration::from_secs(10);
 
 /// Nome do grupo de desfazer de uma importação.
 const ROTULO_IMPORTAR: &str = "TRSul: importar projeto";
@@ -52,7 +52,7 @@ fn guardar(pedido: Result<Pedido, String>) {
 }
 
 /// `true` se o pedido guardado em `desde` já passou de `VALIDADE_PEDIDO` quando visto em `agora`.
-fn vencido(desde: Instant, agora: Instant) -> bool {
+pub(crate) fn vencido(desde: Instant, agora: Instant) -> bool {
     agora.saturating_duration_since(desde) > VALIDADE_PEDIDO
 }
 
@@ -125,7 +125,7 @@ fn janela_def() -> DialogDef {
 
 /// Caminho do campo `id` (arquivo escolhido ou texto digitado), sem espaços nas pontas. Vazio é
 /// `None`.
-fn caminho_do_campo(mapa: &HashMap<String, DialogValue>, id: &str) -> Option<PathBuf> {
+pub(crate) fn caminho_do_campo(mapa: &HashMap<String, DialogValue>, id: &str) -> Option<PathBuf> {
     let texto = match mapa.get(id) {
         Some(DialogValue::FilePath(s)) | Some(DialogValue::Text(s)) => s.trim(),
         _ => return None,
@@ -134,7 +134,7 @@ fn caminho_do_campo(mapa: &HashMap<String, DialogValue>, id: &str) -> Option<Pat
 }
 
 /// Recusa caminho relativo: o CAD o resolveria na pasta do processo, que o usuário não vê.
-fn caminho_completo(caminho: PathBuf) -> Result<PathBuf, String> {
+pub(crate) fn caminho_completo(caminho: PathBuf) -> Result<PathBuf, String> {
     if caminho.is_absolute() {
         Ok(caminho)
     } else {
@@ -252,13 +252,10 @@ fn importar(host: &mut dyn HostApi, caminho: &Path) {
         return;
     }
 
-    let entradas = match projeto_dwg::texto_para_entradas(&texto) {
-        Ok(entradas) => entradas,
-        Err(e) => {
-            host.push_error(&format!("TRS_PROJETO: {e}"));
-            return;
-        }
-    };
+    if let Err(e) = projeto_dwg::texto_para_entradas(&texto) {
+        host.push_error(&format!("TRS_PROJETO: {e}"));
+        return;
+    }
     let linhas = texto.lines().count();
 
     let existe = tem_projeto(host);
@@ -275,15 +272,11 @@ fn importar(host: &mut dyn HostApi, caminho: &Path) {
         return;
     }
     host.begin_undo_group(ROTULO_IMPORTAR);
-    let resultado = if existe {
-        host.update_xrecord(DICIONARIO, NOME, entradas).map(|_| ())
-    } else {
-        host.create_xrecord(DICIONARIO, NOME, entradas).map(|_| ())
-    };
+    let resultado = gravar_texto(host, &texto);
     host.end_undo_group();
 
     match resultado {
-        Ok(()) => {
+        Ok(_) => {
             host.set_dirty();
             host.push_info(&format!(
                 "Projeto importado para o desenho ({linhas} linhas). Salve o desenho para guardá-lo."
@@ -295,15 +288,36 @@ fn importar(host: &mut dyn HostApi, caminho: &Path) {
     }
 }
 
-/// Texto do projeto guardado no desenho, ou o motivo de não haver (sem projeto ou leitura falha).
-fn projeto_do_desenho(host: &dyn HostApi) -> Result<String, String> {
+/// Texto do projeto guardado no desenho: `Ok(None)` se o desenho não tem projeto; `Err` se a leitura
+/// falha ou o registro está num formato que este plugin não lê.
+pub(crate) fn texto_do_desenho(host: &dyn HostApi) -> Result<Option<String>, String> {
     if !tem_projeto(host) {
-        return Err(SEM_PROJETO.to_owned());
+        return Ok(None);
     }
     let entradas = host
         .read_xrecord(DICIONARIO, NOME)
         .map_err(|e| format!("não foi possível ler o projeto do desenho: {e}"))?;
-    projeto_dwg::entradas_para_texto(&entradas).map_err(|e| e.to_string())
+    projeto_dwg::entradas_para_texto(&entradas)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Grava `texto` como o XRecord do projeto: atualiza se o desenho já tem projeto, senão cria.
+/// Devolve o número de linhas. NÃO abre grupo de desfazer (quem chama abre).
+pub(crate) fn gravar_texto(host: &mut dyn HostApi, texto: &str) -> Result<usize, String> {
+    let entradas = projeto_dwg::texto_para_entradas(texto).map_err(|e| e.to_string())?;
+    let linhas = texto.lines().count();
+    if tem_projeto(host) {
+        host.update_xrecord(DICIONARIO, NOME, entradas)?;
+    } else {
+        host.create_xrecord(DICIONARIO, NOME, entradas)?;
+    }
+    Ok(linhas)
+}
+
+/// Texto do projeto guardado no desenho, ou o motivo de não haver (sem projeto ou leitura falha).
+fn projeto_do_desenho(host: &dyn HostApi) -> Result<String, String> {
+    texto_do_desenho(host)?.ok_or_else(|| SEM_PROJETO.to_owned())
 }
 
 /// Grava o projeto do desenho no caminho (sobrescreve).
