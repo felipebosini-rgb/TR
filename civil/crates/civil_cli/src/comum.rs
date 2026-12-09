@@ -86,7 +86,7 @@ pub struct Corpo {
 
 /// Escreve a estaca no formato `E 12+7,350`, com a estaca de `comprimento` m (chave
 /// `estacas.comprimento`, nunca o intervalo de cálculo); se não der, em metros.
-pub(crate) fn estaca_texto(e: Estaca, comprimento: f64) -> String {
+pub fn estaca_texto(e: Estaca, comprimento: f64) -> String {
     e.formatar(comprimento)
         .unwrap_or_else(|_| format!("{} m", fixo(e.metros(), CASAS_METRICAS)))
 }
@@ -428,6 +428,8 @@ pub(crate) struct Calculo {
     pub corredor: Corredor,
     /// Perfil de projeto usado.
     pub perfil: PerfilProjeto,
+    /// Eixo em planta usado (para o desenho do plugin).
+    pub eixo: EixoPlanta,
     /// Estacas calculadas.
     pub estacas: Vec<Estaca>,
     /// Avisos do carregamento e do corredor, com a estaca (sem os da leitura do projeto, que
@@ -548,6 +550,7 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     Ok(Calculo {
         corredor,
         perfil: pf.perfil.clone(),
+        eixo: al.eixo.clone(),
         estacas,
         avisos,
         terreno: terreno.tin.clone(),

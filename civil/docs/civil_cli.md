@@ -206,6 +206,10 @@ A lib (`civil_cli`) expõe as três funções de cálculo que recebem um `Projet
 `Projeto::ler`; as três funções ficam prontas para o cálculo dentro do CAD. A saída é idêntica à do
 binário com o mesmo projeto.
 
+`corredor_do_projeto(&Projeto) -> Result<CorredorDoProjeto, ErroCli>` calcula o corredor (seções, origem,
+eixo, perfil e avisos) para o desenho do canal; `estaca_texto(Estaca, comprimento)` formata a estaca
+(`E 0+0,000`) e é a mesma usada no `volumes` e no desenho. Os dois são usados pelo plugin, sem arquivo.
+
 ## Testes
 `tests/` (dados gerados por código com semente fixa em `tests/comum/mod.rs`, gravados em
 `tests/dados/` e conferidos a cada execução):

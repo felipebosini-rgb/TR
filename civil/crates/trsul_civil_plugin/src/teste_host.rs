@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
-    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, XRecordEntry,
+    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -36,6 +36,24 @@ pub(crate) struct FakeHost {
     pub(crate) falha_carimbo: bool,
     /// `remove_entity` devolve `false` (como numa camada travada).
     pub(crate) falha_remocao: bool,
+    /// `add_entity` devolve nulo para qualquer entidade (o desenho recusa tudo).
+    pub(crate) recusa_entidades: bool,
+    /// `add_entity` devolve nulo só para hachuras (a base recusa o contorno).
+    pub(crate) recusa_hachura: bool,
+    /// `add_entities` devolve lista vazia (falha no lote inteiro, como na base).
+    pub(crate) lote_vazio: bool,
+    /// `remove_entities` devolve lista vazia (resposta curta).
+    pub(crate) remocao_vazia: bool,
+    /// Entidades pedidas a `add_entity` até agora, contando a atual.
+    pub(crate) pedidas: usize,
+    /// A partir da n-ésima entidade pedida (1 é a primeira), `add_entity` devolve nulo.
+    pub(crate) recusa_a_partir_de: Option<usize>,
+    /// `add_layer` cria a camada na primeira vez e devolve `Some`, como a base. Sem isso, `None`.
+    pub(crate) cria_camadas: bool,
+    /// Camadas criadas por `add_layer`: nome e se saíram desligadas.
+    pub(crate) camadas: Vec<(String, bool)>,
+    /// `set_dirty` foi chamado.
+    pub(crate) sujo: bool,
 }
 
 impl HostApi for FakeHost {
@@ -52,7 +70,46 @@ impl HostApi for FakeHost {
     }
 
     fn add_entity(&mut self, entity: EntityType) -> Handle {
-        self.doc.add_entity(entity).unwrap_or(Handle::NULL)
+        self.pedidas += 1;
+        if self.recusa_entidades
+            || (self.recusa_hachura && matches!(entity, EntityType::Hatch(_)))
+            || self.recusa_a_partir_de.is_some_and(|n| self.pedidas >= n)
+        {
+            return Handle::NULL;
+        }
+        // Como a base: o XDATA que vem no `common` da entidade vale como carimbo dela.
+        let registros: Vec<ExtendedDataRecord> = entity.common().extended_data.records().to_vec();
+        let handle = self.doc.add_entity(entity).unwrap_or(Handle::NULL);
+        if !handle.is_null() {
+            for registro in registros {
+                self.carimbos
+                    .insert((handle, registro.application_name.clone()), registro);
+            }
+        }
+        handle
+    }
+
+    fn add_entities(&mut self, entities: Vec<EntityType>) -> Vec<Handle> {
+        if self.lote_vazio {
+            return Vec::new();
+        }
+        entities.into_iter().map(|e| self.add_entity(e)).collect()
+    }
+
+    fn remove_entities(&mut self, handles: Vec<Handle>) -> Vec<bool> {
+        if self.remocao_vazia {
+            return Vec::new();
+        }
+        handles.into_iter().map(|h| self.remove_entity(h)).collect()
+    }
+
+    fn add_layer(&mut self, config: LayerConfig) -> Option<Handle> {
+        if !self.cria_camadas || self.camadas.iter().any(|(nome, _)| *nome == config.name) {
+            return None;
+        }
+        self.camadas
+            .push((config.name.clone(), config.off == Some(true)));
+        Some(Handle::NULL)
     }
 
     fn remove_entity(&mut self, handle: Handle) -> bool {
@@ -97,7 +154,9 @@ impl HostApi for FakeHost {
         self.eventos.push("end".to_owned());
     }
 
-    fn set_dirty(&mut self) {}
+    fn set_dirty(&mut self) {
+        self.sujo = true;
+    }
 
     fn push_info(&mut self, msg: &str) {
         self.infos.push(msg.to_owned());
@@ -178,4 +237,41 @@ impl HostApi for FakeHost {
             .clone()
             .unwrap_or_else(|| Ok(CommandOutcome::default()))
     }
+}
+
+/// Host de teste com o projeto do plano gravado no desenho, como `TRS_IMPORTARLANDXML` deixa:
+/// LandXML absoluto (`tests/dados/plano.xml`), intervalo `intervalo` e as chaves `extra`.
+pub(crate) fn host_com_projeto(intervalo: &str, extra: &str) -> FakeHost {
+    let caminho = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/plano.xml");
+    let texto = format!(
+        "landxml = {caminho}\nsuperficie.terreno = TERRENO\neixo = Eixo\nperfil = Perfil\n\
+         estacas.intervalo = {intervalo}\nsecao.largura_fundo = 4\nsecao.talude_solo = 1\n\
+         secao.talude_aterro = 2\nsecao.talude_rocha = 0,25\n{extra}"
+    );
+    host_com_texto(&texto)
+}
+
+/// Host de teste com o `texto` do projeto gravado no desenho (XRecord `PROJETO`), como ele fica.
+pub(crate) fn host_com_texto(texto: &str) -> FakeHost {
+    let mut host = FakeHost::default();
+    let entradas = crate::projeto_dwg::texto_para_entradas(texto).unwrap();
+    host.xrecords
+        .insert(crate::projeto_dwg::NOME.to_owned(), entradas);
+    host
+}
+
+/// Caminho do `plano.xml` de teste, para o `landxml` do projeto.
+pub(crate) const PLANO_XML: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dados/plano.xml");
+
+/// Põe no desenho uma linha com o carimbo `classe` (como o comando deixaria), e devolve o handle.
+pub(crate) fn marcar(host: &mut FakeHost, classe: &str) -> Handle {
+    use ocs_plugin_api::host::document::types::Vector3;
+    use ocs_plugin_api::host::{XDataValue, document::entities::Line};
+    let linha = Line::from_points(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0));
+    let handle = host.add_entity(EntityType::Line(linha));
+    let mut registro = ExtendedDataRecord::new("TRSUL_CIVIL");
+    registro.add_value(XDataValue::String(classe.into()));
+    registro.add_value(XDataValue::Integer16(1));
+    assert!(host.write_record(handle, registro));
+    handle
 }
