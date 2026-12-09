@@ -300,7 +300,7 @@ impl InteractiveCommand for ImportarDiretoJanela {
     fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
         match response {
             DialogResponse::Submitted(mapa) => {
-                CommandStep::Dispatch(format!("LANDXMLIMPORT {}", caminho_do_mapa(&mapa)))
+                CommandStep::Dispatch(format!("LANDXMLIMPORT \"{}\"", caminho_do_mapa(&mapa)))
             }
             DialogResponse::Cancelled => {
                 guardar("TRS_SONDA importar direto janela cancelada".to_owned());
@@ -366,7 +366,7 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         "TRS_SONDA_IMPORTAR" => {
             let caminho = std::env::var("TRS_SONDA_LANDXML").unwrap_or_default();
             let resultado = host.run_command(CommandRequest::Run {
-                line: format!("LANDXMLIMPORT {caminho}"),
+                line: format!("LANDXMLIMPORT \"{caminho}\""),
             });
             host.push_info(&format!("TRS_SONDA importar run_command: {resultado:?}"));
             true
@@ -378,7 +378,7 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         "TRS_SONDA_IMPORTAR_ETAPA2" => {
             let caminho = ler_ultimo();
             let resultado = host.run_command(CommandRequest::Run {
-                line: format!("LANDXMLIMPORT {caminho}"),
+                line: format!("LANDXMLIMPORT \"{caminho}\""),
             });
             host.push_info(&format!(
                 "TRS_SONDA importar etapa2 run_command: {resultado:?}"

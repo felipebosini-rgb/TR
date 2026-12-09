@@ -834,3 +834,47 @@ fn proibir(campos: &Campos, nome: &str, formula: &str) -> Result<(), ErroProjeto
         Ok(())
     }
 }
+
+/// Chaves que [`conferir_rascunho`] completa com um valor provisório quando faltam: o rascunho
+/// (projeto incompleto) é permitido, mas o leitor exige estas chaves.
+pub const CHAVES_OBRIGATORIAS: [&str; 6] = [
+    "landxml",
+    "superficie.terreno",
+    "secao.largura_fundo",
+    "secao.talude_solo",
+    "secao.talude_aterro",
+    "secao.talude_rocha",
+];
+
+/// Confere um projeto incompleto (rascunho) com as regras do [`Projeto::ler`], sem exigir as
+/// chaves de [`CHAVES_OBRIGATORIAS`]: as que faltam recebem um valor provisório só para a
+/// conferência (o texto não é alterado). Devolve os avisos da leitura.
+///
+/// O plugin usa esta função antes de gravar um pedido de edição, para que o desenho nunca
+/// receba um projeto que o leitor recusaria por causa de um erro de linha ou de domínio.
+///
+/// # Erros
+/// Os mesmos erros de linha do [`Projeto::ler`] (linha sem `=`, chave desconhecida, repetida
+/// ou sem valor, número inválido, `aducao.N` fora de ordem). Falta de chave obrigatória não é
+/// erro aqui; falta de par da berma e de adução, sim (são regras do leitor).
+pub fn conferir_rascunho(texto: &str) -> Result<Vec<String>, ErroProjeto> {
+    use std::fmt::Write as _;
+    let mapa = Mapa::ler(texto)?;
+    let mut completo = texto.to_owned();
+    if !texto.is_empty() && !texto.ends_with('\n') {
+        completo.push('\n');
+    }
+    for chave in CHAVES_OBRIGATORIAS {
+        if mapa.itens.contains_key(chave) {
+            continue;
+        }
+        let provisorio = match chave {
+            "landxml" => "rascunho.xml",
+            "superficie.terreno" => "rascunho",
+            "secao.largura_fundo" => "0",
+            _ => "1",
+        };
+        let _ = writeln!(completo, "{chave} = {provisorio}");
+    }
+    Projeto::ler(&completo, Path::new("")).map(|projeto| projeto.avisos)
+}
