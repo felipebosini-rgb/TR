@@ -1,0 +1,198 @@
+//! Projeto do desenho pronto para calcular (passo 4C, C3): lê o texto guardado no DWG, acha o
+//! LandXML (pelo caminho salvo ou pelo nome na pasta do desenho) e avisa quando o arquivo mudou
+//! desde a importação. Sem janela; os erros são as mensagens que o comando repassa.
+
+use std::path::{Path, PathBuf};
+
+use civil_cli::projeto::Projeto;
+use ocs_plugin_api::host::HostApi;
+
+use crate::landxml_dwg::{self, RegistroLandXml};
+use crate::projeto::texto_do_desenho;
+use crate::projeto_dwg::DICIONARIO;
+
+/// Caminho alternativo do LandXML: um arquivo de mesmo nome na pasta do desenho, se existir.
+/// `None` sem pasta do desenho ou sem o arquivo ali.
+pub(crate) fn alternativa(salvo: &Path, pasta_do_dwg: Option<&Path>) -> Option<PathBuf> {
+    let pasta = pasta_do_dwg?;
+    let nome = salvo.file_name()?;
+    let candidato = pasta.join(nome);
+    candidato.is_file().then_some(candidato)
+}
+
+/// `true` se o arquivo em uso difere do registrado na importação: tamanho diferente ou data
+/// diferente quando as duas existem. Sem data de um dos lados, compara só o tamanho.
+pub(crate) fn mudou(salvo: &RegistroLandXml, atual: &RegistroLandXml) -> bool {
+    if salvo.tamanho != atual.tamanho {
+        return true;
+    }
+    match (salvo.modificado, atual.modificado) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    }
+}
+
+/// Lê o projeto do desenho para calcular. Devolve o projeto (com o LandXML já resolvido) e os
+/// avisos próprios desta etapa (troca de arquivo e LandXML mudado). Os avisos do próprio projeto
+/// vêm depois, pelo corredor.
+///
+/// # Erros
+/// Sem projeto no desenho, projeto incompleto ou inválido, LandXML ausente (também na pasta do
+/// desenho), ou arquivo que não se consegue ler.
+pub(crate) fn projeto_para_calcular(host: &dyn HostApi) -> Result<(Projeto, Vec<String>), String> {
+    let texto = texto_do_desenho(host)?.ok_or_else(|| {
+        "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
+            .to_owned()
+    })?;
+    let mut projeto = Projeto::ler(&texto, Path::new(""))
+        .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;
+    let mut avisos = Vec::new();
+
+    let pasta_do_dwg = host
+        .document_path(host.tab_id())
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    if !projeto.landxml.exists() {
+        let salvo = projeto.landxml.display().to_string();
+        match alternativa(&projeto.landxml, pasta_do_dwg.as_deref()) {
+            Some(novo) => {
+                avisos.push(format!(
+                    "o LandXML «{salvo}» não existe; usando «{}», da pasta do desenho",
+                    novo.display()
+                ));
+                projeto.landxml = novo;
+            }
+            None => {
+                return Err(format!(
+                    "o LandXML «{salvo}» não existe (nem na pasta do desenho); importe de novo com TRS_IMPORTARLANDXML"
+                ));
+            }
+        }
+    }
+
+    let atual = landxml_dwg::do_arquivo(&projeto.landxml)?;
+    let salvo = match host.read_xrecord(DICIONARIO, landxml_dwg::NOME) {
+        Ok(entradas) => landxml_dwg::de_entradas(&entradas).ok(),
+        Err(_) => None,
+    };
+    if let Some(salvo) = salvo
+        && mudou(&salvo, &atual)
+    {
+        avisos.push(
+            "o LandXML mudou desde a importação (tamanho ou data); os desenhos usam o arquivo atual"
+                .to_owned(),
+        );
+    }
+    Ok((projeto, avisos))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+
+    /// Pasta temporária única para o teste (apagada no fim).
+    struct Pasta(PathBuf);
+
+    impl Pasta {
+        fn nova(nome: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("trsul-4c-{nome}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Pasta(p)
+        }
+    }
+
+    impl Drop for Pasta {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn reg(tamanho: u64, modificado: Option<u64>) -> RegistroLandXml {
+        RegistroLandXml {
+            caminho: "/x/terreno.xml".to_owned(),
+            tamanho,
+            modificado,
+        }
+    }
+
+    #[test]
+    fn alternativa_acha_o_mesmo_nome_na_pasta_do_desenho() {
+        let pasta = Pasta::nova("alt-existe");
+        let no_dwg = pasta.0.join("terreno.xml");
+        std::fs::write(&no_dwg, "<x/>").unwrap();
+        let salvo = PathBuf::from("/outra/pasta/terreno.xml");
+        assert_eq!(alternativa(&salvo, Some(&pasta.0)), Some(no_dwg));
+    }
+
+    #[test]
+    fn alternativa_sem_o_arquivo_na_pasta_e_none() {
+        let pasta = Pasta::nova("alt-nao-existe");
+        let salvo = PathBuf::from("/outra/pasta/terreno.xml");
+        assert_eq!(alternativa(&salvo, Some(&pasta.0)), None);
+    }
+
+    #[test]
+    fn alternativa_sem_pasta_do_desenho_e_none() {
+        let salvo = PathBuf::from("/outra/pasta/terreno.xml");
+        assert_eq!(alternativa(&salvo, None), None);
+    }
+
+    #[test]
+    fn alternativa_ignora_pasta_com_o_nome_no_lugar_de_arquivo() {
+        let pasta = Pasta::nova("alt-pasta");
+        std::fs::create_dir_all(pasta.0.join("terreno.xml")).unwrap();
+        let salvo = PathBuf::from("/outra/pasta/terreno.xml");
+        assert_eq!(alternativa(&salvo, Some(&pasta.0)), None);
+    }
+
+    #[test]
+    fn landxml_mudado_desde_a_importacao_avisa_e_o_mesmo_nao() {
+        use crate::teste_host::{PLANO_XML, host_com_projeto};
+        let mut h = host_com_projeto("50", "");
+        let arquivo = landxml_dwg::do_arquivo(Path::new(PLANO_XML)).unwrap();
+        let salvo = RegistroLandXml {
+            tamanho: arquivo.tamanho + 1,
+            ..arquivo.clone()
+        };
+        h.xrecords.insert(
+            landxml_dwg::NOME.to_owned(),
+            landxml_dwg::para_entradas(&salvo),
+        );
+        let (_, avisos) = projeto_para_calcular(&h).unwrap();
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.starts_with("o LandXML mudou desde a importação")),
+            "{avisos:?}"
+        );
+        h.xrecords.insert(
+            landxml_dwg::NOME.to_owned(),
+            landxml_dwg::para_entradas(&arquivo),
+        );
+        let (_, avisos) = projeto_para_calcular(&h).unwrap();
+        assert!(avisos.is_empty(), "{avisos:?}");
+    }
+
+    #[test]
+    fn mesmo_tamanho_e_mesma_data_nao_mudou() {
+        assert!(!mudou(&reg(100, Some(5)), &reg(100, Some(5))));
+    }
+
+    #[test]
+    fn tamanho_diferente_mudou_mesmo_com_a_mesma_data() {
+        assert!(mudou(&reg(100, Some(5)), &reg(101, Some(5))));
+    }
+
+    #[test]
+    fn data_diferente_mudou_com_o_mesmo_tamanho() {
+        assert!(mudou(&reg(100, Some(5)), &reg(100, Some(6))));
+    }
+
+    #[test]
+    fn data_ausente_de_um_lado_compara_so_o_tamanho() {
+        assert!(!mudou(&reg(100, None), &reg(100, Some(6))));
+        assert!(!mudou(&reg(100, Some(5)), &reg(100, None)));
+        assert!(mudou(&reg(100, None), &reg(99, Some(6))));
+    }
+}

@@ -5,17 +5,22 @@
 //! na expansão do `export_plugin!`, dentro do módulo `exportar` deste arquivo: é a
 //! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
 
+mod canal;
+mod canal_escrita;
 mod comandos;
+mod desenho_canal;
 mod desenho_eixo;
 mod faixa;
 mod importar_landxml;
 mod landxml_dwg;
 mod manifesto;
 mod projeto;
+mod projeto_calculo;
 mod projeto_dwg;
 mod projeto_texto;
 mod pulso;
 mod secao_tipo;
+mod secoes;
 #[cfg(feature = "sondas")]
 mod sondas;
 #[cfg(test)]

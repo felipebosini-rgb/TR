@@ -28,6 +28,7 @@ if [ -n "${OCS_BIN:-}" ]; then
   python3 -I scripts/plugin_projeto.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so"
   cargo build -p civil_cli --locked -j "$JOBS"
   python3 -I scripts/plugin_landxml.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
+  python3 -I scripts/plugin_canal.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
 else
   echo "plugin: carga no CAD pulada (defina OCS_BIN com o executável da base)"
 fi

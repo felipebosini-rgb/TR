@@ -8,12 +8,19 @@
 //! em `ULTIMO`.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ocs_plugin_api::dialog::{
     ButtonStyle, DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, TextStyle,
 };
-use ocs_plugin_api::host::{CommandRequest, CommandStep, HostApi, InteractiveCommand};
+use ocs_plugin_api::host::document::entities::{
+    BoundaryEdge, BoundaryPath, Face3D, Hatch, Line, LwPolyline, Polyline3D, PolylineEdge, Text,
+};
+use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+use ocs_plugin_api::host::{
+    CommandRequest, CommandStep, EntityType, ExtendedDataRecord, Handle, HostApi,
+    InteractiveCommand, LayerConfig, XDataValue,
+};
 
 /// Texto que o próximo `TRS_SONDA_ECO` ou comando de sonda vai mostrar.
 static ULTIMO: Mutex<String> = Mutex::new(String::new());
@@ -340,9 +347,252 @@ fn demora_pulso(host: &mut dyn HostApi) {
     host.push_info(&format!("TRS_SONDA pulso fim {decorrido:.1} s"));
 }
 
+/// Aplicação do XDATA das sondas S1 e S3 (a mesma do carimbo do TRSul).
+const APP_SONDA: &str = "TRSUL_CIVIL";
+/// Camada das faces das sondas S3.
+const CAMADA_SONDA: &str = "TRS-SONDA";
+/// Tamanho do lote de `add_entities` nas sondas S3 (o pedido do passo 4C).
+const LOTE_SONDA: usize = 1000;
+
+/// Registro `TRSUL_CIVIL` de teste: [String classe, Integer16(1)].
+fn registro_sonda(classe: &str) -> ExtendedDataRecord {
+    let mut registro = ExtendedDataRecord::new(APP_SONDA);
+    registro.add_value(XDataValue::String(classe.into()));
+    registro.add_value(XDataValue::Integer16(1));
+    registro
+}
+
+/// Põe o registro em `common.extended_data` da entidade, qualquer que seja o tipo.
+fn com_xdata(mut entidade: EntityType, registro: ExtendedDataRecord) -> EntityType {
+    entidade.common_mut().extended_data.add_record(registro);
+    entidade
+}
+
+/// Vértice 3D a partir de coordenadas.
+fn v3(x: f64, y: f64, z: f64) -> Vector3 {
+    Vector3::new(x, y, z)
+}
+
+/// Hachura sólida de um único contorno fechado (polilinha com `PolylineEdge::new`).
+fn hachura_solida(contorno: &[(f64, f64)]) -> Hatch {
+    let vertices: Vec<Vector2> = contorno.iter().map(|(x, y)| Vector2::new(*x, *y)).collect();
+    let mut caminho = BoundaryPath::external();
+    caminho.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(vertices, true)));
+    let mut hachura = Hatch::solid();
+    hachura.add_path(caminho);
+    hachura
+}
+
+/// S1: uma entidade de cada tipo, com o XDATA já no `common`, num só `add_entities`.
+/// Diz se o handle veio e se `read_record` devolve o registro igual.
+fn sonda_xdata_lote(host: &mut dyn HostApi) {
+    let esperado = registro_sonda("SONDA");
+    let tipos: Vec<(&str, EntityType)> = vec![
+        (
+            "Line",
+            EntityType::Line(Line::from_points(v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 0.0))),
+        ),
+        (
+            "Polyline3D",
+            EntityType::Polyline3D(Polyline3D::from_points(vec![
+                v3(0.0, 0.0, 0.0),
+                v3(1.0, 0.0, 0.0),
+                v3(1.0, 1.0, 1.0),
+            ])),
+        ),
+        (
+            "LwPolyline",
+            EntityType::LwPolyline(LwPolyline::from_points(vec![
+                Vector2::new(0.0, 0.0),
+                Vector2::new(1.0, 0.0),
+                Vector2::new(1.0, 1.0),
+            ])),
+        ),
+        (
+            "Face3D",
+            EntityType::Face3D(Face3D::triangle(
+                v3(0.0, 0.0, 0.0),
+                v3(1.0, 0.0, 0.0),
+                v3(0.0, 1.0, 0.0),
+            )),
+        ),
+        (
+            "Text",
+            EntityType::Text(Text::with_value("SONDA", v3(0.0, 0.0, 0.0))),
+        ),
+        (
+            "Hatch-limpa",
+            EntityType::Hatch(Box::new(hachura_solida(&[
+                (0.0, 0.0),
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+            ]))),
+        ),
+        (
+            "Hatch-espigao",
+            EntityType::Hatch(Box::new(hachura_solida(&[
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 2.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+            ]))),
+        ),
+    ];
+    let (nomes, entidades): (Vec<&str>, Vec<EntityType>) = tipos
+        .into_iter()
+        .map(|(nome, entidade)| (nome, com_xdata(entidade, esperado.clone())))
+        .unzip();
+    let total = nomes.len();
+    let handles = host.add_entities(entidades);
+    host.push_info(&format!(
+        "TRS_SONDA S1 handles={} de {total}",
+        handles.len()
+    ));
+    for (indice, nome) in nomes.iter().enumerate() {
+        let handle = handles.get(indice).copied().unwrap_or(Handle::NULL);
+        let xdata_ok = host
+            .read_record(handle, APP_SONDA)
+            .is_some_and(|registro| *registro == esperado);
+        host.push_info(&format!(
+            "TRS_SONDA S1 {nome} handle_ok={} xdata_ok={xdata_ok}",
+            !handle.is_null()
+        ));
+    }
+}
+
+/// S2: caminho do documento da aba atual, ou `nenhum`.
+fn sonda_caminho(host: &mut dyn HostApi) {
+    let id = host.tab_id();
+    let caminho = host
+        .document_path(id)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "nenhum".to_owned());
+    host.push_info(&format!("TRS_SONDA S2 caminho={caminho}"));
+}
+
+/// Face pequena `indice`, ao lado da anterior, na camada `TRS-SONDA`.
+fn face_pequena(indice: usize, com_carimbo: bool) -> EntityType {
+    let x = (indice as f64) * 2.0;
+    let mut face = Face3D::new(
+        v3(x, 0.0, 0.0),
+        v3(x + 1.0, 0.0, 0.0),
+        v3(x + 1.0, 1.0, 0.0),
+        v3(x, 1.0, 0.0),
+    );
+    face.common.layer = CAMADA_SONDA.into();
+    let entidade = EntityType::Face3D(face);
+    if com_carimbo {
+        com_xdata(entidade, registro_sonda("SONDA"))
+    } else {
+        entidade
+    }
+}
+
+/// Adiciona `n` faces em lotes de `LOTE_SONDA`. Devolve os handles e o tempo só das chamadas de
+/// `add_entities` (a montagem dos lotes fica fora da conta).
+fn adiciona_lotes(host: &mut dyn HostApi, n: usize, com_carimbo: bool) -> (Vec<Handle>, Duration) {
+    let mut handles = Vec::with_capacity(n);
+    let mut gasto = Duration::ZERO;
+    for inicio in (0..n).step_by(LOTE_SONDA) {
+        let fim = (inicio + LOTE_SONDA).min(n);
+        let lote: Vec<EntityType> = (inicio..fim)
+            .map(|i| face_pequena(i, com_carimbo))
+            .collect();
+        let relogio = Instant::now();
+        handles.extend(host.add_entities(lote));
+        gasto += relogio.elapsed();
+    }
+    (handles, gasto)
+}
+
+/// Linha de tempo da S3 no formato `TRS_SONDA S3 N=<n> <etapa>=<ms>`.
+fn tempo_s3(host: &mut dyn HostApi, n: usize, etapa: &str, gasto: Duration) {
+    host.push_info(&format!(
+        "TRS_SONDA S3 N={n} {etapa}={:.3}",
+        gasto.as_secs_f64() * 1000.0
+    ));
+}
+
+/// S3: `n` faces em cinco etapas (a a e), tudo dentro de um grupo de desfazer.
+fn sonda_faces(host: &mut dyn HostApi, n: usize) {
+    host.begin_undo_group(&format!("TRSul: sonda faces {n}"));
+    host.add_layer(LayerConfig {
+        name: CAMADA_SONDA.into(),
+        ..Default::default()
+    });
+    // (a) add_entities em lotes, com o XDATA já no entity.
+    let (handles_a, gasto) = adiciona_lotes(host, n, true);
+    tempo_s3(host, n, "a_add_com_xdata", gasto);
+    // (b) apagar todas.
+    let relogio = Instant::now();
+    let apagadas = host
+        .remove_entities(handles_a)
+        .iter()
+        .filter(|ok| **ok)
+        .count();
+    tempo_s3(host, n, "b_remove", relogio.elapsed());
+    host.push_info(&format!("TRS_SONDA S3 N={n} b_removidas={apagadas}"));
+    // (c) add_entities em lotes sem XDATA, depois write_record em cada handle.
+    let (handles_c, gasto) = adiciona_lotes(host, n, false);
+    tempo_s3(host, n, "c_add_sem_xdata", gasto);
+    let relogio = Instant::now();
+    let gravados = handles_c
+        .iter()
+        .filter(|h| host.write_record(**h, registro_sonda("SONDA")))
+        .count();
+    tempo_s3(host, n, "c_write_record", relogio.elapsed());
+    host.push_info(&format!("TRS_SONDA S3 N={n} c_gravados={gravados}"));
+    // (d) varredura de carimbo: read_record em todas as entidades do documento.
+    let relogio = Instant::now();
+    let alvos: Vec<Handle> = host
+        .document()
+        .entities()
+        .map(|e| e.common().handle)
+        .collect();
+    let total = alvos.len();
+    let com_carimbo = alvos
+        .iter()
+        .filter(|h| host.read_record(**h, APP_SONDA).is_some())
+        .count();
+    tempo_s3(host, n, "d_varredura_carimbo", relogio.elapsed());
+    host.push_info(&format!(
+        "TRS_SONDA S3 N={n} d_com_carimbo={com_carimbo} de {total}"
+    ));
+    // (e) apagar todas de novo.
+    let relogio = Instant::now();
+    let apagadas = host
+        .remove_entities(handles_c)
+        .iter()
+        .filter(|ok| **ok)
+        .count();
+    tempo_s3(host, n, "e_remove", relogio.elapsed());
+    host.push_info(&format!("TRS_SONDA S3 N={n} e_removidas={apagadas}"));
+    host.end_undo_group();
+}
+
 /// Despacha um comando de sonda. Devolve `false` se o nome não for de sonda.
 pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     match cmd.to_ascii_uppercase().as_str() {
+        "TRS_SONDA_XDATA_LOTE" => {
+            sonda_xdata_lote(host);
+            true
+        }
+        "TRS_SONDA_CAMINHO" => {
+            sonda_caminho(host);
+            true
+        }
+        "TRS_SONDA_FACES_2000" => {
+            sonda_faces(host, 2000);
+            true
+        }
+        "TRS_SONDA_FACES_20000" => {
+            sonda_faces(host, 20000);
+            true
+        }
         "TRS_SONDA_JANELA" => {
             host.start_interactive(Box::new(Janela));
             true

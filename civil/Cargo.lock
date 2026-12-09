@@ -1074,6 +1074,8 @@ dependencies = [
  "civil_base",
  "civil_cli",
  "civil_landxml",
+ "civil_secao",
+ "civil_superficie",
  "ocs_plugin_api",
 ]
 

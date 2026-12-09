@@ -23,6 +23,9 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   números, sem entidades.
 - `secao_tipo`: janela `TRS_SECAOTIPO` e a parte pura (campos da janela ↔ chaves do projeto).
 - `importar_landxml`: janelas e comandos internos de `TRS_IMPORTARLANDXML`.
+- `canal`, `secoes`: comandos `TRS_CANALDESVIO` e `TRS_SECOES` (sem janela); `projeto_calculo`
+  (projeto para o cálculo), `desenho_canal` (geometria pura, sem `HostApi`) e `canal_escrita`
+  (apagar, criar camadas e desenhar em lotes).
 - `teste_host`: `HostApi` falso, só em `cargo test`, para os caminhos de falha dentro do grupo de
   desfazer do importar (não é código do produto).
 - `pulso`: pulso de 3 s em `set_status_text` para leitura longa num fio separado.
@@ -114,6 +117,14 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   alinhamento ou do perfil como 3º valor.
 - Camadas: `TRS-DESVIO-EIXO` (polilinha do eixo) e `TRS-DESVIO-PERFIL` (polilinha do perfil, linha de
   referência e texto).
+- Canal de desvio (4C): entidades com XDATA `TRSUL_CIVIL` de classe, no formato do carimbo: 1º valor
+  a classe, 2º `Integer16(1)`, 3º a estaca em metros com três casas (`String`), quando a peça tem
+  estaca. Classes do `TRS_CANALDESVIO`: `CANAL_PE`, `CANAL_CRISTA`, `CANAL_BERMA`, `CANAL_ESTACA` e
+  `CANAL_ESCAVACAO`. Classes do `TRS_SECOES`: `SECAO_TERRENO`, `SECAO_ROCHA`, `SECAO_FACE`,
+  `SECAO_ESCAVACAO`, `SECAO_REVESTIMENTO`, `SECAO_EIXO`, `SECAO_QUADRO`, `SECAO_GRADE`, `SECAO_TITULO`
+  e `SECAO_AREAS`.
+- Camadas do canal: `TRS-DESVIO-CANAL` (pé, crista, bermas e linha de estaca), `TRS-DESVIO-ESCAVACAO`
+  (faces da malha, criada desligada) e `TRS-DESVIO-SECOES` (células das seções, com hachura e textos).
 
 ## TRS_PROJETO
 - Janela (`modal_dialog`, título "TRSul: projeto do canal"): ação (importar, exportar ou mostrar o
@@ -180,6 +191,57 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Projeto incompleto é aceito (D1): com o talude em rocha vazio e sem `superficie.rocha`, a seção grava;
   importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
 - Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
+
+## TRS_CANALDESVIO
+- Sem janela. Lê o projeto do desenho (XRecord `PROJETO`) e o LandXML (XRecord `LANDXML`), calcula
+  num fio com pulso e desenha. Vale o prazo de 30 s por chamada.
+- Sem projeto TRSul no desenho: recusa com "TRS_CANALDESVIO: o desenho não tem projeto TRSul; rode
+  TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)". Nada é criado.
+- LandXML: se o caminho gravado não existe, procura o arquivo de mesmo nome na pasta do desenho e,
+  se achar, usa esse com o aviso "o LandXML «…» não existe; usando «…», da pasta do desenho". Se não
+  achar: erro "o LandXML «…» não existe (nem na pasta do desenho); importe de novo com
+  TRS_IMPORTARLANDXML". Caminho relativo no XRecord não é resolvido pela pasta do desenho (escolha
+  registrada no relatório); o importador grava sempre caminho absoluto.
+- Antes de desenhar, apaga só as entidades das classes do próprio comando (`CANAL_*`), no grupo de
+  desfazer "TRSul: canal de desvio". EIXO, PERFIL e `SECAO_*` ficam. Se a camada não deixa apagar:
+  erro "não foi possível apagar as anteriores (camada travada?)", sem desenhar. Se o desenho recusa
+  alguma entidade no meio, as desta rodada são apagadas e o erro diz quantas foram recusadas.
+- Pé e crista dos dois lados, afastados de metade da largura do fundo. A crista é a ponta da face do
+  lado; em aterro, a ponta é o pé do aterro.
+- Bermas: pareadas por índice. A berma k de uma seção liga à berma k da seção seguinte; a seção que não
+  tem a berma k quebra a linha. Limite: se uma berma inferior some, as de cima trocam de índice; seção
+  em rocha ao lado de seção em solo liga bermas de cotas diferentes. Trecho de um ponto só é
+  descartado. Berma é segmento horizontal (Δz até a tolerância) com largura maior que a tolerância.
+- Malha de escavação: uma face por triângulo. Acima de `MAX_FACES` = 100 000 triângulos, a malha não é
+  desenhada e sai o aviso "malha de escavação com N triângulos (acima de 100000): não desenhada"; o
+  resto do canal é desenhado.
+- Mensagem final: "TRS_CANALDESVIO: N seções de E … a E …; malha de escavação com F faces na camada
+  TRS-DESVIO-ESCAVACAO", com " (desligada)" só na rodada em que a camada foi criada (nas seguintes
+  ela já existe e a mensagem não diz isso). Avisos saem como `aviso: …`.
+- Desfazer: um passo por rodada.
+- Se o comando falha depois de apagar ou criar entidades, o desenho fica marcado como modificado. Vale
+  para os dois comandos (`TRS_CANALDESVIO` e `TRS_SECOES`), porque ambos usam a mesma escrita.
+- Roteiro: `scripts/plugin_canal.py` (K1 a K8, com K7b), rodado pelo `ci.sh` quando `OCS_BIN` está
+  definido.
+
+## TRS_SECOES
+- Sem janela. Uma célula por seção na camada `TRS-DESVIO-SECOES`, em escala 1:1, em grade de
+  `nc = ceil(raiz(n))` colunas (espaçamento 10 entre colunas e 16 entre linhas, em unidades do
+  desenho). Cada célula traz terreno, rocha, face, escavação, revestimento, eixo, quadro, grade, título
+  com a estaca e os textos de área: "Corte em solo", "Corte em rocha", "Aterro" e
+  "Revestimento (material)", em m² com três casas.
+- A hachura de revestimento é ilustrativa: as áreas dos textos vêm do cálculo, não da geometria da
+  hachura. Hachura recusada pela base vira aviso "estaca E …: hachura não desenhada" e o
+  resto da seção segue.
+- O terreno e a rocha aparecem só entre as pontas da face (o motor entrega o perfil do terreno já
+  recortado); mostrar o terreno além da crista fica para depois.
+- Apaga só as `SECAO_*` anteriores; não mexe em EIXO, PERFIL nem CANAL. Rodar de novo não duplica.
+- Acima de `MAX_SECOES` = 2 000 seções recusa sem desenhar: "TRS_SECOES: N seções passam do limite de
+  2000: aumente estacas.intervalo ou recorte com estacas.inicio e estacas.fim". Os avisos do projeto e
+  do corredor saem antes do erro.
+- Sem projeto TRSul: mesma recusa do `TRS_CANALDESVIO`. Mensagem final: "TRS_SECOES: N seções
+  desenhadas".
+- Roteiro: `scripts/plugin_canal.py` (K4 a K6 e K8).
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

@@ -18,6 +18,7 @@
 //! dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
+mod cmd_corredor;
 mod cmd_hidraulica;
 mod cmd_sumario;
 mod cmd_superficies;
@@ -26,13 +27,14 @@ mod comum;
 pub mod formato;
 pub mod projeto;
 
+pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
 pub use cmd_hidraulica::{
     LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica, hidraulica_do_projeto,
 };
 pub use cmd_sumario::{csv_do_sumario, sumario};
 pub use cmd_superficies::{csv_das_superficies, superficies, superficies_do_projeto};
 pub use cmd_volumes::{csv_do_volume, volumes, volumes_do_projeto};
-pub use comum::{Corpo, ErroCli, MAX_ESTACAS};
+pub use comum::{Corpo, ErroCli, MAX_ESTACAS, estaca_texto};
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\
