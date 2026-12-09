@@ -10,6 +10,9 @@
 //! - `trsul-civil hidraulica PROJETO.txt`: tabela do canal e perda de carga da adução;
 //! - `trsul-civil ajuda`.
 //!
+//! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
+//! `superficies_do_projeto` e `hidraulica_do_projeto`, que recebem um `Projeto` já lido em memória.
+//!
 //! O resultado (CSV com `;` e vírgula decimal) vai para a saída padrão; avisos e erros, em
 //! português, para a de erro, prefixados `aviso:` e `erro:`. Código de saída: 0 ok, 1 erro nos
 //! dados, 2 uso errado.
@@ -23,10 +26,12 @@ mod comum;
 pub mod formato;
 pub mod projeto;
 
-pub use cmd_hidraulica::{LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica};
+pub use cmd_hidraulica::{
+    LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica, hidraulica_do_projeto,
+};
 pub use cmd_sumario::{csv_do_sumario, sumario};
-pub use cmd_superficies::{csv_das_superficies, superficies};
-pub use cmd_volumes::{csv_do_volume, volumes};
+pub use cmd_superficies::{csv_das_superficies, superficies, superficies_do_projeto};
+pub use cmd_volumes::{csv_do_volume, volumes, volumes_do_projeto};
 pub use comum::{Corpo, ErroCli, MAX_ESTACAS};
 
 /// Texto de ajuda.

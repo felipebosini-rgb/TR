@@ -17,11 +17,20 @@ use crate::projeto::Projeto;
 /// superfícies (código 1).
 pub fn superficies(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
     let projeto = ler_projeto(caminho_projeto)?;
-    // Se o comando falha depois da leitura, os avisos da leitura saem junto com o erro.
-    superficies_do_projeto(&projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    superficies_do_projeto(&projeto)
 }
 
-fn superficies_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+/// Calcula o volume entre superfícies de um [`Projeto`] já lido, sem ler arquivo de projeto, e
+/// devolve o CSV de totais. A saída é idêntica à do binário com o mesmo projeto.
+///
+/// # Erros
+/// Erro do LandXML, do corredor, da semissoma ou do volume entre superfícies (código 1). Os
+/// avisos da leitura do projeto saem junto com o erro, antes dele.
+pub fn superficies_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+    calcular_superficies(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+fn calcular_superficies(projeto: &Projeto) -> Result<Corpo, ErroCli> {
     let calculo = calcular(projeto)?;
     let material = projeto.revestimento.as_ref().map(|r| r.material.clone());
     let entrada = EntradaVolume::do_corredor(&calculo.corredor)

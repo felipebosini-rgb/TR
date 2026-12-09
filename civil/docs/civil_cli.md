@@ -198,6 +198,14 @@ CSV de superfícies (`superficie;pontos;faces;faces_invisiveis`) e, depois de um
 de alinhamentos (`alinhamento;elementos;perfis_projeto;perfis_superficie;nao_suportados`; listas de
 nomes separadas por ` | `).
 
+## Uso como biblioteca
+
+A lib (`civil_cli`) expõe as três funções de cálculo que recebem um `Projeto` já lido, sem arquivo:
+`volumes_do_projeto`, `superficies_do_projeto` e `hidraulica_do_projeto`, todas com a assinatura
+`(&Projeto) -> Result<Corpo, ErroCli>`. O plugin `trsul_civil_plugin` valida o `projeto.txt` com
+`Projeto::ler`; as três funções ficam prontas para o cálculo dentro do CAD. A saída é idêntica à do
+binário com o mesmo projeto.
+
 ## Testes
 `tests/` (dados gerados por código com semente fixa em `tests/comum/mod.rs`, gravados em
 `tests/dados/` e conferidos a cada execução):

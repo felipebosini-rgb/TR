@@ -56,11 +56,21 @@ pub struct LinhaCanal {
 /// do canal em [`ErroCli::parcial`].
 pub fn hidraulica(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
     let projeto = ler_projeto(caminho_projeto)?;
-    // Se o comando falha depois da leitura, os avisos da leitura saem junto com o erro.
-    hidraulica_do_projeto(&projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    hidraulica_do_projeto(&projeto)
 }
 
-fn hidraulica_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+/// Calcula a tabela do canal (e a adução, se houver) de um [`Projeto`] já lido, sem ler arquivo
+/// de projeto, e devolve o CSV. A saída é idêntica à do binário com o mesmo projeto.
+///
+/// # Erros
+/// Falta de `hidraulica.vazao` ou `canal.n`, erro do LandXML ou do corredor (código 1). Erro no
+/// circuito de adução devolve a tabela do canal em [`ErroCli::parcial`]. Os avisos da leitura do
+/// projeto saem junto com o erro, antes dele.
+pub fn hidraulica_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+    calcular_hidraulica(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+fn calcular_hidraulica(projeto: &Projeto) -> Result<Corpo, ErroCli> {
     let vazao = projeto
         .vazao
         .ok_or_else(|| ErroCli::dados("falta a chave `hidraulica.vazao`"))?;

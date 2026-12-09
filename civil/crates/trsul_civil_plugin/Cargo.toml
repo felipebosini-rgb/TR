@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 sondas = []
 
 [dependencies]
+civil_cli = { path = "../civil_cli" }
 ocs_plugin_api = { path = "../../../crates/ocs_plugin_api", features = ["host"] }
 
 [lints]

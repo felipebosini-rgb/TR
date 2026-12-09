@@ -54,8 +54,8 @@ from typing import Callable, NamedTuple
 PLUGIN = "trsul_civil_plugin"
 
 #: Crate de aplicação (programa de linha de comando ``trsul-civil``): pode depender de todas as
-#: crates de cálculo, mas não de ``ocs_*``, de janela, GPU ou UI, nem do plugin. Nenhuma outra
-#: crate pode depender dela. Tem ``lib.rs`` com ``#![forbid(unsafe_code)]`` (a lógica fica
+#: crates de cálculo, mas não de ``ocs_*``, de janela, GPU ou UI, nem do plugin. Só o plugin
+#: pode depender dela. Tem ``lib.rs`` com ``#![forbid(unsafe_code)]`` (a lógica fica
 #: nele; o ``main.rs`` só escreve a saída) e entra na regra de literais.
 APLICACAO = "civil_cli"
 
@@ -83,7 +83,7 @@ PERMITIDO: dict[str, frozenset[str]] = {
     "civil_hidraulica": frozenset({"civil_base"}),
     "civil_landxml": frozenset({"civil_base", "civil_superficie", "civil_alinhamento"}),
     APLICACAO: frozenset(_CALCULO),
-    PLUGIN: frozenset(_CALCULO),
+    PLUGIN: frozenset([*_CALCULO, APLICACAO]),
 }
 
 #: Lista branca de crates externas no fecho transitivo (dependências normais e de
@@ -783,7 +783,7 @@ def _casos_isolamento() -> list[tuple[str, Callable[[dict], None], set[str]]]:
          dep(APLICACAO, "roxmltree"), set()),
         ("civil_cli depende do plugin (e, por ele, de `ocs_plugin_api`)",
          dep(APLICACAO, PLUGIN), {"a", "b", "c"}),
-        ("o plugin depende de civil_cli", dep(PLUGIN, APLICACAO), {"a"}),
+        ("o plugin depende de civil_cli: passa", dep(PLUGIN, APLICACAO), set()),
         ("crate de cálculo depende de civil_cli (civil_landxml -> civil_cli)",
          dep("civil_landxml", APLICACAO), {"a"}),
         ("civil_cli sem `forbid(unsafe_code)`", mudar(APLICACAO, forbid=False), {"e"}),

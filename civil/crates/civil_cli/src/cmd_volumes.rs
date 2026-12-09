@@ -13,11 +13,20 @@ use crate::projeto::Projeto;
 /// quando houver (código 1).
 pub fn volumes(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
     let projeto = ler_projeto(caminho_projeto)?;
-    // Se o comando falha depois da leitura, os avisos da leitura saem junto com o erro.
-    volumes_do_projeto(&projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    volumes_do_projeto(&projeto)
 }
 
-fn volumes_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+/// Calcula os volumes de um [`Projeto`] já lido, sem ler arquivo de projeto, e devolve o CSV.
+/// A saída é idêntica à do binário com o mesmo projeto.
+///
+/// # Erros
+/// Erro do LandXML, do corredor ou do volume (código 1). Os avisos da leitura do projeto saem
+/// junto com o erro, antes dele.
+pub fn volumes_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+    calcular_volumes(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+fn calcular_volumes(projeto: &Projeto) -> Result<Corpo, ErroCli> {
     let calculo = calcular(projeto)?;
     let material = projeto.revestimento.as_ref().map(|r| r.material.clone());
     let entrada = EntradaVolume::do_corredor(&calculo.corredor)
