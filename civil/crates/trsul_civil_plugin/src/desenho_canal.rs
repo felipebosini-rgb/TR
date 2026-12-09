@@ -10,7 +10,7 @@ use civil_base::{Origem, Ponto2, Ponto3, tol};
 use civil_cli::formato::fixo;
 use civil_cli::{CorredorDoProjeto, estaca_texto};
 use civil_secao::{Lado, SecaoNoCorredor};
-use civil_superficie::Superficie;
+use civil_superficie::{Superficie, Tin};
 
 use crate::desenho_eixo::{
     AFASTAMENTO_QUADRO, pontos_do_perfil, quadro_do_perfil, vertices_do_eixo,
@@ -22,6 +22,8 @@ pub(crate) const CAMADA_CANAL: &str = "TRS-DESVIO-CANAL";
 pub(crate) const CAMADA_ESCAVACAO: &str = "TRS-DESVIO-ESCAVACAO";
 /// Camada das seções (escala 1:1).
 pub(crate) const CAMADA_SECOES: &str = "TRS-DESVIO-SECOES";
+/// Camada do terreno final (o terreno com a escavação colada), desligada na criação.
+pub(crate) const CAMADA_TERRENO_FINAL: &str = "TRS-DESVIO-TERRENO-FINAL";
 
 /// Triângulos da malha de escavação acima dos quais nenhuma face é desenhada.
 pub(crate) const MAX_FACES: usize = 100_000;
@@ -467,6 +469,35 @@ pub(crate) fn pecas_da_planta(
                 forma: Forma::Face(g),
             });
         }
+    }
+    (pecas, avisos)
+}
+
+/// Peças do terreno final (faces `CANAL_TERRENO_FINAL` em planta) e avisos. Acima de `MAX_FACES`
+/// nenhuma peça sai e o aviso diz quantos triângulos havia, como na malha de escavação.
+pub(crate) fn pecas_do_terreno_final(tin: &Tin) -> (Vec<Peca>, Vec<String>) {
+    let mut pecas = Vec::new();
+    let mut avisos = Vec::new();
+    let faces = tin.numero_de_triangulos();
+    if faces > MAX_FACES {
+        avisos.push(format!(
+            "terreno final com {faces} triângulos (acima de {MAX_FACES}): não desenhado"
+        ));
+        return (pecas, avisos);
+    }
+    let origem: Origem = tin.origem();
+    for tri in tin.triangulos() {
+        let g = tri.map(|v| {
+            let q: Ponto3 = origem.para_global(v);
+            [q.x, q.y, q.z]
+        });
+        pecas.push(Peca {
+            classe: "CANAL_TERRENO_FINAL",
+            camada: CAMADA_TERRENO_FINAL,
+            estaca: None,
+            lado: None,
+            forma: Forma::Face(g),
+        });
     }
     (pecas, avisos)
 }

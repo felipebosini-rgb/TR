@@ -35,6 +35,54 @@ Superfícies TIN: terreno natural (TOPOGRAFIA), topo de rocha (Rocha) e superfí
      grandes que a conta estoura): erro `EntradaInvalida(ForaDaFaixa(Volume))`, nunca `Ok` com 0.
 - Área de E fora do terreno não é integrada: sai em `area_fora_do_terreno`.
 
+## Colagem
+`colar(base, sobre) -> Result<(Tin, AvisosColagem), ErroCivil>` é o Paste Surface do Civil 3D: dentro
+da planta de `sobre` vale `sobre`; fora, `base`. Usado no `exportar` da `civil_cli` para gerar o
+terreno final (o terreno com a escavação colada).
+- Regra: cada triângulo da base que toca a planta de `sobre` é recortado pelos triângulos de `sobre`
+  (diferença convexa em pedaços convexos, por semiplanos); os pedaços saem em leque. Os triângulos de
+  `sobre` entram sem mudança; os da base que não tocam `sobre` também.
+- Cota: todo vértice que sai da colagem (pedaço recortado ou triângulo intacto da base) tem a cota
+  da `sobre` se ela tem o ponto (dentro, na borda, ou a até `tol::COMPRIMENTO`); senão, a da base no
+  ponto (a própria cota do vértice, ou `cota_no_triangulo` num ponto de recorte). Assim um ponto de
+  mesma planta nunca tem duas cotas. Como no Paste Surface do Civil 3D, dentro e na borda vale `sobre`;
+  os pedaços da base em volta ligam o terreno à borda. Perto da borda o terreno final não é mais o
+  terreno original, só nos triângulos da base que foram recortados ou tocam a borda. Fora da faixa, o
+  terreno não muda nem 1 ulp.
+- Junções em T: depois da solda, um vértice que cai no meio de uma aresta sem par de outro triângulo
+  (vértice de pedaço sobre a aresta de um vizinho que não foi cortado) é inserido nessa aresta, e o
+  triângulo vira polígono convexo, triangulado por corte de orelha. Assim a malha fica conforme (cada
+  aresta interna aparece uma vez em cada sentido, e as arestas sem par formam o contorno), que é o
+  que a base exige no LandXML. Até 3 passadas; o que sobra fica em `juncoes_restantes`, sem erro.
+- Origem: o resultado fica na origem de `sobre`; a base é convertida pela coordenada global (sem cópia
+  se a origem for a mesma).
+- Borda ajustada: onde a borda da escavação tem cota diferente do terreno além de `tol::COMPRIMENTO`
+  (a escavação não acompanha o terreno entre estacas e nas pontas do canal), a cota do vértice de
+  borda passa a ser a da escavação; a rampa curta entre o terreno e o canal fica na TIN final. A
+  colagem conta esses vértices em `AvisosColagem::pontos_ajustados_na_borda` (aproximado, por bits de
+  x, y, contando só os que trocaram de cota).
+- Avisos: `triangulos_cortados`, `pedacos_descartados` (pedaço com área até `tol::AREA`, fora),
+  `pontos_ajustados_na_borda`, `juncoes_resolvidas` (pontos inseridos em arestas), `juncoes_restantes`
+  (junções que sobram) e os da montagem da TIN (`tin`).
+- Erro: `AreaInconsistente` se `sobre` tiver triângulos que se sobrepõem; `EntradaInvalida` se a
+  conversão de origem ou o índice de face não couberem.
+- Custo: a colagem leva ~0,05 s em `--release` (~0,2 s em depuração) no caso real de 48 mil
+  triângulos; o `exportar` inteiro ~0,24 s em `--release` (~1,7 s em depuração), quase tudo leitura do
+  XML e corredor. Pior caso: um triângulo da base sob milhares de triângulos de `sobre` custa mais que
+  linear (12 800 sob um: 2,9 s em `--release`); o canal não chega perto. A cada triângulo da base, só
+  os candidatos do índice em grade de `sobre` são olhados.
+- Limitações: (a) pontos quase coincidentes são soldados por bits e também quando estão a até 1e-7 m
+  em planta (`tol::SOLDA_PLANTA`; qualquer cota; vale o primeiro visto, e os da escavação entram primeiro);
+  (b) pedaços até `tol::AREA` ficam de fora (uma lasca não deixa fenda; um pedaço não fino deixa um
+  furo do tamanho dele: no C2, um de 3,1e-7 m²); (c) faixa fina: um vértice a até `10 · tol::SOLDA_PLANTA` do
+  interior de uma aresta é inserido nela; o que não puder ser triangulado com área acima de `tol::AREA`
+  fica em `juncoes_restantes`, com aviso. Antes de resolver as junções, as faces que a `Tin` descartaria
+  (área abaixo de `tol::AREA` ou índice repetido da solda) saem da malha.
+- Testes: `tests/colagem.rs` (G1 a G14: recorte, borda ajustada, sem ajuste, origens diferentes, sobreposição,
+  nada em comum, só encostar; G13 sem dois pontos na mesma planta com cotas diferentes; G14 sem junção em T
+  e com o contorno das arestas sem par). `tests/rev3_colagem_robustez.rs`: escavação com os pontos de topo
+  sobre as arestas do terreno, em 100 casos girados e em UTM, com malha conforme e sem sobreposição.
+
 ## O que só quem mexe aqui precisa saber
 - No MVP, a triangulação própria é a segunda prioridade. O caso do canal de desvio
   recebe a TIN pronta. Primeiro vem ler triângulos e responder `cota`.

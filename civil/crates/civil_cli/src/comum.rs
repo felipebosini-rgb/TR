@@ -426,8 +426,12 @@ fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
 pub(crate) struct Calculo {
     /// Corredor calculado.
     pub corredor: Corredor,
+    /// Nome do alinhamento escolhido (`Alignment@name`).
+    pub nome_eixo: String,
     /// Perfil de projeto usado.
     pub perfil: PerfilProjeto,
+    /// Nome do perfil de projeto escolhido (`ProfAlign@name`).
+    pub nome_perfil: String,
     /// Eixo em planta usado (para o desenho do plugin).
     pub eixo: EixoPlanta,
     /// Estacas calculadas.
@@ -549,6 +553,8 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     }
     Ok(Calculo {
         corredor,
+        nome_eixo: al.nome.clone(),
+        nome_perfil: pf.nome.clone(),
         perfil: pf.perfil.clone(),
         eixo: al.eixo.clone(),
         estacas,

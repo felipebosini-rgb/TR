@@ -8,17 +8,23 @@
 //! - `trsul-civil superficies PROJETO.txt`: volume entre superfícies (TIN), bruto e descontado
 //!   da cunha, lado a lado com a semissoma (só totais);
 //! - `trsul-civil hidraulica PROJETO.txt`: tabela do canal e perda de carga da adução;
+//! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
+//!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
+//! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
-//! `superficies_do_projeto` e `hidraulica_do_projeto`, que recebem um `Projeto` já lido em memória.
+//! `superficies_do_projeto`, `hidraulica_do_projeto`, `corredor_do_projeto`,
+//! `terreno_final_do_projeto` (com `avisos_da_colagem`), `exportar_do_projeto` e
+//! `ficha_secao_tipo`, que recebem um `Projeto` já lido em memória.
 //!
-//! O resultado (CSV com `;` e vírgula decimal) vai para a saída padrão; avisos e erros, em
-//! português, para a de erro, prefixados `aviso:` e `erro:`. Código de saída: 0 ok, 1 erro nos
-//! dados, 2 uso errado.
+//! O resultado (CSV com `;` e vírgula decimal; LandXML no `exportar`) vai para a saída padrão;
+//! avisos e erros, em português, para a de erro, prefixados `aviso:` e `erro:`. Código de saída:
+//! 0 ok, 1 erro nos dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
 mod cmd_corredor;
+mod cmd_exportar;
 mod cmd_hidraulica;
 mod cmd_sumario;
 mod cmd_superficies;
@@ -27,7 +33,15 @@ mod comum;
 pub mod formato;
 pub mod projeto;
 
+pub use civil_landxml::Carimbo;
+pub use civil_superficie::AvisosColagem;
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
+pub use cmd_exportar::{
+    SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
+    terreno_final_do_projeto,
+};
+use cmd_exportar::{exportar, ficha};
+pub use cmd_exportar::{ficha_secao_tipo, landxml_do_projeto};
 pub use cmd_hidraulica::{
     LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica, hidraulica_do_projeto,
 };
@@ -38,7 +52,7 @@ pub use comum::{Corpo, ErroCli, MAX_ESTACAS, estaca_texto};
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\
-trsul-civil: cálculo civil da extensão TRSul (volumes e hidráulica do canal de desvio)
+trsul-civil: cálculo civil da extensão TRSul (volumes, hidráulica e exportação do canal de desvio)
 
 uso:
   trsul-civil sumario ARQUIVO.xml     lista superfícies e alinhamentos do LandXML
@@ -47,10 +61,13 @@ uso:
   trsul-civil superficies PROJETO.txt volume entre superfícies (TIN), bruto e descontado da
                                       cunha, lado a lado com a semissoma (só totais)
   trsul-civil hidraulica PROJETO.txt  tabela hidráulica do canal e perda de carga da adução
+  trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
+                                      escavação, eixo e perfil) para voltar ao Civil 3D
+  trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
-O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão. Avisos e erros vão para
-a saída de erro, com os prefixos `aviso:` e `erro:`.
+O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
+Avisos e erros vão para a saída de erro, com os prefixos `aviso:` e `erro:`.
 Código de saída: 0 ok; 1 erro nos dados; 2 uso errado.
 O formato do PROJETO.txt está em docs/civil_cli.md e em exemplos/projeto-exemplo.txt.
 ";
@@ -84,13 +101,15 @@ pub fn executar(args: &[String]) -> Saida {
             "volumes" => volumes(arquivo),
             "superficies" => superficies(arquivo),
             "hidraulica" => hidraulica(arquivo),
+            "exportar" => exportar(arquivo),
+            "ficha" => ficha(arquivo),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
             outro => Err(ErroCli::uso(format!("comando desconhecido: `{outro}`"))),
         },
         [c, ..] => match c.as_str() {
-            "sumario" | "volumes" | "superficies" | "hidraulica" => Err(ErroCli::uso(format!(
-                "`{c}` leva exatamente um argumento (o arquivo)"
-            ))),
+            "sumario" | "volumes" | "superficies" | "hidraulica" | "exportar" | "ficha" => Err(
+                ErroCli::uso(format!("`{c}` leva exatamente um argumento (o arquivo)")),
+            ),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
             outro => Err(ErroCli::uso(format!("comando desconhecido: `{outro}`"))),
         },
@@ -107,7 +126,7 @@ pub fn executar(args: &[String]) -> Saida {
             stderr.push_str(&linha("erro", &e.mensagem));
             if e.codigo == 2 {
                 stderr.push_str(
-                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|ajuda> [ARQUIVO]\n",
+                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ajuda> [ARQUIVO]\n",
                 );
             }
             Saida {

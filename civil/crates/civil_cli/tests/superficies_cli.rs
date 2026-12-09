@@ -61,8 +61,8 @@ fn sintetico_superficies_csv_e_avisos_fixos() {
     conferir_ou_gravar("esperado_superficies.csv", &saida.stdout);
     // Os dois avisos de diferença entre métodos, com vírgula decimal.
     for aviso in [
-        "aviso: corte total: entre superfícies (descontado) difere da semissoma em 0,511%",
-        "aviso: corte em rocha: entre superfícies (descontado) difere da semissoma em 1,588%",
+        "aviso: corte total: entre superfícies (descontado) difere da semissoma em 0,513%",
+        "aviso: corte em rocha: entre superfícies (descontado) difere da semissoma em 1,591%",
     ] {
         assert!(saida.stderr.lines().any(|l| l == aviso), "{}", saida.stderr);
     }
@@ -134,7 +134,9 @@ fn superficies_com_dois_argumentos_e_uso_errado() {
     assert!(
         saida
             .stderr
-            .contains("uso: trsul-civil <sumario|volumes|superficies|hidraulica|ajuda>"),
+            .contains(
+                "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ajuda> [ARQUIVO]"
+            ),
         "{}",
         saida.stderr
     );

@@ -37,6 +37,8 @@ pub(crate) struct Desenhado {
     pub avisos: Vec<String>,
     /// Faces de escavação de fato desenhadas.
     pub faces: usize,
+    /// Faces do terreno final (classe `CANAL_TERRENO_FINAL`) de fato desenhadas.
+    pub faces_terreno_final: usize,
 }
 
 /// Entidade pronta para `add_entities`, com o que o aviso e a contagem precisam.
@@ -160,10 +162,11 @@ fn desenhar_no_grupo(
         .map(|e| e.common().handle)
         .filter(|h| tem_classe(host, *h, classes))
         .collect();
-    if !velhos.is_empty() {
-        // Uma resposta de tamanho diferente da lista (falha no caminho da base) conta como falha.
-        let total = velhos.len();
-        let apagadas = host.remove_entities(velhos);
+    // Em lotes de `LOTE`: apagar milhares de entidades numa chamada passa do tempo do plugin.
+    for lote in velhos.chunks(LOTE) {
+        // Uma resposta de tamanho diferente do lote (falha no caminho da base) conta como falha.
+        let total = lote.len();
+        let apagadas = host.remove_entities(lote.to_vec());
         // Uma resposta de tamanho errado conta como «pode ter apagado».
         *mudou |= apagadas.len() != total || apagadas.iter().any(|apagou| *apagou);
         if apagadas.len() != total || apagadas.iter().any(|apagou| !*apagou) {
@@ -211,6 +214,8 @@ fn desenhar_no_grupo(
                 *mudou = true;
                 if classe == "CANAL_ESCAVACAO" {
                     desenhado.faces += 1;
+                } else if classe == "CANAL_TERRENO_FINAL" {
+                    desenhado.faces_terreno_final += 1;
                 }
             } else if hachura {
                 let onde =
@@ -231,4 +236,62 @@ fn desenhar_no_grupo(
         }
     }
     Ok(desenhado)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+    use crate::desenho_canal::{Forma, Peca};
+    use crate::teste_host::FakeHost;
+
+    fn faces(n: usize) -> Vec<Peca> {
+        (0..n)
+            .map(|i| {
+                let x = i as f64;
+                Peca {
+                    classe: "CANAL_TERRENO_FINAL",
+                    camada: "TRS-DESVIO-TERRENO-FINAL",
+                    estaca: None,
+                    lado: None,
+                    forma: Forma::Face([[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]]),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn apagar_as_anteriores_em_lotes_de_5000() {
+        // 12 001 entidades da rodada anterior: três chamadas (5000, 5000, 2001), nunca uma só
+        let mut h = FakeHost::default();
+        let pecas = faces(12_001);
+        let classes = ["CANAL_TERRENO_FINAL"];
+        desenhar(&mut h, "t", &classes, &pecas, &[], 1.0).unwrap();
+        assert!(h.lotes_removidos.is_empty(), "{:?}", h.lotes_removidos);
+        desenhar(&mut h, "t", &classes, &pecas, &[], 1.0).unwrap();
+        assert_eq!(h.lotes_removidos, vec![5000, 5000, 2001]);
+        assert_eq!(h.doc.entities().count(), 12_001);
+    }
+
+    #[test]
+    fn falha_no_segundo_lote_e_erro_e_deixa_o_desenho_sujo() {
+        // o 1º lote apaga, o 2º volta vazio: erro de camada travada, `mudou` (sujo) mesmo assim
+        let mut h = FakeHost::default();
+        let pecas = faces(6000);
+        let classes = ["CANAL_TERRENO_FINAL"];
+        desenhar(&mut h, "t", &classes, &pecas, &[], 1.0).unwrap();
+        h.sujo = false;
+        h.lotes_removidos.clear();
+        // só o 1º lote passa: depois dele, remoções voltam vazias
+        h.remocao_vazia_depois_de = Some(1);
+        let r = desenhar(&mut h, "t", &classes, &pecas, &[], 1.0);
+        assert_eq!(
+            r.unwrap_err(),
+            "não foi possível apagar as anteriores (camada travada?)"
+        );
+        assert!(
+            h.sujo,
+            "apagou o 1º lote e não marcou o desenho como alterado"
+        );
+    }
 }

@@ -46,6 +46,10 @@ pub(crate) struct FakeHost {
     pub(crate) lote_vazio: bool,
     /// `remove_entities` devolve lista vazia (resposta curta).
     pub(crate) remocao_vazia: bool,
+    /// Tamanho de cada chamada de `remove_entities`, na ordem.
+    pub(crate) lotes_removidos: Vec<usize>,
+    /// Depois de quantas chamadas de `remove_entities` as próximas voltam vazias.
+    pub(crate) remocao_vazia_depois_de: Option<usize>,
     /// Entidades pedidas a `add_entity` até agora, contando a atual.
     pub(crate) pedidas: usize,
     /// A partir da n-ésima entidade pedida (1 é a primeira), `add_entity` devolve nulo.
@@ -66,6 +70,8 @@ pub(crate) struct FakeHost {
     pub(crate) recusa_painel: bool,
     /// Caminho do desenho em `document_path` (`None` = desenho nunca salvo).
     pub(crate) caminho: Option<PathBuf>,
+    /// Janelas abertas por `start_interactive`, na conta.
+    pub(crate) janelas: usize,
 }
 
 impl HostApi for FakeHost {
@@ -109,7 +115,14 @@ impl HostApi for FakeHost {
     }
 
     fn remove_entities(&mut self, handles: Vec<Handle>) -> Vec<bool> {
+        self.lotes_removidos.push(handles.len());
         if self.remocao_vazia {
+            return Vec::new();
+        }
+        if self
+            .remocao_vazia_depois_de
+            .is_some_and(|n| self.lotes_removidos.len() > n)
+        {
             return Vec::new();
         }
         handles.into_iter().map(|h| self.remove_entity(h)).collect()
@@ -180,7 +193,9 @@ impl HostApi for FakeHost {
         self.erros.push(msg.to_owned());
     }
 
-    fn start_interactive(&mut self, _command: Box<dyn InteractiveCommand>) {}
+    fn start_interactive(&mut self, _command: Box<dyn InteractiveCommand>) {
+        self.janelas += 1;
+    }
 
     fn plugin_state_any(&self, _plugin_id: &str) -> Option<&(dyn Any + Send + Sync)> {
         None

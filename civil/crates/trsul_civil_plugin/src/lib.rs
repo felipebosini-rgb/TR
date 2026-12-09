@@ -11,6 +11,7 @@ mod comandos;
 mod csv_saida;
 mod desenho_canal;
 mod desenho_eixo;
+mod exportar_landxml;
 mod faixa;
 mod hidraulica;
 mod importar_landxml;

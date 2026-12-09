@@ -22,8 +22,16 @@
 //! superfície de escavação, na planta da escavação. Triângulos sobrepostos na escavação são
 //! erro. No terreno ou na rocha, dois triângulos que tocam a planta da escavação e se sobrepõem
 //! são erro, mesmo que a sobreposição fique fora dela (`AreaInconsistente`).
+//!
+//! # Colagem
+//!
+//! [`colar`] cola uma superfície de escavação sobre o terreno (o Paste Surface do Civil 3D):
+//! recorta os triângulos da base que tocam a escavação e faz leque com os pedaços, sem triangulação
+//! própria. Os vértices de borda recebem a cota da escavação, e os pedaços da base ligam o terreno
+//! a essa borda; as trocas de cota acima de `tol::COMPRIMENTO` são contadas.
 #![forbid(unsafe_code)]
 
+mod colagem;
 mod corte;
 mod grade;
 mod integracao;
@@ -32,6 +40,7 @@ mod tin;
 
 use civil_base::{Ponto2, Ponto3, Retangulo};
 
+pub use colagem::{AvisosColagem, colar};
 pub use corte::Polilinha2;
 pub use integracao::{VolumesEntreSuperficies, integrar};
 pub use tin::{AvisosTin, Tin};

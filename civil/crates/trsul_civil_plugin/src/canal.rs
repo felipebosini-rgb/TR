@@ -1,12 +1,16 @@
 //! Comando `TRS_CANALDESVIO` (passo 4C, C5): desenha a planta do canal de desvio (pé, crista,
-//! bermas, linha e texto de estaca) e a malha de escavação, a partir do projeto do desenho. Sem
+//! bermas, linha e texto de estaca), a malha de escavação e o terreno final (a escavação colada no
+//! terreno, na camada `TRS-DESVIO-TERRENO-FINAL`, desligada), a partir do projeto do desenho. Sem
 //! janela: lê o projeto, calcula num fio com pulso, apaga o que é deste comando e desenha.
 
-use civil_cli::{CorredorDoProjeto, ErroCli, corredor_do_projeto, estaca_texto};
+use civil_cli::{ErroCli, TerrenoFinalDoProjeto, estaca_texto, terreno_final_do_projeto};
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal_escrita::{Camada, desenhar};
-use crate::desenho_canal::{CAMADA_CANAL, CAMADA_ESCAVACAO, Peca, pecas_da_planta};
+use crate::desenho_canal::{
+    CAMADA_CANAL, CAMADA_ESCAVACAO, CAMADA_TERRENO_FINAL, Peca, pecas_da_planta,
+    pecas_do_terreno_final,
+};
 use crate::projeto_calculo::projeto_para_calcular;
 use crate::pulso::com_pulso;
 
@@ -15,12 +19,13 @@ pub(crate) const COMANDO: &str = "TRS_CANALDESVIO";
 /// Rótulo do grupo de desfazer.
 const ROTULO: &str = "TRSul: canal de desvio";
 /// Classes deste comando: só estas são apagadas numa rodada nova.
-const CLASSES: [&str; 5] = [
+const CLASSES: [&str; 6] = [
     "CANAL_PE",
     "CANAL_CRISTA",
     "CANAL_BERMA",
     "CANAL_ESTACA",
     "CANAL_ESCAVACAO",
+    "CANAL_TERRENO_FINAL",
 ];
 
 /// Executa `TRS_CANALDESVIO`. Os erros saem por `push_error`, com o prefixo do comando.
@@ -34,11 +39,16 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     };
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "calculando o corredor", move || {
-        let corredor = corredor_do_projeto(&para_o_fio)?;
-        let (pecas, avisos) = pecas_da_planta(&corredor, &para_o_fio);
-        Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((corredor, pecas, avisos))
+        let terreno = terreno_final_do_projeto(&para_o_fio)?;
+        let (mut pecas, mut avisos) = pecas_da_planta(&terreno.corredor, &para_o_fio);
+        if let Some(tin) = &terreno.terreno_final {
+            let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
+            pecas.extend(do_terreno);
+            avisos.extend(avisos_do_terreno);
+        }
+        Ok::<(TerrenoFinalDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((terreno, pecas, avisos))
     });
-    let (corredor, pecas, avisos_das_pecas) = match calculado {
+    let (terreno, pecas, avisos_das_pecas) = match calculado {
         None => {
             avisos(host, &avisos_do_projeto);
             host.push_error(&format!("{COMANDO}: o cálculo falhou sem resposta"));
@@ -53,10 +63,15 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         Some(Ok(resultado)) => resultado,
     };
 
+    let corredor = &terreno.corredor;
     let mut todos: Vec<String> = avisos_do_projeto;
     todos.extend(corredor.avisos.iter().cloned());
     todos.extend(avisos_das_pecas);
-    let camadas: [Camada; 2] = [(CAMADA_CANAL, false), (CAMADA_ESCAVACAO, true)];
+    let camadas: [Camada; 3] = [
+        (CAMADA_CANAL, false),
+        (CAMADA_ESCAVACAO, true),
+        (CAMADA_TERRENO_FINAL, true),
+    ];
     let desenhado = match desenhar(
         host,
         ROTULO,
@@ -88,11 +103,18 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     } else {
         ""
     };
+    let desligada_terreno = if desenhado.camadas_criadas.contains(&CAMADA_TERRENO_FINAL) {
+        " (desligada)"
+    } else {
+        ""
+    };
     host.push_info(&format!(
         "{COMANDO}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada \
-         {CAMADA_ESCAVACAO}{desligada}",
+         {CAMADA_ESCAVACAO}{desligada}; terreno final com {} faces na camada \
+         {CAMADA_TERRENO_FINAL}{desligada_terreno}",
         secoes.len(),
-        desenhado.faces
+        desenhado.faces,
+        desenhado.faces_terreno_final
     ));
 }
 
@@ -107,8 +129,9 @@ pub(crate) fn avisos(host: &mut dyn HostApi, lista: &[String]) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
+    use crate::desenho_canal::CAMADA_TERRENO_FINAL;
     use crate::teste_host::{FakeHost, PLANO_XML, host_com_projeto, host_com_texto, marcar};
-    use ocs_plugin_api::host::{Handle, XDataValue};
+    use ocs_plugin_api::host::{EntityType, Handle, XDataValue};
 
     fn classes_de(host: &FakeHost, classe: &str) -> usize {
         host.doc
@@ -163,7 +186,8 @@ mod testes {
         assert!(
             h.infos.iter().any(|i| i.starts_with(
                 "TRS_CANALDESVIO: 3 seções de E 0+0,000 a E 5+0,000; malha de escavação com "
-            ) && i.ends_with("faces na camada TRS-DESVIO-ESCAVACAO")),
+            ) && i
+                .contains("faces na camada TRS-DESVIO-ESCAVACAO; terreno final com ")),
             "{:?}",
             h.infos
         );
@@ -181,6 +205,41 @@ mod testes {
         let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
         let c = civil_cli::corredor_do_projeto(&projeto).unwrap();
         c.corredor.escavacao().numero_de_triangulos()
+    }
+
+    /// Faces do terreno final do plano, pelo próprio cálculo do `civil_cli`.
+    fn faces_do_terreno_final(h: &FakeHost) -> usize {
+        let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
+        let t = civil_cli::terreno_final_do_projeto(&projeto).unwrap();
+        t.terreno_final.unwrap().numero_de_triangulos()
+    }
+
+    #[test]
+    fn terreno_final_sai_em_faces_na_camada_nova_e_nao_duplica() {
+        let mut h = host_com_projeto("50", "");
+        h.cria_camadas = true;
+        executar(&mut h);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let esperado = faces_do_terreno_final(&h);
+        assert_eq!(classes_de(&h, "CANAL_TERRENO_FINAL"), esperado);
+        let na_camada = h
+            .doc
+            .entities()
+            .filter(|e| {
+                matches!(e, EntityType::Face3D(_)) && e.common().layer == CAMADA_TERRENO_FINAL
+            })
+            .count();
+        assert_eq!(na_camada, esperado);
+        assert!(
+            h.camadas.contains(&(CAMADA_TERRENO_FINAL.to_owned(), true)),
+            "{:?}",
+            h.camadas
+        );
+        let antes = h.doc.entities().count();
+        executar(&mut h);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert_eq!(h.doc.entities().count(), antes, "rodar de novo duplicou");
+        assert_eq!(classes_de(&h, "CANAL_TERRENO_FINAL"), esperado);
     }
 
     #[test]
@@ -311,14 +370,20 @@ mod testes {
             h.camadas
         );
         assert!(
+            h.camadas
+                .contains(&("TRS-DESVIO-TERRENO-FINAL".to_owned(), true)),
+            "{:?}",
+            h.camadas
+        );
+        assert!(
             h.camadas.contains(&("TRS-DESVIO-CANAL".to_owned(), false)),
             "{:?}",
             h.camadas
         );
         assert!(
-            h.infos
-                .iter()
-                .any(|i| i.ends_with("faces na camada TRS-DESVIO-ESCAVACAO (desligada)")),
+            h.infos.iter().any(|i| i
+                .contains("TRS-DESVIO-ESCAVACAO (desligada); terreno final com ")
+                && i.ends_with("TRS-DESVIO-TERRENO-FINAL (desligada)")),
             "{:?}",
             h.infos
         );
@@ -327,11 +392,11 @@ mod testes {
         assert!(
             h.infos
                 .last()
-                .is_some_and(|i| i.ends_with("faces na camada TRS-DESVIO-ESCAVACAO")),
+                .is_some_and(|i| i.ends_with("faces na camada TRS-DESVIO-TERRENO-FINAL")),
             "{:?}",
             h.infos
         );
-        assert_eq!(h.camadas.len(), 2);
+        assert_eq!(h.camadas.len(), 3);
     }
 
     #[test]
