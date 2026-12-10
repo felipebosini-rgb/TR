@@ -12,12 +12,14 @@
 //! As decisões estão em `docs/civil_volume.md`.
 #![forbid(unsafe_code)]
 
+mod cava;
 mod entrada;
 mod entre_superficies;
 mod relatorio;
 mod semissoma;
 mod soma;
 
+pub use cava::{AvisoVolumeCava, RelatorioCava, volume_da_cava};
 pub use entrada::EntradaVolume;
 pub use entre_superficies::{AvisoEntreSuperficies, RelatorioEntreSuperficies, entre_superficies};
 pub use relatorio::{AvisoVolume, LinhaVolume, MetodoVolume, RelatorioVolume, Volumes};

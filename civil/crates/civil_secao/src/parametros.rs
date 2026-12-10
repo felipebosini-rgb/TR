@@ -47,7 +47,7 @@ impl Bermas {
     /// Valida; com as bermas ligadas, cada berma avança pelo menos a largura, então a faixa
     /// de busca comporta até `faixa / largura` bermas, que não pode passar de
     /// [`MAX_BERMAS`].
-    fn validar(&self, faixa: f64) -> Result<(), ErroCivil> {
+    pub(crate) fn validar(&self, faixa: f64) -> Result<(), ErroCivil> {
         nao_negativo(self.altura)?;
         nao_negativo(self.largura)?;
         if self.ligadas() && faixa / self.largura > MAX_BERMAS as f64 {
@@ -82,7 +82,7 @@ pub struct ParametrosLado {
 }
 
 impl ParametrosLado {
-    fn validar(&self, faixa: f64) -> Result<(), ErroCivil> {
+    pub(crate) fn validar(&self, faixa: f64) -> Result<(), ErroCivil> {
         let talude = ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(Grandeza::Talude));
         if self.talude_rocha.tipo() != TipoTalude::Corte
             || self.talude_rocha.material() != Material::Rocha

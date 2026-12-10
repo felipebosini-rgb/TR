@@ -85,6 +85,8 @@ pub enum Invalida {
     CurvaVerticalSobreposta,
     /// Trechos de uma mesma linha (ex.: topo de rocha numa seção) que se sobrepõem em x.
     TrechosSobrepostos,
+    /// Contorno fechado que se cruza (auto-interseção).
+    ContornoSeCruza,
 }
 
 /// Erro comum a todas as crates de cálculo da extensão civil.
@@ -223,6 +225,9 @@ impl fmt::Display for ErroCivil {
                 Invalida::TrechosSobrepostos => {
                     write!(f, "entrada inválida: trechos sobrepostos")
                 }
+                Invalida::ContornoSeCruza => {
+                    write!(f, "entrada inválida: contorno se cruza")
+                }
             },
         }
     }
@@ -274,6 +279,7 @@ mod testes {
             ErroCivil::EntradaInvalida(Invalida::EstacasNaoCrescentes),
             ErroCivil::EntradaInvalida(Invalida::CurvaVerticalSobreposta),
             ErroCivil::EntradaInvalida(Invalida::TrechosSobrepostos),
+            ErroCivil::EntradaInvalida(Invalida::ContornoSeCruza),
         ];
         for g in GRANDEZAS {
             v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));

@@ -233,3 +233,22 @@ medindo pelo laço:
   borda acima de T (E acaba no encontro da paralela do fundo); G — E do lado em corte
   começa em (0; zf − ef) com o outro lado em aterro vertical (0,048 a menos em corte e
   revestimento: 0,6209423 / 0,7714423).
+
+## Cava por contorno
+`calcular_cava(patamares, terreno, rocha, parametros) -> Result<CavaCalculada, ErroNaCava>`
+gera a superfície TIN da escavação de múltiplos patamares fechados.
+- Entradas: `Patamar { nome, contorno, cota, regularizacao }` (`1..=32` patamares, `3..=2000`
+  vértices após deduplicar pontos a até `tol::COMPRIMENTO`, área `> tol::AREA`, sem
+  auto-interseção -> `Invalida::ContornoSeCruza`) e `ParametrosCava { talude, passo, flecha,
+  faixa_busca }` (padrões `PASSO_PADRAO = 2.0`, `FLECHA_PADRAO = 0.05`, `faixa_busca = 200.0`).
+- Geometria: cada contorno é orientado em sentido anti-horário; o fundo na cota
+  `zf = cota - regularizacao` é triangulado por corte de orelha (`triangular_contorno`).
+- Raios e leques: ao longo de cada aresta são lançados raios normais externos `(dy, -dx) / L` a
+  cada `passo`. Nos cantos convexos (`giro > tol::ANGULO`), o leque divide o giro em
+  `k = teto(giro / (2 · acos(1 − flecha / alcance)) − tol::ANGULO)` em `1..=90`, reaproveitando
+  os raios de borda.
+- Montagem e envoltória: onde `zf > terreno(q) + tol::COMPRIMENTO`, o talude não é montado e
+  sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
+  `ligar` geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
+  `civil_superficie::envoltoria_inferior`.
+- Testes: `tests/cava.rs` (C9, C15 a C20).

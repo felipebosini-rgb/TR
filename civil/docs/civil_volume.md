@@ -102,3 +102,12 @@ a conversão pela coordenada global é feita em `civil_superficie::integrar`.
 - Gabarito: relatório de volumes do corredor do desvio de 1ª fase, nas tolerâncias da seção 8 do
   ARCHITECTURE.md (0,5% do total e 1% por material). **Pendente: passo 3E** (os arquivos do Civil 3D
   ficam fora do git).
+
+## Volume da cava por contorno
+`volume_da_cava(cava, terreno, rocha) -> Result<RelatorioCava, ErroCivil>` integra os volumes
+(corte total, solo, rocha e aterro) entre `terreno`, `rocha` (opcional) e `cava.escavacao()`
+usando `civil_superficie::integrar`.
+- Avisos (`AvisoVolumeCava`): `SemRocha`, `EscavacaoForaDoTerreno`, `AreaSemRocha`,
+  `PatamarAcimaDoTerreno` e `JuncoesRestantes`.
+- Testes: `tests/cava.rs` (C1 a C14; gabaritos C1 `1.879,409523 m³`, C1b `1.880,882529 m³`,
+  C14 `1.996,768113 m³`; C11 em debug `<= 10 s`).

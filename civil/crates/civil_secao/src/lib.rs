@@ -13,6 +13,7 @@
 //! As regras de montagem e de área estão em `docs/civil_secao.md`.
 #![forbid(unsafe_code)]
 
+mod cava;
 mod corredor;
 mod geometria;
 mod montagem;
@@ -21,6 +22,10 @@ mod perfil;
 mod revestimento;
 mod secao;
 
+pub use cava::{
+    AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,
+    RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
+};
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
 pub use montagem::Regime;
 pub use parametros::{
