@@ -11,6 +11,8 @@
 //! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
 //!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
 //! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
+//! - `trsul-civil comparar <A.xml> <SUP_A> <B.xml> <SUP_B> [--passo P] [--volume-referencia V]`:
+//!   compara duas superfícies TIN (área comum, volumes e diferença de cota `B − A`);
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
@@ -23,6 +25,7 @@
 //! 0 ok, 1 erro nos dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
+mod cmd_comparar;
 mod cmd_corredor;
 mod cmd_exportar;
 mod cmd_hidraulica;
@@ -35,6 +38,10 @@ pub mod projeto;
 
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
+pub use cmd_comparar::{
+    PASSO_PADRAO, ResultadoComparacao, TOLERANCIA_VEREDITO_PCT, VereditoComparacao, comparar,
+    comparar_arquivos, comparar_tins, csv_da_comparacao,
+};
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
@@ -64,6 +71,9 @@ uso:
   trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
+  trsul-civil comparar A.xml SUP_A B.xml SUP_B [--passo P] [--volume-referencia V]
+                                      compara duas superfícies TIN (área comum, volumes e
+                                      diferença de cota B − A)
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -96,6 +106,7 @@ pub fn executar(args: &[String]) -> Saida {
                 codigo: 0,
             };
         }
+        [c, resto @ ..] if c == "comparar" => cmd_comparar::executar_comparar(resto),
         [c, arquivo] => match c.as_str() {
             "sumario" => sumario(arquivo),
             "volumes" => volumes(arquivo),
@@ -127,6 +138,9 @@ pub fn executar(args: &[String]) -> Saida {
             if e.codigo == 2 {
                 stderr.push_str(
                     "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ajuda> [ARQUIVO]\n",
+                );
+                stderr.push_str(
+                    "uso: trsul-civil comparar <A.xml> <SUPERFICIE_A> <B.xml> <SUPERFICIE_B> [--passo P] [--volume-referencia V]\n",
                 );
             }
             Saida {

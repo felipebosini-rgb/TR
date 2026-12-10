@@ -112,7 +112,7 @@ pub(crate) fn ler_projeto(caminho: &str) -> Result<Projeto, ErroCli> {
     Projeto::ler(&texto, pasta).map_err(|e| ErroCli::dados(format!("{}: {e}", caminho.display())))
 }
 
-fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
     let v: Vec<String> = it.map(|n| format!("«{n}»")).collect();
     if v.is_empty() {
         "(nenhum)".to_owned()
@@ -410,7 +410,7 @@ fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     }
 }
 
-fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
+pub(crate) fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
     let total = a.faces_com_indice_inexistente + a.triangulos_degenerados + a.faces_reorientadas;
     (total > 0).then(|| {
         format!(
