@@ -2,6 +2,7 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::armaduras;
 use crate::canal;
 use crate::exportar_landxml;
 use crate::hidraulica;
@@ -79,6 +80,30 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
         secao_tipo::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC) {
+        armaduras::despachar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC_EXECUTAR) {
+        armaduras::executar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA) {
+        armaduras::despachar_avulsa(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA_EXECUTAR) {
+        armaduras::executar_avulsa_pedido(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_LISTA) {
+        armaduras::executar_lista(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_CHAMADAS) {
+        armaduras::executar_chamadas(host);
         return true;
     }
     #[cfg(feature = "sondas")]

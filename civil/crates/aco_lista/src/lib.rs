@@ -5,6 +5,7 @@
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
+pub mod chamadas;
 mod ifc;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,11 @@ use std::fs;
 use std::path::Path;
 
 pub use aco_catalogo::{Aco, Bitola, ErroCatalogo, excede_comprimento_padrao};
+pub use chamadas::{
+    Barra3D, ChamadaAgrupada, CotaExterna, DetalheDobrado, ElementoCorte, ErroChamada, PlanoCorte,
+    TipoDobra, agrupar_chamadas, formatar_etiqueta_detalhe, formatar_texto_chamada,
+    gerar_detalhe_dobrado,
+};
 pub use ifc::ler_ifc_armaduras;
 
 /// Perda padrão de aço (10% = 0,10).

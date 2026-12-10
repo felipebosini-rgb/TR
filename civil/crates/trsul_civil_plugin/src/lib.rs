@@ -5,6 +5,7 @@
 //! na expansão do `export_plugin!`, dentro do módulo `exportar` deste arquivo: é a
 //! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
 
+mod armaduras;
 mod canal;
 mod canal_escrita;
 mod comandos;
