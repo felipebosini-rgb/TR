@@ -48,7 +48,7 @@ const PASSO_ALTURA: f64 = 5.0;
 /// Espaçamento da grade (cota e afastamento), em metros.
 const PASSO_GRADE: f64 = 5.0;
 /// Altura do texto da estaca na planta, em metros.
-const ALTURA_ESTACA: f64 = 1.0;
+pub(crate) const ALTURA_ESTACA: f64 = 1.0;
 /// Altura dos rótulos da grade, em metros.
 const ALTURA_GRADE: f64 = 0.4;
 /// Altura dos textos de área, em metros.
@@ -116,7 +116,7 @@ fn ponto_3d(c: &CorredorDoProjeto, s: &SecaoNoCorredor, a: f64, z: f64) -> [f64;
 }
 
 /// Afastamento `a` a partir do ponto do eixo, com o azimute dado, em coordenadas globais.
-fn no_desenho(origem: &Origem, ponto: Ponto2, azimute: f64, a: f64) -> Ponto2 {
+pub(crate) fn no_desenho(origem: &Origem, ponto: Ponto2, azimute: f64, a: f64) -> Ponto2 {
     origem.para_global2(Ponto2::novo(
         ponto.x + a * azimute.cos(),
         ponto.y - a * azimute.sin(),

@@ -122,7 +122,7 @@ fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// Escolhe a superfície pelo nome; erro lista os nomes que existem.
-fn superficie<'a>(
+pub(crate) fn superficie<'a>(
     arquivo: &'a ArquivoLandXml,
     nome: &str,
     chave: &str,
@@ -178,7 +178,7 @@ fn perfis_ignorados<'a>(arquivo: &'a ArquivoLandXml, alinhamento: &str) -> Vec<&
 
 /// Escolhe o alinhamento pelo nome ou, sem nome, o único do arquivo. Quem foi pulado por
 /// `ler_tolerante` conta como item: escolhido, dá o erro dele.
-fn alinhamento<'a>(
+pub(crate) fn alinhamento<'a>(
     arquivo: &'a ArquivoLandXml,
     nome: Option<&str>,
     caminho: &Path,
@@ -228,7 +228,7 @@ fn alinhamento<'a>(
 
 /// Escolhe o perfil pelo nome ou, sem nome, o único do alinhamento. Quem foi pulado por
 /// `ler_tolerante` conta como item: escolhido, dá o erro dele.
-fn perfil<'a>(
+pub(crate) fn perfil<'a>(
     arquivo: &ArquivoLandXml,
     al: &'a AlinhamentoLido,
     nome: Option<&str>,
@@ -381,7 +381,7 @@ fn secao_tipo(projeto: &Projeto) -> Result<SecaoTipoCanal, ErroCivil> {
 }
 
 /// Erro do corredor com a estaca (formatada e em metros) e o lado.
-fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
+pub(crate) fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
     let mut t = e.erro.to_string();
     if let Some(est) = e.estaca {
         t.push_str(&format!(
@@ -399,7 +399,7 @@ fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
     t
 }
 
-fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
+pub(crate) fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     match a {
         AvisoEixo::QuebraDeDirecao { estaca, angulo } => format!(
             "eixo com quebra de direção de {} graus na estaca {}",
@@ -410,7 +410,7 @@ fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     }
 }
 
-fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
+pub(crate) fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
     let total = a.faces_com_indice_inexistente + a.triangulos_degenerados + a.faces_reorientadas;
     (total > 0).then(|| {
         format!(

@@ -352,3 +352,70 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## Ensecadeira (`TRS_ENSECADEIRA`, `TRS_ENSECADEIRASECOES`, `TRS_ENSECADEIRAVOLUMES`)
+
+Módulos `desenho_ensecadeira`, `ensecadeira`, `ensecadeira_secoes` e `ensecadeira_volumes`.
+Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `Ensecadeira`,
+`Seções Ensec.` e `Vol. Ensec.`.
+
+### Esquema no XRecord `PROJETO`, camadas e carimbo XDATA
+- **Chaves no XRecord `PROJETO`**: várias ensecadeiras podem coexistir no mesmo desenho sob
+  `ensecadeira.<id>.*`, preservando o canal e as demais ensecadeiras:
+  - `ensecadeira.<id>.nome`, `eixo` (opcional), `cota_crista` **ou** `perfil`, `largura_crista`,
+    `afastamento_crista`, `talude_montante`, `talude_jusante`, `material_casca`,
+    `espessura_limpeza`, `faixa_busca`;
+  - trincheira opcional: `ensecadeira.<id>.trincheira.{largura_fundo, talude, afastamento, material}`;
+  - zonas (`1..=8`, em ordem de prioridade): `ensecadeira.<id>.zona.<k>.{nome, material, afastamento, largura_topo, rebaixo_topo, talude_montante, talude_jusante}`.
+- **Camadas**:
+  - `TRS-ENSECADEIRA`: planta (bordas da crista, pés de montante e jusante, traços e rótulos de estaca).
+  - `TRS-ENSECADEIRA-SECOES`: seções transversais em escala 1:1.
+- **Carimbo XDATA (`TRSUL_CIVIL`)**:
+  `[String(classe), Integer16(1), String(nome_ensecadeira)]`, com 4º valor `String(estaca_3_casas)`
+  quando a entidade pertence a uma estaca específica.
+  - Classes da planta (`TRS_ENSECADEIRA`): `ENSECADEIRA_CRISTA`, `ENSECADEIRA_PE`,
+    `ENSECADEIRA_ESTACA`, `ENSECADEIRA_ROTULO`.
+  - Classes das seções (`TRS_ENSECADEIRASECOES`): `ENSECADEIRA_SECAO_TERRENO`,
+    `ENSECADEIRA_SECAO_ROCHA`, `ENSECADEIRA_SECAO_LIMPEZA`, `ENSECADEIRA_SECAO_TRINCHEIRA`,
+    `ENSECADEIRA_SECAO_CONTORNO`, `ENSECADEIRA_SECAO_ZONA`, `ENSECADEIRA_SECAO_EIXO`,
+    `ENSECADEIRA_SECAO_QUADRO`, `ENSECADEIRA_SECAO_GRADE`, `ENSECADEIRA_SECAO_TITULO`,
+    `ENSECADEIRA_SECAO_AREAS`.
+  - O redesenho filtra simultaneamente por **classe** e **nome da ensecadeira**, garantindo
+    isolamento total entre planta, seções, canal e outras ensecadeiras do mesmo DWG.
+
+### `TRS_ENSECADEIRA`
+- Recusa DWG original do Civil 3D (`AECC_*` sem projeto TRSul).
+- Janela interativa (`modal_dialog`, campos de texto para evitar limites de `Number`, e `Table` de
+  0 a 8 linhas para zonas) pré-preenchida a partir do XRecord `PROJETO`. Guarda o pedido com
+  `VALIDADE_PEDIDO` e devolve `CommandStep::Dispatch("TRS_ENSECADEIRA_EXECUTAR")`.
+- `TRS_ENSECADEIRA_EXECUTAR` valida os campos, grava as chaves `ensecadeira.<id>.*` no XRecord
+  `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada
+  `TRS-ENSECADEIRA` dentro de um único grupo de desfazer (`TRSul: ensecadeira`). Seções vazias em
+  ombreira quebram as polilinhas longitudinais em trechos contínuos.
+
+### `TRS_ENSECADEIRASECOES`
+- Se o projeto tem apenas uma ensecadeira, executa diretamente; se tem mais de uma, abre janela de
+  escolha (`DialogControl::Choice`) e despacha `TRS_ENSECADEIRASECOES_EXECUTAR` com
+  `VALIDADE_PEDIDO`.
+- Recalcula sempre a partir do projeto salvo no DWG em fio separado com `com_pulso`.
+- Desenha todas as seções em escala 1:1 na camada `TRS-ENSECADEIRA-SECOES` (grade igual a
+  `TRS_SECOES`, limite `MAX_SECOES = 2000`): terreno, rocha, limpeza, trincheira, contorno externo,
+  zonas hachuradas a partir de `SecaoEnsecadeira::poligonos()` (hachura recusada vira aviso sem
+  falhar o comando), eixo, quadro, grade, título e quadro de textos com estaca e áreas em m² com 3
+  casas decimais.
+- Tudo gravado em um único grupo de desfazer (`TRSul: seções da ensecadeira`).
+
+### `TRS_ENSECADEIRAVOLUMES` e `TRS_ENSECADEIRAVOLUMES_CSV`
+- Mesma regra de seleção (direto para 1 ensecadeira; janela de escolha →
+  `TRS_ENSECADEIRAVOLUMES_EXECUTAR` para mais de uma).
+- Somente leitura do desenho: sem grupo de desfazer, sem `set_dirty` e sem recusa AECC (idêntico a
+  `TRS_VOLUMES`).
+- Calcula volumes por material (semissoma por estaca) em fio separado com `com_pulso` via
+  `civil_cli::ensecadeira_do_projeto`.
+- Exibe o painel lateral dedicado `br.trsul.civil.volumes_ensecadeira` (título `"TRSul: volumes da
+  ensecadeira"`, largura `600.0`, todas as tabelas travadas com `Enabled(false)`): tabela de totais
+  por grandeza, tabelas por estaca (`areas`, `parciais`, `acumulados`) com linha `TOTAL` e corte em
+  `MAX_LINHAS_PAINEL = 500` estacas, botão **Exportar CSV** (`TRS_ENSECADEIRAVOLUMES_CSV`) e botão
+  **Recalcular** (`TRS_ENSECADEIRAVOLUMES`).
+- `TRS_ENSECADEIRAVOLUMES_CSV` grava `<desenho>-ensecadeira-<slug>-volumes.csv` com BOM UTF-8 ao
+  lado do DWG; se o desenho ainda não foi salvo, avisa para salvar antes de exportar.
