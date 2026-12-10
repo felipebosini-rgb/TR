@@ -352,3 +352,12 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
+- **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
+- Cada comando abre janela modal (`DialogDef`), constrói `civil_bim::ElementoBim`, materializa a geometria 3D na camada `TRSul-BIM`:
+  - `HostApi::solid_operation(SolidOperation::Create { primitive: SolidPrimitive::Box | Cylinder, .. })` para pilares retangulares sem rotação, pilares circulares e vigas retangulares horizontais ortogonais;
+  - `EntityType::PolyfaceMesh` (a partir de `civil_bim::gerar_malha`) para geometrias rotacionadas, inclinadas ou compostas (sapata tronco-piramidal, muro trapezoidal, laje poligonal, bueiro multicelular, viga T).
+- **Idempotência e XDATA**: ao recriar um elemento com o mesmo `id`, a entidade anterior com carimbo XDATA `TRSBIM` correspondente é removida antes da criação. Cada entidade recebe o registro XDATA `TRSBIM` (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`, `area_forma_m2`, `peso_kn`) e o projeto é persistido no XRecord `TRS_BIM_PROJETO` (dicionário `TRSUL_CIVIL`, esquema 1).
+- **`TRS_BIMQUANTITATIVOS`**: lê os elementos ativos do projeto BIM, calcula `civil_bim::resumir_projeto`, atualiza/abre o painel `br.trsul.civil.bim` ("TRSul: quantitativos BIM") com tabelas por elemento, por pavimento e por tipo, e grava `<desenho>-bim-quantitativos.csv` (com BOM UTF-8).
+- **`TRS_EXPORTARIFC`**: lê o projeto BIM do desenho, chama `civil_bim::exportar_ifc` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`) e grava o arquivo `.ifc` de forma atômica (via janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação).

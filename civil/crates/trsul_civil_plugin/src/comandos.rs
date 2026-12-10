@@ -2,6 +2,7 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::bim;
 use crate::canal;
 use crate::exportar_landxml;
 use crate::hidraulica;
@@ -79,6 +80,50 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
         secao_tipo::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BIM) {
+        bim::despachar_bim(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_PILAR) {
+        bim::despachar_pilar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_VIGA) {
+        bim::despachar_viga(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_LAJE) {
+        bim::despachar_laje(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_SAPATA) {
+        bim::despachar_sapata(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_MURO) {
+        bim::despachar_muro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BUEIRO) {
+        bim::despachar_bueiro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXECUTAR_ELEMENTO) {
+        bim::executar_elemento_pendente(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_QUANTITATIVOS) {
+        bim::executar_quantitativos(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC) {
+        bim::despachar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC_EXECUTAR) {
+        bim::executar_exportar_ifc(host);
         return true;
     }
     #[cfg(feature = "sondas")]

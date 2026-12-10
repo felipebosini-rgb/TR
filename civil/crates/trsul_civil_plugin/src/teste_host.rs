@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use ocs_plugin_api::dialog::{DialogValue, PanelDef};
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
-    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, XRecordEntry,
+    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, SolidOperation,
+    XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -22,7 +23,7 @@ pub(crate) struct FakeHost {
     /// Carimbos XDATA por (entidade, aplicação).
     pub(crate) carimbos: HashMap<(Handle, String), ExtendedDataRecord>,
     /// Chamadas que importam para a ordem: `begin:<rótulo>`, `end`, `create_xrecord:<nome>`,
-    /// `update_xrecord:<nome>`, `run_command`, `remove_entity`, `write_record`.
+    /// `update_xrecord:<nome>`, `run_command`, `remove_entity`, `write_record`, `solid_operation`.
     pub(crate) eventos: Vec<String>,
     /// Mensagens de `push_info`.
     pub(crate) infos: Vec<String>,
@@ -38,6 +39,10 @@ pub(crate) struct FakeHost {
     pub(crate) falha_carimbo: bool,
     /// `remove_entity` devolve `false` (como numa camada travada).
     pub(crate) falha_remocao: bool,
+    /// `solid_operation` falha com erro simulado.
+    pub(crate) falha_solido: bool,
+    /// Operações de sólido recebidas por `solid_operation`, na ordem.
+    pub(crate) operacoes_solidos: Vec<SolidOperation>,
     /// `add_entity` devolve nulo para qualquer entidade (o desenho recusa tudo).
     pub(crate) recusa_entidades: bool,
     /// `add_entity` devolve nulo só para hachuras (a base recusa o contorno).
@@ -282,6 +287,26 @@ impl HostApi for FakeHost {
         self.resposta_comando
             .clone()
             .unwrap_or_else(|| Ok(CommandOutcome::default()))
+    }
+
+    fn solid_operation(&mut self, operation: SolidOperation) -> Result<Handle, String> {
+        self.eventos.push("solid_operation".to_owned());
+        self.operacoes_solidos.push(operation.clone());
+        if self.falha_solido {
+            return Err("falha simulada em solid_operation".to_owned());
+        }
+        match operation {
+            SolidOperation::Create { layer, .. } => {
+                let mut solid = ocs_plugin_api::host::document::entities::Solid3D::default();
+                if let Some(nome_camada) = layer {
+                    solid.common.layer = nome_camada;
+                }
+                self.doc
+                    .add_entity(EntityType::Solid3D(solid))
+                    .map_err(|e| format!("erro ao adicionar Solid3D no FakeHost: {e}"))
+            }
+            _ => Err("operação de sólido não suportada no FakeHost".to_owned()),
+        }
     }
 }
 

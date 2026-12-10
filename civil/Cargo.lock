@@ -1080,6 +1080,7 @@ version = "0.1.0"
 dependencies = [
  "civil_alinhamento",
  "civil_base",
+ "civil_bim",
  "civil_cli",
  "civil_landxml",
  "civil_secao",

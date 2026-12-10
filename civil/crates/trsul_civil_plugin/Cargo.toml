@@ -21,6 +21,7 @@ civil_alinhamento = { path = "../civil_alinhamento" }
 civil_secao = { path = "../civil_secao" }
 civil_superficie = { path = "../civil_superficie" }
 civil_landxml = { path = "../civil_landxml" }
+civil_bim = { path = "../civil_bim" }
 ocs_plugin_api = { path = "../../../crates/ocs_plugin_api", features = ["host"] }
 
 [lints]
