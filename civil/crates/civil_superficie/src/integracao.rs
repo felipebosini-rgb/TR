@@ -107,7 +107,7 @@ impl Plano {
 
 /// Área com sinal (positiva se anti-horário) de um polígono, pelo laço relativo ao primeiro
 /// vértice.
-fn area_poligono(p: &[Ponto2]) -> f64 {
+pub(crate) fn area_poligono(p: &[Ponto2]) -> f64 {
     let Some(&o) = p.first() else {
         return 0.0;
     };
@@ -123,7 +123,7 @@ fn area_poligono(p: &[Ponto2]) -> f64 {
 /// Recorte de Sutherland–Hodgman pelo semiplano `f(p) >= 0`, com `f` afim. O ponto novo
 /// numa aresta que cruza `f = 0` sai da interpolação linear (exata para `f` afim, a menos de
 /// arredondamento).
-fn recortar<F: Fn(Ponto2) -> f64>(poli: &[Ponto2], f: F) -> Vec<Ponto2> {
+pub(crate) fn recortar<F: Fn(Ponto2) -> f64>(poli: &[Ponto2], f: F) -> Vec<Ponto2> {
     let n = poli.len();
     let mut saida = Vec::with_capacity(n + 2);
     if n == 0 {
@@ -177,7 +177,7 @@ fn recortar_por_triangulo(poli: &[Ponto2], t: &[Ponto3; 3]) -> Vec<Ponto2> {
 /// Por que não a soma por triângulo de T: com a mesma face repetida sobre um `t` de área
 /// maior, a soma por `t` fica igual à área de `t` e não passa do limite. A soma não vê a
 /// sobreposição quando a TIN cobre só parte de `t`; o par a par vê.
-fn se_sobrepoe(tin: &Tin, usados: Option<&[bool]>) -> bool {
+pub(crate) fn se_sobrepoe(tin: &Tin, usados: Option<&[bool]>) -> bool {
     let usado = |k: usize| usados.is_none_or(|u| u.get(k).copied().unwrap_or(false));
     for (i, e) in tin.lista_de_triangulos().iter().enumerate() {
         if !usado(i) {
@@ -244,7 +244,7 @@ fn caixas_se_tocam(r: &Retangulo, t: &[Ponto3; 3]) -> bool {
         && a.y.max(b.y).max(c.y) >= min.y
 }
 
-fn caixa(poli: &[Ponto2]) -> Option<Retangulo> {
+pub(crate) fn caixa(poli: &[Ponto2]) -> Option<Retangulo> {
     Retangulo::de_pontos(poli.iter().copied())
 }
 

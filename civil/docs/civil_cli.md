@@ -13,9 +13,12 @@ trsul-civil sumario ARQUIVO.xml
 trsul-civil volumes PROJETO.txt
 trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
+trsul-civil exportar PROJETO.txt
+trsul-civil ficha PROJETO.txt
 trsul-civil ajuda          (também -h e --help)
 ```
-- Resultado (CSV) na saída padrão; avisos e erros na de erro, em português, uma linha cada,
+- `exportar` e `ficha` (etapa 4F): ver a seção "Exportar e ficha" abaixo.
+- Resultado (CSV, ou LandXML no `exportar`) na saída padrão; avisos e erros na de erro, em português, uma linha cada,
   prefixados `aviso:` e `erro:`.
 - Código de saída: **0** ok; **1** erro nos dados (mensagem com arquivo, linha, estaca e lado quando
   houver); **2** uso errado (comando desconhecido, número de argumentos errado).
@@ -29,6 +32,28 @@ trsul-civil ajuda          (também -h e --help)
   que não depende do intervalo de cálculo (`estacas.intervalo`): calcular a cada 10 m não faz
   `E 2+0,000` valer 20 m (vale 40 m).
 - O LandXML precisa estar em UTF-8 (o leitor lê o arquivo como texto UTF-8).
+
+## Exportar e ficha (etapa 4F)
+- `trsul-civil exportar PROJETO.txt` escreve na saída padrão o LandXML 1.2 do canal, para voltar ao
+  Civil 3D: duas superfícies, o terreno final (`<nome do eixo> - TRSul terreno final`, o terreno com
+  a escavação colada, como o Paste Surface do Civil 3D; ver `docs/civil_superficie.md`, seção
+  "Colagem") e a superfície de escavação do corredor (`<nome do eixo> - TRSul escavação`); depois o
+  eixo em planta (`<nome do eixo> - TRSul`) e o perfil (`<nome do perfil> - TRSul`). Se a escavação
+  não acompanha o terreno na borda, o aviso `terreno final: ... pontos de borda ajustados à cota da
+  escavação` diz quantos pontos. Junções em T da colagem (ver `docs/civil_superficie.md`) saem em
+  dois avisos: `terreno final: ... junções em T resolvidas` (pontos inseridos em arestas) e, se sobrar
+  alguma, `terreno final: ... junções em T não resolvidas` (o LANDXMLIMPORT do TRSul pode recusar a
+  superfície). Não grava arquivo: para salvar, redirecione a
+  saída (`trsul-civil exportar P.txt > canal.xml`). O nome do projeto é só o do arquivo, e a data e
+  a hora são as do relógio, em UTC.
+- `trsul-civil ficha PROJETO.txt` escreve a ficha da seção-tipo em CSV (`parametro;lado;valor;unidade`),
+  com os valores resolvidos (padrões incluídos), um bloco por lado e o revestimento se houver. Não
+  calcula nada.
+- O formato do LandXML está em `docs/civil_landxml.md` (seção "Escrita").
+- Os testes com os gabaritos do C2 (`TRSUL_GABARITO_C2` e `TRSUL_GABARITO_C2_PROJETO`, em `civil_cli`)
+  precisam de um projeto cujo `landxml` seja o caminho absoluto do mesmo arquivo de `TRSUL_GABARITO_C2`.
+  O `projeto.txt` do gabarito aponta para `C2-copia.xml`, que não existe; por isso o teste confere o
+  caminho e falha se ele não bater.
 
 ## `projeto.txt`
 Linhas `chave = valor`; linha vazia é ignorada. **`#` só é comentário quando é o primeiro caractere
@@ -209,6 +234,18 @@ binário com o mesmo projeto.
 `corredor_do_projeto(&Projeto) -> Result<CorredorDoProjeto, ErroCli>` calcula o corredor (seções, origem,
 eixo, perfil e avisos) para o desenho do canal; `estaca_texto(Estaca, comprimento)` formata a estaca
 (`E 0+0,000`) e é a mesma usada no `volumes` e no desenho. Os dois são usados pelo plugin, sem arquivo.
+
+Para o terreno final e a exportação, o plugin usa também:
+- `terreno_final_do_projeto(&Projeto) -> Result<TerrenoFinalDoProjeto, ErroCli>`: chama o cálculo uma
+  vez e devolve o `corredor` (o mesmo de `corredor_do_projeto`), o `terreno_final` (`Option<Tin>`, a
+  escavação colada no terreno) e os `avisos_colagem` (`Option<AvisosColagem>`). Se a colagem falha, `Ok`
+  com os dois `None` e o aviso "terreno final não desenhado: colagem da escavação no terreno: …" no fim
+  de `corredor.avisos`. Se dá certo, `avisos_da_colagem(&AvisosColagem) -> Vec<String>` (os textos de
+  borda, junções resolvidas e junções restantes, cada um só com número maior que 0) vai para o fim dos
+  avisos, na mesma ordem que o `exportar_do_projeto` põe.
+- `exportar_do_projeto(&Projeto, nome, Carimbo) -> Result<SaidaExportar, ErroCli>`: o LandXML como
+  texto, o terreno final, os avisos da colagem e os avisos do projeto. Falha da colagem aqui é erro.
+- `ficha_secao_tipo(&Projeto) -> String`: a ficha da seção-tipo em CSV, sem BOM.
 
 ## Testes
 `tests/` (dados gerados por código com semente fixa em `tests/comum/mod.rs`, gravados em

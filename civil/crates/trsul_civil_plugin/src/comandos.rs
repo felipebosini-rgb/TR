@@ -3,6 +3,7 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal;
+use crate::exportar_landxml;
 use crate::hidraulica;
 use crate::importar_landxml;
 use crate::manifesto::texto_versao;
@@ -42,6 +43,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(importar_landxml::COMANDO_EXECUTAR) {
         importar_landxml::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(exportar_landxml::COMANDO) {
+        exportar_landxml::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(exportar_landxml::COMANDO_EXECUTAR) {
+        exportar_landxml::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(canal::COMANDO) {

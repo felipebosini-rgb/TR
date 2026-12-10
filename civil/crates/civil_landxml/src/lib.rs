@@ -1,7 +1,7 @@
 //! Leitura de LandXML (superfície, eixo e perfil de projeto) para a extensão civil.
 //!
 //! Depende de `civil_base`, `civil_superficie`, `civil_alinhamento` e `roxmltree`. A
-//! escrita de LandXML não faz parte desta versão.
+//! escrita de LandXML fica no módulo `escrita`, com `escrever`.
 //!
 //! # Convenção de coordenadas
 //!
@@ -61,11 +61,16 @@
 
 mod alinhamento;
 mod erro;
+mod escrita;
 mod sumario;
 mod superficie;
 mod xml;
 
 pub use erro::{ErroLandXml, MotivoErro};
+pub use escrita::{
+    AlinhamentoExportado, Carimbo, ErroEscrita, Exportacao, PerfilExportado, SuperficieExportada,
+    escrever,
+};
 
 use civil_alinhamento::{AvisoEixo, EixoPlanta, PerfilProjeto};
 use civil_base::{Degeneracao, ErroCivil, Origem, Retangulo};

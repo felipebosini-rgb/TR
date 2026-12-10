@@ -23,6 +23,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   números, sem entidades.
 - `secao_tipo`: janela `TRS_SECAOTIPO` e a parte pura (campos da janela ↔ chaves do projeto).
 - `importar_landxml`: janelas e comandos internos de `TRS_IMPORTARLANDXML`.
+- `exportar_landxml`: janela e comando interno de `TRS_EXPORTARLANDXML` (grava o LandXML e a ficha;
+  não altera o desenho).
 - `canal`, `secoes`: comandos `TRS_CANALDESVIO` e `TRS_SECOES` (sem janela); `projeto_calculo`
   (projeto para o cálculo), `desenho_canal` (geometria pura, sem `HostApi`) e `canal_escrita`
   (apagar, criar camadas e desenhar em lotes).
@@ -125,12 +127,13 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   referência e texto).
 - Canal de desvio (4C): entidades com XDATA `TRSUL_CIVIL` de classe, no formato do carimbo: 1º valor
   a classe, 2º `Integer16(1)`, 3º a estaca em metros com três casas (`String`), quando a peça tem
-  estaca. Classes do `TRS_CANALDESVIO`: `CANAL_PE`, `CANAL_CRISTA`, `CANAL_BERMA`, `CANAL_ESTACA` e
-  `CANAL_ESCAVACAO`. Classes do `TRS_SECOES`: `SECAO_TERRENO`, `SECAO_ROCHA`, `SECAO_FACE`,
+  estaca. Classes do `TRS_CANALDESVIO`: `CANAL_PE`, `CANAL_CRISTA`, `CANAL_BERMA`, `CANAL_ESTACA`,
+  `CANAL_ESCAVACAO` e `CANAL_TERRENO_FINAL`. Classes do `TRS_SECOES`: `SECAO_TERRENO`, `SECAO_ROCHA`, `SECAO_FACE`,
   `SECAO_ESCAVACAO`, `SECAO_REVESTIMENTO`, `SECAO_EIXO`, `SECAO_QUADRO`, `SECAO_GRADE`, `SECAO_TITULO`
   e `SECAO_AREAS`.
 - Camadas do canal: `TRS-DESVIO-CANAL` (pé, crista, bermas e linha de estaca), `TRS-DESVIO-ESCAVACAO`
-  (faces da malha, criada desligada) e `TRS-DESVIO-SECOES` (células das seções, com hachura e textos).
+  (faces da malha, criada desligada), `TRS-DESVIO-TERRENO-FINAL` (faces do terreno com a escavação
+  colada, criada desligada) e `TRS-DESVIO-SECOES` (células das seções, com hachura e textos).
 
 ## TRS_PROJETO
 - Janela (`modal_dialog`, título "TRSul: projeto do canal"): ação (importar, exportar ou mostrar o
@@ -221,14 +224,58 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Malha de escavação: uma face por triângulo. Acima de `MAX_FACES` = 100 000 triângulos, a malha não é
   desenhada e sai o aviso "malha de escavação com N triângulos (acima de 100000): não desenhada"; o
   resto do canal é desenhado.
+- Terreno final: a escavação colada no terreno (a mesma conta do `TRS_EXPORTARLANDXML`) desenha uma
+  face por triângulo na camada `TRS-DESVIO-TERRENO-FINAL`, classe `CANAL_TERRENO_FINAL`. Mesmo limite
+  de `MAX_FACES`: acima dele, nenhuma face e o aviso "terreno final com N triângulos (acima de 100000):
+  não desenhado". Se a colagem falha, o comando segue sem o terreno final e sai o aviso "terreno final
+  não desenhado: colagem da escavação no terreno: …". Apagar as anteriores é feito em lotes de 5 000
+  entidades, uma chamada por lote (apagar 48 mil de uma vez passa dos 30 s). Limitação conhecida (4F):
+  no C2 real, a 2ª rodada leva ~35 s com a base em depuração, quase tudo no `remove_entities` da base
+  (30,15 s para 48 948 entidades, ~3 s por lote); a 1ª rodada leva ~4,7 s. O X6 do
+  `plugin_exportar.py` limita a 2ª rodada do exemplo a 30 s. Reabrir na próxima etapa medindo com a
+  base em release; se passar de 10 s, desenhar o terreno final como uma `PolyfaceMesh` única ou num
+  comando próprio.
 - Mensagem final: "TRS_CANALDESVIO: N seções de E … a E …; malha de escavação com F faces na camada
-  TRS-DESVIO-ESCAVACAO", com " (desligada)" só na rodada em que a camada foi criada (nas seguintes
-  ela já existe e a mensagem não diz isso). Avisos saem como `aviso: …`.
+  TRS-DESVIO-ESCAVACAO; terreno final com G faces na camada TRS-DESVIO-TERRENO-FINAL", com " (desligada)"
+  nas duas camadas só na rodada em que cada uma foi criada (nas seguintes ela já existe e a mensagem não
+  diz isso). Avisos saem como `aviso: …`.
 - Desfazer: um passo por rodada.
 - Se o comando falha depois de apagar ou criar entidades, o desenho fica marcado como modificado. Vale
   para os dois comandos (`TRS_CANALDESVIO` e `TRS_SECOES`), porque ambos usam a mesma escrita.
 - Roteiro: `scripts/plugin_canal.py` (K1 a K8, com K7b), rodado pelo `ci.sh` quando `OCS_BIN` está
-  definido.
+  definido. O terreno final é conferido pelo `scripts/plugin_exportar.py` (X5).
+
+## TRS_EXPORTARLANDXML
+- Janela (`TRSul: exportar LandXML`) e comando interno `TRS_EXPORTARLANDXML_EXECUTAR`, que calcula num
+  fio com pulso e grava. Os dois são só leitura do desenho: nenhuma entidade, nenhum XRecord, nenhum
+  grupo de desfazer e nenhum "sujo". O desenho não é alterado; por isso não recusa desenho do Civil 3D
+  (AECC).
+- Sem projeto TRSul: erro "TRS_EXPORTARLANDXML: o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML
+  e TRS_SECAOTIPO (ou TRS_PROJETO)", sem janela. Erro de leitura do projeto: "TRS_EXPORTARLANDXML: …", sem
+  janela.
+- Caminho sugerido na janela: `<pasta do DWG>/<nome do desenho sem extensão>-canal.xml`. Desenho que
+  nunca foi salvo: campo vazio (a janela não sugere nada).
+- Campo vazio: erro "escolha o arquivo". Caminho relativo: recusado com a mensagem de caminho completo.
+  Sem extensão `xml` (sem diferenciar maiúsculas), `.xml` é acrescentado ao nome inteiro: `/a/canal`
+  vira `/a/canal.xml` e `/a/canal v1.2` vira `/a/canal v1.2.xml`. Cancelar deixa "Command cancelled"
+  e não grava nada.
+- Arquivos gravados: primeiro o LandXML, com o terreno final (o terreno com a escavação colada), a
+  superfície de escavação, o eixo e o perfil, pelo mesmo texto do `trsul-civil exportar`. Ele sai por um
+  arquivo temporário (nome inteiro + `.tmp`, na mesma pasta; um `<arquivo>.tmp` que já existe é
+  substituído), gravado e forçado no disco (`sync_all`) antes do `rename` para o nome final. Erro de
+  gravação: apaga o `.tmp`, mostra "TRS_EXPORTARLANDXML: não foi possível gravar «…»: … (a pasta existe?
+  o arquivo está aberto em outro programa?)" e não grava a ficha. Depois, a ficha de `ficha_secao_tipo`
+  em `<pasta>/<nome do XML sem extensão>-secao-tipo.csv`, com BOM (`gravar_csv`). Falha na ficha vira
+  aviso; o XML fica.
+- Um arquivo que já existe é substituído sem pergunta. No Windows, o `rename` falha se o destino está
+  aberto em outro programa, e aí vale a mensagem de gravação acima.
+- Mensagem final: "TRS_EXPORTARLANDXML: gravado «…» (terreno final com N triângulos, escavação, eixo e
+  perfil) e a ficha «…»; o desenho não foi alterado". Com a ficha que falhou: "…; a ficha não foi
+  gravada; o desenho não foi alterado". Avisos do projeto e do cálculo saem antes, como `aviso: …`.
+- Roteiro: `scripts/plugin_exportar.py` (X1 a X5), rodado pelo `ci.sh` quando `OCS_BIN` está definido.
+  X1 confere que o XML é igual ao do `trsul-civil exportar` do exemplo (zerados só `date`/`time` da raiz
+  e `name` do `<Project>`) e que a ficha é igual ao `trsul-civil ficha`. X5 confere que a camada está
+  desligada e tem tantas `Face3D` quantas `<F>` a 1ª `<Surface>` do XML tem.
 
 ## TRS_SECOES
 - Sem janela. Uma célula por seção na camada `TRS-DESVIO-SECOES`, em escala 1:1, em grade de

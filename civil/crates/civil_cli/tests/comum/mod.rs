@@ -50,6 +50,114 @@ pub fn conferir_ou_gravar(nome: &str, texto: &str) {
     );
 }
 
+/// Pontos `P` de um LandXML escrito, como (norte, leste, cota), na ordem do texto.
+pub fn pontos_p_do_xml(xml: &str) -> Vec<(f64, f64, f64)> {
+    xml.lines()
+        .filter(|l| l.trim_start().starts_with("<P id="))
+        .map(|l| {
+            let corpo = l.split_once('>').unwrap().1.split_once("</P>").unwrap().0;
+            let v: Vec<f64> = corpo
+                .split_whitespace()
+                .map(|c| c.parse().unwrap())
+                .collect();
+            (v[0], v[1], v[2])
+        })
+        .collect()
+}
+
+/// Quantos pares vizinhos, na ordem por norte, leste e cota, têm a mesma planta (norte e leste
+/// iguais por bits) e cota diferente. Zero quer dizer que nenhum par de pontos do XML cai na
+/// mesma planta com cota diferente.
+pub fn pares_de_mesma_planta_com_cota_diferente(pontos: &[(f64, f64, f64)]) -> usize {
+    let mut v = pontos.to_vec();
+    v.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+    });
+    v.windows(2)
+        .filter(|w| {
+            w[0].0.to_bits() == w[1].0.to_bits()
+                && w[0].1.to_bits() == w[1].1.to_bits()
+                && w[0].2.to_bits() != w[1].2.to_bits()
+        })
+        .count()
+}
+
+/// Junções em T de cada superfície de um LandXML escrito, pelo mesmo critério de
+/// `/tmp/diag/tj.py`: uma aresta de borda (sem par na superfície) com um vértice de borda dentro
+/// dela, a menos de 1e-6 da reta e dentro da caixa da aresta (norte e leste, em planta).
+pub fn juncoes_em_t_por_superficie(xml: &str) -> Vec<usize> {
+    use std::collections::{HashMap, HashSet};
+    xml.split("<Surface ")
+        .skip(1)
+        .map(|bloco| {
+            let bloco = bloco.split("</Surface>").next().unwrap_or("");
+            let mut pontos: HashMap<usize, (f64, f64)> = HashMap::new();
+            let mut faces: Vec<[usize; 3]> = Vec::new();
+            for linha in bloco.lines() {
+                let l = linha.trim_start();
+                if let Some(resto) = l.strip_prefix("<P id=\"") {
+                    let (id, corpo) = resto.split_once("\">").unwrap();
+                    let v: Vec<f64> = corpo
+                        .split_once("</P>")
+                        .unwrap()
+                        .0
+                        .split_whitespace()
+                        .map(|c| c.parse().unwrap())
+                        .collect();
+                    // LandXML: norte, leste, cota; em planta, (x, y) = (leste, norte)
+                    pontos.insert(id.parse().unwrap(), (v[1], v[0]));
+                } else if let Some(corpo) = l.strip_prefix("<F>") {
+                    let v: Vec<usize> = corpo
+                        .split_once("</F>")
+                        .unwrap()
+                        .0
+                        .split_whitespace()
+                        .map(|c| c.parse().unwrap())
+                        .collect();
+                    faces.push([v[0], v[1], v[2]]);
+                }
+            }
+            let mut arestas: HashSet<(usize, usize)> = HashSet::new();
+            for t in &faces {
+                for k in 0..3 {
+                    arestas.insert((t[k], t[(k + 1) % 3]));
+                }
+            }
+            let borda: Vec<(usize, usize)> = arestas
+                .iter()
+                .filter(|(a, b)| !arestas.contains(&(*b, *a)))
+                .copied()
+                .collect();
+            let vertices_de_borda: HashSet<usize> =
+                borda.iter().flat_map(|&(a, b)| [a, b]).collect();
+            let mut n = 0;
+            for &(a, c) in &borda {
+                let (ax, ay) = pontos[&a];
+                let (cx, cy) = pontos[&c];
+                let comprimento = (cx - ax).hypot(cy - ay);
+                for &v in &vertices_de_borda {
+                    if v == a || v == c {
+                        continue;
+                    }
+                    let (x, y) = pontos[&v];
+                    let dentro_da_caixa = x >= ax.min(cx) - 1e-6
+                        && x <= ax.max(cx) + 1e-6
+                        && y >= ay.min(cy) - 1e-6
+                        && y <= ay.max(cy) + 1e-6;
+                    let distancia =
+                        ((cx - ax) * (y - ay) - (cy - ay) * (x - ax)).abs() / comprimento;
+                    if dentro_da_caixa && distancia < 1e-6 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        })
+        .collect()
+}
+
 /// Gerador congruencial linear de 64 bits (semente fixa: dados sempre iguais).
 pub struct Lcg(u64);
 

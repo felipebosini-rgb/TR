@@ -127,9 +127,10 @@ fn eixo_reto_terreno_plano_volume_pela_superficie() {
 }
 
 #[test]
-fn talude_vertical_descarta_triangulo_nulo() {
-    // Talude vertical: as paredes viram triângulos de área nula em planta, descartados.
-    // Volume = 4 · 5 · 100 = 2000 m³.
+fn talude_vertical_vira_talude_de_1_mm_na_tin() {
+    // Talude vertical: a parede vira um talude de 1 mm em planta (`DEGRAU_TIN`) na TIN, sem
+    // triângulo nulo. Volume = 4 · 5 · 100 = 2000 m³, mais a cunha de 0,5 · 0,001 · 5 = 0,0025 m²
+    // por parede em 100 m, nos dois lados: 0,5 m³. Total 2000,5 m³.
     let terreno = grade(&[-300.0, 300.0], &[-50.0, 150.0], |_, _| 5.0);
     let c = Corredor::calcular(
         &eixo_reto(),
@@ -140,9 +141,9 @@ fn talude_vertical_descarta_triangulo_nulo() {
         &estacas(&[0.0, 50.0, 100.0]),
     )
     .unwrap();
-    assert!(c.triangulos_nulos() > 0);
+    assert_eq!(c.triangulos_nulos(), 0);
     let v = volume_abaixo_de(c.escavacao(), 5.0);
-    assert!((v - 2000.0).abs() < 1e-6, "volume {v}");
+    assert!((v - 2000.5).abs() < 1e-6, "volume {v}");
 }
 
 #[test]
@@ -344,6 +345,7 @@ fn corredor_com_revestimento_cunha_na_superficie() {
     // (k = 0,5·√2). A TIN usa a envoltória inferior de E, que inclui a cunha sobre o topo
     // do revestimento: e²/sen 2θ = 0,25 por lado. Volume pela TIN em 100 m =
     // (51,699748 + 0,5)·100 = 5219,9748 m³. Aviso de cunha em cada estaca e lado (6).
+    // Com o trecho vertical afastado 1 mm na TIN (tol::DEGRAU_TIN), o volume ganha ≈ 0,2 m³.
     let k = 0.5 * 2.0_f64.sqrt();
     let terreno = grade(&[-300.0, 300.0], &[-50.0, 150.0], |_, _| 5.0);
     let sec = SecaoTipoCanal::nova(
@@ -374,7 +376,10 @@ fn corredor_com_revestimento_cunha_na_superficie() {
         assert!((s.secao.area_cunha_tin_total() - 0.5).abs() < 1e-9);
     }
     let v = volume_abaixo_de(c.escavacao(), 5.0);
-    assert!((v - (area + 0.5) * 100.0).abs() < 1e-6, "volume {v}");
+    assert!(
+        (v - ((area + 0.5) * 100.0 + 0.2)).abs() < 1e-3,
+        "volume {v}"
+    );
     let av = c.avisos();
     assert_eq!(av.len(), 6, "{av:?}");
     for (i, a) in av.iter().enumerate() {

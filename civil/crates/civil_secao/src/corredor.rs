@@ -271,7 +271,9 @@ impl Corredor {
         &self.avisos
     }
 
-    /// Superfície de escavação (linha E, envoltória inferior), com a origem do terreno.
+    /// Superfície de escavação (linha E, envoltória inferior), com a origem do terreno. Trecho
+    /// vertical da linha de superfície vem afastado 1 mm em planta, para não haver dois pontos
+    /// na mesma planta.
     pub fn escavacao(&self) -> &Tin {
         &self.escavacao
     }
@@ -287,15 +289,55 @@ impl Corredor {
     }
 }
 
-/// Linha de superfície do lado em 3D (coordenada local).
+/// Afasta em planta os trechos verticais da linha (|Δx| ≤ tol::COMPRIMENTO e |Δy| > tol::COMPRIMENTO):
+/// o segundo ponto do trecho passa a `x` anterior + `d`, com `d = tol::DEGRAU_TIN`. Se o ponto
+/// seguinte está adiante do anterior em mais de `tol::COMPRIMENTO`, `d` é limitado à metade
+/// dessa distância, para a linha seguir crescente em `x`; se está na mesma vertical, não há
+/// limite. Ponto do meio de dois trechos verticais seguidos é descartado antes (a parede vira
+/// uma só, andando `d` uma vez). Os outros pontos não mudam. Percorre do eixo para fora, usando
+/// o `x` já afastado do anterior.
+///
+/// A condição `folga > tol::COMPRIMENTO` (limite pela metade só se `prox` está adiante) é defesa:
+/// todo `prox` na mesma vertical do anterior já saiu antes, como ponto do meio de trechos verticais
+/// seguidos. O mutante que tira essa condição é equivalente, por isso o teste não a cobre.
+fn afastar_degraus(linha: &[Ponto2]) -> Vec<Ponto2> {
+    let mut saida: Vec<Ponto2> = Vec::with_capacity(linha.len());
+    for (i, &p) in linha.iter().enumerate() {
+        let Some(&ant) = saida.last() else {
+            saida.push(p);
+            continue;
+        };
+        let meio_de_trechos_verticais = linha.get(i + 1).is_some_and(|prox| {
+            (p.x - ant.x).abs() <= tol::COMPRIMENTO && (prox.x - p.x).abs() <= tol::COMPRIMENTO
+        });
+        if meio_de_trechos_verticais {
+            continue;
+        }
+        if p.x - ant.x <= tol::COMPRIMENTO && (p.y - ant.y).abs() > tol::COMPRIMENTO {
+            let mut d = tol::DEGRAU_TIN;
+            if let Some(prox) = linha.get(i + 1) {
+                let folga = prox.x - ant.x;
+                if folga > tol::COMPRIMENTO && folga / 2.0 < d {
+                    d = folga / 2.0;
+                }
+            }
+            saida.push(Ponto2::novo(ant.x + d, p.y));
+        } else {
+            saida.push(p);
+        }
+    }
+    saida
+}
+
+/// Linha de superfície do lado em 3D (coordenada local), com os trechos verticais afastados
+/// em planta por [`afastar_degraus`] (só na TIN de escavação; as seções não mudam).
 fn linha_3d(s: &SecaoNoCorredor, lado: Lado) -> Vec<Ponto3> {
     let n = direita(s.azimute);
     let sinal = match lado {
         Lado::Esquerdo => -1.0,
         Lado::Direito => 1.0,
     };
-    s.secao
-        .linha_de_superficie(lado)
+    afastar_degraus(s.secao.linha_de_superficie(lado))
         .iter()
         .map(|p| {
             let u = sinal * p.x;
@@ -624,6 +666,72 @@ mod testes {
     use crate::parametros::{Bermas, ParametrosLado};
     use crate::perfil::PerfilTransversal;
     use civil_base::{Material, Talude, TipoTalude};
+
+    /// Compara duas linhas com folga de 1e-12 em cada coordenada.
+    fn perto(a: &[Ponto2], b: &[Ponto2]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(p, q)| (p.x - q.x).abs() <= 1e-12 && (p.y - q.y).abs() <= 1e-12)
+    }
+
+    fn p2(x: f64, y: f64) -> Ponto2 {
+        Ponto2::novo(x, y)
+    }
+
+    #[test]
+    fn afastar_degraus_trecho_vertical_no_meio() {
+        let r = afastar_degraus(&[p2(0.0, 0.0), p2(2.0, 0.0), p2(2.0, 3.0), p2(5.0, 6.0)]);
+        assert!(
+            perto(
+                &r,
+                &[p2(0.0, 0.0), p2(2.0, 0.0), p2(2.001, 3.0), p2(5.0, 6.0)]
+            ),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn afastar_degraus_trecho_vertical_no_fim() {
+        let r = afastar_degraus(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 2.0)]);
+        assert!(
+            perto(&r, &[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.001, 2.0)]),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn afastar_degraus_proximo_ponto_perto_limita_o_afastamento() {
+        let r = afastar_degraus(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 2.0), p2(1.0004, 3.0)]);
+        assert!(
+            perto(
+                &r,
+                &[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0002, 2.0), p2(1.0004, 3.0)]
+            ),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn afastar_degraus_linha_sem_trecho_vertical_sai_igual() {
+        let entrada = [p2(0.0, 0.0), p2(1.0, 0.5), p2(2.0, 0.7), p2(3.0, 3.0)];
+        let r = afastar_degraus(&entrada);
+        assert!(
+            r.iter()
+                .zip(&entrada)
+                .all(|(a, b)| { a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits() })
+                && r.len() == entrada.len()
+        );
+    }
+
+    #[test]
+    fn afastar_degraus_dois_trechos_verticais_seguidos() {
+        let r = afastar_degraus(&[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.0, 1.0), p2(1.0, 2.0)]);
+        assert!(
+            perto(&r, &[p2(0.0, 0.0), p2(1.0, 0.0), p2(1.001, 2.0)]),
+            "{r:?}"
+        );
+    }
 
     #[test]
     fn ligacao_descarta_nada_em_linhas_iguais_em_tamanho() {

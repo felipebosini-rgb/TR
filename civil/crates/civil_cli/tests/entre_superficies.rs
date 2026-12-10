@@ -104,6 +104,21 @@ fn confere(obtido: f64, esperado: f64, nome: &str) {
     );
 }
 
+/// Folga, em m³, dos casos com a parede de 1 mm que a TIN dá ao trecho vertical
+/// (`tol::DEGRAU_TIN`): t10, t11 e t15.
+const FOLGA_TIN: f64 = 1e-3;
+/// Folga do t14: além da parede de 1 mm, a triangulação da tira entre estacas dá 1/150 m³ a
+/// mais (conta no próprio teste).
+const FOLGA_T14: f64 = 1e-2;
+
+/// Igualdade com folga absoluta, em m³, para volumes com a parede de 1 mm da TIN.
+fn confere_com_folga(obtido: f64, esperado: f64, folga: f64, nome: &str) {
+    assert!(
+        (obtido - esperado).abs() <= folga,
+        "{nome}: obtido {obtido}, esperado {esperado} (folga {folga})"
+    );
+}
+
 fn semissoma(c: &Corredor) -> RelatorioVolume {
     SemissomaPorEstaca
         .calcular(&EntradaVolume::do_corredor(c).unwrap())
@@ -171,22 +186,31 @@ fn t10_reto_com_revestimento_bruto_menos_cunha_igual_a_semissoma() {
     // Terreno em 10, fundo em 4, revestimento 0,5 até 3 m (topo em 7), talude 1:1 (θ = 45°):
     // cunha por lado = e²/sen 2θ = 0,25/1 = 0,25 m²; volume da cunha = 0,25 · 2 lados · 100 m
     // = 50 m³. A TIN (envoltória inferior) conta a seção mais a cunha, então bruto − cunha =
-    // semissoma (área oficial × 100 m), exato com seção constante.
+    // semissoma (área oficial × 100 m), exato com seção constante. Mais a parede de 1 mm do
+    // trecho vertical 7 → 10 (h = 3, tol::DEGRAU_TIN): 2 lados · ½ · 0,001 · 3 · 100 = 0,30 m³,
+    // que é do solo e entra no bruto e no descontado.
     let t = plano(300.0, 10.0);
     let c = corredor_reto(&t, None, 4.0, 0.5, Some(revestimento()));
     let r = relatorio(&c, &t, None);
     confere(r.cunha.corte_total, 50.0, "cunha");
     confere(r.cunha.corte_solo, 50.0, "cunha solo");
     assert!(tol::nulo_volume(r.cunha.corte_rocha));
-    confere(r.bruto.corte_total, r.semissoma.corte_total + 50.0, "bruto");
-    confere(
+    confere_com_folga(
+        r.bruto.corte_total,
+        r.semissoma.corte_total + 50.0 + 0.3,
+        FOLGA_TIN,
+        "bruto",
+    );
+    confere_com_folga(
         r.descontado.corte_total,
-        r.semissoma.corte_total,
+        r.semissoma.corte_total + 0.3,
+        FOLGA_TIN,
         "descontado",
     );
-    confere(
+    confere_com_folga(
         r.descontado.corte_solo,
-        r.semissoma.corte_solo,
+        r.semissoma.corte_solo + 0.3,
+        FOLGA_TIN,
         "descontado solo",
     );
     assert!(tol::nulo_volume(r.descontado.revestimento));
@@ -212,12 +236,25 @@ fn t11_cunha_em_rocha_sai_da_coluna_rocha() {
     let rocha = plano(300.0, 9.0);
     let c = corredor_reto(&t, Some(&rocha), 4.0, 0.5, Some(revestimento()));
     let r = relatorio(&c, &t, Some(&rocha));
+    // Parede de 1 mm do trecho vertical 7 → 10 da TIN (tol::DEGRAU_TIN): em rocha, 7 → 9 (h = 2),
+    // 2 · ½ · 0,001 · 2 · 100 = 0,20 m³. O trecho 9 → 10 (acima da rocha) não é parede: a linha
+    // ali é o talude de solo 1:1, sem trecho vertical; então o total é +0,20 m³ e o solo, 0.
     confere(r.cunha.corte_total, 62.5, "cunha");
     confere(r.cunha.corte_rocha, 62.5, "cunha rocha");
     assert!(tol::nulo_volume(r.cunha.corte_solo));
-    confere(r.descontado.corte_rocha, r.semissoma.corte_rocha, "rocha");
+    confere_com_folga(
+        r.descontado.corte_rocha,
+        r.semissoma.corte_rocha + 0.2,
+        FOLGA_TIN,
+        "rocha",
+    );
     confere(r.descontado.corte_solo, r.semissoma.corte_solo, "solo");
-    confere(r.descontado.corte_total, r.semissoma.corte_total, "total");
+    confere_com_folga(
+        r.descontado.corte_total,
+        r.semissoma.corte_total + 0.2,
+        FOLGA_TIN,
+        "total",
+    );
     confere(
         r.bruto.corte_solo,
         r.semissoma.corte_solo,
@@ -332,20 +369,34 @@ fn t14_cunha_variavel_entre_estacas() {
     confere(r.cunha.corte_total, 400.0, "cunha total");
     confere(r.cunha.corte_rocha, 100.0, "cunha rocha");
     confere(r.cunha.corte_solo, 300.0, "cunha solo");
-    confere(
+    // Parede de 1 mm da TIN (tol::DEGRAU_TIN) nos trechos verticais do talude e do revestimento:
+    // 3,5 → 7 e 7 → T, a cada x = 2 (um lado). Nos dois lados, 2 · ½ · 0,001 · média(T − 3,5) ·
+    // 100 = 0,75 m³ (média(T − 3,5) = 7,5). A TIN liga as seções por diagonais entre estacas, e
+    // isso dá mais 1/150 m³ (≈ 0,0067) ao total: a folga do teste é 1e-2.
+    // A repartição solo/rocha não é prevista: a tira de 1 mm é um triângulo (largura 0 numa
+    // ponta, 1 mm na outra) e o lado que anda muda de um lado para o outro, então a divisão não
+    // segue a altura da parede (medido: rocha +0,275, solo +0,481). Confere-se só que cada
+    // material fica entre 0 e o total, e que a soma dos dois é o total.
+    confere_com_folga(
         r.descontado.corte_total,
-        r.semissoma.corte_total,
+        r.semissoma.corte_total + 0.75,
+        FOLGA_T14,
         "descontado total",
     );
-    confere(
-        r.descontado.corte_rocha,
-        r.semissoma.corte_rocha,
-        "descontado rocha",
+    let delta_rocha = r.descontado.corte_rocha - r.semissoma.corte_rocha;
+    let delta_solo = r.descontado.corte_solo - r.semissoma.corte_solo;
+    let delta_total = r.descontado.corte_total - r.semissoma.corte_total;
+    assert!(
+        (delta_rocha + delta_solo - delta_total).abs() <= 1e-6,
+        "rocha {delta_rocha} + solo {delta_solo} != total {delta_total}"
     );
-    confere(
-        r.descontado.corte_solo,
-        r.semissoma.corte_solo,
-        "descontado solo",
+    assert!(
+        (0.0..=0.75).contains(&delta_rocha),
+        "delta rocha {delta_rocha}"
+    );
+    assert!(
+        (0.0..=0.75).contains(&delta_solo),
+        "delta solo {delta_solo}"
     );
 }
 
@@ -362,7 +413,13 @@ fn t15_rocha_com_outra_origem_so_em_y() {
     let c = corredor_reto(&t, Some(&rocha), 4.0, 0.5, Some(revestimento()));
     let r = relatorio(&c, &t, Some(&rocha));
     confere(r.cunha.corte_rocha, 62.5, "cunha rocha");
-    confere(r.descontado.corte_rocha, r.semissoma.corte_rocha, "rocha");
+    // Parede de 1 mm em rocha (7 → 9, h = 2): +0,20 m³ (como t11).
+    confere_com_folga(
+        r.descontado.corte_rocha,
+        r.semissoma.corte_rocha + 0.2,
+        FOLGA_TIN,
+        "rocha",
+    );
 }
 
 /// Cena de corredor para as invariâncias: terreno inclinado z = 10 + 0,01u + 0,02v (u, v da

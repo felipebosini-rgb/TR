@@ -1,7 +1,8 @@
 # civil_landxml
 
-Leitura de LandXML: conferir contra o Civil 3D e importar projeto em andamento. A escrita
-(caminho de volta ao Civil 3D) ainda NÃO foi feita.
+Leitura e escrita de LandXML: conferir contra o Civil 3D, importar projeto em andamento e
+voltar ao Civil 3D (superfície, eixo e perfil de projeto). A escrita está no módulo `escrita`
+(seção "Escrita" abaixo).
 
 ## O que tem
 - Leitura de `Surface` (pontos e faces) para `civil_superficie::Tin`.
@@ -24,10 +25,9 @@ Leitura de LandXML: conferir contra o Civil 3D e importar projeto em andamento. 
   aos testes de gabarito, que rodam sem o CAD.
 - A confirmar com o CAD compilado: em que objeto a base grava a superfície importada
   e se o plugin a lê sem perda. Se não ler, esta crate lê tudo.
-- Escrita de LandXML (superfície, eixo, perfil) continua no escopo (caminho de volta ao
-  Civil 3D pedido pelo Felipe em 07/12/2026), mas NÃO está feita. Quando entrar: escrever,
-  ler de novo e comparar; importar no Civil 3D de verdade antes de dar por pronto (precisa
-  do Juliano).
+- A escrita foi feita na etapa 4F (`escrita.rs`). O teste de ida e volta e o gabarito
+  (E5) passam, mas importar o arquivo no Civil 3D de verdade continua pendente (precisa do
+  Juliano).
 - Regra do perfil fora do eixo: só é erro `PerfilForaDoEixo` quando não há sobreposição
   com o eixo, isto é, o perfil começa depois do fim do eixo ou termina antes do início
   dele (com a tolerância `tol::COMPRIMENTO`). Perfil que começa antes do eixo e termina
@@ -48,6 +48,30 @@ Leitura de LandXML: conferir contra o Civil 3D e importar projeto em andamento. 
   calado e só o gabarito confirma a convenção; (2) `ParaCurve` traz
   estação e cota do PIV, com `length` da parábola; (3) ponto de planta tem 2 números (norte leste); com 3, a cota é descartada.
 - Superfície vazia bloqueia o arquivo (erro em `ler`), decisão mantida.
+
+## Escrita
+`escrever(&Exportacao) -> Result<String, ErroEscrita>` (módulo `escrita`) grava LandXML 1.2
+com uma superfície TIN (`<Surfaces>`), alinhamentos (`<Alignments>`: tangentes, arcos e o
+perfil de projeto, se houver). Não lê arquivo nem relógio: a data e a hora entram por `Carimbo`.
+- Ponto "norte leste cota", em coordenada global; a troca x/y fica só em `escrita::norte_leste`,
+  o inverso de `xml::ponto_de_norte_leste`.
+- `dir` da `Line` é o ângulo a partir do leste, anti-horário, em graus (o que o Civil 3D grava;
+  reta quase para o norte tem `dir` perto de 90). `rot` é `cw` ou `ccw`; `Curve` leva `Start`,
+  `Center` e `End`, sem `PI`.
+- Superfície: vértices de mesmos bits (coordenada local, com `-0.0` trocado por `0.0`) viram um
+  só `P`; ids de 1 em diante, na ordem da primeira aparição; faces na ordem da TIN.
+- Número: `Display` do `f64` (menor texto que relê o mesmo valor, sem expoente). NaN e infinito
+  são `ErroEscrita::NaoFinito` com o lugar; `-0.0` sai `0`.
+- Nomes de superfície, alinhamento e perfil ficam a cargo de quem chama (texto escapado para
+  XML; caractere de controle vira espaço).
+- Perfil: PIV sem curva (ou com curva nula) sai como `PVI`; com curva, `ParaCurve length`. Estação
+  absoluta, como o leitor supõe.
+- O `exportar` da `civil_cli` escreve duas superfícies: o terreno final (`<eixo> - TRSul terreno final`,
+  com a escavação colada por `civil_superficie::colar`) e a escavação (`<eixo> - TRSul escavação`), mais
+  o eixo e o perfil. Os nomes são de quem chama; o `Carimbo` é o do relógio no comando.
+- Gabarito: o teste E5 (`tests/escrita_gabarito.rs`) lê o eixo `EIXO_DESVIO_1º_FASE` do XML real
+  do Civil 3D, escreve de volta e compara `dir`, `length`, `radius`, `staStart` e os pontos; roda
+  só com `TRSUL_GABARITO_C2` apontando para o arquivo.
 
 ## Testes
 - Arquivo mínimo escrito à mão: uma superfície de dois triângulos, um eixo reta e curva.

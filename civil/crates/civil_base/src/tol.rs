@@ -28,6 +28,14 @@ pub const RELATIVA_TESTE: f64 = 1e-9;
 /// TIN não pode passar da área dele vezes `1 + RELATIVA_AREA` (mais [`AREA`]); acima disso a
 /// outra TIN tem triângulos sobrepostos em planta.
 pub const RELATIVA_AREA: f64 = 1e-4;
+/// Distância em planta, em metros, abaixo da qual dois pontos de uma TIN montada por recorte
+/// viram um só (o mesmo ponto calculado duas vezes, que difere por arredondamento). 0,1 µm: as
+/// interseções do recorte erram até ~1e-8 m em coordenadas locais de centenas de metros.
+pub const SOLDA_PLANTA: f64 = 1e-7;
+/// Afastamento em planta, em metros, que a TIN de escavação dá a um trecho vertical da linha de
+/// superfície (degrau do revestimento ou talude vertical), para não ter dois pontos na mesma
+/// planta. Só a TIN muda; as seções e as áreas, não.
+pub const DEGRAU_TIN: f64 = 1e-3;
 /// Tolerância relativa (adimensional) entre os métodos de volume (entre superfícies contra
 /// semissoma): `5e-3` (0,5%, igual à tolerância da semissoma contra o gabarito, D5). Acima
 /// disso o relatório avisa que os métodos divergem.
