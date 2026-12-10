@@ -3,6 +3,7 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal;
+use crate::cava;
 use crate::exportar_landxml;
 use crate::hidraulica;
 use crate::importar_landxml;
@@ -79,6 +80,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
         secao_tipo::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_CAVA) {
+        cava::executar_cava(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_SECAO) {
+        cava::executar_secao(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_VOLUMES) {
+        cava::executar_volumes(host);
         return true;
     }
     #[cfg(feature = "sondas")]

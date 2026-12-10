@@ -11,18 +11,21 @@
 //! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
 //!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
 //! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
+//! - `trsul-civil cava ARQUIVO.cava [--saida-csv CSV] [--saida-xml XML] [--terreno-final XML] [--passo-conferencia 2.0]`:
+//!   cálculo de cava por contorno, volumes e conferência por fatias;
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
 //! `superficies_do_projeto`, `hidraulica_do_projeto`, `corredor_do_projeto`,
-//! `terreno_final_do_projeto` (com `avisos_da_colagem`), `exportar_do_projeto` e
-//! `ficha_secao_tipo`, que recebem um `Projeto` já lido em memória.
+//! `terreno_final_do_projeto` (com `avisos_da_colagem`), `exportar_do_projeto`,
+//! `ficha_secao_tipo` e `calcular_cava_definicao`.
 //!
 //! O resultado (CSV com `;` e vírgula decimal; LandXML no `exportar`) vai para a saída padrão;
 //! avisos e erros, em português, para a de erro, prefixados `aviso:` e `erro:`. Código de saída:
 //! 0 ok, 1 erro nos dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
+mod cmd_cava;
 mod cmd_corredor;
 mod cmd_exportar;
 mod cmd_hidraulica;
@@ -35,6 +38,11 @@ pub mod projeto;
 
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
+pub use cmd_cava::{
+    CavaDefinicao, ConferenciaFatias, FonteSuperficieCava, PASSO_CONFERENCIA_PADRAO, ResultadoCava,
+    calcular_cava_definicao, cava, conferir_por_fatias, csv_da_cava, landxml_da_cava,
+    terreno_final_da_cava,
+};
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
@@ -52,7 +60,7 @@ pub use comum::{Corpo, ErroCli, MAX_ESTACAS, estaca_texto};
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\
-trsul-civil: cálculo civil da extensão TRSul (volumes, hidráulica e exportação do canal de desvio)
+trsul-civil: cálculo civil da extensão TRSul (volumes, hidráulica, cava e exportação do canal de desvio)
 
 uso:
   trsul-civil sumario ARQUIVO.xml     lista superfícies e alinhamentos do LandXML
@@ -64,6 +72,9 @@ uso:
   trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
+  trsul-civil cava ARQUIVO.cava [opções]
+                                      cava por contorno, volumes, conferência por fatias,
+                                      --saida-csv, --saida-xml, --terreno-final, --passo-conferencia
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -96,6 +107,7 @@ pub fn executar(args: &[String]) -> Saida {
                 codigo: 0,
             };
         }
+        [c, resto @ ..] if c == "cava" => cava(resto),
         [c, arquivo] => match c.as_str() {
             "sumario" => sumario(arquivo),
             "volumes" => volumes(arquivo),

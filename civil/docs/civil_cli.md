@@ -15,6 +15,7 @@ trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
 trsul-civil exportar PROJETO.txt
 trsul-civil ficha PROJETO.txt
+trsul-civil cava ARQUIVO.cava [--saida-csv CSV] [--saida-xml XML] [--terreno-final XML] [--passo-conferencia 2.0]
 trsul-civil ajuda          (também -h e --help)
 ```
 - `exportar` e `ficha` (etapa 4F): ver a seção "Exportar e ficha" abaixo.
@@ -300,3 +301,21 @@ muda. Devolve os avisos da leitura (`Ok`) ou o erro com a linha (`Err`). O plugi
 gravar qualquer edição parcial do projeto no desenho (`TRS_IMPORTARLANDXML`, `TRS_SECAOTIPO`), para
 que um erro de linha nunca chegue ao desenho. O cálculo (`volumes`, `superficies`, `hidraulica`)
 continua exigindo o projeto completo.
+
+## `cava` (Parte C)
+Calcula a cava por contorno (`civil_secao::calcular_cava` + `civil_volume::volume_da_cava`) a
+partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):
+- Terreno e rocha (opcional): `terreno.cota` / `rocha.cota` (planos) ou `landxml` com
+  `superficie.terreno` / `superficie.rocha`.
+- Taludes e discretização: `talude.solo`, `talude.rocha`, `talude.aterro`, `berma.solo.*`,
+  `berma.rocha.*`, `largura_transicao`, `passo`, `flecha` e `faixa_busca`.
+- Patamares (`1..=32`): `patamar.N.nome`, `patamar.N.cota`, `patamar.N.regularizacao` e
+  múltiplas linhas `patamar.N.vertice = N, E` (ou `N; E`).
+- CSV na saída padrão (e em `--saida-csv` se informado): totais (`corte_total`, `corte_solo`,
+  `corte_rocha`, `acima_do_terreno`, `regularizacao_total`, `conferencia_fatias`,
+  `diferenca_fatias_pct`) e bloco por patamar.
+- Conferência independente por fatias paralelas: corta terreno e escavação a cada
+  `--passo-conferencia` m (padrão `2.0`), integra por semissoma e avisa se a diferença relativa
+  exceder `tol::RELATIVA_METODOS` (`0,5%`).
+- `--saida-xml <xml>` exporta a superfície de escavação em LandXML; `--terreno-final <xml>` cola
+  a cava no terreno via `civil_superficie::colar` e exporta terreno final + escavação.

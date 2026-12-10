@@ -7,6 +7,7 @@
 
 mod canal;
 mod canal_escrita;
+mod cava;
 mod comandos;
 mod csv_saida;
 mod desenho_canal;

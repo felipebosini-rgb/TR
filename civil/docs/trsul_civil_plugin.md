@@ -352,3 +352,14 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## TRS_CAVA, TRS_CAVASECAO e TRS_CAVAVOLUMES (Parte D)
+- XRecord `CAVA` (dicionário `TRSUL_CIVIL`, esquema 1): guarda a definição textual da cava no DWG.
+- `TRS_CAVA`: lê o XRecord `CAVA`, calcula a cava em fio separado com pulso (`calcular_cava_definicao`),
+  atualiza o XRecord `CAVA`, apaga entidades anteriores pelas classes XDATA `CAVA_CONTORNO`,
+  `CAVA_RAIO` e `CAVA_MALHA` e desenha contornos, raios 3D e triângulos na camada `TRS-CAVA`.
+- `TRS_CAVASECAO`: corta terreno, rocha (se houver) e escavação em fatias transversais e desenha
+  as seções em grade na camada `TRS-CAVA-SECOES` (classes `CAVA_SECAO_*`).
+- `TRS_CAVAVOLUMES`: exibe o painel lateral `br.trsul.civil.cava` (`TRSul: volumes da cava`) e
+  exporta `<desenho>-cava-volumes.csv` com BOM UTF-8 ao lado do desenho.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
