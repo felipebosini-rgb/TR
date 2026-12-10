@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
 use crate::ErroBim;
+use crate::armadura::{BarraBim, resumir_projeto_com_armaduras};
 use crate::elementos::{ElementoBim, QuantitativoElemento};
 use crate::geometria::{MalhaBim, gerar_malha};
 
@@ -68,6 +69,16 @@ impl GeradorStep {
 
 /// Exporta um [`ProjetoBim`] para texto STEP Physical File (`ISO-10303-21`) no esquema escolhido.
 pub fn exportar_ifc(projeto: &ProjetoBim, versao: VersaoIfc) -> Result<String, ErroBim> {
+    exportar_ifc_com_armaduras(projeto, &[], versao)
+}
+
+/// Exporta um [`ProjetoBim`] com suas armaduras (`IFCREINFORCINGBAR`, `IFCRELAGGREGATES` e
+/// `Pset_TRSulArmadura`) para texto STEP Physical File (`ISO-10303-21`).
+pub fn exportar_ifc_com_armaduras(
+    projeto: &ProjetoBim,
+    barras: &[BarraBim],
+    versao: VersaoIfc,
+) -> Result<String, ErroBim> {
     if projeto.nome.trim().is_empty() {
         return Err(ErroBim::ParametroInvalido {
             mensagem: "nome do projeto BIM não pode ser vazio".to_owned(),
@@ -184,8 +195,16 @@ pub fn exportar_ifc(projeto: &ProjetoBim, versao: VersaoIfc) -> Result<String, E
         "IFCRELAGGREGATES('{guid_rel_storeys}',#{owner},$,$,#{ifc_building},({refs_storeys}))"
     ));
 
+    let resumo_arm = resumir_projeto_com_armaduras(projeto, barras)?;
+    let taxa_por_id: BTreeMap<&str, f64> = resumo_arm
+        .por_elemento
+        .iter()
+        .map(|r| (r.id_elemento_bim.as_str(), r.taxa_aco_kg_m3))
+        .collect();
+
     // Elementos, geometria 3D BREP e Pset_TRSulQuantitativos
     let mut elementos_por_storey: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut ent_por_id_el: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (idx, (el, q, malha)) in dados_elementos.iter().enumerate() {
         let Some(&(ifc_storey, loc_storey)) = storey_por_nome.get(&q.pavimento) else {
             return Err(ErroBim::ParametroInvalido {
@@ -266,6 +285,7 @@ pub fn exportar_ifc(projeto: &ProjetoBim, versao: VersaoIfc) -> Result<String, E
             "IFCRELDEFINESBYPROPERTIES('{guid_rel_prop}',#{owner},$,$,(#{ent_id}),#{pset})"
         ));
 
+        ent_por_id_el.insert(el.id().to_owned(), (ent_id, loc_el));
         elementos_por_storey
             .entry(ifc_storey)
             .or_default()
@@ -278,6 +298,103 @@ pub fn exportar_ifc(projeto: &ProjetoBim, versao: VersaoIfc) -> Result<String, E
         step.emitir(&format!(
             "IFCRELCONTAINEDINSPATIALSTRUCTURE('{guid_cont}',#{owner},$,$,({refs_els}),#{ifc_storey})"
         ));
+    }
+
+    // Armaduras (IFCREINFORCINGBAR + IFCRELAGGREGATES + Pset_TRSulArmadura)
+    if !barras.is_empty()
+        && let Some(primeiro_pav) = pavimentos.first()
+        && let Some(&(storey_padrao, loc_storey_padrao)) = storey_por_nome.get(primeiro_pav)
+    {
+        let mut barras_por_host: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (idx, barra) in barras.iter().enumerate() {
+            barra.validar()?;
+            let diam_m = barra.bitola_mm / 1000.0;
+            let comp_m = barra.comprimento_cm / 100.0;
+            let raio_m = diam_m / 2.0;
+
+            let p_ini = step.emitir("IFCCARTESIANPOINT((0.,0.,0.))");
+            let p_fim = step.emitir(&format!("IFCCARTESIANPOINT((0.,0.,{}))", fmt_num(comp_m)));
+            let eixo_barra = step.emitir(&format!("IFCPOLYLINE((#{p_ini},#{p_fim}))"));
+            let swept = step.emitir(&format!(
+                "IFCSWEPTDISKSOLID(#{eixo_barra},{},$,0.,{})",
+                fmt_num(raio_m),
+                fmt_num(comp_m)
+            ));
+            let itens_barra = vec![swept; barra.quantidade as usize];
+            let shape_rep_bar = step.emitir(&format!(
+                "IFCSHAPEREPRESENTATION(#{ctx_3d},'Body','SweptSolid',({}))",
+                juntar_refs(&itens_barra)
+            ));
+            let prod_shape_bar = step.emitir(&format!(
+                "IFCPRODUCTDEFINITIONSHAPE($,$,(#{shape_rep_bar}))"
+            ));
+
+            let id_ref = barra.id_elemento_bim.trim();
+            let (host_id, loc_host, taxa_host) = if !id_ref.is_empty()
+                && let Some(&(el_ent, el_loc)) = ent_por_id_el.get(id_ref)
+            {
+                let taxa = taxa_por_id
+                    .get(id_ref)
+                    .copied()
+                    .unwrap_or(resumo_arm.taxa_media_kg_m3);
+                (el_ent, el_loc, taxa)
+            } else {
+                (
+                    storey_padrao,
+                    loc_storey_padrao,
+                    resumo_arm.taxa_media_kg_m3,
+                )
+            };
+
+            let loc_bar = step.emitir(&format!("IFCLOCALPLACEMENT(#{loc_host},#{eixo_mundo})"));
+            let guid_bar = gerar_guid(&format!("rebar-{idx}"), &barra.posicao);
+            let pos_esc = escapar_step(&barra.posicao);
+            let aco_esc = escapar_step(barra.aco_tipo.as_str());
+            let desc_esc = if let Some(esp) = barra.espacamento_cm {
+                format!("Armadura {} c/{} cm", pos_esc, fmt_num(esp))
+            } else {
+                format!("Armadura {pos_esc}")
+            };
+            let bar_id = step.emitir(&format!(
+                "IFCREINFORCINGBAR('{guid_bar}',#{owner},'{pos_esc}','{desc_esc}','{aco_esc}',#{loc_bar},#{prod_shape_bar},'{pos_esc}','{aco_esc}',{},$,{},.NOTDEFINED.,$)",
+                fmt_num(diam_m),
+                fmt_num(comp_m)
+            ));
+
+            let p_pos = step.emitir(&format!(
+                "IFCPROPERTYSINGLEVALUE('Posicao',$,IFCLABEL('{pos_esc}'),$)"
+            ));
+            let p_qtd = step.emitir(&format!(
+                "IFCPROPERTYSINGLEVALUE('Quantidade',$,IFCINTEGER({}),$)",
+                barra.quantidade
+            ));
+            let p_peso = step.emitir(&format!(
+                "IFCPROPERTYSINGLEVALUE('PesoTotal_kg',$,IFCREAL({}),$)",
+                fmt_num(barra.peso_kg)
+            ));
+            let p_taxa = step.emitir(&format!(
+                "IFCPROPERTYSINGLEVALUE('TaxaAco_kg_m3',$,IFCREAL({}),$)",
+                fmt_num(taxa_host)
+            ));
+            let guid_pset_arm = gerar_guid(&format!("pset-arm-{idx}"), &barra.posicao);
+            let pset_arm = step.emitir(&format!(
+                "IFCPROPERTYSET('{guid_pset_arm}',#{owner},'Pset_TRSulArmadura',$,(#{p_pos},#{p_qtd},#{p_peso},#{p_taxa}))"
+            ));
+            let guid_rel_arm = gerar_guid(&format!("relprop-arm-{idx}"), &barra.posicao);
+            step.emitir(&format!(
+                "IFCRELDEFINESBYPROPERTIES('{guid_rel_arm}',#{owner},$,$,(#{bar_id}),#{pset_arm})"
+            ));
+
+            barras_por_host.entry(host_id).or_default().push(bar_id);
+        }
+
+        for (host_id, bar_ids) in barras_por_host {
+            let guid_agg = gerar_guid(&format!("relagg-arm-{host_id}"), &projeto.nome);
+            let refs_bars = juntar_refs(&bar_ids);
+            step.emitir(&format!(
+                "IFCRELAGGREGATES('{guid_agg}',#{owner},$,$,#{host_id},({refs_bars}))"
+            ));
+        }
     }
 
     let mut saida = String::with_capacity(step.linhas.len() + 512);

@@ -7,6 +7,7 @@
 
 mod armaduras;
 mod bim;
+mod bim_prancha;
 mod canal;
 mod canal_escrita;
 mod comandos;

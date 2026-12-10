@@ -4,6 +4,7 @@ use ocs_plugin_api::host::HostApi;
 
 use crate::armaduras;
 use crate::bim;
+use crate::bim_prancha;
 use crate::canal;
 use crate::exportar_landxml;
 use crate::hidraulica;
@@ -125,6 +126,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC_EXECUTAR) {
         bim::executar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim_prancha::COMANDO_BIM_PRANCHA) {
+        bim_prancha::executar_bim_prancha(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC) {

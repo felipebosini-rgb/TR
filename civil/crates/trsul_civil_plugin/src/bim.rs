@@ -22,7 +22,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use civil_base::tol;
 use civil_bim::{
     ElementoBim, MalhaBim, MaterialConcreto, ProjetoBim, QuantitativoElemento, ResumoProjetoBim,
-    VersaoIfc, exportar_ifc, gerar_malha, resumir_projeto,
+    VersaoIfc, exportar_ifc_com_armaduras, gerar_malha, resumir_projeto,
 };
 use ocs_plugin_api::dialog::{
     DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, PanelDef,
@@ -491,7 +491,7 @@ fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
 // Quantitativos (TRS_BIMQUANTITATIVOS) e Exportação IFC (TRS_EXPORTARIFC)
 // --------------------------------------------------------------------------
 
-fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, String> {
+pub(crate) fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, String> {
     let mut projeto = ler_projeto_xrecord(host)?.ok_or_else(|| {
         "nenhum projeto BIM encontrado no desenho (use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
          TRS_SAPATA, TRS_MURO ou TRS_BUEIRO)"
@@ -695,13 +695,16 @@ pub(crate) fn exportar_ifc_para_arquivo(
     caminho: &Path,
     versao: VersaoIfc,
 ) -> Result<(), String> {
-    let conteudo = exportar_ifc(projeto, versao).map_err(|e| e.to_string())?;
+    let barras = crate::bim_prancha::barras_do_desenho(host);
+    let conteudo =
+        exportar_ifc_com_armaduras(projeto, &barras, versao).map_err(|e| e.to_string())?;
     gravar_arquivo_atomico(caminho, conteudo.as_bytes())?;
     host.push_info(&format!(
-        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s))",
+        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s), {} grupo(s) de armadura)",
         versao.schema(),
         caminho.display(),
-        projeto.elementos.len()
+        projeto.elementos.len(),
+        barras.len()
     ));
     Ok(())
 }
