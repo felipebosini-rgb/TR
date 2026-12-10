@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com os grupos Desvio, Volumes, Hidráulica, Pranchas.
+- `faixa`: aba "Usina" com 5 grupos (`Terreno`, `Eixo e perfil`, `Desvio`, `Resultados`, `Projeto`) e 14 botões (3+4+3+2+2), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -347,6 +347,23 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Os `aducao.N` antigos saem e os novos vão para o fim do projeto; o comentário acima deles fica órfão.
 - Erro de validação do `TRS_HIDRAULICA` fecha a janela e a tabela digitada se perde.
 - A tabela da adução não é editável pela automação `--serve` (o roteiro só confere ida e volta).
+
+## Aba "Usina" e atalhos (passo 4E)
+- `faixa.rs` declara a aba `Usina` (id `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
+  fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
+- 5 grupos, 14 botões (3 + 4 + 3 + 2 + 2), com o primeiro botão de cada grupo como `LargeTool` e os
+  demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
+  em `civil/crates/trsul_civil_plugin/icones/`:
+  - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
+  - `Eixo e perfil`: `Criar eixo` (`CREATEALIGNMENT`), `Perfil do terreno` (`CREATESURFACEPROFILE`), `Criar perfil` (`CREATEPROFILE`), `Vista de perfil` (`CREATEPROFILEVIEW`).
+  - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
+  - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
+  - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
+- Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
+  apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
+  de instalação em `civil/docs/guia-rapido.md`.
+- Roteiro de aceite: `scripts/plugin_aceite.py` (casos A1 a A4), chamado pelo `ci.sh` quando `OCS_BIN`
+  está definido.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

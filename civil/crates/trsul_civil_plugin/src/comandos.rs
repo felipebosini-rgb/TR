@@ -16,6 +16,20 @@ use crate::volumes;
 #[cfg(feature = "sondas")]
 const PREFIXO_SONDA: &str = "TRS_SONDA_";
 
+/// Lista de comandos públicos `TRS_` atendidos por [`despachar`], usada nos testes da faixa e de atalhos.
+#[cfg(test)]
+pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
+    "TRS_VERSAO",
+    "TRS_PROJETO",
+    importar_landxml::COMANDO,
+    exportar_landxml::COMANDO,
+    canal::COMANDO,
+    secoes::COMANDO,
+    volumes::COMANDO,
+    hidraulica::COMANDO,
+    secao_tipo::COMANDO,
+];
+
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
 ///
 /// A comparação ignora maiúsculas e minúsculas, porque a base pode entregar o
