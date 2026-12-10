@@ -1,0 +1,15 @@
+[package]
+name = "aco_lista"
+description = "Leitura de armaduras em IFC (STEP), agrupamento por posição, ajustes do projetista e resumo de aço"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+civil_base = { path = "../civil_base" }
+aco_catalogo = { path = "../aco_catalogo" }

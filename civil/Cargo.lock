@@ -29,6 +29,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aco_catalogo"
+version = "0.1.0"
+dependencies = [
+ "civil_base",
+]
+
+[[package]]
+name = "aco_lista"
+version = "0.1.0"
+dependencies = [
+ "aco_catalogo",
+ "civil_base",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -154,6 +169,8 @@ version = "0.1.0"
 name = "civil_cli"
 version = "0.1.0"
 dependencies = [
+ "aco_catalogo",
+ "aco_lista",
  "civil_alinhamento",
  "civil_base",
  "civil_hidraulica",

@@ -15,6 +15,7 @@ trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
 trsul-civil exportar PROJETO.txt
 trsul-civil ficha PROJETO.txt
+trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]
 trsul-civil ajuda          (também -h e --help)
 ```
 - `exportar` e `ficha` (etapa 4F): ver a seção "Exportar e ficha" abaixo.
@@ -217,6 +218,12 @@ Tabela do canal e, se o projeto tem `aducao.*`, o circuito.
   linha e em stderr. Erro num elemento (`aducao.N «rótulo» (linha L): ...`) dá código 1, mas a
   tabela do canal já calculada sai na saída padrão.
 - Viscosidade do Darcy-Weisbach: a padrão da água (`civil_base::constantes`); não há chave para ela.
+
+## `ferros`
+Lê um arquivo IFC (STEP) com entidades `IFCREINFORCINGBAR` e propriedades `ISOCD3766` e
+emite o CSV da lista de ferros (`POS.;BIT.;QUANT.;C.UNT.;C.Tot.;OBS.`) seguido do `RESUMO` por
+aço (`CA-50` e `CA-60`) e bitola. `--perda` define a perda percentual (padrão `10`);
+`--saida` grava o CSV também no arquivo informado.
 
 ## `sumario`
 CSV de superfícies (`superficie;pontos;faces;faces_invisiveis`) e, depois de uma linha em branco,

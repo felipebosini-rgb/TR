@@ -67,6 +67,8 @@ _CALCULO = [
     "civil_volume",
     "civil_hidraulica",
     "civil_landxml",
+    "aco_catalogo",
+    "aco_lista",
 ]
 
 #: Crates cujo ``src/`` a regra de literais varre: as de cálculo e a de aplicação.
@@ -82,6 +84,8 @@ PERMITIDO: dict[str, frozenset[str]] = {
     "civil_volume": frozenset({"civil_base", "civil_secao", "civil_superficie"}),
     "civil_hidraulica": frozenset({"civil_base"}),
     "civil_landxml": frozenset({"civil_base", "civil_superficie", "civil_alinhamento"}),
+    "aco_catalogo": frozenset({"civil_base"}),
+    "aco_lista": frozenset({"civil_base", "aco_catalogo"}),
     APLICACAO: frozenset(_CALCULO),
     PLUGIN: frozenset([*_CALCULO, APLICACAO]),
 }
@@ -97,6 +101,8 @@ EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     "civil_hidraulica": frozenset(),
     # memchr: dependência obrigatória do roxmltree desde a 0.21 (conferido em 07/12/2026)
     "civil_landxml": frozenset({"roxmltree", "memchr"}),
+    "aco_catalogo": frozenset(),
+    "aco_lista": frozenset(),
     # as mesmas transitivas do civil_landxml, de que o civil_cli depende; sem dependência
     # externa direta e sem `ocs_*`
     APLICACAO: frozenset({"roxmltree", "memchr"}),

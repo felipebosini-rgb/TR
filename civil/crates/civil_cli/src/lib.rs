@@ -11,6 +11,7 @@
 //! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
 //!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
 //! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
+//! - `trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]`: lista de ferros de armaduras;
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
@@ -25,6 +26,7 @@
 
 mod cmd_corredor;
 mod cmd_exportar;
+mod cmd_ferros;
 mod cmd_hidraulica;
 mod cmd_sumario;
 mod cmd_superficies;
@@ -42,6 +44,7 @@ pub use cmd_exportar::{
 };
 use cmd_exportar::{exportar, ficha};
 pub use cmd_exportar::{ficha_secao_tipo, landxml_do_projeto};
+pub use cmd_ferros::ferros;
 pub use cmd_hidraulica::{
     LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica, hidraulica_do_projeto,
 };
@@ -64,6 +67,8 @@ uso:
   trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
+  trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]
+                                      lista de ferros a partir de IFC de armaduras
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -96,6 +101,7 @@ pub fn executar(args: &[String]) -> Saida {
                 codigo: 0,
             };
         }
+        [c, rest @ ..] if c == "ferros" => ferros(rest),
         [c, arquivo] => match c.as_str() {
             "sumario" => sumario(arquivo),
             "volumes" => volumes(arquivo),
