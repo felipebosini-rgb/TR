@@ -379,3 +379,14 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## Pranchas automáticas (`TRS_PRANCHAS`, Parte 3)
+- Módulo puro `folhas.rs` (sem `HostApi`): `formato` (`A1` 841×594 mm / útil 811×574 mm / planta 801×289 mm / perfil 801×200 mm; `A3` 420×297 mm / útil 390×277 mm / planta 380×112 mm / perfil 380×80 mm), `folhas_de_planta` (sobreposição padrão 20 m) e `grade_de_secoes` (célula com +10 m largura e +16 m altura como `TRS_SECOES`).
+- Comando `TRS_PRANCHAS` (janela) + `TRS_PRANCHAS_EXECUTAR`:
+  - Parâmetros persistidos no XRecord `TRSUL_CIVIL/PRANCHAS` (esquema 1, `chave = valor`).
+  - Desenha no modelo em `TRS-PRANCHA-PERFIL` (exagero vertical 10) e `TRS-PRANCHA-SECOES` sem alterar `TRS_SECOES` nem `TRS_CANALDESVIO`.
+  - Cria layouts `TRS-PP-01...` e `TRS-SE-01...`, ajusta página, cria `Viewport`s com `owner_handle = layout.block_record` (incluindo `twist_angle` para alinhar o trecho da planta) e desenha o carimbo isolado (`180 x 60 mm` em `TRS-PRANCHA-CARIMBO` com `"folha i de N"`).
+  - Limite de 200 folhas por rodada; reexecução limpa layouts `TRS-PP-*`/`TRS-SE-*` e entidades `PRANCHA_*` dentro do grupo de desfazer `"TRSul: pranchas"`.
+  - Exporta PDF multipágina `<desenho>-pranchas.pdf` via `-PUBLISH "<caminho>" <layouts>` (desenho nunca salvo cria folhas, não gera PDF e avisa).
+- Aba `Usina`: grupo `Pranchas` com botão `Pranchas` (`TRS_PRANCHAS`, ícone `icones/pranchas.svg`). Aliases `CREATEVIEWFRAMES` e `CREATESHEETS` em `trsul.pgp`.
+- Roteiro de integração: `scripts/plugin_pranchas.py` (P1–P6), chamado pelo `ci.sh` quando `OCS_BIN` está definido.

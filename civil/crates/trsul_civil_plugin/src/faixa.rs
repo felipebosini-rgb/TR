@@ -157,6 +157,16 @@ const GRUPOS: &[GrupoDef] = &[
             },
         ],
     },
+    GrupoDef {
+        titulo: "Pranchas",
+        botoes: &[BotaoDef {
+            id: "TRS_BTN_PRANCHAS",
+            rotulo: "Pranchas",
+            comando: "TRS_PRANCHAS",
+            grande: true,
+            icone: include_bytes!("../icones/pranchas.svg"),
+        }],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -244,13 +254,14 @@ mod tests {
                 "Eixo e perfil",
                 "Desvio",
                 "Resultados",
-                "Projeto"
+                "Projeto",
+                "Pranchas"
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 3, 2, 2]);
-        assert_eq!(contagens.iter().sum::<usize>(), 15);
+        assert_eq!(contagens, vec![4, 4, 3, 2, 2, 1]);
+        assert_eq!(contagens.iter().sum::<usize>(), 16);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -307,6 +318,7 @@ mod tests {
                     ("Exportar LandXML", "TRS_EXPORTARLANDXML"),
                 ],
             ),
+            ("Pranchas", &[("Pranchas", "TRS_PRANCHAS")]),
         ];
 
         for (grupo, (titulo_esp, botoes_esp)) in faixa.ribbon_groups().iter().zip(esperados) {
@@ -373,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn trsul_pgp_tem_oito_aliases_validos() {
+    fn trsul_pgp_tem_dez_aliases_validos() {
         let conteudo = include_str!("../trsul.pgp");
         let mut pares: Vec<(String, String)> = Vec::new();
         let mut aliases_vistos = HashSet::new();
@@ -415,7 +427,7 @@ mod tests {
             pares.push((alias.to_owned(), cmd.to_owned()));
         }
 
-        assert_eq!(pares.len(), 8, "trsul.pgp deve ter exatamente 8 aliases");
+        assert_eq!(pares.len(), 10, "trsul.pgp deve ter exatamente 10 aliases");
         let esperados = vec![
             ("CREATECORRIDOR".to_owned(), "TRS_CANALDESVIO".to_owned()),
             ("CREATEASSEMBLY".to_owned(), "TRS_SECAOTIPO".to_owned()),
@@ -425,6 +437,8 @@ mod tests {
             ("LANDXMLIN".to_owned(), "TRS_IMPORTARLANDXML".to_owned()),
             ("LANDXMLOUT".to_owned(), "TRS_EXPORTARLANDXML".to_owned()),
             ("HID".to_owned(), "TRS_HIDRAULICA".to_owned()),
+            ("CREATEVIEWFRAMES".to_owned(), "TRS_PRANCHAS".to_owned()),
+            ("CREATESHEETS".to_owned(), "TRS_PRANCHAS".to_owned()),
         ];
         assert_eq!(pares, esperados);
     }

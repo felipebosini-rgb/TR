@@ -816,6 +816,36 @@ pub(crate) fn pecas_das_secoes(
     Ok(pecas)
 }
 
+/// Dimensões da célula de seção usada pelo `TRS_SECOES`: `(largura_celula_m, altura_celula_m, nc_padrao, x0, y0)`.
+pub(crate) fn medida_celula_secao(c: &CorredorDoProjeto) -> (f64, f64, usize, f64, f64) {
+    let secoes = c.corredor.secoes();
+    let n = secoes.len();
+    let recortes: Vec<Recorte> = secoes.iter().map(recortar_secao).collect();
+    let amin_g = recortes
+        .iter()
+        .map(|r| r.amin)
+        .fold(f64::INFINITY, f64::min);
+    let amax_g = recortes
+        .iter()
+        .map(|r| r.amax)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let altura_max = recortes
+        .iter()
+        .map(|r| r.zmax - r.zmin)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let w = ((amax_g - amin_g + FOLGA_LARGURA) / PASSO_LARGURA).ceil() * PASSO_LARGURA;
+    let h = ((altura_max + FOLGA_ALTURA) / PASSO_ALTURA).ceil() * PASSO_ALTURA;
+    let nc = ((n as f64).sqrt().ceil() as usize).max(1);
+    let vertices = vertices_do_eixo(&c.eixo, &c.origem);
+    let x0 = vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+    let pontos_perfil = pontos_do_perfil(&c.perfil, c.eixo.estaca_inicial(), c.eixo.estaca_final());
+    let y0 = match quadro_do_perfil(&vertices, &pontos_perfil) {
+        Some(q) => q.y0 - 2.0 * AFASTAMENTO_QUADRO,
+        None => vertices.iter().map(|v| v.y).fold(f64::INFINITY, f64::min) - AFASTAMENTO_QUADRO,
+    };
+    (w + ESPACO_COLUNA, h + ESPACO_LINHA, nc, x0, y0)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
