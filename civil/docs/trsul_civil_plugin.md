@@ -419,3 +419,24 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
   **Recalcular** (`TRS_ENSECADEIRAVOLUMES`).
 - `TRS_ENSECADEIRAVOLUMES_CSV` grava `<desenho>-ensecadeira-<slug>-volumes.csv` com BOM UTF-8 ao
   lado do DWG; se o desenho ainda não foi salvo, avisa para salvar antes de exportar.
+
+## Barragem de Aterro (`TRS_BARRAGEM`, `TRS_BARRAGEMSECOES`, `TRS_BARRAGEMVOLUMES`)
+
+Módulos `desenho_barragem`, `barragem`, `barragem_secoes` e `barragem_volumes`.
+Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): `Barragem`, `Seções Barr.` e `Vol. Barr.`.
+
+### Esquema no XRecord `PROJETO`, camadas e carimbo XDATA
+- **Chaves no XRecord `PROJETO`**: múltiplas barragens podem coexistir no desenho sob `barragem.<id>.*`, isoladas de canal e ensecadeiras:
+  - `barragem.<id>.nome`, `eixo` (opcional), `cota_crista` **ou** `perfil`, `largura_crista`, `afastamento_crista`, `talude_montante`, `talude_jusante`, `material_casca`, `espessura_limpeza`, `faixa_busca`, `na_max` (opcional), `borda_livre_min`;
+  - bermas (`berma.<k>.{lado, cota, largura}`), proteções (`protecao.<k>.{lado, espessura_vertical, cota_minima, material}`), tapete (`tapete.{x_inicio, x_fim, espessura, material}`), trincheira (`trincheira.{largura_fundo, talude, afastamento, material}`), zonas por medidas (`zona.<k>.*`) e zonas por polilinha (`zona_polilinha.<k>.{nome, material, pontos}`).
+- **Camadas**:
+  - `TRS-BARRAGEM`: planta (crista, pés de montante e jusante, traços e rótulos de estaca).
+  - `TRS-BARRAGEM-SECOES`: seções transversais em escala 1:1.
+- **Carimbo XDATA (`TRSUL_CIVIL`)**: `[String(classe), Integer16(1), String(nome_barragem)]` (com 4º campo `String(estaca)` nas seções).
+  - Planta (`TRS_BARRAGEM`): `BARRAGEM_CRISTA`, `BARRAGEM_PE`, `BARRAGEM_ESTACA`, `BARRAGEM_ROTULO`.
+  - Seções (`TRS_BARRAGEMSECOES`): `BARRAGEM_SECAO_TERRENO`, `BARRAGEM_SECAO_ROCHA`, `BARRAGEM_SECAO_LIMPEZA`, `BARRAGEM_SECAO_TRINCHEIRA`, `BARRAGEM_SECAO_CONTORNO`, `BARRAGEM_SECAO_ZONA`, `BARRAGEM_SECAO_EIXO`, `BARRAGEM_SECAO_QUADRO`, `BARRAGEM_SECAO_GRADE`, `BARRAGEM_SECAO_TITULO`, `BARRAGEM_SECAO_AREAS`.
+
+### `TRS_BARRAGEM`, `TRS_BARRAGEMSECOES` e `TRS_BARRAGEMVOLUMES`
+- **`TRS_BARRAGEM`**: recusa DWG AECC sem projeto TRSul, abre janela interativa pré-preenchida e despacha `TRS_BARRAGEM_EXECUTAR` (com `VALIDADE_PEDIDO`). Grava `barragem.<id>.*` no XRecord `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada `TRS-BARRAGEM` num grupo de desfazer (`TRSul: barragem`).
+- **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
+- **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.

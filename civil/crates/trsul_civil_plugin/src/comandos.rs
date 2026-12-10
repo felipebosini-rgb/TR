@@ -2,6 +2,9 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::barragem;
+use crate::barragem_secoes;
+use crate::barragem_volumes;
 use crate::canal;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
@@ -110,6 +113,34 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO_EXPORTAR_CSV) {
         ensecadeira_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO) {
+        barragem::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO_EXECUTAR) {
+        barragem::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO) {
+        barragem_secoes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO_EXECUTAR) {
+        barragem_secoes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO) {
+        barragem_volumes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXECUTAR) {
+        barragem_volumes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXPORTAR_CSV) {
+        barragem_volumes::exportar_csv(host);
         return true;
     }
     #[cfg(feature = "sondas")]

@@ -26,10 +26,10 @@ use crate::soma::SomaCompensada;
 pub const MAX_ZONAS_ENSECADEIRA: usize = 8;
 
 /// Tolerância numérica interna para deduplicação de abscissas e fusão de fatias.
-const EPS_X: f64 = tol::RELATIVA_HIDRAULICA;
+pub(crate) const EPS_X: f64 = tol::RELATIVA_HIDRAULICA;
 
 /// Tolerância numérica interna para comparar cotas ao fundir fatias de polígonos.
-const EPS_Z: f64 = tol::ANGULO;
+pub(crate) const EPS_Z: f64 = tol::ANGULO;
 
 /// Definição da cota da crista da ensecadeira.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +65,7 @@ pub struct ZonaEnsecadeira {
 }
 
 impl ZonaEnsecadeira {
-    fn validar(&self) -> Result<(), ErroCivil> {
+    pub(crate) fn validar(&self) -> Result<(), ErroCivil> {
         validar_texto_nao_vazio(&self.nome)?;
         validar_texto_nao_vazio(&self.material)?;
         validar_finito(self.afastamento, Grandeza::Comprimento)?;
@@ -76,11 +76,11 @@ impl ZonaEnsecadeira {
         Ok(())
     }
 
-    fn x_topo_esq(&self) -> f64 {
+    pub(crate) fn x_topo_esq(&self) -> f64 {
         self.afastamento - 0.5 * self.largura_topo
     }
 
-    fn x_topo_dir(&self) -> f64 {
+    pub(crate) fn x_topo_dir(&self) -> f64 {
         self.afastamento + 0.5 * self.largura_topo
     }
 
@@ -89,7 +89,12 @@ impl ZonaEnsecadeira {
     /// Assume que `x_topo_esq` e `x_topo_dir` não estão no interior de `(a, b)`, de modo
     /// que o ramo é único e determinado pelo ponto médio `x_mid`. Retorna `None` quando o
     /// subintervalo está fora do domínio por causa de uma face vertical (`talude == 0`).
-    fn avaliar_no_subintervalo(&self, z_crista: f64, a: f64, b: f64) -> Option<(f64, f64)> {
+    pub(crate) fn avaliar_no_subintervalo(
+        &self,
+        z_crista: f64,
+        a: f64,
+        b: f64,
+    ) -> Option<(f64, f64)> {
         let x_mid = 0.5 * (a + b);
         let x_esq = self.x_topo_esq();
         let x_dir = self.x_topo_dir();
@@ -130,7 +135,7 @@ pub struct TrincheiraEnsecadeira {
 }
 
 impl TrincheiraEnsecadeira {
-    fn validar(&self) -> Result<(), ErroCivil> {
+    pub(crate) fn validar(&self) -> Result<(), ErroCivil> {
         validar_positivo(self.largura_fundo, Grandeza::Comprimento)?;
         validar_positivo(self.talude, Grandeza::Talude)?;
         validar_finito(self.afastamento, Grandeza::Comprimento)?;
@@ -138,11 +143,11 @@ impl TrincheiraEnsecadeira {
         Ok(())
     }
 
-    fn x_fundo_esq(&self) -> f64 {
+    pub(crate) fn x_fundo_esq(&self) -> f64 {
         self.afastamento - 0.5 * self.largura_fundo
     }
 
-    fn x_fundo_dir(&self) -> f64 {
+    pub(crate) fn x_fundo_dir(&self) -> f64 {
         self.afastamento + 0.5 * self.largura_fundo
     }
 }
@@ -1358,15 +1363,15 @@ impl SecaoTipo for SecaoTipoEnsecadeira {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
-struct SegmentoLinear {
-    x0: f64,
-    x1: f64,
-    z0: f64,
-    z1: f64,
+pub(crate) struct SegmentoLinear {
+    pub(crate) x0: f64,
+    pub(crate) x1: f64,
+    pub(crate) z0: f64,
+    pub(crate) z1: f64,
 }
 
 impl SegmentoLinear {
-    fn cota(&self, x: f64) -> f64 {
+    pub(crate) fn cota(&self, x: f64) -> f64 {
         let dx = self.x1 - self.x0;
         if dx <= 0.0 {
             self.z0
@@ -1377,19 +1382,19 @@ impl SegmentoLinear {
     }
 }
 
-struct TrincheiraAtiva {
-    x_fundo_esq: f64,
-    x_fundo_dir: f64,
-    z_borda_esq: f64,
-    z_borda_dir: f64,
-    talude: f64,
-    x_esq: f64,
-    x_dir: f64,
-    material: String,
+pub(crate) struct TrincheiraAtiva {
+    pub(crate) x_fundo_esq: f64,
+    pub(crate) x_fundo_dir: f64,
+    pub(crate) z_borda_esq: f64,
+    pub(crate) z_borda_dir: f64,
+    pub(crate) talude: f64,
+    pub(crate) x_esq: f64,
+    pub(crate) x_dir: f64,
+    pub(crate) material: String,
 }
 
 impl TrincheiraAtiva {
-    fn avaliar_no_subintervalo(
+    pub(crate) fn avaliar_no_subintervalo(
         &self,
         rochas: &[Curva],
         a: f64,
@@ -1412,7 +1417,7 @@ impl TrincheiraAtiva {
 
 /// Constrói a representação linear por partes exata de `zl(x)` sobre o domínio do terreno,
 /// preservando eventuais saltos verticais nas pontas de trechos de rocha.
-fn construir_segmentos_zl(
+pub(crate) fn construir_segmentos_zl(
     terreno: &Curva,
     rochas: &[Curva],
     espessura: f64,
@@ -1486,7 +1491,12 @@ fn construir_segmentos_zl(
     segs
 }
 
-fn avaliar_zl_par(ta: f64, tb: f64, rocha: Option<(f64, f64)>, espessura: f64) -> (f64, f64) {
+pub(crate) fn avaliar_zl_par(
+    ta: f64,
+    tb: f64,
+    rocha: Option<(f64, f64)>,
+    espessura: f64,
+) -> (f64, f64) {
     match rocha {
         Some((ra, rb)) => (
             (ta - espessura).max(ta.min(ra)),
@@ -1497,7 +1507,7 @@ fn avaliar_zl_par(ta: f64, tb: f64, rocha: Option<(f64, f64)>, espessura: f64) -
 }
 
 /// Avalia `zl(x)` no limite à direita (`lado_direito = true`: `x+`) ou à esquerda (`x-`).
-fn cota_zl_em(segs: &[SegmentoLinear], x: f64, lado_direito: bool) -> Option<f64> {
+pub(crate) fn cota_zl_em(segs: &[SegmentoLinear], x: f64, lado_direito: bool) -> Option<f64> {
     if lado_direito {
         for s in segs {
             if x >= s.x0 - EPS_X && x < s.x1 - EPS_X {
@@ -1519,7 +1529,7 @@ fn cota_zl_em(segs: &[SegmentoLinear], x: f64, lado_direito: bool) -> Option<f64
     }
 }
 
-fn existe_topo_acima_zl_na_crista(
+pub(crate) fn existe_topo_acima_zl_na_crista(
     segs_zl: &[SegmentoLinear],
     x_esq: f64,
     x_dir: f64,
@@ -1545,7 +1555,7 @@ fn existe_topo_acima_zl_na_crista(
 }
 
 /// Avalia a rocha nas extremidades `(a, b)` do trecho que cobre `x_mid`.
-fn avaliar_rocha_no_subintervalo(
+pub(crate) fn avaliar_rocha_no_subintervalo(
     rochas: &[Curva],
     a: f64,
     b: f64,
@@ -1561,7 +1571,7 @@ fn avaliar_rocha_no_subintervalo(
     None
 }
 
-fn cota_rocha_em(rochas: &[Curva], x: f64) -> Option<f64> {
+pub(crate) fn cota_rocha_em(rochas: &[Curva], x: f64) -> Option<f64> {
     for r in rochas {
         if r.contem(x) {
             return r.cota(x);
@@ -1570,16 +1580,16 @@ fn cota_rocha_em(rochas: &[Curva], x: f64) -> Option<f64> {
     None
 }
 
-fn ordenar_e_deduplicar(xs: &mut Vec<f64>) {
+pub(crate) fn ordenar_e_deduplicar(xs: &mut Vec<f64>) {
     xs.sort_by(f64::total_cmp);
     xs.dedup_by(|b, a| (*b - *a).abs() <= EPS_X);
 }
 
-fn indice_material(ordem: &[String], nome: &str) -> usize {
+pub(crate) fn indice_material(ordem: &[String], nome: &str) -> usize {
     ordem.iter().position(|m| m == nome).unwrap_or(0)
 }
 
-fn empurrar_ponto(pts: &mut Vec<Ponto2>, p: Ponto2) {
+pub(crate) fn empurrar_ponto(pts: &mut Vec<Ponto2>, p: Ponto2) {
     let igual = pts
         .last()
         .is_some_and(|u| (u.x - p.x).abs() <= EPS_X && (u.y - p.y).abs() <= EPS_Z);
@@ -1593,16 +1603,16 @@ fn empurrar_ponto(pts: &mut Vec<Ponto2>, p: Ponto2) {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
-struct Fatia {
-    y_inf_esq: f64,
-    y_sup_esq: f64,
-    y_inf_dir: f64,
-    y_sup_dir: f64,
+pub(crate) struct Fatia {
+    pub(crate) y_inf_esq: f64,
+    pub(crate) y_sup_esq: f64,
+    pub(crate) y_inf_dir: f64,
+    pub(crate) y_sup_dir: f64,
 }
 
 /// Funde fatias verticais do mesmo material que se encostam na mesma coluna
 /// (ex.: trincheira preenchida com o mesmo material do núcleo imediatamente acima).
-fn fundir_fatias_verticais(fatias: &mut Vec<Fatia>) {
+pub(crate) fn fundir_fatias_verticais(fatias: &mut Vec<Fatia>) {
     if fatias.len() <= 1 {
         return;
     }
@@ -1691,20 +1701,20 @@ impl FaixaAberta {
     }
 }
 
-struct ConstrutorPoligonos {
+pub(crate) struct ConstrutorPoligonos {
     abertas: Vec<FaixaAberta>,
     fechados: Vec<Vec<Ponto2>>,
 }
 
 impl ConstrutorPoligonos {
-    fn novo() -> Self {
+    pub(crate) fn novo() -> Self {
         Self {
             abertas: Vec::new(),
             fechados: Vec::new(),
         }
     }
 
-    fn adicionar_coluna(&mut self, a: f64, b: f64, fatias: &[Fatia]) {
+    pub(crate) fn adicionar_coluna(&mut self, a: f64, b: f64, fatias: &[Fatia]) {
         // Determina conexões entre faixas abertas que terminam em `a` e as novas fatias.
         let n_ab = self.abertas.len();
         let n_fa = fatias.len();
@@ -1764,7 +1774,7 @@ impl ConstrutorPoligonos {
         self.abertas = proximas_abertas;
     }
 
-    fn finalizar(mut self) -> Vec<Vec<Ponto2>> {
+    pub(crate) fn finalizar(mut self) -> Vec<Vec<Ponto2>> {
         for ab in self.abertas {
             let poli = ab.fechar();
             if poli.len() >= 3 {
@@ -1779,32 +1789,32 @@ impl ConstrutorPoligonos {
 // Validadores
 // ---------------------------------------------------------------------------
 
-fn no_lado(lado: Lado, erro: ErroCivil) -> ErroNaSecao {
+pub(crate) fn no_lado(lado: Lado, erro: ErroCivil) -> ErroNaSecao {
     ErroNaSecao {
         lado: Some(lado),
         erro,
     }
 }
 
-fn da_secao(erro: ErroCivil) -> ErroNaSecao {
+pub(crate) fn da_secao(erro: ErroCivil) -> ErroNaSecao {
     ErroNaSecao { lado: None, erro }
 }
 
-fn validar_texto_nao_vazio(texto: &str) -> Result<(), ErroCivil> {
+pub(crate) fn validar_texto_nao_vazio(texto: &str) -> Result<(), ErroCivil> {
     if texto.trim().is_empty() {
         return Err(ErroCivil::EntradaInvalida(Invalida::TextoVazio));
     }
     Ok(())
 }
 
-fn validar_finito(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
+pub(crate) fn validar_finito(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
     if !v.is_finite() {
         return Err(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));
     }
     Ok(())
 }
 
-fn validar_positivo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
+pub(crate) fn validar_positivo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
     validar_finito(v, g)?;
     if v <= 0.0 {
         return Err(ErroCivil::EntradaInvalida(Invalida::NaoPositivo(g)));
@@ -1812,7 +1822,7 @@ fn validar_positivo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
     Ok(())
 }
 
-fn validar_nao_negativo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
+pub(crate) fn validar_nao_negativo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
     validar_finito(v, g)?;
     if v < 0.0 {
         return Err(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(g)));
@@ -1820,7 +1830,7 @@ fn validar_nao_negativo(v: f64, g: Grandeza) -> Result<(), ErroCivil> {
     Ok(())
 }
 
-fn validar_area_nao_negativa(a: f64) -> Result<f64, ErroNaSecao> {
+pub(crate) fn validar_area_nao_negativa(a: f64) -> Result<f64, ErroNaSecao> {
     if !a.is_finite() || a < -tol::AREA {
         return Err(da_secao(ErroCivil::AreaInconsistente));
     }

@@ -12,6 +12,7 @@
 //! As decisões estão em `docs/civil_volume.md`.
 #![forbid(unsafe_code)]
 
+mod barragem_aterro;
 mod ensecadeira;
 mod entrada;
 mod entre_superficies;
@@ -19,6 +20,10 @@ mod relatorio;
 mod semissoma;
 mod soma;
 
+pub use barragem_aterro::{
+    AreasSecaoBarragemAterro, EntradaVolumeBarragemAterro, LinhaVolumeBarragemAterro,
+    RelatorioVolumeBarragemAterro, VolumesBarragemAterro,
+};
 pub use ensecadeira::{
     AreasSecaoEnsecadeira, EntradaVolumeEnsecadeira, LinhaVolumeEnsecadeira,
     RelatorioVolumeEnsecadeira, VolumesEnsecadeira,
