@@ -10,7 +10,7 @@ use ocs_plugin_api::host::HostApi;
 
 use crate::landxml_dwg::{self, RegistroLandXml};
 use crate::leitura_nativa::{DadosNativosBrutos, extrair_dados_nativos, montar_entrada_nativa};
-use crate::projeto::texto_do_desenho;
+use crate::projeto::texto_do_registro;
 use crate::projeto_dwg::DICIONARIO;
 
 /// Caminho alternativo do LandXML: um arquivo de mesmo nome na pasta do desenho, se existir.
@@ -68,9 +68,20 @@ pub(crate) fn entrada_da_fonte(
 pub(crate) fn projeto_para_calcular(
     host: &dyn HostApi,
 ) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
-    let texto = texto_do_desenho(host)?.ok_or_else(|| {
-        "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
-            .to_owned()
+    projeto_do_registro(host, crate::projeto_dwg::NOME)
+}
+
+pub(crate) fn projeto_do_registro(
+    host: &dyn HostApi,
+    registro: &str,
+) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
+    let texto = texto_do_registro(host, registro)?.ok_or_else(|| {
+        if registro == crate::projeto_dwg::NOME {
+            "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
+                .to_owned()
+        } else {
+            format!("o acesso «{registro}» não existe no desenho")
+        }
     })?;
     let mut projeto = Projeto::ler(&texto, Path::new(""))
         .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;

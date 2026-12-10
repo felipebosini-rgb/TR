@@ -25,6 +25,110 @@ pub(crate) const CAMADA_SECOES: &str = "TRS-DESVIO-SECOES";
 /// Camada do terreno final (o terreno com a escavação colada), desligada na criação.
 pub(crate) const CAMADA_TERRENO_FINAL: &str = "TRS-DESVIO-TERRENO-FINAL";
 
+/// Contexto de camadas e classes XDATA de uma estrutura (canal ou acesso).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ContextoDesenho {
+    pub camada_planta: &'static str,
+    pub camada_escavacao: &'static str,
+    pub camada_secoes: &'static str,
+    pub camada_terreno_final: Option<&'static str>,
+    pub classe_pe: &'static str,
+    pub classe_crista: &'static str,
+    pub classe_berma: &'static str,
+    pub classe_estaca: &'static str,
+    pub classe_escavacao: &'static str,
+    pub classe_terreno_final: &'static str,
+    pub classe_secao_terreno: &'static str,
+    pub classe_secao_rocha: &'static str,
+    pub classe_secao_face: &'static str,
+    pub classe_secao_escavacao: &'static str,
+    pub classe_secao_revestimento: &'static str,
+    pub classe_secao_eixo: &'static str,
+    pub classe_secao_quadro: &'static str,
+    pub classe_secao_grade: &'static str,
+    pub classe_secao_titulo: &'static str,
+    pub classe_secao_areas: &'static str,
+}
+
+impl ContextoDesenho {
+    pub(crate) fn classes_planta(&self) -> Vec<&'static str> {
+        let mut v = vec![
+            self.classe_pe,
+            self.classe_crista,
+            self.classe_berma,
+            self.classe_estaca,
+            self.classe_escavacao,
+        ];
+        if self.camada_terreno_final.is_some() {
+            v.push(self.classe_terreno_final);
+        }
+        v
+    }
+
+    pub(crate) fn classes_secoes(&self) -> [&'static str; 10] {
+        [
+            self.classe_secao_terreno,
+            self.classe_secao_rocha,
+            self.classe_secao_face,
+            self.classe_secao_escavacao,
+            self.classe_secao_revestimento,
+            self.classe_secao_eixo,
+            self.classe_secao_quadro,
+            self.classe_secao_grade,
+            self.classe_secao_titulo,
+            self.classe_secao_areas,
+        ]
+    }
+}
+
+/// Contexto padrão do canal de desvio.
+pub(crate) const CONTEXTO_CANAL: ContextoDesenho = ContextoDesenho {
+    camada_planta: CAMADA_CANAL,
+    camada_escavacao: CAMADA_ESCAVACAO,
+    camada_secoes: CAMADA_SECOES,
+    camada_terreno_final: Some(CAMADA_TERRENO_FINAL),
+    classe_pe: "CANAL_PE",
+    classe_crista: "CANAL_CRISTA",
+    classe_berma: "CANAL_BERMA",
+    classe_estaca: "CANAL_ESTACA",
+    classe_escavacao: "CANAL_ESCAVACAO",
+    classe_terreno_final: "CANAL_TERRENO_FINAL",
+    classe_secao_terreno: "SECAO_TERRENO",
+    classe_secao_rocha: "SECAO_ROCHA",
+    classe_secao_face: "SECAO_FACE",
+    classe_secao_escavacao: "SECAO_ESCAVACAO",
+    classe_secao_revestimento: "SECAO_REVESTIMENTO",
+    classe_secao_eixo: "SECAO_EIXO",
+    classe_secao_quadro: "SECAO_QUADRO",
+    classe_secao_grade: "SECAO_GRADE",
+    classe_secao_titulo: "SECAO_TITULO",
+    classe_secao_areas: "SECAO_AREAS",
+};
+
+/// Contexto padrão de um acesso de obra.
+pub(crate) const CONTEXTO_ACESSO: ContextoDesenho = ContextoDesenho {
+    camada_planta: "TRS-ACESSO",
+    camada_escavacao: "TRS-ACESSO-ESCAVACAO",
+    camada_secoes: "TRS-ACESSO-SECOES",
+    camada_terreno_final: None,
+    classe_pe: "ACESSO_PE",
+    classe_crista: "ACESSO_CRISTA",
+    classe_berma: "ACESSO_BERMA",
+    classe_estaca: "ACESSO_ESTACA",
+    classe_escavacao: "ACESSO_ESCAVACAO",
+    classe_terreno_final: "ACESSO_TERRENO_FINAL",
+    classe_secao_terreno: "ACESSO_SECAO_TERRENO",
+    classe_secao_rocha: "ACESSO_SECAO_ROCHA",
+    classe_secao_face: "ACESSO_SECAO_FACE",
+    classe_secao_escavacao: "ACESSO_SECAO_ESCAVACAO",
+    classe_secao_revestimento: "ACESSO_SECAO_REVESTIMENTO",
+    classe_secao_eixo: "ACESSO_SECAO_EIXO",
+    classe_secao_quadro: "ACESSO_SECAO_QUADRO",
+    classe_secao_grade: "ACESSO_SECAO_GRADE",
+    classe_secao_titulo: "ACESSO_SECAO_TITULO",
+    classe_secao_areas: "ACESSO_SECAO_AREAS",
+};
+
 /// Triângulos da malha de escavação acima dos quais nenhuma face é desenhada.
 pub(crate) const MAX_FACES: usize = 100_000;
 /// Seções acima das quais o comando recusa o desenho (o card pede todas as estacas: o teto recusa).
@@ -344,9 +448,19 @@ pub(crate) fn rotulo_da_estaca(a: [f64; 3], b: [f64; 3]) -> ([f64; 3], f64) {
 }
 
 /// Peças da planta do canal (`CANAL_*`) e avisos (malha acima de `MAX_FACES`).
+#[cfg(test)]
 pub(crate) fn pecas_da_planta(
     c: &CorredorDoProjeto,
     p: &civil_cli::projeto::Projeto,
+) -> (Vec<Peca>, Vec<String>) {
+    pecas_da_planta_em(c, p, &CONTEXTO_CANAL)
+}
+
+/// Peças da planta da estrutura (`ctx`) e avisos (malha acima de `MAX_FACES`).
+pub(crate) fn pecas_da_planta_em(
+    c: &CorredorDoProjeto,
+    p: &civil_cli::projeto::Projeto,
+    ctx: &ContextoDesenho,
 ) -> (Vec<Peca>, Vec<String>) {
     let mut pecas = Vec::new();
     let mut avisos = Vec::new();
@@ -359,8 +473,8 @@ pub(crate) fn pecas_da_planta(
             .map(|s| ponto_3d(c, s, sinal, s.cota_fundo))
             .collect();
         pecas.push(Peca {
-            classe: "CANAL_PE",
-            camada: CAMADA_CANAL,
+            classe: ctx.classe_pe,
+            camada: ctx.camada_planta,
             estaca: None,
             lado: Some(lado),
             forma: Forma::Poli3d(pe),
@@ -378,8 +492,8 @@ pub(crate) fn pecas_da_planta(
             })
             .collect();
         pecas.push(Peca {
-            classe: "CANAL_CRISTA",
-            camada: CAMADA_CANAL,
+            classe: ctx.classe_crista,
+            camada: ctx.camada_planta,
             estaca: None,
             lado: Some(lado),
             forma: Forma::Poli3d(crista),
@@ -405,8 +519,8 @@ pub(crate) fn pecas_da_planta(
                     .collect();
                 for trecho in ligar(&linha) {
                     pecas.push(Peca {
-                        classe: "CANAL_BERMA",
-                        camada: CAMADA_CANAL,
+                        classe: ctx.classe_berma,
+                        camada: ctx.camada_planta,
                         estaca: None,
                         lado: Some(lado),
                         forma: Forma::Poli3d(trecho),
@@ -427,16 +541,16 @@ pub(crate) fn pecas_da_planta(
         );
         let estaca = s.estaca.metros();
         pecas.push(Peca {
-            classe: "CANAL_ESTACA",
-            camada: CAMADA_CANAL,
+            classe: ctx.classe_estaca,
+            camada: ctx.camada_planta,
             estaca: Some(estaca),
             lado: None,
             forma: Forma::Linha(a, b),
         });
         let (ancora, rotacao) = rotulo_da_estaca(a, b);
         pecas.push(Peca {
-            classe: "CANAL_ESTACA",
-            camada: CAMADA_CANAL,
+            classe: ctx.classe_estaca,
+            camada: ctx.camada_planta,
             estaca: Some(estaca),
             lado: None,
             forma: Forma::Texto {
@@ -462,8 +576,8 @@ pub(crate) fn pecas_da_planta(
                 [q.x, q.y, q.z]
             });
             pecas.push(Peca {
-                classe: "CANAL_ESCAVACAO",
-                camada: CAMADA_ESCAVACAO,
+                classe: ctx.classe_escavacao,
+                camada: ctx.camada_escavacao,
                 estaca: None,
                 lado: None,
                 forma: Forma::Face(g),
@@ -604,11 +718,11 @@ fn multiplos(lo: f64, hi: f64, passo: f64) -> Vec<f64> {
     (inicio..=fim).map(|k| k as f64 * passo).collect()
 }
 
-/// Peça de uma seção, na camada das seções.
-fn peca_secao(classe: &'static str, estaca: f64, forma: Forma) -> Peca {
+/// Peça de uma seção, na camada das seções do contexto.
+fn peca_secao(ctx: &ContextoDesenho, classe: &'static str, estaca: f64, forma: Forma) -> Peca {
     Peca {
         classe,
-        camada: CAMADA_SECOES,
+        camada: ctx.camada_secoes,
         estaca: Some(estaca),
         lado: None,
         forma,
@@ -629,9 +743,19 @@ fn texto(ponto: [f64; 2], altura: f64, valor: String) -> Forma {
 ///
 /// # Erros
 /// Mais de `MAX_SECOES` seções: nada é desenhado.
+#[cfg(test)]
 pub(crate) fn pecas_das_secoes(
     c: &CorredorDoProjeto,
     p: &civil_cli::projeto::Projeto,
+) -> Result<Vec<Peca>, String> {
+    pecas_das_secoes_em(c, p, &CONTEXTO_CANAL)
+}
+
+/// Peças das seções da estrutura (`ctx`), em grade, na escala 1:1.
+pub(crate) fn pecas_das_secoes_em(
+    c: &CorredorDoProjeto,
+    p: &civil_cli::projeto::Projeto,
+    ctx: &ContextoDesenho,
 ) -> Result<Vec<Peca>, String> {
     let secoes = c.corredor.secoes();
     let n = secoes.len();
@@ -682,7 +806,8 @@ pub(crate) fn pecas_das_secoes(
 
         for trecho in &rec.terreno {
             pecas.push(peca_secao(
-                "SECAO_TERRENO",
+                ctx,
+                ctx.classe_secao_terreno,
                 estaca,
                 Forma::Poli2d {
                     pontos: cel.linha(trecho),
@@ -692,7 +817,8 @@ pub(crate) fn pecas_das_secoes(
         }
         for trecho in &rec.rocha {
             pecas.push(peca_secao(
-                "SECAO_ROCHA",
+                ctx,
+                ctx.classe_secao_rocha,
                 estaca,
                 Forma::Poli2d {
                     pontos: cel.linha(trecho),
@@ -701,7 +827,8 @@ pub(crate) fn pecas_das_secoes(
             ));
         }
         pecas.push(peca_secao(
-            "SECAO_FACE",
+            ctx,
+            ctx.classe_secao_face,
             estaca,
             Forma::Poli2d {
                 pontos: cel.linha(&rec.face),
@@ -712,7 +839,8 @@ pub(crate) fn pecas_das_secoes(
         let area = s.secao.areas();
         if tem_revestimento {
             pecas.push(peca_secao(
-                "SECAO_ESCAVACAO",
+                ctx,
+                ctx.classe_secao_escavacao,
                 estaca,
                 Forma::Poli2d {
                     pontos: cel.linha(&rec.escavacao),
@@ -724,7 +852,8 @@ pub(crate) fn pecas_das_secoes(
             let contorno = contorno_do_revestimento(&rec.escavacao, &rec.face);
             if !contorno.is_empty() {
                 pecas.push(peca_secao(
-                    "SECAO_REVESTIMENTO",
+                    ctx,
+                    ctx.classe_secao_revestimento,
                     estaca,
                     Forma::Hachura(cel.linha(&contorno)),
                 ));
@@ -732,7 +861,8 @@ pub(crate) fn pecas_das_secoes(
         }
 
         pecas.push(peca_secao(
-            "SECAO_EIXO",
+            ctx,
+            ctx.classe_secao_eixo,
             estaca,
             Forma::Poli2d {
                 pontos: vec![[ex, cb], [ex, cy_]],
@@ -740,7 +870,8 @@ pub(crate) fn pecas_das_secoes(
             },
         ));
         pecas.push(peca_secao(
-            "SECAO_QUADRO",
+            ctx,
+            ctx.classe_secao_quadro,
             estaca,
             Forma::Poli2d {
                 pontos: vec![[cx, cb], [cx + w, cb], [cx + w, cy_], [cx, cy_]],
@@ -753,7 +884,8 @@ pub(crate) fn pecas_das_secoes(
         for cota in multiplos(zr, zr + h, PASSO_GRADE) {
             let y = cb + (cota - zr);
             pecas.push(peca_secao(
-                "SECAO_GRADE",
+                ctx,
+                ctx.classe_secao_grade,
                 estaca,
                 Forma::Poli2d {
                     pontos: vec![[cx, y], [cx + w, y]],
@@ -761,7 +893,8 @@ pub(crate) fn pecas_das_secoes(
                 },
             ));
             pecas.push(peca_secao(
-                "SECAO_GRADE",
+                ctx,
+                ctx.classe_secao_grade,
                 estaca,
                 texto([cx - 2.0, y], ALTURA_GRADE, fixo(cota, 0)),
             ));
@@ -769,7 +902,8 @@ pub(crate) fn pecas_das_secoes(
         for afast in multiplos(cx - ex, cx + w - ex, PASSO_GRADE) {
             let x = ex + afast;
             pecas.push(peca_secao(
-                "SECAO_GRADE",
+                ctx,
+                ctx.classe_secao_grade,
                 estaca,
                 Forma::Poli2d {
                     pontos: vec![[x, cb], [x, cy_]],
@@ -777,14 +911,16 @@ pub(crate) fn pecas_das_secoes(
                 },
             ));
             pecas.push(peca_secao(
-                "SECAO_GRADE",
+                ctx,
+                ctx.classe_secao_grade,
                 estaca,
                 texto([x, cb - 0.8], ALTURA_GRADE, fixo(afast, 0)),
             ));
         }
 
         pecas.push(peca_secao(
-            "SECAO_TITULO",
+            ctx,
+            ctx.classe_secao_titulo,
             estaca,
             texto(
                 [cx, cy_ + 0.5],
@@ -807,7 +943,8 @@ pub(crate) fn pecas_das_secoes(
         }
         for (k, valor) in areas.into_iter().enumerate() {
             pecas.push(peca_secao(
-                "SECAO_AREAS",
+                ctx,
+                ctx.classe_secao_areas,
                 estaca,
                 texto([cx, cb - 2.0 - k as f64], ALTURA_AREAS, valor),
             ));

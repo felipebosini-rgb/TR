@@ -9,10 +9,10 @@ use ocs_plugin_api::host::HostApi;
 use crate::canal::avisos;
 use crate::csv_saida::{gravar_ao_lado, nome_do_desenho};
 use crate::painel::{
-    PAINEL_VOLUMES, estacas_do_volume, marcar_falha, mostrar, painel_volumes, sem_repetir,
+    PAINEL_VOLUMES, estacas_do_volume, marcar_falha, mostrar, painel_volumes_em, sem_repetir,
     situacao_volumes,
 };
-use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
+use crate::projeto_calculo::{entrada_da_fonte, projeto_do_registro};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
@@ -20,12 +20,31 @@ pub(crate) const COMANDO: &str = "TRS_VOLUMES";
 
 /// Executa `TRS_VOLUMES`. Erros saem por `push_error` com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
+    executar_em(
+        host,
+        COMANDO,
+        crate::projeto_dwg::NOME,
+        PAINEL_VOLUMES,
+        "TRSul: volumes",
+        "volumes",
+    );
+}
+
+/// Versão parametrizada de cálculo e exibição de volumes (canal ou acesso).
+pub(crate) fn executar_em(
+    host: &mut dyn HostApi,
+    comando: &str,
+    registro: &str,
+    painel_id: &str,
+    painel_titulo: &str,
+    sufixo_csv: &str,
+) {
     // 1. Projeto para calcular.
-    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_do_registro(host, registro) {
         Ok(lido) => lido,
         Err(motivo) => {
-            marcar_falha(host, PAINEL_VOLUMES);
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            marcar_falha(host, painel_id);
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
     };
@@ -43,8 +62,8 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     let (volume, tin) = match calculado {
         None => {
             avisos(host, &avisos_do_projeto);
-            marcar_falha(host, PAINEL_VOLUMES);
-            host.push_error(&format!("{COMANDO}: o cálculo falhou sem resposta"));
+            marcar_falha(host, painel_id);
+            host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
             return;
         }
         Some(Err(erro)) => {
@@ -52,8 +71,8 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
                 host,
                 &sem_repetir(&[avisos_do_projeto.as_slice(), erro.avisos.as_slice()]),
             );
-            marcar_falha(host, PAINEL_VOLUMES);
-            host.push_error(&format!("{COMANDO}: {}", erro.mensagem));
+            marcar_falha(host, painel_id);
+            host.push_error(&format!("{comando}: {}", erro.mensagem));
             return;
         }
         Some(Ok(par)) => par,
@@ -86,7 +105,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         conteudo.push('\n');
         conteudo.push_str(csv);
     }
-    let (texto_csv, aviso_csv) = gravar_ao_lado(host, "volumes", &conteudo);
+    let (texto_csv, aviso_csv) = gravar_ao_lado(host, sufixo_csv, &conteudo);
     let arquivo = nome_do_desenho(host);
     let situacao = situacao_volumes(&arquivo, &volume.csv, &texto_csv, tin_falhou);
     if let Some(aviso) = aviso_csv
@@ -101,9 +120,16 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         Ok(csv) => Ok(csv.as_str()),
         Err(motivo) => Err(motivo.as_str()),
     };
-    let painel = painel_volumes(&volume.csv, tin_para_painel, &situacao);
+    let painel = painel_volumes_em(
+        painel_id,
+        painel_titulo,
+        comando,
+        &volume.csv,
+        tin_para_painel,
+        &situacao,
+    );
     if let Err(motivo) = mostrar(host, painel) {
-        host.push_error(&format!("{COMANDO}: {motivo}"));
+        host.push_error(&format!("{comando}: {motivo}"));
         return;
     }
 
@@ -120,7 +146,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     let corte = total.get(12).cloned().unwrap_or_default();
     let aterro = total.get(15).cloned().unwrap_or_default();
     host.push_info(&format!(
-        "{COMANDO}: {} estacas de {primeira} a {ultima}; corte total {corte} m³ e aterro {aterro} m³ (semissoma); painel «TRSul: volumes»",
+        "{comando}: {} estacas de {primeira} a {ultima}; corte total {corte} m³ e aterro {aterro} m³ (semissoma); painel «{painel_titulo}»",
         estacas.len()
     ));
 }

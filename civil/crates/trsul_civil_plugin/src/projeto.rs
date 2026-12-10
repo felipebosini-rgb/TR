@@ -165,12 +165,17 @@ pub(crate) fn pedido_da_resposta(mapa: &HashMap<String, DialogValue>) -> Result<
     }
 }
 
-/// `true` se o desenho tem o XRecord do projeto. Sem o dicionário, ou com erro de leitura, é `false`.
-pub(crate) fn tem_projeto(host: &dyn HostApi) -> bool {
+/// `true` se o desenho tem o XRecord `registro` no dicionário `TRSUL_CIVIL`.
+pub(crate) fn tem_registro(host: &dyn HostApi, registro: &str) -> bool {
     match host.list_xrecords(DICIONARIO) {
-        Ok(nomes) => nomes.iter().any(|n| n.eq_ignore_ascii_case(NOME)),
+        Ok(nomes) => nomes.iter().any(|n| n.eq_ignore_ascii_case(registro)),
         Err(_) => false,
     }
+}
+
+/// `true` se o desenho tem o XRecord do projeto. Sem o dicionário, ou com erro de leitura, é `false`.
+pub(crate) fn tem_projeto(host: &dyn HostApi) -> bool {
+    tem_registro(host, NOME)
 }
 
 /// `true` se o desenho tem objetos nativos do Civil 3D (classes `AECC*`).
@@ -288,31 +293,49 @@ fn importar(host: &mut dyn HostApi, caminho: &Path) {
     }
 }
 
-/// Texto do projeto guardado no desenho: `Ok(None)` se o desenho não tem projeto; `Err` se a leitura
-/// falha ou o registro está num formato que este plugin não lê.
-pub(crate) fn texto_do_desenho(host: &dyn HostApi) -> Result<Option<String>, String> {
-    if !tem_projeto(host) {
+/// Texto de um registro XRecord (`PROJETO` ou `ACESSO_NN`) guardado no desenho.
+pub(crate) fn texto_do_registro(
+    host: &dyn HostApi,
+    registro: &str,
+) -> Result<Option<String>, String> {
+    if !tem_registro(host, registro) {
         return Ok(None);
     }
     let entradas = host
-        .read_xrecord(DICIONARIO, NOME)
-        .map_err(|e| format!("não foi possível ler o projeto do desenho: {e}"))?;
+        .read_xrecord(DICIONARIO, registro)
+        .map_err(|e| format!("não foi possível ler o registro {registro} do desenho: {e}"))?;
     projeto_dwg::entradas_para_texto(&entradas)
         .map(Some)
         .map_err(|e| e.to_string())
 }
 
+/// Texto do projeto guardado no desenho: `Ok(None)` se o desenho não tem projeto; `Err` se a leitura
+/// falha ou o registro está num formato que este plugin não lê.
+pub(crate) fn texto_do_desenho(host: &dyn HostApi) -> Result<Option<String>, String> {
+    texto_do_registro(host, NOME)
+}
+
+/// Grava `texto` em `registro` (`PROJETO` ou `ACESSO_NN`): atualiza se já existe, senão cria.
+/// Devolve o número de linhas. NÃO abre grupo de desfazer (quem chama abre).
+pub(crate) fn gravar_registro(
+    host: &mut dyn HostApi,
+    registro: &str,
+    texto: &str,
+) -> Result<usize, String> {
+    let entradas = projeto_dwg::texto_para_entradas(texto).map_err(|e| e.to_string())?;
+    let linhas = texto.lines().count();
+    if tem_registro(host, registro) {
+        host.update_xrecord(DICIONARIO, registro, entradas)?;
+    } else {
+        host.create_xrecord(DICIONARIO, registro, entradas)?;
+    }
+    Ok(linhas)
+}
+
 /// Grava `texto` como o XRecord do projeto: atualiza se o desenho já tem projeto, senão cria.
 /// Devolve o número de linhas. NÃO abre grupo de desfazer (quem chama abre).
 pub(crate) fn gravar_texto(host: &mut dyn HostApi, texto: &str) -> Result<usize, String> {
-    let entradas = projeto_dwg::texto_para_entradas(texto).map_err(|e| e.to_string())?;
-    let linhas = texto.lines().count();
-    if tem_projeto(host) {
-        host.update_xrecord(DICIONARIO, NOME, entradas)?;
-    } else {
-        host.create_xrecord(DICIONARIO, NOME, entradas)?;
-    }
-    Ok(linhas)
+    gravar_registro(host, NOME, texto)
 }
 
 /// Texto do projeto guardado no desenho, ou o motivo de não haver (sem projeto ou leitura falha).

@@ -11,6 +11,8 @@ use ocs_plugin_api::host::HostApi;
 
 /// Id do painel de volumes (um por programa, não por desenho).
 pub(crate) const PAINEL_VOLUMES: &str = "br.trsul.civil.volumes";
+/// Id do painel de volumes de acesso.
+pub(crate) const PAINEL_ACESSO_VOLUMES: &str = "br.trsul.civil.acesso";
 /// Id do painel de hidráulica (um por programa, não por desenho).
 pub(crate) const PAINEL_HIDRAULICA: &str = "br.trsul.civil.hidraulica";
 /// Estacas mostradas nas tabelas por estaca; acima disso o painel corta e diz quantas há.
@@ -169,7 +171,27 @@ fn linhas_totais(superficies: Result<&str, &str>, total: &[String]) -> Vec<Vec<S
 /// Painel de volumes: totais por material, depois as tabelas por estaca (áreas, parciais e
 /// acumulados), com a linha `TOTAL` no fim. `superficies` é o CSV do volume entre superfícies, ou
 /// o motivo da falha; na falha, a tabela de totais sai da semissoma (linha `TOTAL`).
+#[cfg(test)]
 pub(crate) fn painel_volumes(
+    volumes_csv: &str,
+    superficies: Result<&str, &str>,
+    situacao: &str,
+) -> PanelDef {
+    painel_volumes_em(
+        PAINEL_VOLUMES,
+        "TRSul: volumes",
+        "TRS_VOLUMES",
+        volumes_csv,
+        superficies,
+        situacao,
+    )
+}
+
+/// Versão parametrizada do painel de volumes (canal ou acesso).
+pub(crate) fn painel_volumes_em(
+    id: &str,
+    titulo: &str,
+    comando_recalcular: &str,
     volumes_csv: &str,
     superficies: Result<&str, &str>,
     situacao: &str,
@@ -181,7 +203,7 @@ pub(crate) fn painel_volumes(
         linhas.push(total.clone());
     }
 
-    let mut painel = PanelDef::new(PAINEL_VOLUMES, "TRSul: volumes")
+    let mut painel = PanelDef::new(id, titulo)
         .with_width(LARGURA)
         .with_control(situacao_do_painel(situacao))
         .with_control(info(
@@ -262,7 +284,7 @@ pub(crate) fn painel_volumes(
     painel.with_control(DialogControl::Button {
         id: "recalcular".to_owned(),
         label: "Recalcular".to_owned(),
-        action: Some("TRS_VOLUMES".to_owned()),
+        action: Some(comando_recalcular.to_owned()),
         align_h: None,
         width: None,
     })

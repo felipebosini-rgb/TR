@@ -2,6 +2,7 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::acesso;
 use crate::canal;
 use crate::exportar_landxml;
 use crate::hidraulica;
@@ -30,6 +31,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     hidraulica::COMANDO,
     secao_tipo::COMANDO,
     usar_desenho::COMANDO,
+    acesso::COMANDO,
+    acesso::COMANDO_SECOES,
+    acesso::COMANDO_VOLUMES,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -103,6 +107,34 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO_EXECUTAR) {
         usar_desenho::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO) {
+        acesso::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_ABRIR) {
+        acesso::abrir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_EXECUTAR) {
+        acesso::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES) {
+        acesso::despachar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES_EXECUTAR) {
+        acesso::executar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES) {
+        acesso::despachar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES_EXECUTAR) {
+        acesso::executar_volumes(host);
         return true;
     }
     #[cfg(feature = "sondas")]

@@ -157,6 +157,32 @@ const GRUPOS: &[GrupoDef] = &[
             },
         ],
     },
+    GrupoDef {
+        titulo: "Acessos",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_ACESSO",
+                rotulo: "Acesso",
+                comando: "TRS_ACESSO",
+                grande: true,
+                icone: include_bytes!("../icones/acesso.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ACESSOSECOES",
+                rotulo: "Seções acesso",
+                comando: "TRS_ACESSOSECOES",
+                grande: false,
+                icone: include_bytes!("../icones/acesso_secoes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ACESSOVOLUMES",
+                rotulo: "Volumes acesso",
+                comando: "TRS_ACESSOVOLUMES",
+                grande: false,
+                icone: include_bytes!("../icones/acesso_volumes.svg"),
+            },
+        ],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -244,13 +270,14 @@ mod tests {
                 "Eixo e perfil",
                 "Desvio",
                 "Resultados",
-                "Projeto"
+                "Projeto",
+                "Acessos",
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 3, 2, 2]);
-        assert_eq!(contagens.iter().sum::<usize>(), 15);
+        assert_eq!(contagens, vec![4, 4, 3, 2, 2, 3]);
+        assert_eq!(contagens.iter().sum::<usize>(), 18);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -305,6 +332,14 @@ mod tests {
                 &[
                     ("Projeto", "TRS_PROJETO"),
                     ("Exportar LandXML", "TRS_EXPORTARLANDXML"),
+                ],
+            ),
+            (
+                "Acessos",
+                &[
+                    ("Acesso", "TRS_ACESSO"),
+                    ("Seções acesso", "TRS_ACESSOSECOES"),
+                    ("Volumes acesso", "TRS_ACESSOVOLUMES"),
                 ],
             ),
         ];

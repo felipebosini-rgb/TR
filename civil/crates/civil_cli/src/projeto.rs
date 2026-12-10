@@ -50,6 +50,21 @@ impl fmt::Display for ErroProjeto {
 
 impl std::error::Error for ErroProjeto {}
 
+/// Rampa máxima padrão de um acesso, em %.
+pub const RAMPA_MAXIMA_PADRAO: f64 = 12.0;
+/// Raio mínimo de curva padrão de um acesso, em m.
+pub const RAIO_MINIMO_PADRAO: f64 = 25.0;
+
+/// Tipo de estrutura do projeto (`canal` ou `acesso`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TipoProjeto {
+    /// Canal de desvio (padrão).
+    #[default]
+    Canal,
+    /// Acesso de obra (estrada de serviço com corte e aterro).
+    Acesso,
+}
+
 /// Origem dos dados geométricos do projeto (superfícies, eixo e perfil).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fonte {
@@ -171,6 +186,14 @@ pub enum ElementoDaAducao {
 /// O `projeto.txt` lido e validado.
 #[derive(Debug, Clone)]
 pub struct Projeto {
+    /// Nome livre do projeto (opcional; usado para identificar acessos no mesmo desenho).
+    pub nome: Option<String>,
+    /// Tipo do projeto (`canal` ou `acesso`).
+    pub tipo: TipoProjeto,
+    /// Rampa máxima permitida em acessos, em % (padrão 12).
+    pub rampa_maxima: f64,
+    /// Raio mínimo de curva horizontal permitido em acessos, em m (padrão 25).
+    pub raio_minimo: f64,
     /// Pasta do `projeto.txt` (base dos caminhos relativos).
     pub pasta: PathBuf,
     /// Origem dos dados geométricos (`landxml` ou `desenho`).
@@ -235,6 +258,10 @@ const CHAVES_POR_LADO: [&str; 8] = [
 
 /// Chaves fixas (fora as de lado e as `aducao.N`).
 const CHAVES_FIXAS: &[&str] = &[
+    "nome",
+    "tipo",
+    "acesso.rampa_maxima",
+    "acesso.raio_minimo",
     "fonte",
     "landxml",
     "superficie.terreno",
@@ -305,7 +332,9 @@ fn chave_conhecida(chave: &str) -> bool {
 fn chave_de_texto(chave: &str) -> bool {
     matches!(
         chave,
-        "fonte"
+        "nome"
+            | "tipo"
+            | "fonte"
             | "landxml"
             | "superficie.terreno"
             | "superficie.rocha"
@@ -483,6 +512,33 @@ impl Projeto {
     /// `aducao.vazao` e `aducao.queda_bruta` quando há qualquer `aducao.*`).
     pub fn ler(texto: &str, pasta: &Path) -> Result<Projeto, ErroProjeto> {
         let mapa = Mapa::ler(texto)?;
+        let nome = mapa.texto("nome").map(str::to_owned);
+        let tipo = match mapa.texto("tipo") {
+            None | Some("canal") => TipoProjeto::Canal,
+            Some("acesso") => TipoProjeto::Acesso,
+            Some(outro) => {
+                return Err(ErroProjeto::em(
+                    mapa.linha("tipo").unwrap_or(0),
+                    format!("`tipo`: «{outro}» não é `canal` nem `acesso`"),
+                ));
+            }
+        };
+        let rampa_maxima = match mapa.numero("acesso.rampa_maxima", Dominio::Positivo)? {
+            Some(v) if v > 100.0 => {
+                return Err(ErroProjeto::em(
+                    mapa.linha("acesso.rampa_maxima").unwrap_or(0),
+                    format!(
+                        "`acesso.rampa_maxima`: «{}» deve ser no máximo 100",
+                        mapa.texto("acesso.rampa_maxima").unwrap_or("")
+                    ),
+                ));
+            }
+            Some(v) => v,
+            None => RAMPA_MAXIMA_PADRAO,
+        };
+        let raio_minimo = mapa
+            .numero("acesso.raio_minimo", Dominio::Positivo)?
+            .unwrap_or(RAIO_MINIMO_PADRAO);
         let fonte = match mapa.texto("fonte") {
             None | Some("landxml") => Fonte::LandXml,
             Some("desenho") => Fonte::Desenho,
@@ -599,6 +655,10 @@ impl Projeto {
             }
         }
         Ok(Projeto {
+            nome,
+            tipo,
+            rampa_maxima,
+            raio_minimo,
             pasta: pasta.to_path_buf(),
             fonte,
             landxml,

@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use civil_alinhamento::{AvisoEixo, EixoPlanta, PerfilProjeto, estacas_de_calculo};
+use civil_alinhamento::{AvisoEixo, EixoPlanta, ElementoPlanta, PerfilProjeto, estacas_de_calculo};
 use civil_base::{ErroCivil, Estaca, Material, Talude, TipoTalude, tol};
 use civil_landxml::{AlinhamentoLido, ArquivoLandXml, Ignorado, PerfilLido, SuperficieLida};
 use civil_secao::{
@@ -14,7 +14,7 @@ use civil_secao::{
 use civil_superficie::{AvisosTin, Tin};
 
 use crate::formato::{CASAS_ANGULO, CASAS_FINAS, CASAS_METRICAS, fixo};
-use crate::projeto::{Fonte, ParametrosDoLado, Projeto};
+use crate::projeto::{Fonte, ParametrosDoLado, Projeto, TipoProjeto};
 
 /// Número máximo de estacas de um cálculo (100 km a cada metro). Acima disso o corredor
 /// levaria minutos e centenas de MB: o programa recusa e pede um intervalo maior.
@@ -595,11 +595,20 @@ pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calcu
             if rocha_tin.is_none() && matches!(a, civil_secao::AvisoSecao::SemRocha) {
                 continue;
             }
+            // Em acessos, aterro é normal: não sai aviso de margem sem contenção.
+            if projeto.tipo == TipoProjeto::Acesso
+                && matches!(a, civil_secao::AvisoSecao::MargemSemContencao(_))
+            {
+                continue;
+            }
             avisos.push(format!(
                 "estaca {}: {a}",
                 estaca_texto(s.estaca, projeto.comprimento_estaca)
             ));
         }
+    }
+    if projeto.tipo == TipoProjeto::Acesso {
+        avisos_de_acesso(projeto, &entrada.eixo, &entrada.perfil, &mut avisos);
     }
     for a in corredor.avisos() {
         avisos.push(match a {
@@ -622,4 +631,43 @@ pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calcu
         terreno: entrada.terreno.clone(),
         rocha: rocha_tin.cloned(),
     })
+}
+
+/// Avisos específicos de acessos: rampa entre PIVs consecutivos acima da máxima e curvas
+/// horizontais com raio abaixo do mínimo.
+fn avisos_de_acesso(
+    projeto: &Projeto,
+    eixo: &EixoPlanta,
+    perfil: &PerfilProjeto,
+    avisos: &mut Vec<String>,
+) {
+    for par in perfil.pivs().windows(2) {
+        let [a, b] = par else { continue };
+        let ds = b.estaca.metros() - a.estaca.metros();
+        if ds > tol::COMPRIMENTO {
+            let rampa_pct = (b.cota - a.cota).abs() / ds * 100.0;
+            if rampa_pct > projeto.rampa_maxima {
+                avisos.push(format!(
+                    "rampa de {}% entre as estacas {} e {} acima da máxima ({}%)",
+                    fixo(rampa_pct, 1),
+                    estaca_texto(a.estaca, projeto.comprimento_estaca),
+                    estaca_texto(b.estaca, projeto.comprimento_estaca),
+                    fixo(projeto.rampa_maxima, 1),
+                ));
+            }
+        }
+    }
+    for el in eixo.elementos() {
+        if let ElementoPlanta::Arco { inicio, centro, .. } = el.elemento() {
+            let raio = (inicio.x - centro.x).hypot(inicio.y - centro.y);
+            if raio < projeto.raio_minimo {
+                avisos.push(format!(
+                    "curva na estaca {} com raio de {} m abaixo do mínimo ({} m)",
+                    estaca_texto(el.estaca_inicio(), projeto.comprimento_estaca),
+                    fixo(raio, CASAS_METRICAS),
+                    fixo(projeto.raio_minimo, CASAS_METRICAS),
+                ));
+            }
+        }
+    }
 }

@@ -1,0 +1,6 @@
+landxml = corte.xml
+superficie.terreno = TOPOGRAFIA
+estacas.intervalo = 20
+secao.largura_fundo = 6
+secao.talude_solo = 1
+secao.talude_aterro = 1,5

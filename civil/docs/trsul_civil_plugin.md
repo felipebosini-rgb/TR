@@ -379,3 +379,26 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## Acessos de obra (`TRS_ACESSO`, `TRS_ACESSOSECOES`, `TRS_ACESSOVOLUMES`)
+
+- Armazenamento: cada acesso é gravado em XRecord próprio (`ACESSO_01` a `ACESSO_99`) no dicionário
+  `TRSUL_CIVIL`, com o mesmo esquema 1 do `PROJETO` (`tipo = acesso`, `fonte = desenho`, `nome` único).
+- Camadas: `TRS-ACESSO` (planta: plataforma, pés, cristas, bermas e estacas), `TRS-ACESSO-SECOES`
+  (seções transversais 1:1) e `TRS-ACESSO-ESCAVACAO` (malha 3D, criada desligada).
+- Classes XDATA: `ACESSO_PE`, `ACESSO_CRISTA`, `ACESSO_BERMA`, `ACESSO_ESTACA`, `ACESSO_ROTULO`,
+  `ACESSO_ESCAVACAO`, `ACESSO_SECAO_TERRENO`, `ACESSO_SECAO_ROCHA`, `ACESSO_SECAO_PROJETO`,
+  `ACESSO_SECAO_REVESTIMENTO`, `ACESSO_SECAO_GRADE`, `ACESSO_SECAO_TEXTO`, `ACESSO_SECAO_HACHURA`.
+  Toda entidade de acesso grava o nome do seu registro (`ACESSO_NN`) no fim do registro XDATA
+  `TRSUL_CIVIL`, garantindo que redesenhar um acesso preserve todos os demais no mesmo desenho.
+- Comandos:
+  - `TRS_ACESSO` (internos `TRS_ACESSO_ABRIR` e `TRS_ACESSO_EXECUTAR`): cadastra um novo acesso ou
+    edita um existente a partir de superfície TIN, rocha opcional, eixo e perfil nativos do desenho;
+    grava `ACESSO_NN` e desenha a planta.
+  - `TRS_ACESSOSECOES` (interno `TRS_ACESSOSECOES_EXECUTAR`): desenha as seções transversais do
+    acesso escolhido em `TRS-ACESSO-SECOES` (pergunta qual acesso quando há mais de um).
+  - `TRS_ACESSOVOLUMES` (interno `TRS_ACESSOVOLUMES_EXECUTAR`): exibe os volumes no painel
+    `br.trsul.civil.acesso` e grava `<desenho>-acesso-<nome>-volumes.csv` ao lado do DWG.
+- Faixa de opções: grupo `"Acessos"` na aba `"Usina"` com os botões `TRS_ACESSO`, `TRS_ACESSOSECOES`
+  e `TRS_ACESSOVOLUMES`.
+- Roteiro de integração: `scripts/plugin_acessos.py`, chamado pelo `ci.sh` quando `OCS_BIN` está definido.
