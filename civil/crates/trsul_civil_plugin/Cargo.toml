@@ -22,6 +22,7 @@ civil_secao = { path = "../civil_secao" }
 civil_superficie = { path = "../civil_superficie" }
 civil_landxml = { path = "../civil_landxml" }
 civil_bim = { path = "../civil_bim" }
+aco_lista = { path = "../aco_lista" }
 ocs_plugin_api = { path = "../../../crates/ocs_plugin_api", features = ["host"] }
 
 [lints]

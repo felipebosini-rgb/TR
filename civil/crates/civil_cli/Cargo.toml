@@ -27,3 +27,5 @@ civil_volume = { path = "../civil_volume" }
 civil_hidraulica = { path = "../civil_hidraulica" }
 civil_landxml = { path = "../civil_landxml" }
 civil_bim = { path = "../civil_bim" }
+aco_catalogo = { path = "../aco_catalogo" }
+aco_lista = { path = "../aco_lista" }

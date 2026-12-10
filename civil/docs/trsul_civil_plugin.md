@@ -348,6 +348,20 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Erro de validação do `TRS_HIDRAULICA` fecha a janela e a tabela digitada se perde.
 - A tabela da adução não é editável pela automação `--serve` (o roteiro só confere ida e volta).
 
+## Armaduras (etapa 6 — passos 6.4 e 6.5)
+- `armaduras`: comandos `TRS_ARMADURAIFC` (e interno `TRS_ARMADURAIFC_EXECUTAR`),
+  `TRS_POSICAOAVULSA` (e interno `TRS_POSICAOAVULSA_EXECUTAR`), `TRS_LISTAFERROS` e `TRS_CHAMADAS`.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Armaduras"` com botões e ícones SVG em `assets/icons/`.
+- XRecord `ARMADURAS` no dicionário `TRSUL_CIVIL` (esquema `1`): persiste `ListaDeFerros`
+  completa (posições, flags `avulsa`/`ajustada`, valores originais do modelo e avisos).
+- `TRS_LISTAFERROS`: desenha o quadro gráfico na camada `TRS-ARMADURA-QUADRO` (carimbo XDATA
+  `ARMADURA_QUADRO`) com `POS. | BIT. | QUANT. | C.UNT. | C.Tot. | OBS.` + `RESUMO +10%` e
+  exporta `<desenho>-ferros.csv` com BOM UTF-8.
+- `TRS_CHAMADAS`: desenha corte (`ARMADURA_CORTE_BARRA`), chamadas agrupadas (`N60`, `5N267`)
+  com carimbo `ARMADURA_CHAMADA_TEXTO` (guarda `id_chamada` e posição padrão para preservar a
+  posição de textos movidos pelo usuário ao redesenhar), e detalhes dobrados na camada
+  `TRS-ARMADURA-DETALHES` (`ARMADURA_DETALHE`) com etiqueta `N96 Ø12.5 mm C/15 cm C=500 cm`.
+
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
