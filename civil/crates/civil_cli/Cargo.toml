@@ -1,6 +1,6 @@
 [package]
 name = "civil_cli"
-description = "Programa de linha de comando trsul-civil: sumário de LandXML, volumes e hidráulica do canal"
+description = "Programa de linha de comando trsul-civil: sumário de LandXML, volumes, hidráulica e BIM"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,3 +26,4 @@ civil_secao = { path = "../civil_secao" }
 civil_volume = { path = "../civil_volume" }
 civil_hidraulica = { path = "../civil_hidraulica" }
 civil_landxml = { path = "../civil_landxml" }
+civil_bim = { path = "../civil_bim" }

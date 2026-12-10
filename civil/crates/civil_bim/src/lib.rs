@@ -1,0 +1,70 @@
+//! Motor BIM paramétrico da extensão civil do TRSul CAD.
+//!
+//! Fornece:
+//! - [`elementos`]: elementos estruturais e de infraestrutura paramétricos, validação estrita,
+//!   quantitativos analíticos determinísticos e resumo por tipo e pavimento;
+//! - [`geometria`]: geração de malha triangular 3D fechada e orientada (normal para fora) e
+//!   cálculo de volume pelo teorema da divergência;
+//! - [`ifc`]: exportação em `std` puro para arquivos STEP Physical File (`IFC2X3` e `IFC4`)
+//!   com estrutura espacial completa, geometria `IFCFACETEDBREP` e `Pset_TRSulQuantitativos`.
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+pub mod elementos;
+pub mod geometria;
+pub mod ifc;
+
+pub use elementos::{
+    ElementoBim, MaterialConcreto, QuantitativoElemento, ResumoProjetoBim, TipoElementoBim,
+    TotaisGrupo, resumir_projeto,
+};
+pub use geometria::{MalhaBim, gerar_malha, volume_malha_fechada};
+pub use ifc::{ProjetoBim, VersaoIfc, exportar_ifc};
+
+/// Erro retornado pelas operações do motor BIM.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErroBim {
+    /// Dimensão numérica inválida (não finita ou menor/igual a zero quando positivo exigido).
+    DimensaoInvalida {
+        /// Nome do campo inválido.
+        campo: String,
+        /// Valor recebido.
+        valor: f64,
+    },
+    /// Parâmetro textual ou estrutural inválido.
+    ParametroInvalido {
+        /// Descrição do problema.
+        mensagem: String,
+    },
+    /// Geometria degenerada (comprimento nulo, polígono sem área ou malha aberta/inválida).
+    GeometriaDegenerada {
+        /// Descrição da degeneração.
+        mensagem: String,
+    },
+    /// Projeto sem elementos para processar.
+    ProjetoVazio,
+    /// Identificador repetido entre elementos do mesmo projeto.
+    IdDuplicado {
+        /// Identificador duplicado.
+        id: String,
+    },
+}
+
+impl fmt::Display for ErroBim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErroBim::DimensaoInvalida { campo, valor } => {
+                write!(f, "dimensão inválida em `{campo}`: {valor}")
+            }
+            ErroBim::ParametroInvalido { mensagem } => write!(f, "parâmetro inválido: {mensagem}"),
+            ErroBim::GeometriaDegenerada { mensagem } => {
+                write!(f, "geometria degenerada: {mensagem}")
+            }
+            ErroBim::ProjetoVazio => write!(f, "projeto BIM sem elementos"),
+            ErroBim::IdDuplicado { id } => write!(f, "identificador de elemento duplicado: `{id}`"),
+        }
+    }
+}
+
+impl std::error::Error for ErroBim {}

@@ -11,6 +11,7 @@
 //! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
 //!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
 //! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
+//! - `trsul-civil bim --entrada PROJETO.json --ifc SAIDA.ifc`: quantitativos BIM e IFC;
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
@@ -23,6 +24,7 @@
 //! 0 ok, 1 erro nos dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
+mod cmd_bim;
 mod cmd_corredor;
 mod cmd_exportar;
 mod cmd_hidraulica;
@@ -35,6 +37,7 @@ pub mod projeto;
 
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
+pub use cmd_bim::bim;
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
@@ -64,6 +67,7 @@ uso:
   trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
+  trsul-civil bim --entrada J --ifc I quantitativos BIM e exportação IFC4/IFC2X3
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -89,6 +93,7 @@ pub struct Saida {
 pub fn executar(args: &[String]) -> Saida {
     let resposta = match args {
         [] => Err(ErroCli::uso("faltou o comando")),
+        [c, resto @ ..] if c == "bim" => bim(resto),
         [c] if e_ajuda(c) => {
             return Saida {
                 stdout: AJUDA.to_owned(),
@@ -126,7 +131,7 @@ pub fn executar(args: &[String]) -> Saida {
             stderr.push_str(&linha("erro", &e.mensagem));
             if e.codigo == 2 {
                 stderr.push_str(
-                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ajuda> [ARQUIVO]\n",
+                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|bim|ajuda> [ARQUIVO]\n",
                 );
             }
             Saida {

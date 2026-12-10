@@ -151,11 +151,19 @@ name = "civil_base"
 version = "0.1.0"
 
 [[package]]
+name = "civil_bim"
+version = "0.1.0"
+dependencies = [
+ "civil_base",
+]
+
+[[package]]
 name = "civil_cli"
 version = "0.1.0"
 dependencies = [
  "civil_alinhamento",
  "civil_base",
+ "civil_bim",
  "civil_hidraulica",
  "civil_landxml",
  "civil_secao",
