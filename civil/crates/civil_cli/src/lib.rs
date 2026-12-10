@@ -35,20 +35,23 @@ pub mod projeto;
 
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
-pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto};
+pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto, corredor_do_projeto_com};
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
-    terreno_final_do_projeto,
+    exportar_do_projeto_com, terreno_final_do_projeto, terreno_final_do_projeto_com,
 };
 use cmd_exportar::{exportar, ficha};
 pub use cmd_exportar::{ficha_secao_tipo, landxml_do_projeto};
 pub use cmd_hidraulica::{
     LinhaCanal, csv_do_canal, csv_do_circuito, hidraulica, hidraulica_do_projeto,
+    hidraulica_do_projeto_com,
 };
 pub use cmd_sumario::{csv_do_sumario, sumario};
-pub use cmd_superficies::{csv_das_superficies, superficies, superficies_do_projeto};
-pub use cmd_volumes::{csv_do_volume, volumes, volumes_do_projeto};
-pub use comum::{Corpo, ErroCli, MAX_ESTACAS, estaca_texto};
+pub use cmd_superficies::{
+    csv_das_superficies, superficies, superficies_do_projeto, superficies_do_projeto_com,
+};
+pub use cmd_volumes::{csv_do_volume, volumes, volumes_do_projeto, volumes_do_projeto_com};
+pub use comum::{Corpo, Entrada, ErroCli, MAX_ESTACAS, entrada_do_landxml, estaca_texto};
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\

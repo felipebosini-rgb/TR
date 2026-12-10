@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use civil_cli::projeto::Projeto;
+use civil_cli::projeto::{Fonte, Projeto};
+use civil_cli::{Entrada, ErroCli, entrada_do_landxml};
 use ocs_plugin_api::host::HostApi;
 
 use crate::landxml_dwg::{self, RegistroLandXml};
+use crate::leitura_nativa::{DadosNativosBrutos, extrair_dados_nativos, montar_entrada_nativa};
 use crate::projeto::texto_do_desenho;
 use crate::projeto_dwg::DICIONARIO;
 
@@ -39,7 +41,33 @@ pub(crate) fn mudou(salvo: &RegistroLandXml, atual: &RegistroLandXml) -> bool {
 /// # Erros
 /// Sem projeto no desenho, projeto incompleto ou inválido, LandXML ausente (também na pasta do
 /// desenho), ou arquivo que não se consegue ler.
-pub(crate) fn projeto_para_calcular(host: &dyn HostApi) -> Result<(Projeto, Vec<String>), String> {
+/// Fonte geométrica do projeto pronta para o fio de cálculo.
+#[derive(Debug, Clone)]
+pub(crate) enum FonteCalculo {
+    LandXml,
+    Desenho(Box<DadosNativosBrutos>),
+}
+
+/// Constrói a [`Entrada`] a partir da fonte escolhida (para rodar dentro do fio com pulso).
+pub(crate) fn entrada_da_fonte(
+    projeto: &Projeto,
+    fonte: &FonteCalculo,
+) -> Result<Entrada, ErroCli> {
+    let res = match fonte {
+        FonteCalculo::LandXml => entrada_do_landxml(projeto),
+        FonteCalculo::Desenho(brutos) => montar_entrada_nativa(brutos).map_err(ErroCli::dados),
+    };
+    res.map_err(|mut e| {
+        let mut todos = projeto.avisos.clone();
+        todos.append(&mut e.avisos);
+        e.avisos = todos;
+        e
+    })
+}
+
+pub(crate) fn projeto_para_calcular(
+    host: &dyn HostApi,
+) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
     let texto = texto_do_desenho(host)?.ok_or_else(|| {
         "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
             .to_owned()
@@ -47,6 +75,11 @@ pub(crate) fn projeto_para_calcular(host: &dyn HostApi) -> Result<(Projeto, Vec<
     let mut projeto = Projeto::ler(&texto, Path::new(""))
         .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;
     let mut avisos = Vec::new();
+
+    if projeto.fonte == Fonte::Desenho {
+        let brutos = extrair_dados_nativos(host.document(), &projeto)?;
+        return Ok((projeto, FonteCalculo::Desenho(Box::new(brutos)), avisos));
+    }
 
     let pasta_do_dwg = host
         .document_path(host.tab_id())
@@ -82,7 +115,7 @@ pub(crate) fn projeto_para_calcular(host: &dyn HostApi) -> Result<(Projeto, Vec<
                 .to_owned(),
         );
     }
-    Ok((projeto, avisos))
+    Ok((projeto, FonteCalculo::LandXml, avisos))
 }
 
 #[cfg(test)]
@@ -159,7 +192,7 @@ mod testes {
             landxml_dwg::NOME.to_owned(),
             landxml_dwg::para_entradas(&salvo),
         );
-        let (_, avisos) = projeto_para_calcular(&h).unwrap();
+        let (_, _, avisos) = projeto_para_calcular(&h).unwrap();
         assert!(
             avisos
                 .iter()
@@ -170,7 +203,7 @@ mod testes {
             landxml_dwg::NOME.to_owned(),
             landxml_dwg::para_entradas(&arquivo),
         );
-        let (_, avisos) = projeto_para_calcular(&h).unwrap();
+        let (_, _, avisos) = projeto_para_calcular(&h).unwrap();
         assert!(avisos.is_empty(), "{avisos:?}");
     }
 

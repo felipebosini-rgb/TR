@@ -1,7 +1,9 @@
 //! Comando `TRS_VOLUMES` (passo 4D, D3): volumes por semissoma e volume entre superfícies, num fio
 //! com pulso. Sem janela e sem gravar no desenho: sai o CSV ao lado do DWG e o painel lateral.
 
-use civil_cli::{Corpo, ErroCli, superficies_do_projeto, volumes_do_projeto};
+use civil_cli::{Corpo, ErroCli, superficies_do_projeto_com, volumes_do_projeto_com};
+#[cfg(test)]
+use civil_cli::{superficies_do_projeto, volumes_do_projeto};
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal::avisos;
@@ -10,7 +12,7 @@ use crate::painel::{
     PAINEL_VOLUMES, estacas_do_volume, marcar_falha, mostrar, painel_volumes, sem_repetir,
     situacao_volumes,
 };
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
@@ -19,7 +21,7 @@ pub(crate) const COMANDO: &str = "TRS_VOLUMES";
 /// Executa `TRS_VOLUMES`. Erros saem por `push_error` com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
     // 1. Projeto para calcular.
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES);
@@ -31,10 +33,11 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     // 2. Volume e, só se ele deu certo, as superfícies, no mesmo fio com pulso.
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "calculando volumes", move || {
-        let volume = volumes_do_projeto(&para_o_fio)?;
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        let volume = volumes_do_projeto_com(&para_o_fio, &entrada)?;
         Ok::<(Corpo, Result<Corpo, ErroCli>), ErroCli>((
             volume,
-            superficies_do_projeto(&para_o_fio),
+            superficies_do_projeto_com(&para_o_fio, &entrada),
         ))
     });
     let (volume, tin) = match calculado {

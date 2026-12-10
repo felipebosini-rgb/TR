@@ -2,13 +2,13 @@
 //! estaca, em grade e na escala 1:1, com a área de cada corte. Sem janela; não mexe na planta do
 //! `TRS_CANALDESVIO` (só apaga as entidades `SECAO_*` que ele mesmo criou antes).
 
-use civil_cli::{ErroCli, corredor_do_projeto};
+use civil_cli::{ErroCli, corredor_do_projeto_com};
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal::avisos;
 use crate::canal_escrita::{Camada, desenhar};
 use crate::desenho_canal::{CAMADA_SECOES, Peca, pecas_das_secoes};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
@@ -31,7 +31,7 @@ const CLASSES: [&str; 10] = [
 
 /// Executa `TRS_SECOES`. Os erros saem por `push_error`, com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -40,7 +40,8 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     };
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "calculando o corredor", move || {
-        let corredor = corredor_do_projeto(&para_o_fio)?;
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        let corredor = corredor_do_projeto_com(&para_o_fio, &entrada)?;
         let pecas: Result<Vec<Peca>, String> = pecas_das_secoes(&corredor, &para_o_fio);
         Ok::<_, ErroCli>((corredor, pecas))
     });

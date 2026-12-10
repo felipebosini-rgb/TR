@@ -73,7 +73,8 @@ LandXML sintético dos testes: `exemplos/projeto-exemplo.txt`.
 
 | Chave | Obrigatória | Padrão e observações |
 |---|---|---|
-| `landxml` | sim | caminho do LandXML |
+| `fonte` | não | `landxml` (padrão) ou `desenho` (outro valor dá erro com o número da linha); com `fonte = desenho`, `landxml` é opcional e o binário `trsul-civil` recusa com `"este projeto lê do desenho; rode no CAD"` |
+| `landxml` | se `fonte = landxml` | caminho do LandXML (se vier com `fonte = desenho`, sai o aviso `"landxml ignorado porque fonte = desenho"`) |
 | `superficie.terreno` | sim | nome da superfície (veja `sumario`) |
 | `superficie.rocha` | não | sem ela, todo o corte é solo e sai um aviso |
 | `eixo` | não | nome do alinhamento; se omitido, vale o único do arquivo (senão erro listando os nomes); nome repetido no arquivo é erro; alinhamento com defeito pulado na leitura, quando escolhido, dá o erro dele com o nome |
@@ -230,6 +231,8 @@ A lib (`civil_cli`) expõe as três funções de cálculo que recebem um `Projet
 `(&Projeto) -> Result<Corpo, ErroCli>`. O plugin `trsul_civil_plugin` valida o `projeto.txt` com
 `Projeto::ler`; as três funções ficam prontas para o cálculo dentro do CAD. A saída é idêntica à do
 binário com o mesmo projeto.
+
+Para cálculo a partir de uma [`Entrada`] já montada (ex.: objetos nativos lidos no CAD pelo plugin), a lib expõe `pub struct Entrada`, `entrada_do_landxml(&Projeto) -> Result<Entrada, ErroCli>` e as variantes `_com`: `volumes_do_projeto_com`, `superficies_do_projeto_com`, `hidraulica_do_projeto_com`, `terreno_final_do_projeto_com`, `exportar_do_projeto_com` e `corredor_do_projeto_com` (todas idênticas byte a byte às funções sem `_com` quando alimentadas por `entrada_do_landxml`).
 
 `corredor_do_projeto(&Projeto) -> Result<CorredorDoProjeto, ErroCli>` calcula o corredor (seções, origem,
 eixo, perfil e avisos) para o desenho do canal; `estaca_texto(Estaca, comprimento)` formata a estaca
