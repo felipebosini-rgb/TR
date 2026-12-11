@@ -14,7 +14,7 @@ pub(crate) static MANIFESTO: PluginManifest = PluginManifest {
     description: "Extensão civil do TRSul CAD (PCHs e UHEs)",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 90,
-    xdata_apps: &["TRSUL_CIVIL"],
+    xdata_apps: &["TRSUL_CIVIL", "TRSBIM"],
     command_prefixes: &["TRS_"],
 };
 
@@ -53,13 +53,13 @@ mod testes {
         )));
         assert!(tem_linha(&format!("api_version = {API_VERSION}")));
         assert!(tem_linha("command_prefixes = [\"TRS_\"]"));
-        assert!(tem_linha("xdata_apps = [\"TRSUL_CIVIL\"]"));
+        assert!(tem_linha("xdata_apps = [\"TRSUL_CIVIL\", \"TRSBIM\"]"));
         assert!(tem_linha(&format!(
             "ribbon_order = {}",
             MANIFESTO.ribbon_order
         )));
         assert_eq!(MANIFESTO.command_prefixes, &["TRS_"]);
-        assert_eq!(MANIFESTO.xdata_apps, &["TRSUL_CIVIL"]);
+        assert_eq!(MANIFESTO.xdata_apps, &["TRSUL_CIVIL", "TRSBIM"]);
     }
 
     #[test]

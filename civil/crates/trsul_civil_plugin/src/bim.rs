@@ -1,0 +1,2279 @@
+//! Integração do motor BIM (`civil_bim`) no plugin CAD `trsul_civil_plugin`.
+//!
+//! Fornece criação 3D paramétrica de elementos estruturais e de infraestrutura (`TRS_PILAR`,
+//! `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO`, `TRS_BIM`), quantitativos
+//! agregados com painel dedicado e CSV (`TRS_BIMQUANTITATIVOS`), e exportação IFC4/IFC2X3
+//! (`TRS_EXPORTARIFC`).
+//!
+//! Persistência no DWG:
+//! - XData `"TRSBIM"` em cada entidade criada (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`,
+//!   `area_forma_m2`, `peso_kn`);
+//! - XRecord `"TRS_BIM_PROJETO"` no dicionário `"TRSUL_CIVIL"` com a definição completa do
+//!   `ProjetoBim`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use civil_base::tol;
+use civil_bim::{
+    ElementoBim, MalhaBim, MaterialConcreto, ProjetoBim, QuantitativoElemento, ResumoProjetoBim,
+    VersaoIfc, exportar_ifc_com_armaduras, gerar_malha, resumir_projeto,
+};
+use ocs_plugin_api::dialog::{
+    DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, PanelDef,
+};
+use ocs_plugin_api::host::document::entities::{PolyfaceFace, PolyfaceMesh, PolyfaceVertex};
+use ocs_plugin_api::host::document::types::Vector3;
+use ocs_plugin_api::host::{
+    CommandStep, EntityType, ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig,
+    SolidOperation, SolidPrimitive, XDataValue, XRecordEntry, XRecordValue,
+};
+
+use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, nome_do_desenho};
+use crate::painel::{marcar_falha, mostrar};
+use crate::projeto::vencido;
+use crate::projeto_dwg::DICIONARIO;
+
+/// Aplicação XDATA para carimbo dos elementos BIM no desenho.
+pub(crate) const APP_XDATA_BIM: &str = "TRSBIM";
+/// Nome do XRecord que guarda o projeto BIM completo no dicionário `TRSUL_CIVIL`.
+pub(crate) const XRECORD_BIM_PROJETO: &str = "TRS_BIM_PROJETO";
+/// Nome do XRecord opcional para caminho/versão de exportação IFC automatizada.
+pub(crate) const XRECORD_BIM_EXPORTAR: &str = "TRS_BIM_EXPORTAR";
+/// Camada padrão onde os elementos 3D BIM são criados.
+pub(crate) const CAMADA_BIM: &str = "TRSul-BIM";
+/// Id do painel lateral de quantitativos BIM.
+pub(crate) const PAINEL_BIM: &str = "br.trsul.civil.bim";
+/// Versão do esquema do XRecord `TRS_BIM_PROJETO`.
+const VERSAO_ESQUEMA_BIM: i16 = 1;
+
+/// Comando geral de acesso rápido ao módulo BIM.
+pub(crate) const COMANDO_BIM: &str = "TRS_BIM";
+/// Comando de criação de pilar 3D (retangular ou circular).
+pub(crate) const COMANDO_PILAR: &str = "TRS_PILAR";
+/// Comando de criação de viga 3D.
+pub(crate) const COMANDO_VIGA: &str = "TRS_VIGA";
+/// Comando de criação de laje maciça 3D.
+pub(crate) const COMANDO_LAJE: &str = "TRS_LAJE";
+/// Comando de criação de sapata isolada 3D.
+pub(crate) const COMANDO_SAPATA: &str = "TRS_SAPATA";
+/// Comando de criação de muro de arrimo 3D.
+pub(crate) const COMANDO_MURO: &str = "TRS_MURO";
+/// Comando de criação de bueiro celular 3D.
+pub(crate) const COMANDO_BUEIRO: &str = "TRS_BUEIRO";
+/// Comando interno que materializa o elemento pendente após submissão de diálogo.
+pub(crate) const COMANDO_EXECUTAR_ELEMENTO: &str = "TRS_BIM_EXECUTAR";
+/// Comando de quantitativos BIM (painel + CSV).
+pub(crate) const COMANDO_QUANTITATIVOS: &str = "TRS_BIMQUANTITATIVOS";
+/// Comando de exportação IFC.
+pub(crate) const COMANDO_EXPORTAR_IFC: &str = "TRS_EXPORTARIFC";
+/// Comando interno que grava o `.ifc` após submissão do diálogo `TRS_EXPORTARIFC`.
+pub(crate) const COMANDO_EXPORTAR_IFC_EXECUTAR: &str = "TRS_EXPORTARIFC_EXECUTAR";
+
+type PedidoIfc = (PathBuf, VersaoIfc);
+type Pendente<T> = Mutex<Option<(Instant, Result<T, String>)>>;
+
+static PENDENTE_ELEMENTO: Pendente<ElementoBim> = Mutex::new(None);
+static PENDENTE_IFC: Pendente<PedidoIfc> = Mutex::new(None);
+
+fn guardar_elemento(res: Result<ElementoBim, String>) {
+    if let Ok(mut g) = PENDENTE_ELEMENTO.lock() {
+        *g = Some((Instant::now(), res));
+    }
+}
+
+fn tirar_elemento() -> Result<Option<Result<ElementoBim, String>>, ()> {
+    let mut g = PENDENTE_ELEMENTO.lock().map_err(|_| ())?;
+    let item = g.take();
+    Ok(item.and_then(|(quando, r)| (!vencido(quando, Instant::now())).then_some(r)))
+}
+
+fn guardar_ifc(res: Result<PedidoIfc, String>) {
+    if let Ok(mut g) = PENDENTE_IFC.lock() {
+        *g = Some((Instant::now(), res));
+    }
+}
+
+fn tirar_ifc() -> Result<Option<Result<PedidoIfc, String>>, ()> {
+    let mut g = PENDENTE_IFC.lock().map_err(|_| ())?;
+    let item = g.take();
+    Ok(item.and_then(|(quando, r)| (!vencido(quando, Instant::now())).then_some(r)))
+}
+
+// --------------------------------------------------------------------------
+// Despacho dos comandos públicos e internos
+// --------------------------------------------------------------------------
+
+pub(crate) fn despachar_bim(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaBim));
+}
+
+pub(crate) fn despachar_pilar(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Pilar));
+}
+
+pub(crate) fn despachar_viga(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Viga));
+}
+
+pub(crate) fn despachar_laje(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Laje));
+}
+
+pub(crate) fn despachar_sapata(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Sapata));
+}
+
+pub(crate) fn despachar_muro(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Muro));
+}
+
+pub(crate) fn despachar_bueiro(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(JanelaElemento::Bueiro));
+}
+
+pub(crate) fn executar_elemento_pendente(host: &mut dyn HostApi) {
+    let pendente = match tirar_elemento() {
+        Ok(p) => p,
+        Err(()) => {
+            host.push_error(&format!(
+                "{COMANDO_EXECUTAR_ELEMENTO}: estado interno envenenado; repita o comando"
+            ));
+            return;
+        }
+    };
+    let elemento = match pendente {
+        None => {
+            host.push_error(&format!(
+                "{COMANDO_EXECUTAR_ELEMENTO} é interno; use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
+                 TRS_SAPATA, TRS_MURO ou TRS_BUEIRO"
+            ));
+            return;
+        }
+        Some(Err(motivo)) => {
+            host.push_error(&format!("TRS_BIM: {motivo}"));
+            return;
+        }
+        Some(Ok(elem)) => elem,
+    };
+    if let Err(erro) = criar_elemento(host, elemento) {
+        host.push_error(&format!("TRS_BIM: {erro}"));
+    }
+}
+
+pub(crate) fn executar_quantitativos(host: &mut dyn HostApi) {
+    if let Err(erro) = rodar_quantitativos(host) {
+        marcar_falha(host, PAINEL_BIM);
+        host.push_error(&format!("{COMANDO_QUANTITATIVOS}: {erro}"));
+    }
+}
+
+pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
+    let projeto = match carregar_projeto_ativo(host) {
+        Ok(p) => p,
+        Err(erro) => {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+            return;
+        }
+    };
+    if projeto.elementos.is_empty() {
+        host.push_error(&format!(
+            "{COMANDO_EXPORTAR_IFC}: desenho sem elementos BIM; crie elementos com TRS_PILAR, \
+             TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO"
+        ));
+        return;
+    }
+
+    if let Some((caminho, versao)) = ler_config_exportacao_xrecord(host) {
+        if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao) {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+        }
+        return;
+    }
+
+    let padrao = caminho_sugerido_ifc(caminho_do_desenho(host).as_deref());
+    host.start_interactive(Box::new(JanelaExportarIfc { padrao }));
+}
+
+pub(crate) fn executar_exportar_ifc(host: &mut dyn HostApi) {
+    let pendente = match tirar_ifc() {
+        Ok(p) => p,
+        Err(()) => {
+            host.push_error(&format!(
+                "{COMANDO_EXPORTAR_IFC_EXECUTAR}: estado interno envenenado; repita o comando"
+            ));
+            return;
+        }
+    };
+    let (caminho, versao) = match pendente {
+        None => {
+            host.push_error(&format!(
+                "{COMANDO_EXPORTAR_IFC_EXECUTAR} é interno; use {COMANDO_EXPORTAR_IFC}"
+            ));
+            return;
+        }
+        Some(Err(motivo)) => {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {motivo}"));
+            return;
+        }
+        Some(Ok(par)) => par,
+    };
+
+    let projeto = match carregar_projeto_ativo(host) {
+        Ok(p) => p,
+        Err(erro) => {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+            return;
+        }
+    };
+    if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao) {
+        host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+    }
+}
+
+// --------------------------------------------------------------------------
+// Materialização 3D, XData "TRSBIM", idempotência e XRecord "TRS_BIM_PROJETO"
+// --------------------------------------------------------------------------
+
+/// Cria ou atualiza um elemento BIM no desenho:
+/// 1. Valida geometria e calcula quantitativo;
+/// 2. Remove entidades anteriores com o mesmo `id` em XData `"TRSBIM"` (idempotência);
+/// 3. Materializa o sólido 3D (`SolidOperation::Create`) ou malha (`EntityType::PolyfaceMesh`);
+/// 4. Grava o carimbo XData `"TRSBIM"` na entidade criada;
+/// 5. Atualiza o XRecord `"TRS_BIM_PROJETO"`.
+pub(crate) fn criar_elemento(
+    host: &mut dyn HostApi,
+    elemento: ElementoBim,
+) -> Result<Handle, String> {
+    elemento.validar().map_err(|e| e.to_string())?;
+    let quantitativo = elemento.quantitativo().map_err(|e| e.to_string())?;
+
+    host.add_layer(LayerConfig {
+        name: CAMADA_BIM.to_owned(),
+        ..Default::default()
+    });
+
+    host.begin_undo_group(&format!("TRSul BIM: {}", elemento.id()));
+
+    let resultado = (|| -> Result<Handle, String> {
+        let anteriores = handles_bim_por_id(host, elemento.id());
+        if !anteriores.is_empty() {
+            let removidos = host.remove_entities(anteriores.clone());
+            let ok = removidos.len() == anteriores.len() && removidos.into_iter().all(|v| v);
+            if !ok {
+                return Err(format!(
+                    "não foi possível remover a entidade anterior do elemento `{}`",
+                    elemento.id()
+                ));
+            }
+        }
+
+        let handle = materializar_geometria(host, &elemento)?;
+        let carimbo = montar_carimbo_bim(&elemento, &quantitativo);
+        if !host.write_record(handle, carimbo) {
+            let _ = host.remove_entity(handle);
+            return Err(format!(
+                "a base recusou gravar o carimbo XData `{APP_XDATA_BIM}` no elemento `{}`",
+                elemento.id()
+            ));
+        }
+
+        let mut projeto = ler_projeto_xrecord(host)?.unwrap_or_else(projeto_bim_padrao);
+        if let Some(existente) = projeto
+            .elementos
+            .iter_mut()
+            .find(|e| e.id() == elemento.id())
+        {
+            *existente = elemento.clone();
+        } else {
+            projeto.elementos.push(elemento.clone());
+        }
+        gravar_projeto_xrecord(host, &projeto)?;
+        Ok(handle)
+    })();
+
+    host.end_undo_group();
+
+    match resultado {
+        Ok(handle) => {
+            host.set_dirty();
+            host.push_info(&format!(
+                "TRSul BIM: {} `{}` criado ({:.3} m³, fôrma {:.3} m², {:.2} kN)",
+                quantitativo.tipo.rotulo(),
+                quantitativo.id,
+                quantitativo.volume_m3,
+                quantitativo.area_forma_m2,
+                quantitativo.peso_kn
+            ));
+            Ok(handle)
+        }
+        Err(erro) => Err(erro),
+    }
+}
+
+fn materializar_geometria(
+    host: &mut dyn HostApi,
+    elemento: &ElementoBim,
+) -> Result<Handle, String> {
+    if let Some(primitiva) = primitiva_ortogonal(elemento) {
+        let handle = host.solid_operation(SolidOperation::Create {
+            primitive: primitiva,
+            layer: Some(CAMADA_BIM.to_owned()),
+        })?;
+        if handle.is_null() {
+            return Err(format!(
+                "a base retornou handle nulo ao criar sólido 3D para `{}`",
+                elemento.id()
+            ));
+        }
+        return Ok(handle);
+    }
+
+    let malha = gerar_malha(elemento).map_err(|e| e.to_string())?;
+    let entidade = malha_para_polyface(&malha)?;
+    let handle = host.add_entity(entidade);
+    if handle.is_null() {
+        return Err(format!(
+            "a base recusou adicionar PolyfaceMesh para `{}`",
+            elemento.id()
+        ));
+    }
+    Ok(handle)
+}
+
+/// Retorna `Some(SolidPrimitive)` quando o elemento é prismático/cilíndrico ortogonal simples.
+/// Elementos rotacionados, inclinados ou compostos retornam `None` e são materializados via
+/// `PolyfaceMesh` a partir de `civil_bim::gerar_malha`.
+fn primitiva_ortogonal(elemento: &ElementoBim) -> Option<SolidPrimitive> {
+    match elemento {
+        ElementoBim::PilarRetangular {
+            base,
+            largura,
+            profundidade,
+            altura,
+            rotacao_rad,
+            ..
+        } if tol::nulo_angulo(*rotacao_rad) => Some(SolidPrimitive::Box {
+            center: [base[0], base[1], base[2] + 0.5 * altura],
+            size: [*largura, *profundidade, *altura],
+        }),
+        ElementoBim::PilarCircular {
+            base,
+            diametro,
+            altura,
+            ..
+        } => Some(SolidPrimitive::Cylinder {
+            center: *base,
+            radius: 0.5 * diametro,
+            height: *altura,
+        }),
+        ElementoBim::VigaRetangular {
+            inicio,
+            fim,
+            largura,
+            altura,
+            ..
+        } => {
+            let dx = fim[0] - inicio[0];
+            let dy = fim[1] - inicio[1];
+            let dz = fim[2] - inicio[2];
+            if !tol::nulo_comprimento(dz) {
+                return None;
+            }
+            let centro = [
+                0.5 * (inicio[0] + fim[0]),
+                0.5 * (inicio[1] + fim[1]),
+                inicio[2],
+            ];
+            if tol::nulo_comprimento(dy) && !tol::nulo_comprimento(dx) {
+                Some(SolidPrimitive::Box {
+                    center: centro,
+                    size: [dx.abs(), *largura, *altura],
+                })
+            } else if tol::nulo_comprimento(dx) && !tol::nulo_comprimento(dy) {
+                Some(SolidPrimitive::Box {
+                    center: centro,
+                    size: [*largura, dy.abs(), *altura],
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Converte uma `MalhaBim` fechada em `EntityType::PolyfaceMesh` na camada `TRSul-BIM`.
+fn malha_para_polyface(malha: &MalhaBim) -> Result<EntityType, String> {
+    if malha.vertices.len() < 3 || malha.faces_triangulares.is_empty() {
+        return Err("malha BIM sem vértices ou faces suficientes".to_owned());
+    }
+    let mut mesh = PolyfaceMesh::new();
+    mesh.common.layer = CAMADA_BIM.to_owned();
+    let mut ids_vertices = Vec::with_capacity(malha.vertices.len());
+    for v in &malha.vertices {
+        ids_vertices.push(mesh.add_vertex(PolyfaceVertex::new(Vector3::new(v[0], v[1], v[2]))));
+    }
+    for tri in &malha.faces_triangulares {
+        let i0 = ids_vertices
+            .get(tri[0])
+            .copied()
+            .ok_or_else(|| "índice de vértice fora da malha".to_owned())?;
+        let i1 = ids_vertices
+            .get(tri[1])
+            .copied()
+            .ok_or_else(|| "índice de vértice fora da malha".to_owned())?;
+        let i2 = ids_vertices
+            .get(tri[2])
+            .copied()
+            .ok_or_else(|| "índice de vértice fora da malha".to_owned())?;
+        mesh.add_face(PolyfaceFace::triangle(i0, i1, i2));
+    }
+    Ok(EntityType::PolyfaceMesh(mesh))
+}
+
+fn montar_carimbo_bim(elem: &ElementoBim, q: &QuantitativoElemento) -> ExtendedDataRecord {
+    let mut reg = ExtendedDataRecord::new(APP_XDATA_BIM);
+    reg.add_value(XDataValue::String(q.id.clone()));
+    reg.add_value(XDataValue::String(q.tipo.rotulo().to_owned()));
+    reg.add_value(XDataValue::String(q.pavimento.clone()));
+    reg.add_value(XDataValue::Real(material_do_elemento(elem).fck_mpa));
+    reg.add_value(XDataValue::Real(q.volume_m3));
+    reg.add_value(XDataValue::Real(q.area_forma_m2));
+    reg.add_value(XDataValue::Real(q.peso_kn));
+    reg
+}
+
+fn material_do_elemento(elem: &ElementoBim) -> &MaterialConcreto {
+    match elem {
+        ElementoBim::PilarRetangular { material, .. }
+        | ElementoBim::PilarCircular { material, .. }
+        | ElementoBim::VigaRetangular { material, .. }
+        | ElementoBim::VigaT { material, .. }
+        | ElementoBim::LajeMacica { material, .. }
+        | ElementoBim::SapataIsolada { material, .. }
+        | ElementoBim::MuroArrimo { material, .. }
+        | ElementoBim::BueiroCelular { material, .. } => material,
+    }
+}
+
+fn id_do_carimbo_bim(host: &dyn HostApi, handle: Handle) -> Option<String> {
+    let reg = host.read_record(handle, APP_XDATA_BIM)?;
+    match reg.values.first() {
+        Some(XDataValue::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+        _ => None,
+    }
+}
+
+fn handles_bim_por_id(host: &dyn HostApi, id: &str) -> Vec<Handle> {
+    host.document()
+        .entities()
+        .filter_map(|e| {
+            let h = e.common().handle;
+            (id_do_carimbo_bim(host, h).as_deref() == Some(id)).then_some(h)
+        })
+        .collect()
+}
+
+fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
+    host.document()
+        .entities()
+        .filter_map(|e| id_do_carimbo_bim(host, e.common().handle))
+        .collect()
+}
+
+// --------------------------------------------------------------------------
+// Quantitativos (TRS_BIMQUANTITATIVOS) e Exportação IFC (TRS_EXPORTARIFC)
+// --------------------------------------------------------------------------
+
+pub(crate) fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, String> {
+    let mut projeto = ler_projeto_xrecord(host)?.ok_or_else(|| {
+        "nenhum projeto BIM encontrado no desenho (use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
+         TRS_SAPATA, TRS_MURO ou TRS_BUEIRO)"
+            .to_owned()
+    })?;
+    let ativos = ids_bim_ativos_no_desenho(host);
+    if !ativos.is_empty() {
+        projeto.elementos.retain(|e| ativos.contains(e.id()));
+    }
+    Ok(projeto)
+}
+
+pub(crate) fn rodar_quantitativos(host: &mut dyn HostApi) -> Result<ResumoProjetoBim, String> {
+    let projeto = carregar_projeto_ativo(host)?;
+    if projeto.elementos.is_empty() {
+        return Err("o projeto BIM não possui elementos ativos no desenho".to_owned());
+    }
+    let resumo = resumir_projeto(&projeto.elementos).map_err(|e| e.to_string())?;
+    let csv = gerar_csv_quantitativos(&resumo);
+    let (situacao_csv, aviso_csv) = gravar_ao_lado(host, "bim-quantitativos", &csv);
+    let situacao = match aviso_csv {
+        Some(aviso) => format!("{} — {situacao_csv} ({aviso})", nome_do_desenho(host)),
+        None => format!("{} — {situacao_csv}", nome_do_desenho(host)),
+    };
+    let painel = montar_painel_bim(&projeto, &resumo, &situacao);
+    mostrar(host, painel)?;
+
+    host.push_info(&format!(
+        "TRSul BIM Quantitativos: {} elemento(s) | volume {:.3} m³ | fôrma {:.3} m² | peso {:.2} kN ({:.3} t)",
+        resumo.total_elementos,
+        resumo.volume_total_m3,
+        resumo.area_forma_total_m2,
+        resumo.peso_total_kn,
+        resumo.peso_total_ton
+    ));
+    Ok(resumo)
+}
+
+pub(crate) fn gerar_csv_quantitativos(resumo: &ResumoProjetoBim) -> String {
+    let mut s = String::from(
+        "escopo;id;tipo;pavimento;quantidade;volume_m3;area_forma_m2;peso_kn;peso_ton\n",
+    );
+    for q in &resumo.elementos {
+        let _ = writeln!(
+            s,
+            "ELEMENTO;{};{};{};1;{:.4};{:.4};{:.3};{:.4}",
+            limpar_csv(&q.id),
+            limpar_csv(q.tipo.rotulo()),
+            limpar_csv(&q.pavimento),
+            q.volume_m3,
+            q.area_forma_m2,
+            q.peso_kn,
+            q.peso_ton
+        );
+    }
+    for (pav, tot) in &resumo.por_pavimento {
+        let _ = writeln!(
+            s,
+            "PAVIMENTO;-;-;{};{};{:.4};{:.4};{:.3};{:.4}",
+            limpar_csv(pav),
+            tot.quantidade,
+            tot.volume_m3,
+            tot.area_forma_m2,
+            tot.peso_kn,
+            tot.peso_ton
+        );
+    }
+    let _ = writeln!(
+        s,
+        "TOTAL;-;-;-;{};{:.4};{:.4};{:.3};{:.4}",
+        resumo.total_elementos,
+        resumo.volume_total_m3,
+        resumo.area_forma_total_m2,
+        resumo.peso_total_kn,
+        resumo.peso_total_ton
+    );
+    s
+}
+
+fn limpar_csv(texto: &str) -> String {
+    texto.replace(';', ",").replace(['\r', '\n'], " ")
+}
+
+fn montar_painel_bim(projeto: &ProjetoBim, resumo: &ResumoProjetoBim, situacao: &str) -> PanelDef {
+    let linhas_elementos: Vec<Vec<String>> = resumo
+        .elementos
+        .iter()
+        .map(|q| {
+            vec![
+                q.id.clone(),
+                q.tipo.rotulo().to_owned(),
+                q.pavimento.clone(),
+                format!("{:.3}", q.volume_m3),
+                format!("{:.3}", q.area_forma_m2),
+                format!("{:.2}", q.peso_kn),
+                format!("{:.3}", q.peso_ton),
+            ]
+        })
+        .collect();
+
+    let linhas_pavimento: Vec<Vec<String>> = resumo
+        .por_pavimento
+        .iter()
+        .map(|(pav, tot)| {
+            vec![
+                pav.clone(),
+                tot.quantidade.to_string(),
+                format!("{:.3}", tot.volume_m3),
+                format!("{:.3}", tot.area_forma_m2),
+                format!("{:.2}", tot.peso_kn),
+                format!("{:.3}", tot.peso_ton),
+            ]
+        })
+        .collect();
+
+    let linhas_tipo: Vec<Vec<String>> = resumo
+        .por_tipo
+        .iter()
+        .map(|(tipo, tot)| {
+            vec![
+                tipo.rotulo().to_owned(),
+                tot.quantidade.to_string(),
+                format!("{:.3}", tot.volume_m3),
+                format!("{:.3}", tot.area_forma_m2),
+                format!("{:.2}", tot.peso_kn),
+                format!("{:.3}", tot.peso_ton),
+            ]
+        })
+        .collect();
+
+    PanelDef::new(PAINEL_BIM, "TRSul: quantitativos BIM")
+        .with_width(600.0)
+        .with_control(DialogControl::Label {
+            id: "situacao".to_owned(),
+            text: situacao.to_owned(),
+            align_h: None,
+        })
+        .with_control(DialogControl::InfoText {
+            text: format!(
+                "Projeto: {} | {} elemento(s) | Total: {:.3} m³ | Fôrma: {:.3} m² | Peso: {:.2} kN ({:.3} t)",
+                projeto.nome,
+                resumo.total_elementos,
+                resumo.volume_total_m3,
+                resumo.area_forma_total_m2,
+                resumo.peso_total_kn,
+                resumo.peso_total_ton
+            ),
+            align_h: None,
+        })
+        .with_control(DialogControl::Table {
+            id: "bim_elementos".to_owned(),
+            label: Some("Por elemento".to_owned()),
+            headers: vec![
+                "ID".to_owned(),
+                "Tipo".to_owned(),
+                "Pavimento".to_owned(),
+                "Vol (m³)".to_owned(),
+                "Fôrma (m²)".to_owned(),
+                "Peso (kN)".to_owned(),
+                "Peso (t)".to_owned(),
+            ],
+            rows: linhas_elementos,
+            allow_add: false,
+            allow_delete: false,
+        })
+        .with_control(DialogControl::Table {
+            id: "bim_pavimentos".to_owned(),
+            label: Some("Por pavimento".to_owned()),
+            headers: vec![
+                "Pavimento".to_owned(),
+                "Qtd".to_owned(),
+                "Vol (m³)".to_owned(),
+                "Fôrma (m²)".to_owned(),
+                "Peso (kN)".to_owned(),
+                "Peso (t)".to_owned(),
+            ],
+            rows: linhas_pavimento,
+            allow_add: false,
+            allow_delete: false,
+        })
+        .with_control(DialogControl::Table {
+            id: "bim_tipos".to_owned(),
+            label: Some("Por tipo".to_owned()),
+            headers: vec![
+                "Tipo".to_owned(),
+                "Qtd".to_owned(),
+                "Vol (m³)".to_owned(),
+                "Fôrma (m²)".to_owned(),
+                "Peso (kN)".to_owned(),
+                "Peso (t)".to_owned(),
+            ],
+            rows: linhas_tipo,
+            allow_add: false,
+            allow_delete: false,
+        })
+}
+
+pub(crate) fn exportar_ifc_para_arquivo(
+    host: &mut dyn HostApi,
+    projeto: &ProjetoBim,
+    caminho: &Path,
+    versao: VersaoIfc,
+) -> Result<(), String> {
+    let barras = crate::bim_prancha::barras_do_desenho(host);
+    let conteudo =
+        exportar_ifc_com_armaduras(projeto, &barras, versao).map_err(|e| e.to_string())?;
+    gravar_arquivo_atomico(caminho, conteudo.as_bytes())?;
+    host.push_info(&format!(
+        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s), {} grupo(s) de armadura)",
+        versao.schema(),
+        caminho.display(),
+        projeto.elementos.len(),
+        barras.len()
+    ));
+    Ok(())
+}
+
+fn gravar_arquivo_atomico(caminho: &Path, bytes: &[u8]) -> Result<(), String> {
+    let pasta = caminho
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if !pasta.exists() {
+        return Err(format!("a pasta «{}» não existe", pasta.display()));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = pasta.join(format!(".trsul-ifc-{}-{nanos}.tmp", std::process::id()));
+    let escrito = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = escrito {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "não foi possível gravar «{}»: {e}",
+            caminho.display()
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp, caminho) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "não foi possível finalizar «{}»: {e}",
+            caminho.display()
+        ));
+    }
+    Ok(())
+}
+
+fn caminho_sugerido_ifc(dwg: Option<&Path>) -> String {
+    let Some(dwg) = dwg else {
+        return String::new();
+    };
+    let Some(nome) = dwg.file_stem() else {
+        return String::new();
+    };
+    let mut arq = nome.to_os_string();
+    arq.push("-bim.ifc");
+    let pasta = dwg.parent().unwrap_or_else(|| Path::new(""));
+    pasta.join(arq).display().to_string()
+}
+
+fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoIfc)> {
+    let entradas = host.read_xrecord(DICIONARIO, XRECORD_BIM_EXPORTAR).ok()?;
+    let mut caminho: Option<PathBuf> = None;
+    let mut versao = VersaoIfc::Ifc4;
+    for e in entradas {
+        if let XRecordValue::String(s) = e.value {
+            let t = s.trim();
+            if t.eq_ignore_ascii_case("IFC2X3") {
+                versao = VersaoIfc::Ifc2x3;
+            } else if t.eq_ignore_ascii_case("IFC4") {
+                versao = VersaoIfc::Ifc4;
+            } else if !t.is_empty() && caminho.is_none() {
+                caminho = Some(PathBuf::from(t));
+            }
+        }
+    }
+    caminho.map(|c| (c, versao))
+}
+
+// --------------------------------------------------------------------------
+// Persistência do ProjetoBim no XRecord "TRS_BIM_PROJETO"
+// --------------------------------------------------------------------------
+
+fn projeto_bim_padrao() -> ProjetoBim {
+    ProjetoBim {
+        nome: "Projeto BIM TRSul".to_owned(),
+        autor: "TRSul Civil".to_owned(),
+        organizacao: "TRSul".to_owned(),
+        elementos: Vec::new(),
+    }
+}
+
+pub(crate) fn ler_projeto_xrecord(host: &dyn HostApi) -> Result<Option<ProjetoBim>, String> {
+    let entradas = match host.read_xrecord(DICIONARIO, XRECORD_BIM_PROJETO) {
+        Ok(e) => e,
+        Err(_) => return Ok(None),
+    };
+    entradas_para_projeto(&entradas).map(Some)
+}
+
+pub(crate) fn gravar_projeto_xrecord(
+    host: &mut dyn HostApi,
+    projeto: &ProjetoBim,
+) -> Result<(), String> {
+    let entradas = projeto_para_entradas(projeto);
+    let existe = host
+        .list_xrecords(DICIONARIO)
+        .map(|nomes| nomes.iter().any(|n| n == XRECORD_BIM_PROJETO))
+        .unwrap_or(false);
+    if existe {
+        host.update_xrecord(DICIONARIO, XRECORD_BIM_PROJETO, entradas)
+            .map(|_| ())
+    } else {
+        host.create_xrecord(DICIONARIO, XRECORD_BIM_PROJETO, entradas)
+            .map(|_| ())
+    }
+}
+
+fn projeto_para_entradas(projeto: &ProjetoBim) -> Vec<XRecordEntry> {
+    let mut entradas = vec![XRecordEntry {
+        code: 70,
+        value: XRecordValue::Int16(VERSAO_ESQUEMA_BIM),
+    }];
+    let mut linhas = vec![
+        format!("projeto.nome = {}", limpar_valor(&projeto.nome)),
+        format!("projeto.autor = {}", limpar_valor(&projeto.autor)),
+        format!(
+            "projeto.organizacao = {}",
+            limpar_valor(&projeto.organizacao)
+        ),
+        format!("elementos.quantidade = {}", projeto.elementos.len()),
+    ];
+    for (idx, elem) in projeto.elementos.iter().enumerate() {
+        let pref = format!("elemento.{idx}");
+        let mat = material_do_elemento(elem);
+        linhas.push(format!("{pref}.id = {}", limpar_valor(elem.id())));
+        linhas.push(format!(
+            "{pref}.pavimento = {}",
+            limpar_valor(elem.pavimento())
+        ));
+        linhas.push(format!(
+            "{pref}.material.nome = {}",
+            limpar_valor(&mat.nome)
+        ));
+        linhas.push(format!("{pref}.material.fck_mpa = {}", mat.fck_mpa));
+        linhas.push(format!(
+            "{pref}.material.densidade_kn_m3 = {}",
+            mat.densidade_kn_m3
+        ));
+        match elem {
+            ElementoBim::PilarRetangular {
+                base,
+                largura,
+                profundidade,
+                altura,
+                rotacao_rad,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = PilarRetangular"));
+                linhas.push(format!("{pref}.base = {},{},{}", base[0], base[1], base[2]));
+                linhas.push(format!("{pref}.largura = {largura}"));
+                linhas.push(format!("{pref}.profundidade = {profundidade}"));
+                linhas.push(format!("{pref}.altura = {altura}"));
+                linhas.push(format!("{pref}.rotacao_rad = {rotacao_rad}"));
+            }
+            ElementoBim::PilarCircular {
+                base,
+                diametro,
+                altura,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = PilarCircular"));
+                linhas.push(format!("{pref}.base = {},{},{}", base[0], base[1], base[2]));
+                linhas.push(format!("{pref}.diametro = {diametro}"));
+                linhas.push(format!("{pref}.altura = {altura}"));
+            }
+            ElementoBim::VigaRetangular {
+                inicio,
+                fim,
+                largura,
+                altura,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = VigaRetangular"));
+                linhas.push(format!(
+                    "{pref}.inicio = {},{},{}",
+                    inicio[0], inicio[1], inicio[2]
+                ));
+                linhas.push(format!("{pref}.fim = {},{},{}", fim[0], fim[1], fim[2]));
+                linhas.push(format!("{pref}.largura = {largura}"));
+                linhas.push(format!("{pref}.altura = {altura}"));
+            }
+            ElementoBim::VigaT {
+                inicio,
+                fim,
+                largura_mesa,
+                espessura_mesa,
+                largura_alma,
+                altura_total,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = VigaT"));
+                linhas.push(format!(
+                    "{pref}.inicio = {},{},{}",
+                    inicio[0], inicio[1], inicio[2]
+                ));
+                linhas.push(format!("{pref}.fim = {},{},{}", fim[0], fim[1], fim[2]));
+                linhas.push(format!("{pref}.largura_mesa = {largura_mesa}"));
+                linhas.push(format!("{pref}.espessura_mesa = {espessura_mesa}"));
+                linhas.push(format!("{pref}.largura_alma = {largura_alma}"));
+                linhas.push(format!("{pref}.altura_total = {altura_total}"));
+            }
+            ElementoBim::LajeMacica {
+                contorno_xy,
+                cota_topo,
+                espessura,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = LajeMacica"));
+                let pts: Vec<String> = contorno_xy
+                    .iter()
+                    .map(|p| format!("{},{}", p[0], p[1]))
+                    .collect();
+                linhas.push(format!("{pref}.contorno_xy = {}", pts.join(";")));
+                linhas.push(format!("{pref}.cota_topo = {cota_topo}"));
+                linhas.push(format!("{pref}.espessura = {espessura}"));
+            }
+            ElementoBim::SapataIsolada {
+                centro_base,
+                largura_x,
+                largura_y,
+                altura_base,
+                altura_pescoco,
+                topo_x,
+                topo_y,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = SapataIsolada"));
+                linhas.push(format!(
+                    "{pref}.centro_base = {},{},{}",
+                    centro_base[0], centro_base[1], centro_base[2]
+                ));
+                linhas.push(format!("{pref}.largura_x = {largura_x}"));
+                linhas.push(format!("{pref}.largura_y = {largura_y}"));
+                linhas.push(format!("{pref}.altura_base = {altura_base}"));
+                linhas.push(format!("{pref}.altura_pescoco = {altura_pescoco}"));
+                linhas.push(format!("{pref}.topo_x = {topo_x}"));
+                linhas.push(format!("{pref}.topo_y = {topo_y}"));
+            }
+            ElementoBim::MuroArrimo {
+                inicio,
+                fim,
+                espessura_base,
+                espessura_topo,
+                altura,
+                largura_sapata,
+                espessura_sapata,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = MuroArrimo"));
+                linhas.push(format!(
+                    "{pref}.inicio = {},{},{}",
+                    inicio[0], inicio[1], inicio[2]
+                ));
+                linhas.push(format!("{pref}.fim = {},{},{}", fim[0], fim[1], fim[2]));
+                linhas.push(format!("{pref}.espessura_base = {espessura_base}"));
+                linhas.push(format!("{pref}.espessura_topo = {espessura_topo}"));
+                linhas.push(format!("{pref}.altura = {altura}"));
+                linhas.push(format!("{pref}.largura_sapata = {largura_sapata}"));
+                linhas.push(format!("{pref}.espessura_sapata = {espessura_sapata}"));
+            }
+            ElementoBim::BueiroCelular {
+                inicio,
+                fim,
+                celulas,
+                largura_interna,
+                altura_interna,
+                espessura_parede,
+                espessura_laje,
+                ..
+            } => {
+                linhas.push(format!("{pref}.tipo = BueiroCelular"));
+                linhas.push(format!(
+                    "{pref}.inicio = {},{},{}",
+                    inicio[0], inicio[1], inicio[2]
+                ));
+                linhas.push(format!("{pref}.fim = {},{},{}", fim[0], fim[1], fim[2]));
+                linhas.push(format!("{pref}.celulas = {celulas}"));
+                linhas.push(format!("{pref}.largura_interna = {largura_interna}"));
+                linhas.push(format!("{pref}.altura_interna = {altura_interna}"));
+                linhas.push(format!("{pref}.espessura_parede = {espessura_parede}"));
+                linhas.push(format!("{pref}.espessura_laje = {espessura_laje}"));
+            }
+        }
+    }
+    for linha in linhas {
+        entradas.push(XRecordEntry {
+            code: 1,
+            value: XRecordValue::String(linha),
+        });
+    }
+    entradas
+}
+
+fn limpar_valor(s: &str) -> String {
+    s.replace(['\r', '\n'], " ").trim().to_owned()
+}
+
+fn entradas_para_projeto(entradas: &[XRecordEntry]) -> Result<ProjetoBim, String> {
+    let Some(primeira) = entradas.first() else {
+        return Err("XRecord TRS_BIM_PROJETO vazio".to_owned());
+    };
+    match (&primeira.code, &primeira.value) {
+        (70, XRecordValue::Int16(v)) if *v == VERSAO_ESQUEMA_BIM => {}
+        (70, XRecordValue::Int16(v)) => {
+            return Err(format!("versão desconhecida em TRS_BIM_PROJETO: {v}"));
+        }
+        _ => {
+            return Err("TRS_BIM_PROJETO não começa com versão (código 70)".to_owned());
+        }
+    }
+
+    let mut kv: HashMap<String, String> = HashMap::new();
+    for entrada in entradas.iter().skip(1) {
+        if let XRecordValue::String(linha) = &entrada.value
+            && let Some((k, v)) = linha.split_once('=')
+        {
+            kv.insert(k.trim().to_owned(), v.trim().to_owned());
+        }
+    }
+
+    let nome = kv
+        .get("projeto.nome")
+        .cloned()
+        .unwrap_or_else(|| "Projeto BIM TRSul".to_owned());
+    let autor = kv
+        .get("projeto.autor")
+        .cloned()
+        .unwrap_or_else(|| "TRSul Civil".to_owned());
+    let organizacao = kv
+        .get("projeto.organizacao")
+        .cloned()
+        .unwrap_or_else(|| "TRSul".to_owned());
+    let qtd: usize = kv
+        .get("elementos.quantidade")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let mut elementos = Vec::with_capacity(qtd);
+    for idx in 0..qtd {
+        let pref = format!("elemento.{idx}");
+        let get = |campo: &str| -> Result<&str, String> {
+            kv.get(&format!("{pref}.{campo}"))
+                .map(String::as_str)
+                .ok_or_else(|| format!("campo `{pref}.{campo}` ausente em TRS_BIM_PROJETO"))
+        };
+        let get_f64 = |campo: &str| -> Result<f64, String> {
+            get(campo)?
+                .parse::<f64>()
+                .map_err(|_| format!("número inválido em `{pref}.{campo}`"))
+        };
+        let get_u32 = |campo: &str| -> Result<u32, String> {
+            get(campo)?
+                .parse::<u32>()
+                .map_err(|_| format!("inteiro inválido em `{pref}.{campo}`"))
+        };
+        let get_pt3 = |campo: &str| -> Result<[f64; 3], String> {
+            let txt = get(campo)?;
+            let partes: Vec<&str> = txt.split(',').collect();
+            if partes.len() != 3 {
+                return Err(format!("ponto 3D inválido em `{pref}.{campo}`"));
+            }
+            let x = partes
+                .first()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .ok_or_else(|| format!("coordenada X inválida em `{pref}.{campo}`"))?;
+            let y = partes
+                .get(1)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .ok_or_else(|| format!("coordenada Y inválida em `{pref}.{campo}`"))?;
+            let z = partes
+                .get(2)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .ok_or_else(|| format!("coordenada Z inválida em `{pref}.{campo}`"))?;
+            Ok([x, y, z])
+        };
+
+        let id = get("id")?.to_owned();
+        let pavimento = get("pavimento")?.to_owned();
+        let material = MaterialConcreto {
+            nome: get("material.nome")?.to_owned(),
+            fck_mpa: get_f64("material.fck_mpa")?,
+            densidade_kn_m3: get_f64("material.densidade_kn_m3")?,
+        };
+        let tipo = get("tipo")?;
+        let elem = match tipo {
+            "PilarRetangular" => ElementoBim::PilarRetangular {
+                id,
+                pavimento,
+                base: get_pt3("base")?,
+                largura: get_f64("largura")?,
+                profundidade: get_f64("profundidade")?,
+                altura: get_f64("altura")?,
+                rotacao_rad: get_f64("rotacao_rad")?,
+                material,
+            },
+            "PilarCircular" => ElementoBim::PilarCircular {
+                id,
+                pavimento,
+                base: get_pt3("base")?,
+                diametro: get_f64("diametro")?,
+                altura: get_f64("altura")?,
+                material,
+            },
+            "VigaRetangular" => ElementoBim::VigaRetangular {
+                id,
+                pavimento,
+                inicio: get_pt3("inicio")?,
+                fim: get_pt3("fim")?,
+                largura: get_f64("largura")?,
+                altura: get_f64("altura")?,
+                material,
+            },
+            "VigaT" => ElementoBim::VigaT {
+                id,
+                pavimento,
+                inicio: get_pt3("inicio")?,
+                fim: get_pt3("fim")?,
+                largura_mesa: get_f64("largura_mesa")?,
+                espessura_mesa: get_f64("espessura_mesa")?,
+                largura_alma: get_f64("largura_alma")?,
+                altura_total: get_f64("altura_total")?,
+                material,
+            },
+            "LajeMacica" => {
+                let bruto = get("contorno_xy")?;
+                let mut contorno_xy = Vec::new();
+                for par in bruto.split(';').filter(|p| !p.trim().is_empty()) {
+                    let xy: Vec<&str> = par.split(',').collect();
+                    if xy.len() != 2 {
+                        return Err(format!("vértice inválido em `{pref}.contorno_xy`"));
+                    }
+                    let x = xy
+                        .first()
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .ok_or_else(|| format!("X inválido em `{pref}.contorno_xy`"))?;
+                    let y = xy
+                        .get(1)
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .ok_or_else(|| format!("Y inválido em `{pref}.contorno_xy`"))?;
+                    contorno_xy.push([x, y]);
+                }
+                ElementoBim::LajeMacica {
+                    id,
+                    pavimento,
+                    contorno_xy,
+                    cota_topo: get_f64("cota_topo")?,
+                    espessura: get_f64("espessura")?,
+                    material,
+                }
+            }
+            "SapataIsolada" => ElementoBim::SapataIsolada {
+                id,
+                pavimento,
+                centro_base: get_pt3("centro_base")?,
+                largura_x: get_f64("largura_x")?,
+                largura_y: get_f64("largura_y")?,
+                altura_base: get_f64("altura_base")?,
+                altura_pescoco: get_f64("altura_pescoco")?,
+                topo_x: get_f64("topo_x")?,
+                topo_y: get_f64("topo_y")?,
+                material,
+            },
+            "MuroArrimo" => ElementoBim::MuroArrimo {
+                id,
+                pavimento,
+                inicio: get_pt3("inicio")?,
+                fim: get_pt3("fim")?,
+                espessura_base: get_f64("espessura_base")?,
+                espessura_topo: get_f64("espessura_topo")?,
+                altura: get_f64("altura")?,
+                largura_sapata: get_f64("largura_sapata")?,
+                espessura_sapata: get_f64("espessura_sapata")?,
+                material,
+            },
+            "BueiroCelular" => ElementoBim::BueiroCelular {
+                id,
+                pavimento,
+                inicio: get_pt3("inicio")?,
+                fim: get_pt3("fim")?,
+                celulas: get_u32("celulas")?,
+                largura_interna: get_f64("largura_interna")?,
+                altura_interna: get_f64("altura_interna")?,
+                espessura_parede: get_f64("espessura_parede")?,
+                espessura_laje: get_f64("espessura_laje")?,
+                material,
+            },
+            outro => return Err(format!("tipo BIM desconhecido `{outro}` em `{pref}`")),
+        };
+        elementos.push(elem);
+    }
+
+    Ok(ProjetoBim {
+        nome,
+        autor,
+        organizacao,
+        elementos,
+    })
+}
+
+// --------------------------------------------------------------------------
+// Diálogos modais (TRS_BIM, TRS_PILAR..TRS_BUEIRO, TRS_EXPORTARIFC)
+// --------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct JanelaBim;
+
+impl InteractiveCommand for JanelaBim {
+    fn prompt(&self) -> String {
+        COMANDO_BIM.to_owned()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(
+            DialogDef::new("TRSul: motor BIM 3D")
+                .with_row(DialogRow::single(DialogControl::InfoText {
+                    text: "Escolha o comando BIM a executar no desenho atual.".to_owned(),
+                    align_h: None,
+                }))
+                .with_row(DialogRow::single(DialogControl::RadioGroup {
+                    id: "acao".to_owned(),
+                    label: "Operação BIM".to_owned(),
+                    options: vec![
+                        "Criar Pilar (TRS_PILAR)".to_owned(),
+                        "Criar Viga (TRS_VIGA)".to_owned(),
+                        "Criar Laje (TRS_LAJE)".to_owned(),
+                        "Criar Sapata (TRS_SAPATA)".to_owned(),
+                        "Criar Muro de Arrimo (TRS_MURO)".to_owned(),
+                        "Criar Bueiro Celular (TRS_BUEIRO)".to_owned(),
+                        "Quantitativos BIM (TRS_BIMQUANTITATIVOS)".to_owned(),
+                        "Exportar IFC (TRS_EXPORTARIFC)".to_owned(),
+                    ],
+                    default_index: 0,
+                    horizontal: false,
+                })),
+        )
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        match resposta {
+            DialogResponse::Submitted(mapa) => {
+                let idx = match mapa.get("acao") {
+                    Some(DialogValue::Choice { index, .. }) => *index,
+                    _ => 0,
+                };
+                let cmd = match idx {
+                    0 => COMANDO_PILAR,
+                    1 => COMANDO_VIGA,
+                    2 => COMANDO_LAJE,
+                    3 => COMANDO_SAPATA,
+                    4 => COMANDO_MURO,
+                    5 => COMANDO_BUEIRO,
+                    6 => COMANDO_QUANTITATIVOS,
+                    _ => COMANDO_EXPORTAR_IFC,
+                };
+                CommandStep::Dispatch(cmd.to_owned())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum JanelaElemento {
+    Pilar,
+    Viga,
+    Laje,
+    Sapata,
+    Muro,
+    Bueiro,
+}
+
+impl JanelaElemento {
+    fn comando(self) -> &'static str {
+        match self {
+            Self::Pilar => COMANDO_PILAR,
+            Self::Viga => COMANDO_VIGA,
+            Self::Laje => COMANDO_LAJE,
+            Self::Sapata => COMANDO_SAPATA,
+            Self::Muro => COMANDO_MURO,
+            Self::Bueiro => COMANDO_BUEIRO,
+        }
+    }
+}
+
+impl InteractiveCommand for JanelaElemento {
+    fn prompt(&self) -> String {
+        self.comando().to_owned()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(match self {
+            Self::Pilar => dialog_pilar(),
+            Self::Viga => dialog_viga(),
+            Self::Laje => dialog_laje(),
+            Self::Sapata => dialog_sapata(),
+            Self::Muro => dialog_muro(),
+            Self::Bueiro => dialog_bueiro(),
+        })
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        match resposta {
+            DialogResponse::Submitted(mapa) => {
+                let parsed = match self {
+                    Self::Pilar => parse_pilar(&mapa),
+                    Self::Viga => parse_viga(&mapa),
+                    Self::Laje => parse_laje(&mapa),
+                    Self::Sapata => parse_sapata(&mapa),
+                    Self::Muro => parse_muro(&mapa),
+                    Self::Bueiro => parse_bueiro(&mapa),
+                };
+                guardar_elemento(parsed);
+                CommandStep::Dispatch(COMANDO_EXECUTAR_ELEMENTO.to_owned())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+fn campo_texto(id: &str, rotulo: &str, padrao: &str) -> DialogControl {
+    DialogControl::Text {
+        id: id.to_owned(),
+        label: rotulo.to_owned(),
+        default: padrao.to_owned(),
+    }
+}
+
+fn campo_numero(id: &str, rotulo: &str, padrao: f64, unidade: Option<&str>) -> DialogControl {
+    let label = match unidade {
+        Some(u) => format!("{rotulo} ({u})"),
+        None => rotulo.to_owned(),
+    };
+    DialogControl::Number {
+        id: id.to_owned(),
+        label,
+        default: padrao,
+        min: None,
+        max: None,
+        step: Some(0.1),
+    }
+}
+
+fn grupo_campos(id: &str, titulo: Option<&str>, controls: Vec<DialogControl>) -> DialogRow {
+    DialogRow::single(DialogControl::Fields {
+        id: id.to_owned(),
+        title: titulo.map(str::to_owned),
+        controls,
+        collapsed: false,
+    })
+}
+
+fn ler_texto_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<String, String> {
+    match mapa.get(id) {
+        Some(DialogValue::Text(s)) if !s.trim().is_empty() => Ok(s.trim().to_owned()),
+        _ => Err(format!("campo `{id}` não pode ser vazio")),
+    }
+}
+
+fn ler_num_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<f64, String> {
+    match mapa.get(id) {
+        Some(DialogValue::Number(v)) if v.is_finite() => Ok(*v),
+        Some(DialogValue::Text(s)) => s
+            .trim()
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("número inválido em `{id}`")),
+        _ => Err(format!("valor ausente ou inválido em `{id}`")),
+    }
+}
+
+fn ler_material_mapa(mapa: &HashMap<String, DialogValue>) -> Result<MaterialConcreto, String> {
+    let fck = ler_num_mapa(mapa, "fck_mpa")?;
+    Ok(MaterialConcreto::novo(format!("Concreto C{fck:.0}"), fck))
+}
+
+fn dialog_pilar() -> DialogDef {
+    DialogDef::new("TRSul BIM: Pilar 3D")
+        .with_row(grupo_campos(
+            "g1",
+            None,
+            vec![
+                campo_texto("id", "ID", "P1"),
+                campo_texto("pavimento", "Pavimento", "Térreo"),
+                campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
+            ],
+        ))
+        .with_row(DialogRow::single(DialogControl::RadioGroup {
+            id: "secao".to_owned(),
+            label: "Seção".to_owned(),
+            options: vec!["Retangular".to_owned(), "Circular".to_owned()],
+            default_index: 0,
+            horizontal: true,
+        }))
+        .with_row(grupo_campos(
+            "g2",
+            None,
+            vec![
+                campo_numero("x", "Base X", 0.0, Some("m")),
+                campo_numero("y", "Base Y", 0.0, Some("m")),
+                campo_numero("z", "Base Z", 0.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g3",
+            None,
+            vec![
+                campo_numero("largura", "Largura / Diâmetro", 0.30, Some("m")),
+                campo_numero("profundidade", "Profundidade", 0.40, Some("m")),
+                campo_numero("altura", "Altura", 3.00, Some("m")),
+                campo_numero("rotacao_graus", "Rotação", 0.0, Some("°")),
+            ],
+        ))
+}
+
+fn parse_pilar(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    let id = ler_texto_mapa(mapa, "id")?;
+    let pavimento = ler_texto_mapa(mapa, "pavimento")?;
+    let material = ler_material_mapa(mapa)?;
+    let base = [
+        ler_num_mapa(mapa, "x")?,
+        ler_num_mapa(mapa, "y")?,
+        ler_num_mapa(mapa, "z")?,
+    ];
+    let largura = ler_num_mapa(mapa, "largura")?;
+    let altura = ler_num_mapa(mapa, "altura")?;
+    let circular = matches!(
+        mapa.get("secao"),
+        Some(DialogValue::Choice { index: 1, .. })
+    );
+    if circular {
+        Ok(ElementoBim::PilarCircular {
+            id,
+            pavimento,
+            base,
+            diametro: largura,
+            altura,
+            material,
+        })
+    } else {
+        let profundidade = ler_num_mapa(mapa, "profundidade")?;
+        let rotacao_rad = ler_num_mapa(mapa, "rotacao_graus")?.to_radians();
+        Ok(ElementoBim::PilarRetangular {
+            id,
+            pavimento,
+            base,
+            largura,
+            profundidade,
+            altura,
+            rotacao_rad,
+            material,
+        })
+    }
+}
+
+fn dialog_viga() -> DialogDef {
+    DialogDef::new("TRSul BIM: Viga 3D")
+        .with_row(grupo_campos(
+            "g4",
+            None,
+            vec![
+                campo_texto("id", "ID", "V1"),
+                campo_texto("pavimento", "Pavimento", "Térreo"),
+                campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g5",
+            None,
+            vec![
+                campo_numero("x1", "Início X", 0.0, Some("m")),
+                campo_numero("y1", "Início Y", 0.0, Some("m")),
+                campo_numero("z1", "Início Z", 3.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g6",
+            None,
+            vec![
+                campo_numero("x2", "Fim X", 5.0, Some("m")),
+                campo_numero("y2", "Fim Y", 0.0, Some("m")),
+                campo_numero("z2", "Fim Z", 3.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g7",
+            None,
+            vec![
+                campo_numero("largura", "Largura", 0.20, Some("m")),
+                campo_numero("altura", "Altura", 0.50, Some("m")),
+            ],
+        ))
+}
+
+fn parse_viga(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    Ok(ElementoBim::VigaRetangular {
+        id: ler_texto_mapa(mapa, "id")?,
+        pavimento: ler_texto_mapa(mapa, "pavimento")?,
+        inicio: [
+            ler_num_mapa(mapa, "x1")?,
+            ler_num_mapa(mapa, "y1")?,
+            ler_num_mapa(mapa, "z1")?,
+        ],
+        fim: [
+            ler_num_mapa(mapa, "x2")?,
+            ler_num_mapa(mapa, "y2")?,
+            ler_num_mapa(mapa, "z2")?,
+        ],
+        largura: ler_num_mapa(mapa, "largura")?,
+        altura: ler_num_mapa(mapa, "altura")?,
+        material: ler_material_mapa(mapa)?,
+    })
+}
+
+fn dialog_laje() -> DialogDef {
+    DialogDef::new("TRSul BIM: Laje Maciça 3D")
+        .with_row(grupo_campos(
+            "g8",
+            None,
+            vec![
+                campo_texto("id", "ID", "L1"),
+                campo_texto("pavimento", "Pavimento", "Térreo"),
+                campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g9",
+            None,
+            vec![
+                campo_numero("x", "Origem X", 0.0, Some("m")),
+                campo_numero("y", "Origem Y", 0.0, Some("m")),
+                campo_numero("largura_x", "Largura X", 5.0, Some("m")),
+                campo_numero("largura_y", "Largura Y", 4.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g10",
+            None,
+            vec![
+                campo_numero("cota_topo", "Cota topo", 3.25, Some("m")),
+                campo_numero("espessura", "Espessura", 0.15, Some("m")),
+            ],
+        ))
+}
+
+fn parse_laje(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    let x = ler_num_mapa(mapa, "x")?;
+    let y = ler_num_mapa(mapa, "y")?;
+    let lx = ler_num_mapa(mapa, "largura_x")?;
+    let ly = ler_num_mapa(mapa, "largura_y")?;
+    Ok(ElementoBim::LajeMacica {
+        id: ler_texto_mapa(mapa, "id")?,
+        pavimento: ler_texto_mapa(mapa, "pavimento")?,
+        contorno_xy: vec![[x, y], [x + lx, y], [x + lx, y + ly], [x, y + ly]],
+        cota_topo: ler_num_mapa(mapa, "cota_topo")?,
+        espessura: ler_num_mapa(mapa, "espessura")?,
+        material: ler_material_mapa(mapa)?,
+    })
+}
+
+fn dialog_sapata() -> DialogDef {
+    DialogDef::new("TRSul BIM: Sapata Isolada 3D")
+        .with_row(grupo_campos(
+            "g11",
+            None,
+            vec![
+                campo_texto("id", "ID", "S1"),
+                campo_texto("pavimento", "Pavimento", "Fundação"),
+                campo_numero("fck_mpa", "fck", 25.0, Some("MPa")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g12",
+            None,
+            vec![
+                campo_numero("x", "Centro X", 0.0, Some("m")),
+                campo_numero("y", "Centro Y", 0.0, Some("m")),
+                campo_numero("z", "Cota base Z", -1.5, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g13",
+            None,
+            vec![
+                campo_numero("largura_x", "Base X", 1.80, Some("m")),
+                campo_numero("largura_y", "Base Y", 1.80, Some("m")),
+                campo_numero("altura_base", "Altura base", 0.30, Some("m")),
+                campo_numero("altura_pescoco", "Altura tronco", 0.40, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g14",
+            None,
+            vec![
+                campo_numero("topo_x", "Topo X", 0.50, Some("m")),
+                campo_numero("topo_y", "Topo Y", 0.50, Some("m")),
+            ],
+        ))
+}
+
+fn parse_sapata(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    Ok(ElementoBim::SapataIsolada {
+        id: ler_texto_mapa(mapa, "id")?,
+        pavimento: ler_texto_mapa(mapa, "pavimento")?,
+        centro_base: [
+            ler_num_mapa(mapa, "x")?,
+            ler_num_mapa(mapa, "y")?,
+            ler_num_mapa(mapa, "z")?,
+        ],
+        largura_x: ler_num_mapa(mapa, "largura_x")?,
+        largura_y: ler_num_mapa(mapa, "largura_y")?,
+        altura_base: ler_num_mapa(mapa, "altura_base")?,
+        altura_pescoco: ler_num_mapa(mapa, "altura_pescoco")?,
+        topo_x: ler_num_mapa(mapa, "topo_x")?,
+        topo_y: ler_num_mapa(mapa, "topo_y")?,
+        material: ler_material_mapa(mapa)?,
+    })
+}
+
+fn dialog_muro() -> DialogDef {
+    DialogDef::new("TRSul BIM: Muro de Arrimo 3D")
+        .with_row(grupo_campos(
+            "g15",
+            None,
+            vec![
+                campo_texto("id", "ID", "M1"),
+                campo_texto("pavimento", "Pavimento", "Contenção"),
+                campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g16",
+            None,
+            vec![
+                campo_numero("x1", "Início X", 0.0, Some("m")),
+                campo_numero("y1", "Início Y", 0.0, Some("m")),
+                campo_numero("z1", "Início Z", 0.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g17",
+            None,
+            vec![
+                campo_numero("x2", "Fim X", 10.0, Some("m")),
+                campo_numero("y2", "Fim Y", 0.0, Some("m")),
+                campo_numero("z2", "Fim Z", 0.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g18",
+            None,
+            vec![
+                campo_numero("espessura_base", "Esp. base", 0.45, Some("m")),
+                campo_numero("espessura_topo", "Esp. topo", 0.25, Some("m")),
+                campo_numero("altura", "Altura parede", 3.50, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g19",
+            None,
+            vec![
+                campo_numero("largura_sapata", "Largura sapata", 2.00, Some("m")),
+                campo_numero("espessura_sapata", "Esp. sapata", 0.40, Some("m")),
+            ],
+        ))
+}
+
+fn parse_muro(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    Ok(ElementoBim::MuroArrimo {
+        id: ler_texto_mapa(mapa, "id")?,
+        pavimento: ler_texto_mapa(mapa, "pavimento")?,
+        inicio: [
+            ler_num_mapa(mapa, "x1")?,
+            ler_num_mapa(mapa, "y1")?,
+            ler_num_mapa(mapa, "z1")?,
+        ],
+        fim: [
+            ler_num_mapa(mapa, "x2")?,
+            ler_num_mapa(mapa, "y2")?,
+            ler_num_mapa(mapa, "z2")?,
+        ],
+        espessura_base: ler_num_mapa(mapa, "espessura_base")?,
+        espessura_topo: ler_num_mapa(mapa, "espessura_topo")?,
+        altura: ler_num_mapa(mapa, "altura")?,
+        largura_sapata: ler_num_mapa(mapa, "largura_sapata")?,
+        espessura_sapata: ler_num_mapa(mapa, "espessura_sapata")?,
+        material: ler_material_mapa(mapa)?,
+    })
+}
+
+fn dialog_bueiro() -> DialogDef {
+    DialogDef::new("TRSul BIM: Bueiro Celular 3D")
+        .with_row(grupo_campos(
+            "g20",
+            None,
+            vec![
+                campo_texto("id", "ID", "B1"),
+                campo_texto("pavimento", "Pavimento", "Drenagem"),
+                campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g21",
+            None,
+            vec![
+                campo_numero("x1", "Início X", 0.0, Some("m")),
+                campo_numero("y1", "Início Y", 0.0, Some("m")),
+                campo_numero("z1", "Início Z", 0.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g22",
+            None,
+            vec![
+                campo_numero("x2", "Fim X", 12.0, Some("m")),
+                campo_numero("y2", "Fim Y", 0.0, Some("m")),
+                campo_numero("z2", "Fim Z", 0.0, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g23",
+            None,
+            vec![
+                campo_numero("celulas", "Células", 2.0, None),
+                campo_numero("largura_interna", "Largura int.", 2.00, Some("m")),
+                campo_numero("altura_interna", "Altura int.", 2.00, Some("m")),
+            ],
+        ))
+        .with_row(grupo_campos(
+            "g24",
+            None,
+            vec![
+                campo_numero("espessura_parede", "Esp. parede", 0.25, Some("m")),
+                campo_numero("espessura_laje", "Esp. laje", 0.25, Some("m")),
+            ],
+        ))
+}
+
+fn parse_bueiro(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String> {
+    let celulas_f = ler_num_mapa(mapa, "celulas")?;
+    if !celulas_f.is_finite() || celulas_f < 1.0 {
+        return Err("número de células deve ser >= 1".to_owned());
+    }
+    Ok(ElementoBim::BueiroCelular {
+        id: ler_texto_mapa(mapa, "id")?,
+        pavimento: ler_texto_mapa(mapa, "pavimento")?,
+        inicio: [
+            ler_num_mapa(mapa, "x1")?,
+            ler_num_mapa(mapa, "y1")?,
+            ler_num_mapa(mapa, "z1")?,
+        ],
+        fim: [
+            ler_num_mapa(mapa, "x2")?,
+            ler_num_mapa(mapa, "y2")?,
+            ler_num_mapa(mapa, "z2")?,
+        ],
+        celulas: celulas_f.round() as u32,
+        largura_interna: ler_num_mapa(mapa, "largura_interna")?,
+        altura_interna: ler_num_mapa(mapa, "altura_interna")?,
+        espessura_parede: ler_num_mapa(mapa, "espessura_parede")?,
+        espessura_laje: ler_num_mapa(mapa, "espessura_laje")?,
+        material: ler_material_mapa(mapa)?,
+    })
+}
+
+#[derive(Debug)]
+struct JanelaExportarIfc {
+    padrao: String,
+}
+
+impl InteractiveCommand for JanelaExportarIfc {
+    fn prompt(&self) -> String {
+        COMANDO_EXPORTAR_IFC.to_owned()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(
+            DialogDef::new("TRSul BIM: exportar IFC")
+                .with_row(DialogRow::single(DialogControl::InfoText {
+                    text: "Exporta os elementos BIM do desenho para arquivo STEP Physical File \
+                           (.ifc) com Pset_TRSulQuantitativos."
+                        .to_owned(),
+                    align_h: None,
+                }))
+                .with_row(DialogRow::single(DialogControl::RadioGroup {
+                    id: "versao".to_owned(),
+                    label: "Esquema IFC".to_owned(),
+                    options: vec!["IFC4".to_owned(), "IFC2X3".to_owned()],
+                    default_index: 0,
+                    horizontal: true,
+                }))
+                .with_row(DialogRow::single(DialogControl::FilePicker {
+                    id: "arquivo".to_owned(),
+                    label: "Arquivo IFC".to_owned(),
+                    default_path: self.padrao.clone(),
+                    filter_name: "IFC".to_owned(),
+                    extensions: vec!["ifc".to_owned()],
+                    save: true,
+                })),
+        )
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        match resposta {
+            DialogResponse::Submitted(mapa) => {
+                let res = parse_exportar_ifc(&mapa);
+                guardar_ifc(res);
+                CommandStep::Dispatch(COMANDO_EXPORTAR_IFC_EXECUTAR.to_owned())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+fn parse_exportar_ifc(mapa: &HashMap<String, DialogValue>) -> Result<(PathBuf, VersaoIfc), String> {
+    let bruto = match mapa.get("arquivo") {
+        Some(DialogValue::Text(s)) if !s.trim().is_empty() => s.trim(),
+        _ => return Err("escolha o arquivo de saída `.ifc`".to_owned()),
+    };
+    let mut caminho = PathBuf::from(bruto);
+    if !caminho
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ifc"))
+    {
+        let mut nome: OsString = caminho.into_os_string();
+        nome.push(".ifc");
+        caminho = PathBuf::from(nome);
+    }
+    let versao = match mapa.get("versao") {
+        Some(DialogValue::Choice { index: 1, .. }) => VersaoIfc::Ifc2x3,
+        _ => VersaoIfc::Ifc4,
+    };
+    Ok((caminho, versao))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+    use crate::comandos;
+    use crate::teste_host::FakeHost;
+
+    struct PastaTemp(PathBuf);
+
+    impl PastaTemp {
+        fn nova(nome: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("trsul-bim-{nome}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+
+    impl Drop for PastaTemp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mapa_submissao(pares: &[(&str, DialogValue)]) -> HashMap<String, DialogValue> {
+        pares
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn b1_despacho_abre_janelas_dos_comandos_bim() {
+        let mut host = FakeHost::default();
+        for cmd in [
+            COMANDO_BIM,
+            COMANDO_PILAR,
+            COMANDO_VIGA,
+            COMANDO_LAJE,
+            COMANDO_SAPATA,
+            COMANDO_MURO,
+            COMANDO_BUEIRO,
+        ] {
+            assert!(comandos::despachar(&mut host, cmd), "comando {cmd} falhou");
+        }
+        assert_eq!(host.janelas, 7);
+    }
+
+    #[test]
+    fn b2_criacao_dos_elementos_solid3d_e_polyfacemesh_com_xdata_trsbim() {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+
+        // 1. Pilar retangular ortogonal -> SolidOperation::Create Box
+        let h_p1 = criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.30,
+                profundidade: 0.40,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 2. Pilar circular -> SolidOperation::Create Cylinder
+        let h_p2 = criar_elemento(
+            &mut host,
+            ElementoBim::PilarCircular {
+                id: "P2".into(),
+                pavimento: "Térreo".into(),
+                base: [4.0, 0.0, 0.0],
+                diametro: 0.50,
+                altura: 3.00,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 3. Pilar rotacionado -> PolyfaceMesh
+        let h_p3 = criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P3".into(),
+                pavimento: "Térreo".into(),
+                base: [8.0, 0.0, 0.0],
+                largura: 0.30,
+                profundidade: 0.40,
+                altura: 3.00,
+                rotacao_rad: 0.5,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 4. Viga retangular horizontal ortogonal -> SolidOperation::Create Box
+        let h_v1 = criar_elemento(
+            &mut host,
+            ElementoBim::VigaRetangular {
+                id: "V1".into(),
+                pavimento: "Térreo".into(),
+                inicio: [0.0, 0.0, 3.0],
+                fim: [4.0, 0.0, 3.0],
+                largura: 0.20,
+                altura: 0.50,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 5. Laje maciça -> PolyfaceMesh
+        let h_l1 = criar_elemento(
+            &mut host,
+            ElementoBim::LajeMacica {
+                id: "L1".into(),
+                pavimento: "Térreo".into(),
+                contorno_xy: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+                cota_topo: 3.25,
+                espessura: 0.15,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 6. Sapata isolada -> PolyfaceMesh
+        let h_s1 = criar_elemento(
+            &mut host,
+            ElementoBim::SapataIsolada {
+                id: "S1".into(),
+                pavimento: "Fundação".into(),
+                centro_base: [0.0, 0.0, -1.5],
+                largura_x: 1.8,
+                largura_y: 1.8,
+                altura_base: 0.3,
+                altura_pescoco: 0.4,
+                topo_x: 0.5,
+                topo_y: 0.5,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 7. Muro de arrimo -> PolyfaceMesh
+        let h_m1 = criar_elemento(
+            &mut host,
+            ElementoBim::MuroArrimo {
+                id: "M1".into(),
+                pavimento: "Contenção".into(),
+                inicio: [0.0, 6.0, 0.0],
+                fim: [8.0, 6.0, 0.0],
+                espessura_base: 0.45,
+                espessura_topo: 0.25,
+                altura: 3.5,
+                largura_sapata: 2.0,
+                espessura_sapata: 0.4,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        // 8. Bueiro celular -> PolyfaceMesh
+        let h_b1 = criar_elemento(
+            &mut host,
+            ElementoBim::BueiroCelular {
+                id: "B1".into(),
+                pavimento: "Drenagem".into(),
+                inicio: [0.0, 12.0, 0.0],
+                fim: [10.0, 12.0, 0.0],
+                celulas: 2,
+                largura_interna: 2.0,
+                altura_interna: 2.0,
+                espessura_parede: 0.25,
+                espessura_laje: 0.25,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(host.operacoes_solidos.len(), 3);
+        assert_eq!(host.doc.entities().count(), 8);
+
+        let qtd_polyface = host
+            .doc
+            .entities()
+            .filter(|e| matches!(e, EntityType::PolyfaceMesh(_)))
+            .count();
+        assert_eq!(qtd_polyface, 5);
+
+        for (handle, id_esperado) in [
+            (h_p1, "P1"),
+            (h_p2, "P2"),
+            (h_p3, "P3"),
+            (h_v1, "V1"),
+            (h_l1, "L1"),
+            (h_s1, "S1"),
+            (h_m1, "M1"),
+            (h_b1, "B1"),
+        ] {
+            let xdata = host
+                .read_record(handle, APP_XDATA_BIM)
+                .expect("carimbo TRSBIM deve estar presente");
+            assert_eq!(xdata.values.len(), 7);
+            assert_eq!(xdata.values[0], XDataValue::String(id_esperado.into()));
+            assert!(matches!(xdata.values[3], XDataValue::Real(f) if f > 0.0));
+            assert!(matches!(xdata.values[4], XDataValue::Real(v) if v > 0.0));
+            assert!(matches!(xdata.values[5], XDataValue::Real(a) if a > 0.0));
+            assert!(matches!(xdata.values[6], XDataValue::Real(p) if p > 0.0));
+        }
+
+        let proj = ler_projeto_xrecord(&host).unwrap().unwrap();
+        assert_eq!(proj.elementos.len(), 8);
+    }
+
+    #[test]
+    fn b3_idempotencia_por_id_substitui_sem_duplicar() {
+        let mut host = FakeHost::default();
+        let h1 = criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.30,
+                profundidade: 0.40,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+        assert_eq!(host.doc.entities().count(), 1);
+
+        let h2 = criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.50,
+                profundidade: 0.50,
+                altura: 4.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        assert_ne!(h1, h2);
+        assert_eq!(host.doc.entities().count(), 1);
+        let proj = ler_projeto_xrecord(&host).unwrap().unwrap();
+        assert_eq!(proj.elementos.len(), 1);
+        let reg = host.read_record(h2, APP_XDATA_BIM).unwrap();
+        // Volume atualizado: 0.5 * 0.5 * 4.0 = 1.0 m³
+        assert!(matches!(reg.values[4], XDataValue::Real(v) if (v - 1.0).abs() < 1e-9));
+    }
+
+    #[test]
+    fn b4_quantitativos_somas_exatas_painel_e_csv() {
+        let pasta = PastaTemp::nova("b4");
+        let mut host = FakeHost {
+            caminho: Some(pasta.0.join("obra.dwg")),
+            ..FakeHost::default()
+        };
+
+        let p1 = ElementoBim::PilarRetangular {
+            id: "P1".into(),
+            pavimento: "Térreo".into(),
+            base: [0.0, 0.0, 0.0],
+            largura: 0.40,
+            profundidade: 0.50,
+            altura: 3.00,
+            rotacao_rad: 0.0,
+            material: MaterialConcreto::padrao(),
+        };
+        let v1 = ElementoBim::VigaRetangular {
+            id: "V1".into(),
+            pavimento: "Térreo".into(),
+            inicio: [0.0, 0.0, 3.0],
+            fim: [5.0, 0.0, 3.0],
+            largura: 0.20,
+            altura: 0.50,
+            material: MaterialConcreto::padrao(),
+        };
+        let l1 = ElementoBim::LajeMacica {
+            id: "L1".into(),
+            pavimento: "Superior".into(),
+            contorno_xy: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]],
+            cota_topo: 3.20,
+            espessura: 0.15,
+            material: MaterialConcreto::padrao(),
+        };
+
+        let q_p1 = p1.quantitativo().unwrap();
+        let q_v1 = v1.quantitativo().unwrap();
+        let q_l1 = l1.quantitativo().unwrap();
+        let vol_esperado = q_p1.volume_m3 + q_v1.volume_m3 + q_l1.volume_m3;
+        let forma_esperada = q_p1.area_forma_m2 + q_v1.area_forma_m2 + q_l1.area_forma_m2;
+        let peso_esperado = q_p1.peso_kn + q_v1.peso_kn + q_l1.peso_kn;
+
+        criar_elemento(&mut host, p1).unwrap();
+        criar_elemento(&mut host, v1).unwrap();
+        criar_elemento(&mut host, l1).unwrap();
+
+        assert!(comandos::despachar(&mut host, COMANDO_QUANTITATIVOS));
+
+        assert_eq!(host.paineis.len(), 1);
+        assert_eq!(host.paineis[0].id, PAINEL_BIM);
+        assert_eq!(host.mostrados, vec![(PAINEL_BIM.to_owned(), Some(true))]);
+
+        let csv_path = pasta.0.join("obra-bim-quantitativos.csv");
+        assert!(csv_path.is_file());
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(csv.contains("ELEMENTO;P1;Pilar Retangular;Térreo"));
+        assert!(csv.contains("ELEMENTO;V1;Viga Retangular;Térreo"));
+        assert!(csv.contains("ELEMENTO;L1;Laje Maciça;Superior"));
+        assert!(csv.contains("PAVIMENTO;-;-;Térreo;2;"));
+        assert!(csv.contains("PAVIMENTO;-;-;Superior;1;"));
+        assert!(csv.contains(&format!(
+            "TOTAL;-;-;-;3;{vol_esperado:.4};{forma_esperada:.4};{peso_esperado:.3};"
+        )));
+    }
+
+    #[test]
+    fn b5_exportar_ifc_gera_arquivo_valido_com_pset_trsul() {
+        let pasta = PastaTemp::nova("b5");
+        let ifc_path = pasta.0.join("estrutura.ifc");
+        let mut host = FakeHost::default();
+
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.30,
+                profundidade: 0.40,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+        criar_elemento(
+            &mut host,
+            ElementoBim::SapataIsolada {
+                id: "S1".into(),
+                pavimento: "Fundação".into(),
+                centro_base: [0.0, 0.0, -0.7],
+                largura_x: 1.5,
+                largura_y: 1.5,
+                altura_base: 0.3,
+                altura_pescoco: 0.4,
+                topo_x: 0.4,
+                topo_y: 0.4,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .unwrap();
+
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String(ifc_path.display().to_string()),
+                },
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String("IFC4".to_owned()),
+                },
+            ],
+        );
+
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(ifc_path.is_file());
+        let texto = std::fs::read_to_string(&ifc_path).unwrap();
+        assert!(texto.starts_with("ISO-10303-21;"));
+        assert!(texto.contains("FILE_SCHEMA(('IFC4'))"));
+        assert!(texto.contains("Pset_TRSulQuantitativos"));
+        assert!(texto.contains("IFCCOLUMN"));
+        assert!(texto.contains("IFCFOOTING"));
+    }
+
+    #[test]
+    fn b6_fluxo_dialogo_janela_elemento_executa_comando_interno() {
+        let mut host = FakeHost::default();
+        let mut janela = JanelaElemento::Pilar;
+        let step = janela.on_dialog_response(DialogResponse::Submitted(mapa_submissao(&[
+            ("id", DialogValue::Text("P10".into())),
+            ("pavimento", DialogValue::Text("Tipo 1".into())),
+            ("fck_mpa", DialogValue::Number(35.0)),
+            (
+                "secao",
+                DialogValue::Choice {
+                    index: 0,
+                    text: "Retangular".into(),
+                },
+            ),
+            ("x", DialogValue::Number(1.0)),
+            ("y", DialogValue::Number(2.0)),
+            ("z", DialogValue::Number(0.0)),
+            ("largura", DialogValue::Number(0.30)),
+            ("profundidade", DialogValue::Number(0.60)),
+            ("altura", DialogValue::Number(2.80)),
+            ("rotacao_graus", DialogValue::Number(0.0)),
+        ])));
+        assert!(matches!(
+            step,
+            CommandStep::Dispatch(ref cmd) if cmd == COMANDO_EXECUTAR_ELEMENTO
+        ));
+        assert!(comandos::despachar(&mut host, COMANDO_EXECUTAR_ELEMENTO));
+        assert_eq!(host.doc.entities().count(), 1);
+        assert_eq!(host.operacoes_solidos.len(), 1);
+    }
+}

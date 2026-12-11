@@ -3,9 +3,12 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
+use crate::armaduras;
 use crate::barragem;
 use crate::barragem_secoes;
 use crate::barragem_volumes;
+use crate::bim;
+use crate::bim_prancha;
 use crate::canal;
 use crate::cava;
 use crate::ensecadeira;
@@ -52,6 +55,20 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     cava::COMANDO_CAVA,
     cava::COMANDO_SECAO,
     cava::COMANDO_VOLUMES,
+    bim::COMANDO_BIM,
+    bim::COMANDO_PILAR,
+    bim::COMANDO_VIGA,
+    bim::COMANDO_LAJE,
+    bim::COMANDO_SAPATA,
+    bim::COMANDO_MURO,
+    bim::COMANDO_BUEIRO,
+    bim::COMANDO_QUANTITATIVOS,
+    bim::COMANDO_EXPORTAR_IFC,
+    bim_prancha::COMANDO_BIM_PRANCHA,
+    armaduras::COMANDO_IFC,
+    armaduras::COMANDO_AVULSA,
+    armaduras::COMANDO_LISTA,
+    armaduras::COMANDO_CHAMADAS,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -229,6 +246,78 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(cava::COMANDO_VOLUMES) {
         cava::executar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BIM) {
+        bim::despachar_bim(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_PILAR) {
+        bim::despachar_pilar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_VIGA) {
+        bim::despachar_viga(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_LAJE) {
+        bim::despachar_laje(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_SAPATA) {
+        bim::despachar_sapata(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_MURO) {
+        bim::despachar_muro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BUEIRO) {
+        bim::despachar_bueiro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXECUTAR_ELEMENTO) {
+        bim::executar_elemento_pendente(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_QUANTITATIVOS) {
+        bim::executar_quantitativos(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC) {
+        bim::despachar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC_EXECUTAR) {
+        bim::executar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim_prancha::COMANDO_BIM_PRANCHA) {
+        bim_prancha::executar_bim_prancha(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC) {
+        armaduras::despachar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC_EXECUTAR) {
+        armaduras::executar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA) {
+        armaduras::despachar_avulsa(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA_EXECUTAR) {
+        armaduras::executar_avulsa_pedido(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_LISTA) {
+        armaduras::executar_lista(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_CHAMADAS) {
+        armaduras::executar_chamadas(host);
         return true;
     }
     #[cfg(feature = "sondas")]

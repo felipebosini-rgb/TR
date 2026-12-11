@@ -374,6 +374,19 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   de instalação em `civil/docs/guia-rapido.md`.
 - Roteiro de aceite: `scripts/plugin_aceite.py` (casos A1 a A4), chamado pelo `ci.sh` quando `OCS_BIN`
   está definido.
+## Armaduras (etapa 6 — passos 6.4 e 6.5)
+- `armaduras`: comandos `TRS_ARMADURAIFC` (e interno `TRS_ARMADURAIFC_EXECUTAR`),
+  `TRS_POSICAOAVULSA` (e interno `TRS_POSICAOAVULSA_EXECUTAR`), `TRS_LISTAFERROS` e `TRS_CHAMADAS`.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Armaduras"` com botões e ícones SVG em `assets/icons/`.
+- XRecord `ARMADURAS` no dicionário `TRSUL_CIVIL` (esquema `1`): persiste `ListaDeFerros`
+  completa (posições, flags `avulsa`/`ajustada`, valores originais do modelo e avisos).
+- `TRS_LISTAFERROS`: desenha o quadro gráfico na camada `TRS-ARMADURA-QUADRO` (carimbo XDATA
+  `ARMADURA_QUADRO`) com `POS. | BIT. | QUANT. | C.UNT. | C.Tot. | OBS.` + `RESUMO +10%` e
+  exporta `<desenho>-ferros.csv` com BOM UTF-8.
+- `TRS_CHAMADAS`: desenha corte (`ARMADURA_CORTE_BARRA`), chamadas agrupadas (`N60`, `5N267`)
+  com carimbo `ARMADURA_CHAMADA_TEXTO` (guarda `id_chamada` e posição padrão para preservar a
+  posição de textos movidos pelo usuário ao redesenhar), e detalhes dobrados na camada
+  `TRS-ARMADURA-DETALHES` (`ARMADURA_DETALHE`) com etiqueta `N96 Ø12.5 mm C/15 cm C=500 cm`.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.
@@ -510,3 +523,13 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - `TRS_CAVAVOLUMES`: exibe o painel lateral `br.trsul.civil.cava` (`TRSul: volumes da cava`) e
   exporta `<desenho>-cava-volumes.csv` com BOM UTF-8 ao lado do desenho.
 - Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
+## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
+- **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
+- Cada comando abre janela modal (`DialogDef`), constrói `civil_bim::ElementoBim`, materializa a geometria 3D na camada `TRSul-BIM`:
+  - `HostApi::solid_operation(SolidOperation::Create { primitive: SolidPrimitive::Box | Cylinder, .. })` para pilares retangulares sem rotação, pilares circulares e vigas retangulares horizontais ortogonais;
+  - `EntityType::PolyfaceMesh` (a partir de `civil_bim::gerar_malha`) para geometrias rotacionadas, inclinadas ou compostas (sapata tronco-piramidal, muro trapezoidal, laje poligonal, bueiro multicelular, viga T).
+- **Idempotência e XDATA**: ao recriar um elemento com o mesmo `id`, a entidade anterior com carimbo XDATA `TRSBIM` correspondente é removida antes da criação. Cada entidade recebe o registro XDATA `TRSBIM` (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`, `area_forma_m2`, `peso_kn`) e o projeto é persistido no XRecord `TRS_BIM_PROJETO` (dicionário `TRSUL_CIVIL`, esquema 1).
+- **`TRS_BIMQUANTITATIVOS`**: lê os elementos ativos do projeto BIM, calcula `civil_bim::resumir_projeto`, atualiza/abre o painel `br.trsul.civil.bim` ("TRSul: quantitativos BIM") com tabelas por elemento, por pavimento e por tipo, e grava `<desenho>-bim-quantitativos.csv` (com BOM UTF-8).
+- **`TRS_EXPORTARIFC`**: lê o projeto BIM e as armaduras do desenho (XRecord `ARMADURAS`), chama `civil_bim::exportar_ifc_com_armaduras` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`, `IFCREINFORCINGBAR`, `IFCRELAGGREGATES` e `Pset_TRSulArmadura`) e grava o arquivo `.ifc` de forma atômica (via janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação).
+- **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e `ARMADURAS`, gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
+- Aba `"Usina"` (`faixa.rs`): inclui o grupo `"BIM"` (`TRS_BIM`, `TRS_BIMQUANTITATIVOS`, `TRS_BIMPRANCHA`, `TRS_EXPORTARIFC`) integrado ao grupo `"Armaduras"`.

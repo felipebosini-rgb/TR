@@ -8,9 +8,12 @@ use std::sync::OnceLock;
 
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
+use crate::armaduras;
 use crate::barragem;
 use crate::barragem_secoes;
 use crate::barragem_volumes;
+use crate::bim;
+use crate::bim_prancha;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
@@ -274,6 +277,72 @@ const GRUPOS: &[GrupoDef] = &[
             },
         ],
     },
+    GrupoDef {
+        titulo: "BIM",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_BIM",
+                rotulo: "Projeto BIM",
+                comando: bim::COMANDO_BIM,
+                grande: true,
+                icone: include_bytes!("../assets/icons/bim_projeto.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_QUANTITATIVOS",
+                rotulo: "Quantitativos",
+                comando: bim::COMANDO_QUANTITATIVOS,
+                grande: false,
+                icone: include_bytes!("../assets/icons/bim_quantitativos.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_PRANCHA",
+                rotulo: "Prancha BIM",
+                comando: bim_prancha::COMANDO_BIM_PRANCHA,
+                grande: false,
+                icone: include_bytes!("../assets/icons/bim_prancha.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_IFC",
+                rotulo: "Exportar IFC",
+                comando: bim::COMANDO_EXPORTAR_IFC,
+                grande: false,
+                icone: include_bytes!("../assets/icons/bim_ifc.svg"),
+            },
+        ],
+    },
+    GrupoDef {
+        titulo: "Armaduras",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_IFC",
+                rotulo: "Armadura IFC",
+                comando: armaduras::COMANDO_IFC,
+                grande: true,
+                icone: include_bytes!("../assets/icons/armadura_ifc.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_POSICAO_AVULSA",
+                rotulo: "Posição Avulsa",
+                comando: armaduras::COMANDO_AVULSA,
+                grande: false,
+                icone: include_bytes!("../assets/icons/posicao_avulsa.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_LISTA_FERROS",
+                rotulo: "Lista de Ferros",
+                comando: armaduras::COMANDO_LISTA,
+                grande: false,
+                icone: include_bytes!("../assets/icons/lista_ferros.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CHAMADAS",
+                rotulo: "Chamadas",
+                comando: armaduras::COMANDO_CHAMADAS,
+                grande: false,
+                icone: include_bytes!("../assets/icons/chamadas.svg"),
+            },
+        ],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -366,12 +435,14 @@ mod tests {
                 "Acessos",
                 "Barragem",
                 "Cava",
+                "BIM",
+                "Armaduras",
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3, 3]);
-        assert_eq!(contagens.iter().sum::<usize>(), 28);
+        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3, 3, 4, 4]);
+        assert_eq!(contagens.iter().sum::<usize>(), 36);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -454,6 +525,24 @@ mod tests {
                     ("Cava", "TRS_CAVA"),
                     ("Seções", "TRS_CAVASECAO"),
                     ("Volumes", "TRS_CAVAVOLUMES"),
+                ],
+            ),
+            (
+                "BIM",
+                &[
+                    ("Projeto BIM", bim::COMANDO_BIM),
+                    ("Quantitativos", bim::COMANDO_QUANTITATIVOS),
+                    ("Prancha BIM", bim_prancha::COMANDO_BIM_PRANCHA),
+                    ("Exportar IFC", bim::COMANDO_EXPORTAR_IFC),
+                ],
+            ),
+            (
+                "Armaduras",
+                &[
+                    ("Armadura IFC", armaduras::COMANDO_IFC),
+                    ("Posição Avulsa", armaduras::COMANDO_AVULSA),
+                    ("Lista de Ferros", armaduras::COMANDO_LISTA),
+                    ("Chamadas", armaduras::COMANDO_CHAMADAS),
                 ],
             ),
         ];
