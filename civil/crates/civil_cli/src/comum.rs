@@ -516,6 +516,72 @@ pub fn entrada_do_landxml(projeto: &Projeto) -> Result<Entrada, ErroCli> {
     })
 }
 
+/// Dados geométricos já lidos (do LandXML ou dos objetos nativos do desenho) para obras cujo
+/// perfil longitudinal é opcional (como ensecadeira e barragem de aterro com crista fixa).
+#[derive(Debug, Clone)]
+pub struct EntradaObra {
+    /// TIN do terreno.
+    pub terreno: Tin,
+    /// Nome da superfície do terreno (para avisos).
+    pub nome_terreno: String,
+    /// Avisos da carga da TIN do terreno.
+    pub avisos_terreno: AvisosTin,
+    /// TIN da rocha (com nome e avisos), se houver.
+    pub rocha: Option<(String, Tin, AvisosTin)>,
+    /// Eixo em planta já validado.
+    pub eixo: EixoPlanta,
+    /// Nome do eixo.
+    pub nome_eixo: String,
+    /// Avisos da construção do eixo.
+    pub avisos_eixo: Vec<AvisoEixo>,
+    /// Perfil longitudinal já validado, quando a obra usa perfil.
+    pub perfil: Option<PerfilProjeto>,
+}
+
+/// Lê o LandXML do projeto e extrai superfícies, eixo e perfil opcional em [`EntradaObra`].
+///
+/// # Erros
+/// Projeto com `fonte = desenho`, falha de leitura do arquivo ou dados inválidos no LandXML.
+pub fn entrada_obra_do_landxml(
+    projeto: &Projeto,
+    nome_eixo: Option<&str>,
+    nome_perfil: Option<&str>,
+) -> Result<EntradaObra, ErroCli> {
+    if projeto.fonte == Fonte::Desenho {
+        return Err(ErroCli::dados("este projeto lê do desenho; rode no CAD"));
+    }
+    let texto = ler_texto(&projeto.landxml, "o LandXML")?;
+    let arquivo = civil_landxml::ler_tolerante(&texto, None)
+        .map_err(|e| ErroCli::dados(format!("{}: {e}", projeto.landxml.display())))?;
+    let terreno = superficie(&arquivo, &projeto.superficie_terreno, "superficie.terreno")?;
+    let rocha = match &projeto.superficie_rocha {
+        Some(nome) => {
+            let r = superficie(&arquivo, nome, "superficie.rocha")?;
+            Some((r.nome.clone(), r.tin.clone(), r.avisos))
+        }
+        None => None,
+    };
+    let al = alinhamento(&arquivo, nome_eixo, &projeto.landxml)?;
+    let pf = match nome_perfil {
+        Some(nome_p) => Some(
+            perfil(&arquivo, al, Some(nome_p), &projeto.landxml)?
+                .perfil
+                .clone(),
+        ),
+        None => None,
+    };
+    Ok(EntradaObra {
+        terreno: terreno.tin.clone(),
+        nome_terreno: terreno.nome.clone(),
+        avisos_terreno: terreno.avisos,
+        rocha,
+        eixo: al.eixo.clone(),
+        nome_eixo: al.nome.clone(),
+        avisos_eixo: al.avisos.clone(),
+        perfil: pf,
+    })
+}
+
 /// Monta as estacas e calcula o corredor usando uma [`Entrada`] já pronta.
 pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calculo, ErroCli> {
     let estacas = estacas(&entrada.eixo, &entrada.perfil, projeto)?;

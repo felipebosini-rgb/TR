@@ -32,11 +32,13 @@ jobs:
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if ($env:GITHUB_REF -like 'refs/tags/civil-v*') {
             $raw = $env:GITHUB_REF_NAME -replace '^civil-v', ''
           } else {
-            $raw = '${{ inputs.version }}' -replace '^(civil-)?v', ''
+            $raw = $env:INPUT_VERSION -replace '^(civil-)?v', ''
           }
           if ($raw -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
             throw "Versão inválida para MSI: '$raw' (esperado X.Y.Z)"

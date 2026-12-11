@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use civil_cli::ensecadeira_do_projeto;
+use civil_cli::ensecadeira_do_projeto_com;
 use ocs_plugin_api::dialog::{
     DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, PanelDef,
 };
@@ -24,7 +24,7 @@ use crate::painel::{
     MAX_LINHAS_PAINEL, estacas_do_volume, linhas_csv, marcar_falha, mostrar, sem_repetir,
 };
 use crate::projeto::vencido;
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_obra_da_fonte, ler_projeto_do_desenho, preparar_ensecadeira};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para calcular e exibir volumes da ensecadeira.
@@ -304,7 +304,7 @@ fn ler_ultimo_csv() -> Option<(String, String)> {
 /// Comando `TRS_ENSECADEIRAVOLUMES`: executa direto se houver 1 ensecadeira ou abre escolha se
 /// houver mais de uma. Somente leitura do desenho.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    let (projeto, _, _) = match projeto_para_calcular(host) {
+    let projeto = match ler_projeto_do_desenho(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_ENSECADEIRA);
@@ -372,7 +372,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Calcula os volumes da ensecadeira `nome` a partir do projeto salvo no DWG e exibe o painel.
 pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
-    let (projeto, _, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let preparada = match preparar_ensecadeira(host, None, Some(nome)) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_ENSECADEIRA);
@@ -381,16 +381,27 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
         }
     };
 
-    let nome_real = projeto
+    let avisos_do_projeto = preparada.avisos;
+    let para_o_fio = preparada.projeto;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
+
+    let nome_real = para_o_fio
         .ensecadeiras
         .iter()
         .find(|e| e.nome == nome || e.id == nome)
         .map_or_else(|| nome.to_owned(), |e| e.nome.clone());
 
-    let para_o_fio = projeto.clone();
     let alvo = nome_real.clone();
     let calculado = com_pulso(host, "calculando volumes da ensecadeira", move || {
-        ensecadeira_do_projeto(&para_o_fio, Some(&alvo))
+        let entrada = entrada_obra_da_fonte(
+            &para_o_fio,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        ensecadeira_do_projeto_com(&para_o_fio, Some(&alvo), &entrada)
     });
 
     let corpo = match calculado {

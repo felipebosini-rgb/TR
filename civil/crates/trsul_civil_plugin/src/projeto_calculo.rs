@@ -4,12 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
-use civil_cli::projeto::{Fonte, Projeto};
-use civil_cli::{Entrada, ErroCli, entrada_do_landxml};
+use civil_cli::projeto::{CristaDaEnsecadeira, Fonte, Projeto};
+use civil_cli::{Entrada, EntradaObra, ErroCli, entrada_do_landxml, entrada_obra_do_landxml};
 use ocs_plugin_api::host::HostApi;
 
 use crate::landxml_dwg::{self, RegistroLandXml};
-use crate::leitura_nativa::{DadosNativosBrutos, extrair_dados_nativos, montar_entrada_nativa};
+use crate::leitura_nativa::{
+    DadosNativosBrutos, PerfilRequisito, extrair_dados_nativos_para, montar_entrada_nativa,
+    montar_entrada_nativa_obra,
+};
 use crate::projeto::texto_do_registro;
 use crate::projeto_dwg::DICIONARIO;
 
@@ -41,6 +44,16 @@ pub(crate) enum FonteCalculo {
     Desenho(Box<DadosNativosBrutos>),
 }
 
+/// Projeto, fonte geométrica e identificadores de eixo/perfil resolvidos para ensecadeira ou
+/// barragem.
+pub(crate) struct ObraPreparada {
+    pub projeto: Projeto,
+    pub fonte: FonteCalculo,
+    pub avisos: Vec<String>,
+    pub nome_eixo: Option<String>,
+    pub nome_perfil: Option<String>,
+}
+
 /// Constrói a [`Entrada`] a partir da fonte escolhida (para rodar dentro do fio com pulso).
 pub(crate) fn entrada_da_fonte(
     projeto: &Projeto,
@@ -56,6 +69,41 @@ pub(crate) fn entrada_da_fonte(
         e.avisos = todos;
         e
     })
+}
+
+/// Constrói a [`EntradaObra`] (com perfil longitudinal opcional) a partir da fonte escolhida.
+pub(crate) fn entrada_obra_da_fonte(
+    projeto: &Projeto,
+    fonte: &FonteCalculo,
+    nome_eixo: Option<&str>,
+    nome_perfil: Option<&str>,
+) -> Result<EntradaObra, ErroCli> {
+    let res = match fonte {
+        FonteCalculo::LandXml => entrada_obra_do_landxml(projeto, nome_eixo, nome_perfil),
+        FonteCalculo::Desenho(brutos) => montar_entrada_nativa_obra(brutos).map_err(ErroCli::dados),
+    };
+    res.map_err(|mut e| {
+        let mut todos = projeto.avisos.clone();
+        todos.append(&mut e.avisos);
+        e.avisos = todos;
+        e
+    })
+}
+
+/// Lê e interpreta o texto do projeto guardado no desenho, sem resolver LandXML nem objetos
+/// nativos.
+pub(crate) fn ler_projeto_do_texto(texto: &str) -> Result<Projeto, String> {
+    Projeto::ler(texto, Path::new(""))
+        .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))
+}
+
+/// Lê o projeto padrão (`TRSUL_CIVIL`) do desenho sem resolver LandXML nem objetos nativos.
+pub(crate) fn ler_projeto_do_desenho(host: &dyn HostApi) -> Result<Projeto, String> {
+    let texto = texto_do_registro(host, crate::projeto_dwg::NOME)?.ok_or_else(|| {
+        "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
+            .to_owned()
+    })?;
+    ler_projeto_do_texto(&texto)
 }
 
 /// Lê o projeto do desenho para calcular. Devolve o projeto (com a fonte já resolvida) e os
@@ -87,18 +135,41 @@ pub(crate) fn projeto_do_registro(
     projeto_de_texto(host, &texto)
 }
 
-/// Lê e resolve o LandXML de um texto de projeto já pronto em memória.
+/// Lê e resolve a fonte (`LandXml` ou `Desenho`) de um texto de projeto já pronto em memória.
 pub(crate) fn projeto_de_texto(
     host: &dyn HostApi,
     texto: &str,
 ) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
-    let mut projeto = Projeto::ler(texto, Path::new(""))
-        .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;
+    let mut projeto = ler_projeto_do_texto(texto)?;
+    let nome_eixo = projeto.eixo.clone();
+    let nome_perfil = projeto.perfil.clone();
+    let (fonte, avisos) = resolver_fonte_para(
+        host,
+        &mut projeto,
+        nome_eixo.as_deref(),
+        PerfilRequisito::Obrigatorio(nome_perfil.as_deref()),
+    )?;
+    Ok((projeto, fonte, avisos))
+}
+
+/// Resolve a fonte geométrica (`LandXml` ou `Desenho`) para o eixo e requisito de perfil dados.
+pub(crate) fn resolver_fonte_para(
+    host: &dyn HostApi,
+    projeto: &mut Projeto,
+    nome_eixo: Option<&str>,
+    perfil_req: PerfilRequisito<'_>,
+) -> Result<(FonteCalculo, Vec<String>), String> {
     let mut avisos = Vec::new();
 
     if projeto.fonte == Fonte::Desenho {
-        let brutos = extrair_dados_nativos(host.document(), &projeto)?;
-        return Ok((projeto, FonteCalculo::Desenho(Box::new(brutos)), avisos));
+        let brutos = extrair_dados_nativos_para(
+            host.document(),
+            &projeto.superficie_terreno,
+            projeto.superficie_rocha.as_deref(),
+            nome_eixo,
+            perfil_req,
+        )?;
+        return Ok((FonteCalculo::Desenho(Box::new(brutos)), avisos));
     }
 
     let pasta_do_dwg = host
@@ -135,7 +206,93 @@ pub(crate) fn projeto_de_texto(
                 .to_owned(),
         );
     }
-    Ok((projeto, FonteCalculo::LandXml, avisos))
+    Ok((FonteCalculo::LandXml, avisos))
+}
+
+/// Resolve o projeto e a fonte geométrica (`LandXml` ou `Desenho`) para uma ensecadeira específica,
+/// sem exigir perfil longitudinal quando a crista é fixa.
+pub(crate) fn preparar_ensecadeira(
+    host: &dyn HostApi,
+    texto: Option<&str>,
+    alvo: Option<&str>,
+) -> Result<ObraPreparada, String> {
+    let mut projeto = match texto {
+        Some(t) => ler_projeto_do_texto(t)?,
+        None => ler_projeto_do_desenho(host)?,
+    };
+    let ens = match alvo {
+        Some(nome) => projeto
+            .ensecadeiras
+            .iter()
+            .find(|e| e.id == nome || e.nome == nome)
+            .ok_or_else(|| format!("ensecadeira «{nome}» não encontrada no projeto"))?,
+        None => match projeto.ensecadeiras.as_slice() {
+            [unica] => unica,
+            [] => return Err("o projeto não define nenhuma ensecadeira".to_owned()),
+            _ => return Err("o projeto tem mais de uma ensecadeira; informe o nome".to_owned()),
+        },
+    };
+    let nome_eixo = ens.eixo.clone().or_else(|| projeto.eixo.clone());
+    let nome_perfil = match &ens.crista {
+        CristaDaEnsecadeira::CotaFixa(_) => None,
+        CristaDaEnsecadeira::Perfil(p) => Some(p.clone()),
+    };
+    let perfil_req = match nome_perfil.as_deref() {
+        Some(p) => PerfilRequisito::Obrigatorio(Some(p)),
+        None => PerfilRequisito::Nenhum,
+    };
+    let (fonte, avisos) =
+        resolver_fonte_para(host, &mut projeto, nome_eixo.as_deref(), perfil_req)?;
+    Ok(ObraPreparada {
+        projeto,
+        fonte,
+        avisos,
+        nome_eixo,
+        nome_perfil,
+    })
+}
+
+/// Resolve o projeto e a fonte geométrica (`LandXml` ou `Desenho`) para uma barragem específica,
+/// sem exigir perfil longitudinal quando a crista é fixa.
+pub(crate) fn preparar_barragem(
+    host: &dyn HostApi,
+    texto: Option<&str>,
+    alvo: Option<&str>,
+) -> Result<ObraPreparada, String> {
+    let mut projeto = match texto {
+        Some(t) => ler_projeto_do_texto(t)?,
+        None => ler_projeto_do_desenho(host)?,
+    };
+    let bar = match alvo {
+        Some(nome) => projeto
+            .barragens
+            .iter()
+            .find(|b| b.id == nome || b.nome == nome)
+            .ok_or_else(|| format!("barragem «{nome}» não encontrada no projeto"))?,
+        None => match projeto.barragens.as_slice() {
+            [unica] => unica,
+            [] => return Err("o projeto não define nenhuma barragem".to_owned()),
+            _ => return Err("o projeto tem mais de uma barragem; informe o nome".to_owned()),
+        },
+    };
+    let nome_eixo = bar.eixo.clone().or_else(|| projeto.eixo.clone());
+    let nome_perfil = match &bar.crista {
+        CristaDaEnsecadeira::CotaFixa(_) => None,
+        CristaDaEnsecadeira::Perfil(p) => Some(p.clone()),
+    };
+    let perfil_req = match nome_perfil.as_deref() {
+        Some(p) => PerfilRequisito::Obrigatorio(Some(p)),
+        None => PerfilRequisito::Nenhum,
+    };
+    let (fonte, avisos) =
+        resolver_fonte_para(host, &mut projeto, nome_eixo.as_deref(), perfil_req)?;
+    Ok(ObraPreparada {
+        projeto,
+        fonte,
+        avisos,
+        nome_eixo,
+        nome_perfil,
+    })
 }
 
 #[cfg(test)]

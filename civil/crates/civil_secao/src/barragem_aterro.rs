@@ -14,13 +14,12 @@ use std::fmt;
 use civil_base::{Degeneracao, ErroCivil, ForaDoDominio, Grandeza, Invalida, Ponto2, tol};
 
 use crate::ensecadeira::{
-    AreaMaterialEnsecadeira, ConstrutorPoligonos, CristaEnsecadeira, EPS_X, EPS_Z, Fatia,
-    MAX_ZONAS_ENSECADEIRA, PoligonosMaterial, SegmentoLinear, TrincheiraAtiva,
-    TrincheiraEnsecadeira, ZonaEnsecadeira, avaliar_rocha_no_subintervalo, avaliar_zl_par,
-    construir_segmentos_zl, cota_rocha_em, cota_zl_em, da_secao, empurrar_ponto,
-    existe_topo_acima_zl_na_crista, fundir_fatias_verticais, indice_material, no_lado,
-    ordenar_e_deduplicar, validar_area_nao_negativa, validar_finito, validar_nao_negativo,
-    validar_positivo, validar_texto_nao_vazio,
+    AreaMaterialEnsecadeira, ConstrutorPoligonos, CristaEnsecadeira, Fatia, MAX_ZONAS_ENSECADEIRA,
+    PoligonosMaterial, SegmentoLinear, TrincheiraAtiva, TrincheiraEnsecadeira, ZonaEnsecadeira,
+    avaliar_rocha_no_subintervalo, avaliar_zl_par, construir_segmentos_zl, cota_rocha_em,
+    cota_zl_em, da_secao, empurrar_ponto, existe_topo_acima_zl_na_crista, fundir_fatias_verticais,
+    indice_material, no_lado, ordenar_e_deduplicar, validar_area_nao_negativa, validar_finito,
+    validar_nao_negativo, validar_positivo, validar_texto_nao_vazio,
 };
 use crate::geometria::Curva;
 use crate::parametros::Lado;
@@ -169,7 +168,7 @@ impl ZonaPolilinha {
         for seg in pts_ord.windows(2) {
             let [p0, p1] = seg else { continue };
             let dx = p1.x - p0.x;
-            if dx <= EPS_X {
+            if dx <= tol::COMPRIMENTO {
                 continue;
             }
             if x_mid >= p0.x && x_mid <= p1.x {
@@ -522,7 +521,7 @@ impl PerfilExterno {
         let mut segmentos = Vec::with_capacity(vertices.len().saturating_sub(1));
         for par in vertices.windows(2) {
             let [p0, p1] = par else { continue };
-            if p1.x - p0.x > EPS_X {
+            if p1.x - p0.x > tol::COMPRIMENTO {
                 segmentos.push(SegmentoLinear {
                     x0: p0.x,
                     x1: p1.x,
@@ -549,7 +548,7 @@ impl PerfilExterno {
 
     fn cota(&self, x: f64) -> f64 {
         for seg in &self.segmentos {
-            if x <= seg.x1 + EPS_X {
+            if x <= seg.x1 + tol::COMPRIMENTO {
                 return seg.cota(x);
             }
         }
@@ -567,8 +566,8 @@ impl PerfilExterno {
         let mut out = Vec::new();
         for seg in &self.segmentos {
             let no_lado = match lado {
-                LadoBarragem::Montante => seg.x1 <= x_esq + EPS_X,
-                LadoBarragem::Jusante => seg.x0 >= x_dir - EPS_X,
+                LadoBarragem::Montante => seg.x1 <= x_esq + tol::COMPRIMENTO,
+                LadoBarragem::Jusante => seg.x0 >= x_dir - tol::COMPRIMENTO,
             };
             if !no_lado {
                 continue;
@@ -820,7 +819,7 @@ impl SecaoTipoBarragemAterro {
         let (x_pe_j, z_pe_j) =
             self.encontrar_pe_jusante(terreno, &segs_zl, &perfil_ext, x_esq, x_dir, cota_crista)?;
 
-        if x_pe_j <= x_pe_m + EPS_X {
+        if x_pe_j <= x_pe_m + tol::COMPRIMENTO {
             avisos.push(AvisoBarragemAterro::SecaoEmOmbreira);
             return Ok(self.secao_vazia(
                 cota_crista,
@@ -912,7 +911,7 @@ impl SecaoTipoBarragemAterro {
             let [a, b] = par else { continue };
             let (a, b) = (*a, *b);
             let dx = b - a;
-            if dx <= EPS_X {
+            if dx <= tol::COMPRIMENTO {
                 continue;
             }
             let x_mid = 0.5 * (a + b);
@@ -966,7 +965,7 @@ impl SecaoTipoBarragemAterro {
                 }
             }
 
-            if dentro_dos_pes || nb_a < zl_a - EPS_Z || nb_b < zl_b - EPS_Z {
+            if dentro_dos_pes || nb_a < zl_a - tol::COMPRIMENTO || nb_b < zl_b - tol::COMPRIMENTO {
                 empurrar_ponto(&mut linha_base, Ponto2::novo(a, nb_a));
                 empurrar_ponto(&mut linha_base, Ponto2::novo(b, nb_b));
             }
@@ -1083,7 +1082,7 @@ impl SecaoTipoBarragemAterro {
                         LadoBarragem::Montante => x_mid < x_esq,
                         LadoBarragem::Jusante => x_mid > x_dir,
                     };
-                    if !lado_ok || topo_mid < prot.cota_minima - EPS_Z {
+                    if !lado_ok || topo_mid < prot.cota_minima - tol::COMPRIMENTO {
                         continue;
                     }
                     let lim_a = top_casca_a.min(ocupado_a.max(teto_a - prot.espessura_vertical));
@@ -1178,7 +1177,7 @@ impl SecaoTipoBarragemAterro {
         let mut contorno_externo = Vec::with_capacity(4 + perfil_ext.vertices.len());
         empurrar_ponto(&mut contorno_externo, Ponto2::novo(x_pe_m, z_pe_m));
         for v in &perfil_ext.vertices {
-            if v.x > x_pe_m + EPS_X && v.x < x_pe_j - EPS_X {
+            if v.x > x_pe_m + tol::COMPRIMENTO && v.x < x_pe_j - tol::COMPRIMENTO {
                 empurrar_ponto(&mut contorno_externo, *v);
             }
         }
@@ -1320,7 +1319,7 @@ impl SecaoTipoBarragemAterro {
         let d_borda = z_crista - cota_zl_em(segs_zl, x_esq, false).unwrap_or(z_crista);
         if d_borda > tol::COMPRIMENTO {
             let lim = -self.faixa_busca;
-            if x_esq < lim - EPS_X {
+            if x_esq < lim - tol::COMPRIMENTO {
                 return Err(no_lado(Lado::Esquerdo, ErroCivil::TaludeNaoFecha));
             }
             for seg in segs_zl.iter().rev() {
@@ -1337,7 +1336,7 @@ impl SecaoTipoBarragemAterro {
                 }
                 let mut pts = vec![a_seg, b_seg];
                 for &qx in &perfil_ext.quebras_x {
-                    if qx > a_seg + EPS_X && qx < b_seg - EPS_X {
+                    if qx > a_seg + tol::COMPRIMENTO && qx < b_seg - tol::COMPRIMENTO {
                         pts.push(qx);
                     }
                 }
@@ -1415,7 +1414,7 @@ impl SecaoTipoBarragemAterro {
         let d_borda = z_crista - cota_zl_em(segs_zl, x_dir, true).unwrap_or(z_crista);
         if d_borda > tol::COMPRIMENTO {
             let lim = self.faixa_busca;
-            if x_dir > lim + EPS_X {
+            if x_dir > lim + tol::COMPRIMENTO {
                 return Err(no_lado(Lado::Direito, ErroCivil::TaludeNaoFecha));
             }
             for seg in segs_zl {
@@ -1432,7 +1431,7 @@ impl SecaoTipoBarragemAterro {
                 }
                 let mut pts = vec![a_seg, b_seg];
                 for &qx in &perfil_ext.quebras_x {
-                    if qx > a_seg + EPS_X && qx < b_seg - EPS_X {
+                    if qx > a_seg + tol::COMPRIMENTO && qx < b_seg - tol::COMPRIMENTO {
                         pts.push(qx);
                     }
                 }
@@ -1770,7 +1769,7 @@ impl SecaoTipoBarragemAterro {
         for par in base.windows(2) {
             let [a, b] = par else { continue };
             let (a, b) = (*a, *b);
-            if b - a <= EPS_X {
+            if b - a <= tol::COMPRIMENTO {
                 continue;
             }
             let x_mid = 0.5 * (a + b);
@@ -1834,7 +1833,7 @@ impl SecaoTipoBarragemAterro {
                     let db = fb - qb;
                     if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
                         let xc = a + (b - a) * da / (da - db);
-                        if xc > a + EPS_X && xc < b - EPS_X {
+                        if xc > a + tol::COMPRIMENTO && xc < b - tol::COMPRIMENTO {
                             todos.push(xc);
                         }
                     }

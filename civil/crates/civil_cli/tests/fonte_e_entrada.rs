@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use civil_cli::projeto::{Fonte, Projeto};
 use civil_cli::{
-    Carimbo, corredor_do_projeto, corredor_do_projeto_com, entrada_do_landxml, executar,
+    Carimbo, barragem_do_projeto, barragem_do_projeto_com, corredor_barragem_do_projeto,
+    corredor_barragem_do_projeto_com, corredor_do_projeto, corredor_do_projeto_com,
+    corredor_ensecadeira_do_projeto, corredor_ensecadeira_do_projeto_com, ensecadeira_do_projeto,
+    ensecadeira_do_projeto_com, entrada_do_landxml, entrada_obra_do_landxml, executar,
     exportar_do_projeto, exportar_do_projeto_com, hidraulica_do_projeto, hidraulica_do_projeto_com,
     superficies_do_projeto, superficies_do_projeto_com, terreno_final_do_projeto,
     terreno_final_do_projeto_com, volumes_do_projeto, volumes_do_projeto_com,
@@ -129,4 +132,83 @@ secao.talude_aterro = 1,5
     let erro = Projeto::ler(texto, Path::new("")).unwrap_err();
     assert_eq!(erro.linha, Some(2));
     assert!(erro.mensagem.contains("fonte"), "{}", erro.mensagem);
+}
+
+#[test]
+fn a5_ensecadeira_e_barragem_com_entrada_obra_e_crista_fixa_sem_perfil() {
+    let xml = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/dados/prisma.xml");
+    let texto = format!(
+        "\
+landxml = {}
+superficie.terreno = TOPOGRAFIA
+estacas.intervalo = 50
+ensecadeira.m1.nome = Montante
+ensecadeira.m1.cota_crista = 15
+ensecadeira.m1.largura_crista = 6
+ensecadeira.m1.talude_montante = 2
+ensecadeira.m1.talude_jusante = 1,5
+ensecadeira.m1.material_casca = enrocamento
+barragem.b1.nome = Barragem Principal
+barragem.b1.cota_crista = 15
+barragem.b1.largura_crista = 6
+barragem.b1.talude_montante = 2
+barragem.b1.talude_jusante = 1,5
+barragem.b1.material_casca = enrocamento
+",
+        xml.display()
+    );
+    let proj_xml = Projeto::ler(&texto, Path::new("")).unwrap();
+    let entrada = entrada_obra_do_landxml(&proj_xml, None, None).unwrap();
+    assert!(entrada.perfil.is_none());
+
+    let ens_xml = ensecadeira_do_projeto(&proj_xml, Some("Montante")).unwrap();
+    let cor_ens_xml = corredor_ensecadeira_do_projeto(&proj_xml, Some("Montante")).unwrap();
+    let bar_xml = barragem_do_projeto(&proj_xml, Some("Barragem Principal")).unwrap();
+    let cor_bar_xml = corredor_barragem_do_projeto(&proj_xml, Some("Barragem Principal")).unwrap();
+
+    // Com `fonte = desenho` (landxml vazio), funções sem `_com` recusam com mensagem clara,
+    // enquanto funções `*_com` funcionam perfeitamente sem exigir perfil de canal.
+    let texto_desenho = texto.replace(
+        &format!("landxml = {}\n", xml.display()),
+        "fonte = desenho\n",
+    );
+    let proj_desenho = Projeto::ler(&texto_desenho, Path::new("")).unwrap();
+    assert_eq!(proj_desenho.fonte, Fonte::Desenho);
+
+    let err_ens = ensecadeira_do_projeto(&proj_desenho, Some("Montante")).unwrap_err();
+    assert!(
+        err_ens
+            .mensagem
+            .contains("este projeto lê do desenho; rode no CAD"),
+        "{}",
+        err_ens.mensagem
+    );
+    let err_bar = barragem_do_projeto(&proj_desenho, Some("Barragem Principal")).unwrap_err();
+    assert!(
+        err_bar
+            .mensagem
+            .contains("este projeto lê do desenho; rode no CAD"),
+        "{}",
+        err_bar.mensagem
+    );
+
+    let ens_com = ensecadeira_do_projeto_com(&proj_desenho, Some("Montante"), &entrada).unwrap();
+    let cor_ens_com =
+        corredor_ensecadeira_do_projeto_com(&proj_desenho, Some("Montante"), &entrada).unwrap();
+    assert_eq!(ens_xml, ens_com);
+    assert_eq!(
+        cor_ens_xml.corredor.secoes().len(),
+        cor_ens_com.corredor.secoes().len()
+    );
+
+    let bar_com =
+        barragem_do_projeto_com(&proj_desenho, Some("Barragem Principal"), &entrada).unwrap();
+    let cor_bar_com =
+        corredor_barragem_do_projeto_com(&proj_desenho, Some("Barragem Principal"), &entrada)
+            .unwrap();
+    assert_eq!(bar_xml, bar_com);
+    assert_eq!(
+        cor_bar_xml.corredor.secoes().len(),
+        cor_bar_com.corredor.secoes().len()
+    );
 }

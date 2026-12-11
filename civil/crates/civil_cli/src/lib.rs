@@ -48,8 +48,8 @@ pub mod projeto;
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
 pub use cmd_barragem::{
-    CorredorBarragemDoProjeto, barragem, barragem_do_projeto, corredor_barragem_do_projeto,
-    csv_da_barragem,
+    CorredorBarragemDoProjeto, barragem, barragem_do_projeto, barragem_do_projeto_com,
+    corredor_barragem_do_projeto, corredor_barragem_do_projeto_com, csv_da_barragem,
 };
 pub use cmd_bim::bim;
 pub use cmd_cava::{
@@ -63,8 +63,9 @@ pub use cmd_comparar::{
 };
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto, corredor_do_projeto_com};
 pub use cmd_ensecadeira::{
-    CorredorEnsecadeiraDoProjeto, corredor_ensecadeira_do_projeto, csv_da_ensecadeira, ensecadeira,
-    ensecadeira_do_projeto,
+    CorredorEnsecadeiraDoProjeto, corredor_ensecadeira_do_projeto,
+    corredor_ensecadeira_do_projeto_com, csv_da_ensecadeira, ensecadeira, ensecadeira_do_projeto,
+    ensecadeira_do_projeto_com,
 };
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
@@ -82,7 +83,10 @@ pub use cmd_superficies::{
     csv_das_superficies, superficies, superficies_do_projeto, superficies_do_projeto_com,
 };
 pub use cmd_volumes::{csv_do_volume, volumes, volumes_do_projeto, volumes_do_projeto_com};
-pub use comum::{Corpo, Entrada, ErroCli, MAX_ESTACAS, entrada_do_landxml, estaca_texto};
+pub use comum::{
+    Corpo, Entrada, EntradaObra, ErroCli, MAX_ESTACAS, entrada_do_landxml, entrada_obra_do_landxml,
+    estaca_texto,
+};
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\

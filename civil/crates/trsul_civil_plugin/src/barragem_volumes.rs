@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use civil_cli::barragem_do_projeto;
+use civil_cli::barragem_do_projeto_com;
 use ocs_plugin_api::dialog::{
     DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, PanelDef,
 };
@@ -20,7 +20,7 @@ use crate::painel::{
     MAX_LINHAS_PAINEL, estacas_do_volume, linhas_csv, marcar_falha, mostrar, sem_repetir,
 };
 use crate::projeto::{texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_barragem};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para calcular e exibir volumes da barragem.
@@ -341,7 +341,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Calcula os volumes da barragem escolhida em fio separado e mostra o painel lateral.
 pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
-    let (projeto, _, avisos_proj) = match projeto_para_calcular(host) {
+    let preparada = match preparar_barragem(host, None, nome.as_deref()) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_BARRAGEM);
@@ -349,13 +349,24 @@ pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
             return;
         }
     };
+    let avisos_proj = preparada.avisos;
+    let projeto = preparada.projeto;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
     let nome_exibicao = nome
         .clone()
         .or_else(|| projeto.barragens.first().map(|b| b.nome.clone()))
         .unwrap_or_else(|| "Barragem".to_owned());
     let alvo = nome.clone();
     let resposta = com_pulso(host, "calculando volumes da barragem", move || {
-        barragem_do_projeto(&projeto, alvo.as_deref())
+        let entrada = entrada_obra_da_fonte(
+            &projeto,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        barragem_do_projeto_com(&projeto, alvo.as_deref(), &entrada)
     });
 
     let corpo = match resposta {

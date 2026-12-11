@@ -25,12 +25,6 @@ use crate::soma::SomaCompensada;
 /// Número máximo de zonas internas permitidas em uma ensecadeira.
 pub const MAX_ZONAS_ENSECADEIRA: usize = 8;
 
-/// Tolerância numérica interna para deduplicação de abscissas e fusão de fatias.
-pub(crate) const EPS_X: f64 = tol::RELATIVA_HIDRAULICA;
-
-/// Tolerância numérica interna para comparar cotas ao fundir fatias de polígonos.
-pub(crate) const EPS_Z: f64 = tol::ANGULO;
-
 /// Definição da cota da crista da ensecadeira.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CristaEnsecadeira {
@@ -583,7 +577,7 @@ impl SecaoTipoEnsecadeira {
         let (x_pe_j, z_pe_j) =
             self.encontrar_pe_jusante(terreno, &segs_zl, x_esq, x_dir, cota_crista)?;
 
-        if x_pe_j <= x_pe_m + EPS_X {
+        if x_pe_j <= x_pe_m + tol::COMPRIMENTO {
             return Ok(SecaoEnsecadeira {
                 vazia: true,
                 cota_crista,
@@ -669,7 +663,7 @@ impl SecaoTipoEnsecadeira {
             let [a, b] = par else { continue };
             let (a, b) = (*a, *b);
             let dx = b - a;
-            if dx <= EPS_X {
+            if dx <= tol::COMPRIMENTO {
                 continue;
             }
             let x_mid = 0.5 * (a + b);
@@ -725,7 +719,7 @@ impl SecaoTipoEnsecadeira {
                 }
             }
 
-            if dentro_dos_pes || nb_a < zl_a - EPS_Z || nb_b < zl_b - EPS_Z {
+            if dentro_dos_pes || nb_a < zl_a - tol::COMPRIMENTO || nb_b < zl_b - tol::COMPRIMENTO {
                 empurrar_ponto(&mut linha_base, Ponto2::novo(a, nb_a));
                 empurrar_ponto(&mut linha_base, Ponto2::novo(b, nb_b));
             }
@@ -826,10 +820,10 @@ impl SecaoTipoEnsecadeira {
 
         let mut contorno_externo = Vec::with_capacity(4);
         empurrar_ponto(&mut contorno_externo, Ponto2::novo(x_pe_m, z_pe_m));
-        if x_esq > x_pe_m + EPS_X && x_esq < x_pe_j - EPS_X {
+        if x_esq > x_pe_m + tol::COMPRIMENTO && x_esq < x_pe_j - tol::COMPRIMENTO {
             empurrar_ponto(&mut contorno_externo, borda_m);
         }
-        if x_dir > x_pe_m + EPS_X && x_dir < x_pe_j - EPS_X {
+        if x_dir > x_pe_m + tol::COMPRIMENTO && x_dir < x_pe_j - tol::COMPRIMENTO {
             empurrar_ponto(&mut contorno_externo, borda_j);
         }
         empurrar_ponto(&mut contorno_externo, Ponto2::novo(x_pe_j, z_pe_j));
@@ -893,7 +887,7 @@ impl SecaoTipoEnsecadeira {
         let d_borda = z_crista - cota_zl_em(segs_zl, x_esq, false).unwrap_or(z_crista);
         if d_borda > tol::COMPRIMENTO {
             let lim = -self.faixa_busca;
-            if x_esq < lim - EPS_X {
+            if x_esq < lim - tol::COMPRIMENTO {
                 return Err(no_lado(Lado::Esquerdo, ErroCivil::TaludeNaoFecha));
             }
             for seg in segs_zl.iter().rev() {
@@ -974,7 +968,7 @@ impl SecaoTipoEnsecadeira {
         let d_borda = z_crista - cota_zl_em(segs_zl, x_dir, true).unwrap_or(z_crista);
         if d_borda > tol::COMPRIMENTO {
             let lim = self.faixa_busca;
-            if x_dir > lim + EPS_X {
+            if x_dir > lim + tol::COMPRIMENTO {
                 return Err(no_lado(Lado::Direito, ErroCivil::TaludeNaoFecha));
             }
             for seg in segs_zl {
@@ -1294,7 +1288,7 @@ impl SecaoTipoEnsecadeira {
         for par in base.windows(2) {
             let [a, b] = par else { continue };
             let (a, b) = (*a, *b);
-            if b - a <= EPS_X {
+            if b - a <= tol::COMPRIMENTO {
                 continue;
             }
             let x_mid = 0.5 * (a + b);
@@ -1333,7 +1327,7 @@ impl SecaoTipoEnsecadeira {
                     let db = fb - qb;
                     if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
                         let xc = a + (b - a) * da / (da - db);
-                        if xc > a + EPS_X && xc < b - EPS_X {
+                        if xc > a + tol::COMPRIMENTO && xc < b - tol::COMPRIMENTO {
                             todos.push(xc);
                         }
                     }
@@ -1441,7 +1435,7 @@ pub(crate) fn construir_segmentos_zl(
     for par in base.windows(2) {
         let [a, b] = par else { continue };
         let (a, b) = (*a, *b);
-        if b - a <= EPS_X {
+        if b - a <= tol::COMPRIMENTO {
             continue;
         }
         let (Some(ta), Some(tb)) = (terreno.cota(a), terreno.cota(b)) else {
@@ -1456,7 +1450,7 @@ pub(crate) fn construir_segmentos_zl(
             let db1 = rb - (tb - espessura);
             if (da1 < 0.0 && db1 > 0.0) || (da1 > 0.0 && db1 < 0.0) {
                 let xc = a + (b - a) * da1 / (da1 - db1);
-                if xc > a + EPS_X && xc < b - EPS_X {
+                if xc > a + tol::COMPRIMENTO && xc < b - tol::COMPRIMENTO {
                     pts_x.push(xc);
                 }
             }
@@ -1465,7 +1459,7 @@ pub(crate) fn construir_segmentos_zl(
             let db2 = rb - tb;
             if (da2 < 0.0 && db2 > 0.0) || (da2 > 0.0 && db2 < 0.0) {
                 let xc = a + (b - a) * da2 / (da2 - db2);
-                if xc > a + EPS_X && xc < b - EPS_X {
+                if xc > a + tol::COMPRIMENTO && xc < b - tol::COMPRIMENTO {
                     pts_x.push(xc);
                 }
             }
@@ -1474,7 +1468,7 @@ pub(crate) fn construir_segmentos_zl(
         for sub in pts_x.windows(2) {
             let [x0, x1] = sub else { continue };
             let (x0, x1) = (*x0, *x1);
-            if x1 - x0 <= EPS_X {
+            if x1 - x0 <= tol::COMPRIMENTO {
                 continue;
             }
             let t0 = ta + (tb - ta) * (x0 - a) / (b - a);
@@ -1510,7 +1504,7 @@ pub(crate) fn avaliar_zl_par(
 pub(crate) fn cota_zl_em(segs: &[SegmentoLinear], x: f64, lado_direito: bool) -> Option<f64> {
     if lado_direito {
         for s in segs {
-            if x >= s.x0 - EPS_X && x < s.x1 - EPS_X {
+            if x >= s.x0 - tol::COMPRIMENTO && x < s.x1 - tol::COMPRIMENTO {
                 return Some(s.cota(x));
             }
         }
@@ -1519,7 +1513,7 @@ pub(crate) fn cota_zl_em(segs: &[SegmentoLinear], x: f64, lado_direito: bool) ->
             .map(|s| s.z1)
     } else {
         for s in segs.iter().rev() {
-            if x > s.x0 + EPS_X && x <= s.x1 + EPS_X {
+            if x > s.x0 + tol::COMPRIMENTO && x <= s.x1 + tol::COMPRIMENTO {
                 return Some(s.cota(x));
             }
         }
@@ -1582,7 +1576,7 @@ pub(crate) fn cota_rocha_em(rochas: &[Curva], x: f64) -> Option<f64> {
 
 pub(crate) fn ordenar_e_deduplicar(xs: &mut Vec<f64>) {
     xs.sort_by(f64::total_cmp);
-    xs.dedup_by(|b, a| (*b - *a).abs() <= EPS_X);
+    xs.dedup_by(|b, a| (*b - *a).abs() <= tol::COMPRIMENTO);
 }
 
 pub(crate) fn indice_material(ordem: &[String], nome: &str) -> usize {
@@ -1590,9 +1584,9 @@ pub(crate) fn indice_material(ordem: &[String], nome: &str) -> usize {
 }
 
 pub(crate) fn empurrar_ponto(pts: &mut Vec<Ponto2>, p: Ponto2) {
-    let igual = pts
-        .last()
-        .is_some_and(|u| (u.x - p.x).abs() <= EPS_X && (u.y - p.y).abs() <= EPS_Z);
+    let igual = pts.last().is_some_and(|u| {
+        (u.x - p.x).abs() <= tol::COMPRIMENTO && (u.y - p.y).abs() <= tol::COMPRIMENTO
+    });
     if !igual {
         pts.push(p);
     }
@@ -1624,8 +1618,8 @@ pub(crate) fn fundir_fatias_verticais(fatias: &mut Vec<Fatia>) {
     let mut saida: Vec<Fatia> = Vec::with_capacity(fatias.len());
     for f in fatias.drain(..) {
         if let Some(ult) = saida.last_mut()
-            && (ult.y_sup_esq - f.y_inf_esq).abs() <= EPS_Z
-            && (ult.y_sup_dir - f.y_inf_dir).abs() <= EPS_Z
+            && (ult.y_sup_esq - f.y_inf_esq).abs() <= tol::COMPRIMENTO
+            && (ult.y_sup_dir - f.y_inf_dir).abs() <= tol::COMPRIMENTO
         {
             ult.y_sup_esq = f.y_sup_esq;
             ult.y_sup_dir = f.y_sup_dir;
@@ -1662,10 +1656,10 @@ impl FaixaAberta {
     }
 
     fn estender(&mut self, a: f64, b: f64, f: Fatia) {
-        if (self.y_inf_ult - f.y_inf_esq).abs() > EPS_Z {
+        if (self.y_inf_ult - f.y_inf_esq).abs() > tol::COMPRIMENTO {
             empurrar_ponto(&mut self.inferior, Ponto2::novo(a, f.y_inf_esq));
         }
-        if (self.y_sup_ult - f.y_sup_esq).abs() > EPS_Z {
+        if (self.y_sup_ult - f.y_sup_esq).abs() > tol::COMPRIMENTO {
             empurrar_ponto(&mut self.superior, Ponto2::novo(a, f.y_sup_esq));
         }
         empurrar_ponto(&mut self.inferior, Ponto2::novo(b, f.y_inf_dir));
@@ -1687,7 +1681,8 @@ impl FaixaAberta {
         while poli.len() > 2 {
             let fecha = match (poli.first(), poli.last()) {
                 (Some(p0), Some(p1)) => {
-                    (p0.x - p1.x).abs() <= EPS_X && (p0.y - p1.y).abs() <= EPS_Z
+                    (p0.x - p1.x).abs() <= tol::COMPRIMENTO
+                        && (p0.y - p1.y).abs() <= tol::COMPRIMENTO
                 }
                 _ => false,
             };
@@ -1722,14 +1717,14 @@ impl ConstrutorPoligonos {
         let mut matches_fa: Vec<Vec<usize>> = vec![Vec::new(); n_fa];
 
         for (i, ab) in self.abertas.iter().enumerate() {
-            if (ab.x_ult - a).abs() > EPS_X {
+            if (ab.x_ult - a).abs() > tol::COMPRIMENTO {
                 continue;
             }
             for (j, f) in fatias.iter().enumerate() {
                 let topo_comum = ab.y_sup_ult.min(f.y_sup_esq);
                 let base_comum = ab.y_inf_ult.max(f.y_inf_esq);
                 // Conecta somente com sobreposição vertical estrita na fronteira x = a.
-                if topo_comum - base_comum > EPS_Z {
+                if topo_comum - base_comum > tol::COMPRIMENTO {
                     if let Some(v) = matches_ab.get_mut(i) {
                         v.push(j);
                     }

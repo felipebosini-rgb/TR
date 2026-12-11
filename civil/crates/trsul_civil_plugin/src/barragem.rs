@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use civil_cli::formato::fixo;
 use civil_cli::projeto::conferir_rascunho;
-use civil_cli::{CorredorBarragemDoProjeto, ErroCli, corredor_barragem_do_projeto, estaca_texto};
+use civil_cli::{
+    CorredorBarragemDoProjeto, ErroCli, corredor_barragem_do_projeto_com, estaca_texto,
+};
 use civil_secao::MAX_ZONAS_BARRAGEM;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::document::entities::{Line, Polyline3D, Text};
@@ -25,7 +27,7 @@ use crate::desenho_canal::Forma;
 use crate::ensecadeira::slug_do_nome;
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_de_texto;
+use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_barragem};
 use crate::projeto_texto::{CABECALHO, definir, valor};
 use crate::pulso::com_pulso;
 
@@ -710,7 +712,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
         }
     };
 
-    let (projeto, _, avisos_proj) = match projeto_de_texto(host, &texto) {
+    let preparada = match preparar_barragem(host, Some(&texto), Some(&id)) {
         Ok(lido) => lido,
         Err(motivo) => {
             if let Err(erro_grav) = gravar_e_desenhar(host, &texto, None) {
@@ -726,10 +728,21 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
         }
     };
 
-    let para_o_fio = projeto.clone();
+    let avisos_proj = preparada.avisos;
+    let para_o_fio = preparada.projeto;
+    let comp = para_o_fio.comprimento_estaca;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
     let id_fio = id.clone();
     let resposta = com_pulso(host, "calculando a barragem", move || {
-        let calc = corredor_barragem_do_projeto(&para_o_fio, Some(&id_fio))?;
+        let entrada = entrada_obra_da_fonte(
+            &para_o_fio,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        let calc = corredor_barragem_do_projeto_com(&para_o_fio, Some(&id_fio), &entrada)?;
         let pecas = pecas_da_planta(&calc, para_o_fio.comprimento_estaca);
         Ok::<(CorredorBarragemDoProjeto, Vec<PecaBarragem>), ErroCli>((calc, pecas))
     });
@@ -764,8 +777,6 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
     let mut todos_avisos = avisos_proj;
     todos_avisos.extend(calc.avisos);
     avisos(host, &todos_avisos);
-
-    let comp = projeto.comprimento_estaca;
     let trecho = match (
         calc.corredor.secoes().first(),
         calc.corredor.secoes().last(),
@@ -827,5 +838,103 @@ mod testes {
         assert!(na_camada > 0, "esperava entidades em {CAMADA_BARRAGEM}");
         let texto = texto_do_desenho(&host).unwrap().unwrap();
         assert!(texto.contains("barragem.barragem_a.nome = Barragem A"));
+    }
+
+    #[test]
+    fn fonte_desenho_planta_secoes_e_volumes_com_crista_fixa_sem_perfil_e_erro_se_faltar_objeto() {
+        use ocs_plugin_api::host::document::classes::civil::create::{
+            add_alignment, add_tin_surface_from_triangles,
+        };
+        use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+        let mut h = crate::teste_host::FakeHost::default();
+        let vertices = [
+            Vector3::new(-50.0, -50.0, 10.0),
+            Vector3::new(150.0, -50.0, 10.0),
+            Vector3::new(150.0, 50.0, 10.0),
+            Vector3::new(-50.0, 50.0, 10.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "TERRENO",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        add_alignment(
+            &mut h.doc,
+            "Eixo Barragem",
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap();
+        // Sem perfil longitudinal no desenho: crista fixa não pode exigir perfil de canal.
+        gravar_texto(
+            &mut h,
+            "fonte = desenho\nsuperficie.terreno = TERRENO\nestacas.intervalo = 50\n",
+        )
+        .unwrap();
+
+        let mut dados = dados_exemplo("Barragem Nativa");
+        dados
+            .campos
+            .insert("eixo".to_owned(), "Eixo Barragem".to_owned());
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "erros: {:?}", h.erros);
+        assert!(
+            h.doc
+                .entities()
+                .any(|e| e.common().layer == CAMADA_BARRAGEM),
+            "esperava entidades em {CAMADA_BARRAGEM}"
+        );
+
+        // TRS_BARRAGEMSECOES com fonte = desenho.
+        crate::barragem_secoes::executar_para(&mut h, Some("Barragem Nativa".to_owned()));
+        assert!(h.erros.is_empty(), "secoes: {:?}", h.erros);
+        assert!(
+            h.doc
+                .entities()
+                .any(|e| e.common().layer == crate::desenho_barragem::CAMADA_BARRAGEM_SECOES),
+            "esperava seções da barragem"
+        );
+
+        // TRS_BARRAGEMVOLUMES com fonte = desenho.
+        crate::barragem_volumes::executar_para(&mut h, Some("Barragem Nativa".to_owned()));
+        assert!(h.erros.is_empty(), "volumes: {:?}", h.erros);
+        assert!(
+            h.paineis
+                .iter()
+                .any(|p| p.id == crate::barragem_volumes::PAINEL_VOLUMES_BARRAGEM),
+            "esperava painel da barragem"
+        );
+
+        // Erro claro quando o objeto nativo (ex.: perfil ausente quando crista usa perfil) falta.
+        h.erros.clear();
+        let mut sem_perfil = dados_exemplo("Barragem Perfil");
+        sem_perfil
+            .campos
+            .insert("eixo".to_owned(), "Eixo Barragem".to_owned());
+        sem_perfil.campos.remove("cota_crista");
+        sem_perfil
+            .campos
+            .insert("perfil".to_owned(), "Perfil Ausente".to_owned());
+        executar_com(&mut h, sem_perfil);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i.contains("o perfil «Perfil Ausente» não está no desenho")),
+            "{:?}",
+            h.infos
+        );
+        crate::barragem_volumes::executar_para(&mut h, Some("Barragem Perfil".to_owned()));
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e.contains("o perfil «Perfil Ausente» não está no desenho")),
+            "{:?}",
+            h.erros
+        );
     }
 }

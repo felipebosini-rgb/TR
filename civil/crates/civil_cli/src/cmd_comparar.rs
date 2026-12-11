@@ -13,7 +13,8 @@ use crate::formato::{CASAS_METRICAS, fixo, ler_numero};
 /// Passo padrão da grade de amostragem de cota, em metros.
 pub const PASSO_PADRAO: f64 = 1.0;
 
-/// Tolerância D5 do projeto para o veredito de volume entre superfícies, em porcentagem (0,1%).
+/// Critério percentual de aceite do veredito (D5 do projeto) para a comparação de volume entre
+/// superfícies, em porcentagem (`0,1%`); não é um epsilon numérico de [`civil_base::tol`].
 pub const TOLERANCIA_VEREDITO_PCT: f64 = 0.1;
 
 /// Teto de pontos da grade regular, para evitar estouro de memória ou tempo com `--passo` minúsculo.

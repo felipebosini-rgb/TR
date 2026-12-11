@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use civil_base::Estaca;
-use civil_cli::{ErroCli, corredor_barragem_do_projeto, estaca_texto};
+use civil_cli::{ErroCli, corredor_barragem_do_projeto_com, estaca_texto};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::document::entities::{
     BoundaryEdge, BoundaryPath, Face3D, Hatch, Line, LwPolyline, Polyline3D, PolylineEdge, Text,
@@ -24,7 +24,7 @@ use crate::desenho_barragem::{
 use crate::desenho_canal::Forma;
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_barragem};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para desenhar as seções transversais da barragem.
@@ -298,16 +298,27 @@ pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
     if recusa_aecc(host, COMANDO, "desenhe as seções da barragem") {
         return;
     }
-    let (projeto, _, avisos_proj) = match projeto_para_calcular(host) {
+    let preparada = match preparar_barragem(host, None, nome.as_deref()) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
         }
     };
+    let avisos_proj = preparada.avisos;
+    let projeto = preparada.projeto;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
     let alvo = nome.clone();
     let resposta = com_pulso(host, "calculando seções da barragem", move || {
-        let calc = corredor_barragem_do_projeto(&projeto, alvo.as_deref())?;
+        let entrada = entrada_obra_da_fonte(
+            &projeto,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        let calc = corredor_barragem_do_projeto_com(&projeto, alvo.as_deref(), &entrada)?;
         let pecas = pecas_das_secoes(&calc, projeto.comprimento_estaca).map_err(ErroCli::dados)?;
         let n_sec = calc.corredor.secoes().len();
         let primeira = calc.corredor.secoes().first().map(|s| s.estaca);

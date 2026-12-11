@@ -11,8 +11,8 @@ use civil_volume::{
 };
 
 use crate::comum::{
-    Corpo, ErroCli, MAX_ESTACAS, alinhamento, aviso_da_superficie, aviso_do_eixo,
-    descrever_erro_do_corredor, estaca_texto, ler_projeto, ler_texto, perfil, superficie,
+    Corpo, EntradaObra, ErroCli, MAX_ESTACAS, aviso_da_superficie, aviso_do_eixo,
+    descrever_erro_do_corredor, entrada_obra_do_landxml, estaca_texto, ler_projeto,
 };
 use crate::formato::{CASAS_METRICAS, celula, fixo};
 use crate::projeto::{CristaDaEnsecadeira, EnsecadeiraDoProjeto, Projeto};
@@ -57,7 +57,32 @@ pub fn corredor_ensecadeira_do_projeto(
     projeto: &Projeto,
     nome: Option<&str>,
 ) -> Result<CorredorEnsecadeiraDoProjeto, ErroCli> {
-    calcular_corredor_ensecadeira(projeto, nome).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    let ens =
+        escolher_ensecadeira(projeto, nome).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let _ = construir_secao_tipo(ens).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let nome_eixo = ens.eixo.as_deref().or(projeto.eixo.as_deref());
+    let nome_perfil = match &ens.crista {
+        CristaDaEnsecadeira::CotaFixa(_) => None,
+        CristaDaEnsecadeira::Perfil(p) => Some(p.as_str()),
+    };
+    let entrada = entrada_obra_do_landxml(projeto, nome_eixo, nome_perfil)
+        .map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    corredor_ensecadeira_do_projeto_com(projeto, nome, &entrada)
+}
+
+/// Calcula o corredor de uma ensecadeira de um [`Projeto`] usando uma [`EntradaObra`] já
+/// carregada (do LandXML ou do desenho), sem CSV.
+///
+/// # Erros
+/// Ensecadeira ausente ou ambígua, perfil ausente quando exigido pela crista, ou erro do corredor
+/// (com estaca e lado). Os avisos da leitura do projeto saem junto com o erro, antes dele.
+pub fn corredor_ensecadeira_do_projeto_com(
+    projeto: &Projeto,
+    nome: Option<&str>,
+    entrada: &EntradaObra,
+) -> Result<CorredorEnsecadeiraDoProjeto, ErroCli> {
+    calcular_corredor_ensecadeira_com(projeto, nome, entrada)
+        .map_err(|e| e.com_avisos_antes(&projeto.avisos))
 }
 
 /// Calcula os volumes de uma ensecadeira de um [`Projeto`] já lido e devolve o CSV.
@@ -65,7 +90,25 @@ pub fn corredor_ensecadeira_do_projeto(
 /// # Erros
 /// Os de [`ensecadeira`], com os avisos da leitura do projeto anexados antes do erro.
 pub fn ensecadeira_do_projeto(projeto: &Projeto, nome: Option<&str>) -> Result<Corpo, ErroCli> {
-    calcular_ensecadeira(projeto, nome).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    let calc = corredor_ensecadeira_do_projeto(projeto, nome)?;
+    volumes_da_ensecadeira(calc, projeto.comprimento_estaca)
+        .map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+/// Calcula os volumes de uma ensecadeira de um [`Projeto`] usando uma [`EntradaObra`] já
+/// carregada (do LandXML ou do desenho) e devolve o CSV.
+///
+/// # Erros
+/// Os de [`corredor_ensecadeira_do_projeto_com`] ou do cálculo de volumes, com os avisos da
+/// leitura do projeto anexados antes do erro.
+pub fn ensecadeira_do_projeto_com(
+    projeto: &Projeto,
+    nome: Option<&str>,
+    entrada: &EntradaObra,
+) -> Result<Corpo, ErroCli> {
+    let calc = corredor_ensecadeira_do_projeto_com(projeto, nome, entrada)?;
+    volumes_da_ensecadeira(calc, projeto.comprimento_estaca)
+        .map_err(|e| e.com_avisos_antes(&projeto.avisos))
 }
 
 fn escolher_ensecadeira<'a>(
@@ -245,42 +288,32 @@ fn estacas_da_ensecadeira(
     Ok(v.into_iter().map(Estaca).collect())
 }
 
-fn calcular_corredor_ensecadeira(
+fn calcular_corredor_ensecadeira_com(
     projeto: &Projeto,
     nome: Option<&str>,
+    entrada: &EntradaObra,
 ) -> Result<CorredorEnsecadeiraDoProjeto, ErroCli> {
     let ens = escolher_ensecadeira(projeto, nome)?;
     let secao_tipo = construir_secao_tipo(ens)?;
 
-    let texto = ler_texto(&projeto.landxml, "o LandXML")?;
-    let arquivo = civil_landxml::ler_tolerante(&texto, None)
-        .map_err(|e| ErroCli::dados(format!("{}: {e}", projeto.landxml.display())))?;
-    let terreno = superficie(&arquivo, &projeto.superficie_terreno, "superficie.terreno")?;
-    let rocha = match &projeto.superficie_rocha {
-        Some(nome_r) => Some(superficie(&arquivo, nome_r, "superficie.rocha")?),
-        None => None,
-    };
-
-    let nome_eixo = ens.eixo.as_deref().or(projeto.eixo.as_deref());
-    let al = alinhamento(&arquivo, nome_eixo, &projeto.landxml)?;
-
-    let perfil_lido = match &ens.crista {
+    let perfil_ref = match &ens.crista {
         CristaDaEnsecadeira::CotaFixa(_) => None,
-        CristaDaEnsecadeira::Perfil(nome_p) => Some(perfil(
-            &arquivo,
-            al,
-            Some(nome_p.as_str()),
-            &projeto.landxml,
-        )?),
+        CristaDaEnsecadeira::Perfil(nome_p) => Some(entrada.perfil.as_ref().ok_or_else(|| {
+            ErroCli::dados(format!(
+                "a ensecadeira «{}» exige o perfil longitudinal «{nome_p}»",
+                ens.nome
+            ))
+        })?),
     };
 
-    let estacas = estacas_da_ensecadeira(&al.eixo, perfil_lido.map(|p| &p.perfil), projeto, ens)?;
+    let estacas = estacas_da_ensecadeira(&entrada.eixo, perfil_ref, projeto, ens)?;
+    let rocha_tin = entrada.rocha.as_ref().map(|(_, t, _)| t);
 
     let corredor = CorredorEnsecadeira::calcular(
-        &al.eixo,
-        perfil_lido.map(|p| &p.perfil),
-        &terreno.tin,
-        rocha.map(|r| &r.tin),
+        &entrada.eixo,
+        perfil_ref,
+        &entrada.terreno,
+        rocha_tin,
         &secao_tipo,
         &estacas,
     )
@@ -288,13 +321,17 @@ fn calcular_corredor_ensecadeira(
 
     let mut avisos = projeto.avisos.clone();
     avisos.extend(
-        al.avisos
+        entrada
+            .avisos_eixo
             .iter()
             .map(|a| aviso_do_eixo(a, projeto.comprimento_estaca)),
     );
-    avisos.extend(aviso_da_superficie(&terreno.nome, &terreno.avisos));
-    if let Some(r) = rocha {
-        avisos.extend(aviso_da_superficie(&r.nome, &r.avisos));
+    avisos.extend(aviso_da_superficie(
+        &entrada.nome_terreno,
+        &entrada.avisos_terreno,
+    ));
+    if let Some((nome_r, _, av_r)) = &entrada.rocha {
+        avisos.extend(aviso_da_superficie(nome_r, av_r));
     }
     for a in corredor.avisos() {
         avisos.push(format!(
@@ -307,16 +344,17 @@ fn calcular_corredor_ensecadeira(
     Ok(CorredorEnsecadeiraDoProjeto {
         id: ens.id.clone(),
         nome: ens.nome.clone(),
-        origem: terreno.tin.origem(),
+        origem: entrada.terreno.origem(),
         corredor,
-        eixo: al.eixo.clone(),
+        eixo: entrada.eixo.clone(),
         avisos,
     })
 }
 
-fn calcular_ensecadeira(projeto: &Projeto, nome: Option<&str>) -> Result<Corpo, ErroCli> {
-    let calc = calcular_corredor_ensecadeira(projeto, nome)?;
-
+fn volumes_da_ensecadeira(
+    calc: CorredorEnsecadeiraDoProjeto,
+    comprimento_estaca: f64,
+) -> Result<Corpo, ErroCli> {
     let entrada = EntradaVolumeEnsecadeira::do_corredor(&calc.corredor)
         .map_err(|e| ErroCli::dados(format!("áreas da ensecadeira: {e}")))?;
     let relatorio = SemissomaPorEstaca
@@ -326,16 +364,15 @@ fn calcular_ensecadeira(projeto: &Projeto, nome: Option<&str>) -> Result<Corpo, 
     let mut avisos = calc.avisos;
     for a in &relatorio.avisos {
         avisos.push(match a {
-            AvisoVolume::DistanciaGrande { estaca } => format!(
-                "estaca {}: {a}",
-                estaca_texto(*estaca, projeto.comprimento_estaca)
-            ),
+            AvisoVolume::DistanciaGrande { estaca } => {
+                format!("estaca {}: {a}", estaca_texto(*estaca, comprimento_estaca))
+            }
             _ => a.to_string(),
         });
     }
 
     Ok(Corpo {
-        csv: csv_da_ensecadeira(&relatorio, projeto.comprimento_estaca),
+        csv: csv_da_ensecadeira(&relatorio, comprimento_estaca),
         avisos,
     })
 }

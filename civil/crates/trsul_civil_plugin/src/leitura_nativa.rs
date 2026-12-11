@@ -3,11 +3,10 @@
 //! As funções de conversão (`converter_tin_nativa`, `converter_eixo_nativo`,
 //! `converter_perfil_nativo`, `montar_entrada_nativa`) são puras e não dependem de `HostApi`.
 
-use civil_alinhamento::{EixoPlanta, ElementoPlanta, PerfilProjeto, Piv};
+use civil_alinhamento::{AvisoEixo, EixoPlanta, ElementoPlanta, PerfilProjeto, Piv};
 use civil_base::{Estaca, Origem, Ponto2, Ponto3, Retangulo, tol};
-use civil_cli::Entrada;
-use civil_cli::projeto::Projeto;
-use civil_superficie::Tin;
+use civil_cli::{Entrada, EntradaObra};
+use civil_superficie::{AvisosTin, Tin};
 use ocs_plugin_api::host::document::classes::civil::{AlignmentPiece, CivilKind, Pvi, TinSurface};
 use ocs_plugin_api::host::document::entities::ExtendedEntityData;
 use ocs_plugin_api::host::document::types::Vector2;
@@ -24,6 +23,15 @@ pub(crate) struct ObjetosNativos {
     pub perfis: Vec<(String, Option<u64>)>,
 }
 
+/// Requisito de perfil longitudinal na leitura nativa do desenho.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PerfilRequisito<'a> {
+    /// Exige um perfil (por nome, ou o único ligado ao eixo quando `None`).
+    Obrigatorio(Option<&'a str>),
+    /// Não exige perfil longitudinal (ex.: ensecadeira ou barragem com crista em cota fixa).
+    Nenhum,
+}
+
 /// Dados brutos extraídos do `&Document` na chamada do comando (antes de ir para o fio com pulso).
 #[derive(Debug, Clone)]
 pub(crate) struct DadosNativosBrutos {
@@ -33,8 +41,7 @@ pub(crate) struct DadosNativosBrutos {
     pub nome_eixo: String,
     pub estaca_inicial_eixo: f64,
     pub pecas_eixo: Vec<(AlignmentPiece, f64, Vec<Vector2>)>,
-    pub nome_perfil: String,
-    pub pvis_perfil: Vec<Pvi>,
+    pub perfil: Option<(String, Vec<Pvi>)>,
 }
 
 /// Percorre o desenho e lista os nomes de superfícies TIN, eixos e perfis nativos.
@@ -80,10 +87,14 @@ pub(crate) fn listar_objetos_nativos(doc: &Document) -> ObjetosNativos {
     out
 }
 
-/// Extrai do `&Document` os objetos nativos escolhidos no `projeto`.
-pub(crate) fn extrair_dados_nativos(
+/// Extrai do `&Document` os objetos nativos para os nomes informados (terreno, rocha opcional,
+/// eixo opcional e perfil opcional ou obrigatório).
+pub(crate) fn extrair_dados_nativos_para(
     doc: &Document,
-    projeto: &Projeto,
+    nome_terreno: &str,
+    nome_rocha: Option<&str>,
+    nome_eixo_alvo: Option<&str>,
+    perfil_req: PerfilRequisito<'_>,
 ) -> Result<DadosNativosBrutos, String> {
     let mut superficies = Vec::new();
     let mut eixos = Vec::new();
@@ -133,13 +144,13 @@ pub(crate) fn extrair_dados_nativos(
         Ok(tin)
     };
 
-    let terreno = achar_superficie(&projeto.superficie_terreno)?;
-    let rocha = match &projeto.superficie_rocha {
-        Some(nome) => Some((nome.clone(), achar_superficie(nome)?)),
+    let terreno = achar_superficie(nome_terreno)?;
+    let rocha = match nome_rocha {
+        Some(nome) => Some((nome.to_owned(), achar_superficie(nome)?)),
         None => None,
     };
 
-    let (nome_eixo, handle_eixo, arch_eixo) = match &projeto.eixo {
+    let (nome_eixo, handle_eixo, arch_eixo) = match nome_eixo_alvo {
         Some(alvo) => {
             let mut encontrados = eixos.iter().filter(|(n, _, _)| n == alvo);
             let Some((n, h, a)) = encontrados.next() else {
@@ -164,49 +175,52 @@ pub(crate) fn extrair_dados_nativos(
     let estaca_inicial_eixo = arch_eixo.alignment_start_station().unwrap_or(0.0);
     let pecas_eixo = arch_eixo.alignment_pieces_with_curvature();
 
-    let perfis_do_eixo: Vec<_> = perfis
-        .iter()
-        .filter(|(_, al_h, _)| *al_h == Some(handle_eixo))
-        .collect();
-    let (nome_perfil, arch_perfil) = match &projeto.perfil {
-        Some(alvo) => {
-            let mut encontrados = perfis_do_eixo.iter().filter(|(n, _, _)| n == alvo);
-            let Some((n, _, a)) = encontrados.next() else {
-                return Err(format!(
-                    "o perfil «{alvo}» não está no desenho; rode TRS_USARDESENHO"
-                ));
+    let perfil = match perfil_req {
+        PerfilRequisito::Nenhum => None,
+        PerfilRequisito::Obrigatorio(alvo_perfil) => {
+            let perfis_do_eixo: Vec<_> = perfis
+                .iter()
+                .filter(|(_, al_h, _)| *al_h == Some(handle_eixo))
+                .collect();
+            let (nome_perfil, arch_perfil) = match alvo_perfil {
+                Some(alvo) => {
+                    let mut encontrados = perfis_do_eixo.iter().filter(|(n, _, _)| n == alvo);
+                    let Some((n, _, a)) = encontrados.next() else {
+                        return Err(format!(
+                            "o perfil «{alvo}» não está no desenho; rode TRS_USARDESENHO"
+                        ));
+                    };
+                    if encontrados.next().is_some() {
+                        return Err(format!("dois objetos com o nome «{alvo}»"));
+                    }
+                    (n.clone(), *a)
+                }
+                None => match perfis_do_eixo.as_slice() {
+                    [(n, _, a)] => (n.clone(), *a),
+                    [] => {
+                        return Err(format!(
+                            "o eixo «{nome_eixo}» não tem perfil de projeto; rode TRS_USARDESENHO"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "o eixo «{nome_eixo}» tem mais de um perfil; rode TRS_USARDESENHO"
+                        ));
+                    }
+                },
             };
-            if encontrados.next().is_some() {
-                return Err(format!("dois objetos com o nome «{alvo}»"));
-            }
-            (n.clone(), *a)
+            Some((nome_perfil, arch_perfil.profile_pvis()))
         }
-        None => match perfis_do_eixo.as_slice() {
-            [(n, _, a)] => (n.clone(), *a),
-            [] => {
-                return Err(format!(
-                    "o eixo «{nome_eixo}» não tem perfil de projeto; rode TRS_USARDESENHO"
-                ));
-            }
-            _ => {
-                return Err(format!(
-                    "o eixo «{nome_eixo}» tem mais de um perfil; rode TRS_USARDESENHO"
-                ));
-            }
-        },
     };
 
-    let pvis_perfil = arch_perfil.profile_pvis();
-
     Ok(DadosNativosBrutos {
-        nome_terreno: projeto.superficie_terreno.clone(),
+        nome_terreno: nome_terreno.to_owned(),
         terreno,
         rocha,
         nome_eixo,
         estaca_inicial_eixo,
         pecas_eixo,
-        nome_perfil,
-        pvis_perfil,
+        perfil,
     })
 }
 
@@ -374,9 +388,15 @@ pub(crate) fn converter_perfil_nativo(nome: &str, pvis: &[Pvi]) -> Result<Vec<Pi
     Ok(out)
 }
 
-/// Monta uma [`Entrada`] completa a partir dos dados brutos extraídos do desenho, escolhendo a
-/// origem local pelo retângulo do terreno (como no leitor de LandXML).
-pub(crate) fn montar_entrada_nativa(brutos: &DadosNativosBrutos) -> Result<Entrada, String> {
+struct BaseNativa {
+    terreno: Tin,
+    avisos_terreno: AvisosTin,
+    rocha: Option<(String, Tin, AvisosTin)>,
+    eixo: EixoPlanta,
+    avisos_eixo: Vec<AvisoEixo>,
+}
+
+fn montar_base_nativa(brutos: &DadosNativosBrutos) -> Result<BaseNativa, String> {
     let (pts_terreno, faces_terreno) = converter_tin_nativa(&brutos.nome_terreno, &brutos.terreno)?;
     let retangulo = Retangulo::de_pontos(pts_terreno.iter().map(|p| p.xy())).ok_or_else(|| {
         format!(
@@ -402,21 +422,65 @@ pub(crate) fn montar_entrada_nativa(brutos: &DadosNativosBrutos) -> Result<Entra
     let (eixo, avisos_eixo) = EixoPlanta::novo(Estaca(brutos.estaca_inicial_eixo), elementos)
         .map_err(|e| format!("eixo «{}»: {e}", brutos.nome_eixo))?;
 
-    let pivs = converter_perfil_nativo(&brutos.nome_perfil, &brutos.pvis_perfil)?;
-    let perfil =
-        PerfilProjeto::novo(pivs).map_err(|e| format!("perfil «{}»: {e}", brutos.nome_perfil))?;
-
-    Ok(Entrada {
+    Ok(BaseNativa {
         terreno: tin_terreno,
-        nome_terreno: brutos.nome_terreno.clone(),
         avisos_terreno,
         rocha,
         eixo,
-        nome_eixo: brutos.nome_eixo.clone(),
         avisos_eixo,
+    })
+}
+
+/// Monta uma [`Entrada`] completa a partir dos dados brutos extraídos do desenho, escolhendo a
+/// origem local pelo retângulo do terreno (como no leitor de LandXML).
+pub(crate) fn montar_entrada_nativa(brutos: &DadosNativosBrutos) -> Result<Entrada, String> {
+    let base = montar_base_nativa(brutos)?;
+    let (nome_perfil, pvis_perfil) = brutos.perfil.as_ref().ok_or_else(|| {
+        format!(
+            "o eixo «{}» não tem perfil de projeto; rode TRS_USARDESENHO",
+            brutos.nome_eixo
+        )
+    })?;
+    let pivs = converter_perfil_nativo(nome_perfil, pvis_perfil)?;
+    let perfil = PerfilProjeto::novo(pivs).map_err(|e| format!("perfil «{nome_perfil}»: {e}"))?;
+
+    Ok(Entrada {
+        terreno: base.terreno,
+        nome_terreno: brutos.nome_terreno.clone(),
+        avisos_terreno: base.avisos_terreno,
+        rocha: base.rocha,
+        eixo: base.eixo,
+        nome_eixo: brutos.nome_eixo.clone(),
+        avisos_eixo: base.avisos_eixo,
         perfil,
-        nome_perfil: brutos.nome_perfil.clone(),
+        nome_perfil: nome_perfil.clone(),
         ignorados: Vec::new(),
+    })
+}
+
+/// Monta uma [`EntradaObra`] (com perfil longitudinal opcional) a partir dos dados brutos
+/// extraídos do desenho.
+pub(crate) fn montar_entrada_nativa_obra(
+    brutos: &DadosNativosBrutos,
+) -> Result<EntradaObra, String> {
+    let base = montar_base_nativa(brutos)?;
+    let perfil = match &brutos.perfil {
+        Some((nome_perfil, pvis_perfil)) => {
+            let pivs = converter_perfil_nativo(nome_perfil, pvis_perfil)?;
+            Some(PerfilProjeto::novo(pivs).map_err(|e| format!("perfil «{nome_perfil}»: {e}"))?)
+        }
+        None => None,
+    };
+
+    Ok(EntradaObra {
+        terreno: base.terreno,
+        nome_terreno: brutos.nome_terreno.clone(),
+        avisos_terreno: base.avisos_terreno,
+        rocha: base.rocha,
+        eixo: base.eixo,
+        nome_eixo: brutos.nome_eixo.clone(),
+        avisos_eixo: base.avisos_eixo,
+        perfil,
     })
 }
 

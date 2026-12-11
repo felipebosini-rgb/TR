@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI local da extensão civil (nuvem da thread; depois executor Oracle). Sem GitHub Actions.
+# CI local da extensão civil (nuvem da thread; depois executor Oracle). Release Windows em .github/workflows/civil-release.yml.
 set -euo pipefail
 cd "$(dirname "$0")"
 JOBS="${CIVIL_JOBS:-3}"

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use civil_base::Estaca;
-use civil_cli::{ErroCli, corredor_ensecadeira_do_projeto, estaca_texto};
+use civil_cli::{ErroCli, corredor_ensecadeira_do_projeto_com, estaca_texto};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::document::entities::{
     BoundaryEdge, BoundaryPath, Face3D, Hatch, Line, LwPolyline, Polyline3D, PolylineEdge, Text,
@@ -30,7 +30,7 @@ use crate::desenho_ensecadeira::{
 use crate::ensecadeira::carimbo_ensecadeira;
 use crate::importar_landxml::{Guarda, guardar, tirar};
 use crate::projeto::vencido;
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_obra_da_fonte, ler_projeto_do_desenho, preparar_ensecadeira};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para desenhar as seções transversais da ensecadeira.
@@ -285,7 +285,7 @@ fn desenhar_secoes_no_grupo(
 /// Comando `TRS_ENSECADEIRASECOES`: executa direto se houver 1 ensecadeira ou abre escolha se
 /// houver mais de uma.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    let (projeto, _, _) = match projeto_para_calcular(host) {
+    let projeto = match ler_projeto_do_desenho(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -347,7 +347,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Recalcula a ensecadeira `nome` a partir do projeto salvo no DWG e desenha suas seções 1:1.
 pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
-    let (projeto, _, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let preparada = match preparar_ensecadeira(host, None, Some(nome)) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -355,11 +355,21 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
         }
     };
 
-    let para_o_fio = projeto.clone();
+    let avisos_do_projeto = preparada.avisos;
+    let para_o_fio = preparada.projeto;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
     let alvo = nome.to_owned();
-    let comprimento = projeto.comprimento_estaca;
+    let comprimento = para_o_fio.comprimento_estaca;
     let calculado = com_pulso(host, "calculando seções da ensecadeira", move || {
-        let corredor = corredor_ensecadeira_do_projeto(&para_o_fio, Some(&alvo))?;
+        let entrada = entrada_obra_da_fonte(
+            &para_o_fio,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        let corredor = corredor_ensecadeira_do_projeto_com(&para_o_fio, Some(&alvo), &entrada)?;
         let pecas = pecas_das_secoes(&corredor, comprimento);
         Ok::<_, ErroCli>((corredor, pecas))
     });

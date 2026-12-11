@@ -13,7 +13,7 @@ use std::time::Instant;
 use civil_cli::formato::fixo;
 use civil_cli::projeto::conferir_rascunho;
 use civil_cli::{
-    CorredorEnsecadeiraDoProjeto, ErroCli, corredor_ensecadeira_do_projeto, estaca_texto,
+    CorredorEnsecadeiraDoProjeto, ErroCli, corredor_ensecadeira_do_projeto_com, estaca_texto,
 };
 use civil_secao::MAX_ZONAS_ENSECADEIRA;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
@@ -32,7 +32,7 @@ use crate::desenho_ensecadeira::{
 };
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_de_texto;
+use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_ensecadeira};
 use crate::projeto_texto::{CABECALHO, definir, valor};
 use crate::pulso::com_pulso;
 
@@ -829,7 +829,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
         }
     };
 
-    let (projeto, _, avisos_proj) = match projeto_de_texto(host, &texto) {
+    let preparada = match preparar_ensecadeira(host, Some(&texto), Some(&id)) {
         Ok(lido) => lido,
         Err(motivo) => {
             if let Err(erro_grav) = gravar_e_desenhar(host, &texto, None) {
@@ -847,10 +847,21 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
         }
     };
 
-    let para_o_fio = projeto.clone();
+    let avisos_proj = preparada.avisos;
+    let para_o_fio = preparada.projeto;
+    let comp = para_o_fio.comprimento_estaca;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
     let alvo = id.clone();
     let calculado = com_pulso(host, "calculando a ensecadeira", move || {
-        let corredor = corredor_ensecadeira_do_projeto(&para_o_fio, Some(&alvo))?;
+        let entrada = entrada_obra_da_fonte(
+            &para_o_fio,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        let corredor = corredor_ensecadeira_do_projeto_com(&para_o_fio, Some(&alvo), &entrada)?;
         let pecas = pecas_da_planta(&corredor, para_o_fio.comprimento_estaca);
         Ok::<(CorredorEnsecadeiraDoProjeto, Vec<PecaEnsecadeira>), ErroCli>((corredor, pecas))
     });
@@ -895,10 +906,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
     avisos(host, &todos);
     let secoes = corredor.corredor.secoes();
     let (ini, fim) = match (secoes.first(), secoes.last()) {
-        (Some(a), Some(b)) => (
-            estaca_texto(a.estaca, projeto.comprimento_estaca),
-            estaca_texto(b.estaca, projeto.comprimento_estaca),
-        ),
+        (Some(a), Some(b)) => (estaca_texto(a.estaca, comp), estaca_texto(b.estaca, comp)),
         _ => (String::new(), String::new()),
     };
     host.push_info(&format!(
@@ -1181,5 +1189,144 @@ mod testes {
         );
         assert!(h.xrecords.is_empty());
         assert!(!h.sujo);
+    }
+
+    #[test]
+    fn fonte_desenho_planta_secoes_e_volumes_com_crista_fixa_sem_perfil_e_erro_se_faltar_objeto() {
+        use ocs_plugin_api::host::document::classes::civil::create::{
+            add_alignment, add_tin_surface_from_triangles,
+        };
+        use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+        let mut h = FakeHost::default();
+        // Terreno plano em z = 10, cobrindo [-50, 150] x [-50, 50].
+        let vertices = [
+            Vector3::new(-50.0, -50.0, 10.0),
+            Vector3::new(150.0, -50.0, 10.0),
+            Vector3::new(150.0, 50.0, 10.0),
+            Vector3::new(-50.0, 50.0, 10.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "TERRENO",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        add_alignment(
+            &mut h.doc,
+            "Eixo Ensecadeira",
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap();
+        // Sem perfil longitudinal no desenho: crista fixa não pode exigir perfil de canal.
+        gravar_texto(
+            &mut h,
+            "fonte = desenho\nsuperficie.terreno = TERRENO\nestacas.intervalo = 50\n",
+        )
+        .unwrap();
+
+        let mut dados = dados_basicos("Montante", "15");
+        dados
+            .campos
+            .insert("eixo".to_owned(), "Eixo Ensecadeira".to_owned());
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos.iter().any(|i| i.contains("ensecadeira «Montante»")),
+            "{:?}",
+            h.infos
+        );
+        assert!(contar_da_ensecadeira(&h, "Montante", None) > 0);
+
+        // TRS_ENSECADEIRASECOES com fonte = desenho.
+        crate::ensecadeira_secoes::despachar(&mut h);
+        assert!(h.erros.is_empty(), "secoes: {:?}", h.erros);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i.contains("TRS_ENSECADEIRASECOES: 3 seções")),
+            "{:?}",
+            h.infos
+        );
+
+        // TRS_ENSECADEIRAVOLUMES com fonte = desenho.
+        crate::ensecadeira_volumes::despachar(&mut h);
+        assert!(h.erros.is_empty(), "volumes: {:?}", h.erros);
+        assert!(
+            h.paineis
+                .iter()
+                .any(|p| p.id == crate::ensecadeira_volumes::PAINEL_VOLUMES_ENSECADEIRA),
+            "{:?}",
+            h.paineis
+        );
+
+        // Também funciona com crista por perfil nativo do desenho.
+        let eixo_h = h
+            .doc
+            .entities()
+            .find_map(|e| match e {
+                EntityType::Extended(ext) => {
+                    if let ocs_plugin_api::host::document::entities::ExtendedEntityData::Arch(a) =
+                        &ext.data
+                        && a.alignment_name().as_deref() == Some("Eixo Ensecadeira")
+                    {
+                        Some(ext.common.handle)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .unwrap();
+        ocs_plugin_api::host::document::classes::civil::create::add_profile(
+            &mut h.doc,
+            eixo_h,
+            "Crista Perfil",
+            &[Vector2::new(0.0, 14.0), Vector2::new(100.0, 16.0)],
+            &[],
+            None,
+        )
+        .unwrap();
+        let mut com_perfil = dados_basicos("ComPerfil", "15");
+        com_perfil
+            .campos
+            .insert("eixo".to_owned(), "Eixo Ensecadeira".to_owned());
+        com_perfil.campos.remove("cota_crista");
+        com_perfil
+            .campos
+            .insert("perfil".to_owned(), "Crista Perfil".to_owned());
+        executar_com(&mut h, com_perfil);
+        assert!(h.erros.is_empty(), "com_perfil: {:?}", h.erros);
+        assert!(contar_da_ensecadeira(&h, "ComPerfil", None) > 0);
+
+        // Quando falta um objeto nativo (ex.: superfície inexistente), devolve erro claro.
+        h.erros.clear();
+        let mut faltando = dados_basicos("Falta", "15");
+        faltando
+            .campos
+            .insert("terreno".to_owned(), "NAO_EXISTE".to_owned());
+        faltando
+            .campos
+            .insert("eixo".to_owned(), "Eixo Ensecadeira".to_owned());
+        executar_com(&mut h, faltando);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i.contains("a superfície «NAO_EXISTE» não está no desenho")),
+            "{:?}",
+            h.infos
+        );
+        crate::ensecadeira_volumes::executar_com(&mut h, "Falta");
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e.contains("a superfície «NAO_EXISTE» não está no desenho")),
+            "{:?}",
+            h.erros
+        );
     }
 }
