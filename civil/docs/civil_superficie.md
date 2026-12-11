@@ -83,6 +83,27 @@ terreno final (o terreno com a escavação colada).
   e com o contorno das arestas sem par). `tests/rev3_colagem_robustez.rs`: escavação com os pontos de topo
   sobre as arestas do terreno, em 100 casos girados e em UTM, com malha conforme e sem sobreposição.
 
+## Envoltória inferior
+`envoltoria_inferior(origem, triangulos) -> Result<(Tin, AvisosEnvoltoria), ErroCivil>` calcula a
+envoltória inferior (`min z`) de uma sopa de triângulos em coordenadas globais e devolve uma
+`Tin` conforme na `origem` dada.
+- Regra de decisão: para cada par de triângulos `(t, u)` que se sobrepõem em planta (`q0 = t ∩ u`),
+  a comparação de cotas `d = z_t - z_u` é decidida sempre sobre os **dois triângulos inteiros**
+  (nunca sobre um pedaço já recortado), com folga `f = tol::COMPRIMENTO`. Em empate (`mx <= f &&
+  mn >= -f`), vence o triângulo de menor índice. Quando os planos se cruzam, `t` perde a região
+  `d >= 0`.
+- Limpeza antes da subtração: vértices consecutivos da região convexa a menos de
+  `tol::SOLDA_PLANTA` são removidos antes da diferença convexa, evitando arestas nulas.
+- Cota dos pedaços: todo vértice de um pedaço recortado de `t` recebe a cota do plano de `t`.
+- Conformação final: os triângulos resultantes (ordenados da menor para a maior cota mínima) passam
+  por `soldar_e_conformar` (extraído de `colagem.rs`), que solda vértices próximos, descarta faces
+  menores que `tol::AREA`, resolve junções em T e monta a `Tin` final.
+- Avisos (`AvisosEnvoltoria`): `triangulos_cortados`, `pedacos_descartados`, `juncoes_resolvidas`,
+  `juncoes_restantes` e `tin`.
+- Custo: no teste E9 (2.000 triângulos em duas camadas sobrepostas), a envoltória completa levou
+  `0,010 s` em `--release` (`0,096 s` em depuração), abaixo do limite de `5 s`.
+- Testes: `tests/envoltoria.rs` (E1 a E12).
+
 ## O que só quem mexe aqui precisa saber
 - No MVP, a triangulação própria é a segunda prioridade. O caso do canal de desvio
   recebe a TIN pronta. Primeiro vem ler triângulos e responder `cota`.

@@ -3,87 +3,114 @@
 //! terreno, na camada `TRS-DESVIO-TERRENO-FINAL`, desligada), a partir do projeto do desenho. Sem
 //! janela: lê o projeto, calcula num fio com pulso, apaga o que é deste comando e desenha.
 
-use civil_cli::{ErroCli, TerrenoFinalDoProjeto, estaca_texto, terreno_final_do_projeto};
+use civil_cli::{
+    CorredorDoProjeto, ErroCli, corredor_do_projeto_com, estaca_texto, terreno_final_do_projeto_com,
+};
 use ocs_plugin_api::host::HostApi;
 
-use crate::canal_escrita::{Camada, desenhar};
+use crate::canal_escrita::{Camada, desenhar_em};
 use crate::desenho_canal::{
-    CAMADA_CANAL, CAMADA_ESCAVACAO, CAMADA_TERRENO_FINAL, Peca, pecas_da_planta,
-    pecas_do_terreno_final,
+    CONTEXTO_CANAL, ContextoDesenho, Peca, pecas_da_planta_em, pecas_do_terreno_final,
 };
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_do_registro};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
 pub(crate) const COMANDO: &str = "TRS_CANALDESVIO";
 /// Rótulo do grupo de desfazer.
 const ROTULO: &str = "TRSul: canal de desvio";
-/// Classes deste comando: só estas são apagadas numa rodada nova.
-const CLASSES: [&str; 6] = [
-    "CANAL_PE",
-    "CANAL_CRISTA",
-    "CANAL_BERMA",
-    "CANAL_ESTACA",
-    "CANAL_ESCAVACAO",
-    "CANAL_TERRENO_FINAL",
-];
 
 /// Executa `TRS_CANALDESVIO`. Os erros saem por `push_error`, com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    executar_em(
+        host,
+        COMANDO,
+        ROTULO,
+        crate::projeto_dwg::NOME,
+        None,
+        &CONTEXTO_CANAL,
+    );
+}
+
+/// Versão parametrizada para canal ou acesso.
+pub(crate) fn executar_em(
+    host: &mut dyn HostApi,
+    comando: &str,
+    rotulo: &str,
+    registro: &str,
+    marca_registro: Option<&str>,
+    ctx: &ContextoDesenho,
+) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_do_registro(host, registro) {
         Ok(lido) => lido,
         Err(motivo) => {
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
     };
     let para_o_fio = projeto.clone();
+    let ctx_copia = *ctx;
+    let com_terreno_final = ctx.camada_terreno_final.is_some();
     let calculado = com_pulso(host, "calculando o corredor", move || {
-        let terreno = terreno_final_do_projeto(&para_o_fio)?;
-        let (mut pecas, mut avisos) = pecas_da_planta(&terreno.corredor, &para_o_fio);
-        if let Some(tin) = &terreno.terreno_final {
-            let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
-            pecas.extend(do_terreno);
-            avisos.extend(avisos_do_terreno);
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        if com_terreno_final {
+            let terreno = terreno_final_do_projeto_com(&para_o_fio, &entrada)?;
+            let (mut pecas, mut avisos) =
+                pecas_da_planta_em(&terreno.corredor, &para_o_fio, &ctx_copia);
+            if let Some(tin) = &terreno.terreno_final {
+                let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
+                pecas.extend(do_terreno);
+                avisos.extend(avisos_do_terreno);
+            }
+            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((
+                terreno.corredor,
+                pecas,
+                avisos,
+            ))
+        } else {
+            let corredor = corredor_do_projeto_com(&para_o_fio, &entrada)?;
+            let (pecas, avisos) = pecas_da_planta_em(&corredor, &para_o_fio, &ctx_copia);
+            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((corredor, pecas, avisos))
         }
-        Ok::<(TerrenoFinalDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((terreno, pecas, avisos))
     });
-    let (terreno, pecas, avisos_das_pecas) = match calculado {
+    let (corredor, pecas, avisos_das_pecas) = match calculado {
         None => {
             avisos(host, &avisos_do_projeto);
-            host.push_error(&format!("{COMANDO}: o cálculo falhou sem resposta"));
+            host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
             return;
         }
         Some(Err(erro)) => {
             avisos(host, &avisos_do_projeto);
             avisos(host, &erro.avisos);
-            host.push_error(&format!("{COMANDO}: {}", erro.mensagem));
+            host.push_error(&format!("{comando}: {}", erro.mensagem));
             return;
         }
         Some(Ok(resultado)) => resultado,
     };
 
-    let corredor = &terreno.corredor;
     let mut todos: Vec<String> = avisos_do_projeto;
     todos.extend(corredor.avisos.iter().cloned());
     todos.extend(avisos_das_pecas);
-    let camadas: [Camada; 3] = [
-        (CAMADA_CANAL, false),
-        (CAMADA_ESCAVACAO, true),
-        (CAMADA_TERRENO_FINAL, true),
-    ];
-    let desenhado = match desenhar(
+    let mut camadas: Vec<Camada> = vec![(ctx.camada_planta, false), (ctx.camada_escavacao, true)];
+    if let Some(tf) = ctx.camada_terreno_final {
+        camadas.push((tf, true));
+    }
+    let classes = ctx.classes_planta();
+    let desenhado = match desenhar_em(
         host,
-        ROTULO,
-        &CLASSES,
+        rotulo,
+        &classes,
+        marca_registro,
         &pecas,
         &camadas,
         projeto.comprimento_estaca,
+        ctx.classe_escavacao,
+        ctx.classe_terreno_final,
     ) {
         Ok(d) => d,
         Err(motivo) => {
             avisos(host, &todos);
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
     };
@@ -98,24 +125,32 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         ),
         _ => (String::new(), String::new()),
     };
-    let desligada = if desenhado.camadas_criadas.contains(&CAMADA_ESCAVACAO) {
+    let desligada = if desenhado.camadas_criadas.contains(&ctx.camada_escavacao) {
         " (desligada)"
     } else {
         ""
     };
-    let desligada_terreno = if desenhado.camadas_criadas.contains(&CAMADA_TERRENO_FINAL) {
-        " (desligada)"
+    if let Some(tf) = ctx.camada_terreno_final {
+        let desligada_terreno = if desenhado.camadas_criadas.contains(&tf) {
+            " (desligada)"
+        } else {
+            ""
+        };
+        host.push_info(&format!(
+            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}; terreno final com {} faces na camada {tf}{desligada_terreno}",
+            secoes.len(),
+            desenhado.faces,
+            ctx.camada_escavacao,
+            desenhado.faces_terreno_final
+        ));
     } else {
-        ""
-    };
-    host.push_info(&format!(
-        "{COMANDO}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada \
-         {CAMADA_ESCAVACAO}{desligada}; terreno final com {} faces na camada \
-         {CAMADA_TERRENO_FINAL}{desligada_terreno}",
-        secoes.len(),
-        desenhado.faces,
-        desenhado.faces_terreno_final
-    ));
+        host.push_info(&format!(
+            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}",
+            secoes.len(),
+            desenhado.faces,
+            ctx.camada_escavacao,
+        ));
+    }
 }
 
 /// Põe cada aviso na saída como `aviso: …`.
@@ -202,14 +237,14 @@ mod testes {
 
     /// Faces da malha de escavação do plano, pelo próprio cálculo (não repete o número da TIN).
     fn faces_da_malha(h: &FakeHost) -> usize {
-        let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
+        let (projeto, _, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
         let c = civil_cli::corredor_do_projeto(&projeto).unwrap();
         c.corredor.escavacao().numero_de_triangulos()
     }
 
     /// Faces do terreno final do plano, pelo próprio cálculo do `civil_cli`.
     fn faces_do_terreno_final(h: &FakeHost) -> usize {
-        let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
+        let (projeto, _, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
         let t = civil_cli::terreno_final_do_projeto(&projeto).unwrap();
         t.terreno_final.unwrap().numero_de_triangulos()
     }

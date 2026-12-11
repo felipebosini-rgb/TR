@@ -2,19 +2,74 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::acesso;
+use crate::armaduras;
+use crate::barragem;
+use crate::barragem_secoes;
+use crate::barragem_volumes;
+use crate::bim;
+use crate::bim_prancha;
 use crate::canal;
+use crate::cava;
+use crate::ensecadeira;
+use crate::ensecadeira_secoes;
+use crate::ensecadeira_volumes;
 use crate::exportar_landxml;
 use crate::hidraulica;
 use crate::importar_landxml;
 use crate::manifesto::texto_versao;
+use crate::pranchas;
 use crate::projeto;
 use crate::secao_tipo;
 use crate::secoes;
+use crate::usar_desenho;
 use crate::volumes;
 
 /// Prefixo dos comandos descartáveis do passo 4.0 (só com a feature `sondas`).
 #[cfg(feature = "sondas")]
 const PREFIXO_SONDA: &str = "TRS_SONDA_";
+
+/// Lista de comandos públicos `TRS_` atendidos por [`despachar`], usada nos testes da faixa e de atalhos.
+#[cfg(test)]
+pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
+    "TRS_VERSAO",
+    "TRS_PROJETO",
+    importar_landxml::COMANDO,
+    exportar_landxml::COMANDO,
+    canal::COMANDO,
+    secoes::COMANDO,
+    volumes::COMANDO,
+    hidraulica::COMANDO,
+    secao_tipo::COMANDO,
+    usar_desenho::COMANDO,
+    pranchas::COMANDO,
+    ensecadeira::COMANDO,
+    ensecadeira_secoes::COMANDO,
+    ensecadeira_volumes::COMANDO,
+    acesso::COMANDO,
+    acesso::COMANDO_SECOES,
+    acesso::COMANDO_VOLUMES,
+    barragem::COMANDO,
+    barragem_secoes::COMANDO,
+    barragem_volumes::COMANDO,
+    cava::COMANDO_CAVA,
+    cava::COMANDO_SECAO,
+    cava::COMANDO_VOLUMES,
+    bim::COMANDO_BIM,
+    bim::COMANDO_PILAR,
+    bim::COMANDO_VIGA,
+    bim::COMANDO_LAJE,
+    bim::COMANDO_SAPATA,
+    bim::COMANDO_MURO,
+    bim::COMANDO_BUEIRO,
+    bim::COMANDO_QUANTITATIVOS,
+    bim::COMANDO_EXPORTAR_IFC,
+    bim_prancha::COMANDO_BIM_PRANCHA,
+    armaduras::COMANDO_IFC,
+    armaduras::COMANDO_AVULSA,
+    armaduras::COMANDO_LISTA,
+    armaduras::COMANDO_CHAMADAS,
+];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
 ///
@@ -79,6 +134,190 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
         secao_tipo::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO) {
+        usar_desenho::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO_EXECUTAR) {
+        usar_desenho::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(pranchas::COMANDO) {
+        pranchas::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(pranchas::COMANDO_EXECUTAR) {
+        pranchas::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira::COMANDO) {
+        ensecadeira::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira::COMANDO_EXECUTAR) {
+        ensecadeira::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_secoes::COMANDO) {
+        ensecadeira_secoes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_secoes::COMANDO_EXECUTAR) {
+        ensecadeira_secoes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO) {
+        ensecadeira_volumes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO_EXECUTAR) {
+        ensecadeira_volumes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO_EXPORTAR_CSV) {
+        ensecadeira_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO) {
+        acesso::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_ABRIR) {
+        acesso::abrir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_EXECUTAR) {
+        acesso::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES) {
+        acesso::despachar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES_EXECUTAR) {
+        acesso::executar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES) {
+        acesso::despachar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES_EXECUTAR) {
+        acesso::executar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO) {
+        barragem::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO_EXECUTAR) {
+        barragem::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO) {
+        barragem_secoes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO_EXECUTAR) {
+        barragem_secoes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO) {
+        barragem_volumes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXECUTAR) {
+        barragem_volumes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXPORTAR_CSV) {
+        barragem_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_CAVA) {
+        cava::executar_cava(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_SECAO) {
+        cava::executar_secao(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_VOLUMES) {
+        cava::executar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BIM) {
+        bim::despachar_bim(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_PILAR) {
+        bim::despachar_pilar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_VIGA) {
+        bim::despachar_viga(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_LAJE) {
+        bim::despachar_laje(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_SAPATA) {
+        bim::despachar_sapata(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_MURO) {
+        bim::despachar_muro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_BUEIRO) {
+        bim::despachar_bueiro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXECUTAR_ELEMENTO) {
+        bim::executar_elemento_pendente(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_QUANTITATIVOS) {
+        bim::executar_quantitativos(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC) {
+        bim::despachar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim::COMANDO_EXPORTAR_IFC_EXECUTAR) {
+        bim::executar_exportar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(bim_prancha::COMANDO_BIM_PRANCHA) {
+        bim_prancha::executar_bim_prancha(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC) {
+        armaduras::despachar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_IFC_EXECUTAR) {
+        armaduras::executar_ifc(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA) {
+        armaduras::despachar_avulsa(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_AVULSA_EXECUTAR) {
+        armaduras::executar_avulsa_pedido(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_LISTA) {
+        armaduras::executar_lista(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armaduras::COMANDO_CHAMADAS) {
+        armaduras::executar_chamadas(host);
         return true;
     }
     #[cfg(feature = "sondas")]

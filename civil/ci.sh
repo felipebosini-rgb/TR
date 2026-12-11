@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# CI local da extensão civil (nuvem da thread; depois executor Oracle). Sem GitHub Actions.
+# CI local da extensão civil (nuvem da thread; depois executor Oracle). Release Windows em .github/workflows/civil-release.yml.
 set -euo pipefail
 cd "$(dirname "$0")"
 JOBS="${CIVIL_JOBS:-3}"
 BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
-# Guarda: nada fora de civil/ difere da base fixada (D6)
-if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil'; then
+# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B) difere da base fixada (D6)
+if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'; then
   echo "ERRO: arquivos fora de civil/ mudaram"
-  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil'
+  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'
   exit 1
 fi
-if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil')" ]; then echo "ERRO: arquivos novos fora de civil/"; git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil'; exit 1; fi
+if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml')" ]; then
+  echo "ERRO: arquivos novos fora de civil/"
+  git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'
+  exit 1
+fi
 cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')
 cargo clippy --workspace --all-targets --locked -j "$JOBS" -- -D warnings
 cargo test   --workspace --locked -j "$JOBS"
@@ -21,6 +25,7 @@ python3 -I scripts/regras.py autoteste
 python3 -I scripts/regras.py isolamento
 python3 -I scripts/regras.py literais
 python3 -I scripts/regras.py lock
+python3 -I empacotamento/teste_empacotamento.py
 cargo clippy -p trsul_civil_plugin --features sondas --all-targets --locked -j "$JOBS" -- -D warnings
 if [ -n "${OCS_BIN:-}" ]; then
   cargo build -p trsul_civil_plugin --locked -j "$JOBS"
@@ -31,6 +36,10 @@ if [ -n "${OCS_BIN:-}" ]; then
   python3 -I scripts/plugin_canal.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
   python3 -I scripts/plugin_paineis.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
   python3 -I scripts/plugin_exportar.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
+  python3 -I scripts/plugin_aceite.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
+  python3 -I scripts/plugin_nativo.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
+  python3 -I scripts/plugin_pranchas.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
+  python3 -I scripts/plugin_acessos.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so" --cli "${CARGO_TARGET_DIR:-target}/debug/trsul-civil"
 else
   echo "plugin: carga no CAD pulada (defina OCS_BIN com o executável da base)"
 fi

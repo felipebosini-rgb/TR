@@ -10,12 +10,14 @@ use civil_hidraulica::{
 };
 use civil_secao::{Lado, SecaoNoCorredor};
 
-use crate::comum::{Calculo, Corpo, ErroCli, calcular, estaca_texto, ler_projeto};
+use crate::comum::{
+    Calculo, Corpo, Entrada, ErroCli, calcular_com, entrada_do_landxml, estaca_texto, ler_projeto,
+};
 use crate::formato::{
     CASAS_DECLIVIDADE, CASAS_FINAS, CASAS_METRICAS, CASAS_RUGOSIDADE, CASAS_VELOCIDADE, celula,
     fixo, fixo_opcional,
 };
-use crate::projeto::{ElementoDaAducao, FormulaDoConduto, Projeto, Sentido};
+use crate::projeto::{ElementoDaAducao, FormulaDoConduto, Projeto, Sentido, TipoProjeto};
 
 /// Uma linha da tabela do canal, com os números ainda sem formato.
 #[derive(Debug, Clone)]
@@ -67,17 +69,41 @@ pub fn hidraulica(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
 /// circuito de adução devolve a tabela do canal em [`ErroCli::parcial`]. Os avisos da leitura do
 /// projeto saem junto com o erro, antes dele.
 pub fn hidraulica_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
-    calcular_hidraulica(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    (|| {
+        if projeto.tipo == TipoProjeto::Acesso {
+            return Err(ErroCli::dados("acesso não tem hidráulica"));
+        }
+        let _ = projeto
+            .vazao
+            .ok_or_else(|| ErroCli::dados("falta a chave `hidraulica.vazao`"))?;
+        let _ = projeto
+            .n_canal
+            .ok_or_else(|| ErroCli::dados("falta a chave `canal.n`"))?;
+        let entrada = entrada_do_landxml(projeto)?;
+        calcular_hidraulica(projeto, &entrada)
+    })()
+    .map_err(|e| e.com_avisos_antes(&projeto.avisos))
 }
 
-fn calcular_hidraulica(projeto: &Projeto) -> Result<Corpo, ErroCli> {
+/// Calcula a tabela do canal (e a adução, se houver) de um [`Projeto`] com uma [`Entrada`] já carregada.
+///
+/// # Erros
+/// Falta de `hidraulica.vazao` ou `canal.n`, erro do corredor ou da adução (código 1).
+pub fn hidraulica_do_projeto_com(projeto: &Projeto, entrada: &Entrada) -> Result<Corpo, ErroCli> {
+    calcular_hidraulica(projeto, entrada).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+fn calcular_hidraulica(projeto: &Projeto, entrada: &Entrada) -> Result<Corpo, ErroCli> {
+    if projeto.tipo == TipoProjeto::Acesso {
+        return Err(ErroCli::dados("acesso não tem hidráulica"));
+    }
     let vazao = projeto
         .vazao
         .ok_or_else(|| ErroCli::dados("falta a chave `hidraulica.vazao`"))?;
     let n_canal = projeto
         .n_canal
         .ok_or_else(|| ErroCli::dados("falta a chave `canal.n`"))?;
-    let calculo = calcular(projeto)?;
+    let calculo = calcular_com(projeto, entrada)?;
     // Sem os avisos da leitura (`projeto.avisos`): no sucesso entram na frente (no fim desta
     // função) e, em erro, `hidraulica` os põe antes dos que já existem.
     let mut avisos = calculo.avisos.clone();

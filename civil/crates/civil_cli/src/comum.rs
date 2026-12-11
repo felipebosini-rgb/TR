@@ -5,7 +5,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use civil_alinhamento::{AvisoEixo, EixoPlanta, PerfilProjeto, estacas_de_calculo};
+use civil_alinhamento::{AvisoEixo, EixoPlanta, ElementoPlanta, PerfilProjeto, estacas_de_calculo};
 use civil_base::{ErroCivil, Estaca, Material, Talude, TipoTalude, tol};
 use civil_landxml::{AlinhamentoLido, ArquivoLandXml, Ignorado, PerfilLido, SuperficieLida};
 use civil_secao::{
@@ -14,7 +14,7 @@ use civil_secao::{
 use civil_superficie::{AvisosTin, Tin};
 
 use crate::formato::{CASAS_ANGULO, CASAS_FINAS, CASAS_METRICAS, fixo};
-use crate::projeto::{ParametrosDoLado, Projeto};
+use crate::projeto::{Fonte, ParametrosDoLado, Projeto, TipoProjeto};
 
 /// Número máximo de estacas de um cálculo (100 km a cada metro). Acima disso o corredor
 /// levaria minutos e centenas de MB: o programa recusa e pede um intervalo maior.
@@ -112,7 +112,7 @@ pub(crate) fn ler_projeto(caminho: &str) -> Result<Projeto, ErroCli> {
     Projeto::ler(&texto, pasta).map_err(|e| ErroCli::dados(format!("{}: {e}", caminho.display())))
 }
 
-fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
     let v: Vec<String> = it.map(|n| format!("«{n}»")).collect();
     if v.is_empty() {
         "(nenhum)".to_owned()
@@ -122,7 +122,7 @@ fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// Escolhe a superfície pelo nome; erro lista os nomes que existem.
-fn superficie<'a>(
+pub(crate) fn superficie<'a>(
     arquivo: &'a ArquivoLandXml,
     nome: &str,
     chave: &str,
@@ -178,7 +178,7 @@ fn perfis_ignorados<'a>(arquivo: &'a ArquivoLandXml, alinhamento: &str) -> Vec<&
 
 /// Escolhe o alinhamento pelo nome ou, sem nome, o único do arquivo. Quem foi pulado por
 /// `ler_tolerante` conta como item: escolhido, dá o erro dele.
-fn alinhamento<'a>(
+pub(crate) fn alinhamento<'a>(
     arquivo: &'a ArquivoLandXml,
     nome: Option<&str>,
     caminho: &Path,
@@ -228,7 +228,7 @@ fn alinhamento<'a>(
 
 /// Escolhe o perfil pelo nome ou, sem nome, o único do alinhamento. Quem foi pulado por
 /// `ler_tolerante` conta como item: escolhido, dá o erro dele.
-fn perfil<'a>(
+pub(crate) fn perfil<'a>(
     arquivo: &ArquivoLandXml,
     al: &'a AlinhamentoLido,
     nome: Option<&str>,
@@ -381,7 +381,7 @@ fn secao_tipo(projeto: &Projeto) -> Result<SecaoTipoCanal, ErroCivil> {
 }
 
 /// Erro do corredor com a estaca (formatada e em metros) e o lado.
-fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
+pub(crate) fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
     let mut t = e.erro.to_string();
     if let Some(est) = e.estaca {
         t.push_str(&format!(
@@ -399,7 +399,7 @@ fn descrever_erro_do_corredor(e: &ErroNoCorredor, comprimento: f64) -> String {
     t
 }
 
-fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
+pub(crate) fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     match a {
         AvisoEixo::QuebraDeDirecao { estaca, angulo } => format!(
             "eixo com quebra de direção de {} graus na estaca {}",
@@ -410,7 +410,7 @@ fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     }
 }
 
-fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
+pub(crate) fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
     let total = a.faces_com_indice_inexistente + a.triangulos_degenerados + a.faces_reorientadas;
     (total > 0).then(|| {
         format!(
@@ -445,49 +445,172 @@ pub(crate) struct Calculo {
     pub rocha: Option<Tin>,
 }
 
-/// Lê o LandXML, escolhe superfícies, eixo e perfil, monta as estacas e calcula o corredor.
-pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
+/// Dados geométricos já lidos (do LandXML ou dos objetos nativos do desenho) prontos para calcular.
+#[derive(Debug, Clone)]
+pub struct Entrada {
+    /// TIN do terreno.
+    pub terreno: Tin,
+    /// Nome da superfície do terreno (para avisos).
+    pub nome_terreno: String,
+    /// Avisos da carga da TIN do terreno.
+    pub avisos_terreno: AvisosTin,
+    /// TIN da rocha (com nome e avisos), se houver.
+    pub rocha: Option<(String, Tin, AvisosTin)>,
+    /// Eixo em planta já validado.
+    pub eixo: EixoPlanta,
+    /// Nome do eixo.
+    pub nome_eixo: String,
+    /// Avisos da construção do eixo.
+    pub avisos_eixo: Vec<AvisoEixo>,
+    /// Perfil longitudinal já validado.
+    pub perfil: PerfilProjeto,
+    /// Nome do perfil.
+    pub nome_perfil: String,
+    /// Mensagens de itens ignorados na leitura do arquivo.
+    pub ignorados: Vec<String>,
+}
+
+/// Lê o LandXML do projeto e extrai superfícies, eixo e perfil em [`Entrada`].
+///
+/// # Erros
+/// Projeto com `fonte = desenho`, falha de leitura do arquivo ou dados inválidos no LandXML.
+pub fn entrada_do_landxml(projeto: &Projeto) -> Result<Entrada, ErroCli> {
+    if projeto.fonte == Fonte::Desenho {
+        return Err(ErroCli::dados("este projeto lê do desenho; rode no CAD"));
+    }
     let texto = ler_texto(&projeto.landxml, "o LandXML")?;
     let arquivo = civil_landxml::ler_tolerante(&texto, None)
         .map_err(|e| ErroCli::dados(format!("{}: {e}", projeto.landxml.display())))?;
     let terreno = superficie(&arquivo, &projeto.superficie_terreno, "superficie.terreno")?;
     let rocha = match &projeto.superficie_rocha {
-        Some(nome) => Some(superficie(&arquivo, nome, "superficie.rocha")?),
+        Some(nome) => {
+            let r = superficie(&arquivo, nome, "superficie.rocha")?;
+            Some((r.nome.clone(), r.tin.clone(), r.avisos))
+        }
         None => None,
     };
     let al = alinhamento(&arquivo, projeto.eixo.as_deref(), &projeto.landxml)?;
     let pf = perfil(&arquivo, al, projeto.perfil.as_deref(), &projeto.landxml)?;
-    let estacas = estacas(&al.eixo, &pf.perfil, projeto)?;
+    let ignorados = arquivo
+        .ignorados
+        .iter()
+        .map(|i| match &i.perfil {
+            None => format!("alinhamento «{}» ignorado: {}", i.alinhamento, i.erro),
+            Some(p) => format!(
+                "perfil «{p}» do alinhamento «{}» ignorado: {}",
+                i.alinhamento, i.erro
+            ),
+        })
+        .collect();
+    Ok(Entrada {
+        terreno: terreno.tin.clone(),
+        nome_terreno: terreno.nome.clone(),
+        avisos_terreno: terreno.avisos,
+        rocha,
+        eixo: al.eixo.clone(),
+        nome_eixo: al.nome.clone(),
+        avisos_eixo: al.avisos.clone(),
+        perfil: pf.perfil.clone(),
+        nome_perfil: pf.nome.clone(),
+        ignorados,
+    })
+}
+
+/// Dados geométricos já lidos (do LandXML ou dos objetos nativos do desenho) para obras cujo
+/// perfil longitudinal é opcional (como ensecadeira e barragem de aterro com crista fixa).
+#[derive(Debug, Clone)]
+pub struct EntradaObra {
+    /// TIN do terreno.
+    pub terreno: Tin,
+    /// Nome da superfície do terreno (para avisos).
+    pub nome_terreno: String,
+    /// Avisos da carga da TIN do terreno.
+    pub avisos_terreno: AvisosTin,
+    /// TIN da rocha (com nome e avisos), se houver.
+    pub rocha: Option<(String, Tin, AvisosTin)>,
+    /// Eixo em planta já validado.
+    pub eixo: EixoPlanta,
+    /// Nome do eixo.
+    pub nome_eixo: String,
+    /// Avisos da construção do eixo.
+    pub avisos_eixo: Vec<AvisoEixo>,
+    /// Perfil longitudinal já validado, quando a obra usa perfil.
+    pub perfil: Option<PerfilProjeto>,
+}
+
+/// Lê o LandXML do projeto e extrai superfícies, eixo e perfil opcional em [`EntradaObra`].
+///
+/// # Erros
+/// Projeto com `fonte = desenho`, falha de leitura do arquivo ou dados inválidos no LandXML.
+pub fn entrada_obra_do_landxml(
+    projeto: &Projeto,
+    nome_eixo: Option<&str>,
+    nome_perfil: Option<&str>,
+) -> Result<EntradaObra, ErroCli> {
+    if projeto.fonte == Fonte::Desenho {
+        return Err(ErroCli::dados("este projeto lê do desenho; rode no CAD"));
+    }
+    let texto = ler_texto(&projeto.landxml, "o LandXML")?;
+    let arquivo = civil_landxml::ler_tolerante(&texto, None)
+        .map_err(|e| ErroCli::dados(format!("{}: {e}", projeto.landxml.display())))?;
+    let terreno = superficie(&arquivo, &projeto.superficie_terreno, "superficie.terreno")?;
+    let rocha = match &projeto.superficie_rocha {
+        Some(nome) => {
+            let r = superficie(&arquivo, nome, "superficie.rocha")?;
+            Some((r.nome.clone(), r.tin.clone(), r.avisos))
+        }
+        None => None,
+    };
+    let al = alinhamento(&arquivo, nome_eixo, &projeto.landxml)?;
+    let pf = match nome_perfil {
+        Some(nome_p) => Some(
+            perfil(&arquivo, al, Some(nome_p), &projeto.landxml)?
+                .perfil
+                .clone(),
+        ),
+        None => None,
+    };
+    Ok(EntradaObra {
+        terreno: terreno.tin.clone(),
+        nome_terreno: terreno.nome.clone(),
+        avisos_terreno: terreno.avisos,
+        rocha,
+        eixo: al.eixo.clone(),
+        nome_eixo: al.nome.clone(),
+        avisos_eixo: al.avisos.clone(),
+        perfil: pf,
+    })
+}
+
+/// Monta as estacas e calcula o corredor usando uma [`Entrada`] já pronta.
+pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calculo, ErroCli> {
+    let estacas = estacas(&entrada.eixo, &entrada.perfil, projeto)?;
     let secao = secao_tipo(projeto)
         .map_err(|e| ErroCli::dados(format!("parâmetros da seção inválidos: {e}")))?;
+    let rocha_tin = entrada.rocha.as_ref().map(|(_, t, _)| t);
     let corredor = Corredor::calcular(
-        &al.eixo,
-        &pf.perfil,
-        &terreno.tin,
-        rocha.map(|r| &r.tin),
+        &entrada.eixo,
+        &entrada.perfil,
+        &entrada.terreno,
+        rocha_tin,
         &secao,
         &estacas,
     )
     .map_err(|e| ErroCli::dados(descrever_erro_do_corredor(&e, projeto.comprimento_estaca)))?;
 
     let mut avisos = Vec::new();
-    if rocha.is_none() {
+    if rocha_tin.is_none() {
         avisos.push("sem superfície de rocha (`superficie.rocha`): todo o corte é solo".to_owned());
     }
-    for i in &arquivo.ignorados {
-        avisos.push(match &i.perfil {
-            None => format!("alinhamento «{}» ignorado: {}", i.alinhamento, i.erro),
-            Some(p) => format!(
-                "perfil «{p}» do alinhamento «{}» ignorado: {}",
-                i.alinhamento, i.erro
-            ),
-        });
-    }
+    avisos.extend(entrada.ignorados.iter().cloned());
     // Avisos de estaca do perfil em relação ao eixo. Se o texto da estaca do perfil e o do eixo
     // forem iguais (mesmo arredondados), não há o que avisar.
     let c = projeto.comprimento_estaca;
-    let (ini_perfil, ini_eixo) = (pf.perfil.estaca_inicial(), al.eixo.estaca_inicial());
-    let (fim_perfil, fim_eixo) = (pf.perfil.estaca_final(), al.eixo.estaca_final());
+    let (ini_perfil, ini_eixo) = (
+        entrada.perfil.estaca_inicial(),
+        entrada.eixo.estaca_inicial(),
+    );
+    let (fim_perfil, fim_eixo) = (entrada.perfil.estaca_final(), entrada.eixo.estaca_final());
     let (txt_ini_perfil, txt_ini_eixo) = (estaca_texto(ini_perfil, c), estaca_texto(ini_eixo, c));
     let (txt_fim_perfil, txt_fim_eixo) = (estaca_texto(fim_perfil, c), estaca_texto(fim_eixo, c));
     let comeca_antes =
@@ -495,7 +618,7 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     if let (true, Some(primeira), Some(ultima)) = (comeca_antes, estacas.first(), estacas.last()) {
         avisos.push(format!(
             "perfil «{}» começa na estaca {txt_ini_perfil}, antes do início do eixo (estaca {txt_ini_eixo}); calculado só de {} a {}",
-            pf.nome,
+            entrada.nome_perfil,
             estaca_texto(*primeira, c),
             estaca_texto(*ultima, c),
         ));
@@ -507,7 +630,7 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     if comeca_depois && projeto.estaca_inicio.is_none() {
         avisos.push(format!(
             "atenção: perfil «{}» começa na estaca {txt_ini_perfil}, depois do início do eixo (estaca {txt_ini_eixo}); de {txt_ini_eixo} a {txt_ini_perfil} não há cálculo",
-            pf.nome,
+            entrada.nome_perfil,
         ));
     }
     let termina_antes =
@@ -516,22 +639,32 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     if termina_antes && projeto.estaca_fim.is_none() {
         avisos.push(format!(
             "atenção: perfil «{}» termina na estaca {txt_fim_perfil}, antes do fim do eixo (estaca {txt_fim_eixo}); de {txt_fim_perfil} a {txt_fim_eixo} não há cálculo",
-            pf.nome,
+            entrada.nome_perfil,
         ));
     }
     avisos.extend(
-        al.avisos
+        entrada
+            .avisos_eixo
             .iter()
             .map(|a| aviso_do_eixo(a, projeto.comprimento_estaca)),
     );
-    avisos.extend(aviso_da_superficie(&terreno.nome, &terreno.avisos));
-    if let Some(r) = rocha {
-        avisos.extend(aviso_da_superficie(&r.nome, &r.avisos));
+    avisos.extend(aviso_da_superficie(
+        &entrada.nome_terreno,
+        &entrada.avisos_terreno,
+    ));
+    if let Some((nome, _, av)) = &entrada.rocha {
+        avisos.extend(aviso_da_superficie(nome, av));
     }
     for s in corredor.secoes() {
         for a in s.secao.avisos() {
             // Sem rocha o aviso já saiu uma vez, para o projeto inteiro.
-            if rocha.is_none() && matches!(a, civil_secao::AvisoSecao::SemRocha) {
+            if rocha_tin.is_none() && matches!(a, civil_secao::AvisoSecao::SemRocha) {
+                continue;
+            }
+            // Em acessos, aterro é normal: não sai aviso de margem sem contenção.
+            if projeto.tipo == TipoProjeto::Acesso
+                && matches!(a, civil_secao::AvisoSecao::MargemSemContencao(_))
+            {
                 continue;
             }
             avisos.push(format!(
@@ -540,11 +673,13 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
             ));
         }
     }
+    if projeto.tipo == TipoProjeto::Acesso {
+        avisos_de_acesso(projeto, &entrada.eixo, &entrada.perfil, &mut avisos);
+    }
     for a in corredor.avisos() {
         avisos.push(match a {
             AvisoCorredor::CunhaNaSuperficie { estaca, lado, area } => format!(
-                "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do \
-                 revestimento ({lado}); a semissoma usa a área da seção",
+                "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do                  revestimento ({lado}); a semissoma usa a área da seção",
                 estaca_texto(*estaca, projeto.comprimento_estaca),
                 fixo(*area, CASAS_FINAS)
             ),
@@ -553,13 +688,52 @@ pub(crate) fn calcular(projeto: &Projeto) -> Result<Calculo, ErroCli> {
     }
     Ok(Calculo {
         corredor,
-        nome_eixo: al.nome.clone(),
-        nome_perfil: pf.nome.clone(),
-        perfil: pf.perfil.clone(),
-        eixo: al.eixo.clone(),
+        nome_eixo: entrada.nome_eixo.clone(),
+        nome_perfil: entrada.nome_perfil.clone(),
+        perfil: entrada.perfil.clone(),
+        eixo: entrada.eixo.clone(),
         estacas,
         avisos,
-        terreno: terreno.tin.clone(),
-        rocha: rocha.map(|r| r.tin.clone()),
+        terreno: entrada.terreno.clone(),
+        rocha: rocha_tin.cloned(),
     })
+}
+
+/// Avisos específicos de acessos: rampa entre PIVs consecutivos acima da máxima e curvas
+/// horizontais com raio abaixo do mínimo.
+fn avisos_de_acesso(
+    projeto: &Projeto,
+    eixo: &EixoPlanta,
+    perfil: &PerfilProjeto,
+    avisos: &mut Vec<String>,
+) {
+    for par in perfil.pivs().windows(2) {
+        let [a, b] = par else { continue };
+        let ds = b.estaca.metros() - a.estaca.metros();
+        if ds > tol::COMPRIMENTO {
+            let rampa_pct = (b.cota - a.cota).abs() / ds * 100.0;
+            if rampa_pct > projeto.rampa_maxima {
+                avisos.push(format!(
+                    "rampa de {}% entre as estacas {} e {} acima da máxima ({}%)",
+                    fixo(rampa_pct, 1),
+                    estaca_texto(a.estaca, projeto.comprimento_estaca),
+                    estaca_texto(b.estaca, projeto.comprimento_estaca),
+                    fixo(projeto.rampa_maxima, 1),
+                ));
+            }
+        }
+    }
+    for el in eixo.elementos() {
+        if let ElementoPlanta::Arco { inicio, centro, .. } = el.elemento() {
+            let raio = (inicio.x - centro.x).hypot(inicio.y - centro.y);
+            if raio < projeto.raio_minimo {
+                avisos.push(format!(
+                    "curva na estaca {} com raio de {} m abaixo do mínimo ({} m)",
+                    estaca_texto(el.estaca_inicio(), projeto.comprimento_estaca),
+                    fixo(raio, CASAS_METRICAS),
+                    fixo(projeto.raio_minimo, CASAS_METRICAS),
+                ));
+            }
+        }
+    }
 }

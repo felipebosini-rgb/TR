@@ -13,15 +13,41 @@
 //! As regras de montagem e de área estão em `docs/civil_secao.md`.
 #![forbid(unsafe_code)]
 
+mod barragem_aterro;
+mod cava;
 mod corredor;
+mod corredor_barragem_aterro;
+mod corredor_ensecadeira;
+mod ensecadeira;
 mod geometria;
 mod montagem;
 mod parametros;
 mod perfil;
 mod revestimento;
 mod secao;
+mod soma;
 
+pub use barragem_aterro::{
+    AvisoBarragemAterro, BORDA_LIVRE_MIN_PADRAO, BermaTalude, LadoBarragem, MAX_ZONAS_BARRAGEM,
+    ParametrosBarragemAterro, ProtecaoTalude, SecaoBarragemAterro, SecaoTipoBarragemAterro,
+    TapeteDrenante, ZonaPolilinha,
+};
+pub use cava::{
+    AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,
+    RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
+};
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
+pub use corredor_barragem_aterro::{
+    AvisoCorredorBarragem, CorredorBarragemAterro, SecaoBarragemNoCorredor,
+};
+pub use corredor_ensecadeira::{
+    AvisoCorredorEnsecadeira, CorredorEnsecadeira, SecaoEnsecadeiraNoCorredor,
+};
+pub use ensecadeira::{
+    AreaMaterialEnsecadeira, AvisoEnsecadeira, CristaEnsecadeira, MAX_ZONAS_ENSECADEIRA,
+    ParametrosEnsecadeira, PoligonosMaterial, SecaoEnsecadeira, SecaoTipoEnsecadeira,
+    TrincheiraEnsecadeira, ZonaEnsecadeira,
+};
 pub use montagem::Regime;
 pub use parametros::{
     Bermas, FAIXA_PADRAO, Lado, MAX_BERMAS, ParametrosLado, Revestimento, SecaoTipoCanal,

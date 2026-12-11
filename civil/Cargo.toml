@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/civil_base", "crates/civil_superficie", "crates/civil_alinhamento", "crates/civil_landxml", "crates/civil_hidraulica", "crates/civil_secao", "crates/civil_volume", "crates/civil_cli", "crates/trsul_civil_plugin"]
+members = ["crates/civil_base", "crates/civil_superficie", "crates/civil_alinhamento", "crates/civil_landxml", "crates/civil_hidraulica", "crates/civil_secao", "crates/civil_volume", "crates/civil_bim", "crates/aco_catalogo", "crates/aco_lista", "crates/civil_cli", "crates/trsul_civil_plugin"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization xmlns="http://schemas.microsoft.com/wix/2006/localization" Culture="pt-BR" Codepage="1252">
+  <String Id="Launch">Abrir o TRSul CAD</String>
+  <String Id="InstallerDescription">Instalador do TRSul CAD</String>
+  <String Id="Installer">Instalador</String>
+  <String Id="DwgDrawing">Desenho DWG</String>
+  <String Id="DxfDrawing">Desenho DXF</String>
+  <String Id="DesktopShortcut">Atalho na área de trabalho</String>
+  <String Id="DesktopShortcutDescription">Criar um atalho para o TRSul CAD na área de trabalho.</String>
+  <String Id="DowngradeError">Uma versão mais recente do [ProductName] já está instalada. A instalação será encerrada.</String>
+  <String Id="Open">Abrir</String>
+  <String Id="Desktop">Área de Trabalho</String>
+  <String Id="ApplicationDescription">Aplicativo CAD 2D/3D para projetos civis de PCHs e UHEs (DWG e DXF)</String>
+</WixLocalization>

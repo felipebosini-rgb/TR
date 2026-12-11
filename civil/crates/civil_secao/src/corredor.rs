@@ -300,7 +300,7 @@ impl Corredor {
 /// A condição `folga > tol::COMPRIMENTO` (limite pela metade só se `prox` está adiante) é defesa:
 /// todo `prox` na mesma vertical do anterior já saiu antes, como ponto do meio de trechos verticais
 /// seguidos. O mutante que tira essa condição é equivalente, por isso o teste não a cobre.
-fn afastar_degraus(linha: &[Ponto2]) -> Vec<Ponto2> {
+pub(crate) fn afastar_degraus(linha: &[Ponto2]) -> Vec<Ponto2> {
     let mut saida: Vec<Ponto2> = Vec::with_capacity(linha.len());
     for (i, &p) in linha.iter().enumerate() {
         let Some(&ant) = saida.last() else {
@@ -366,7 +366,7 @@ fn relativas(l: &[Ponto3]) -> Vec<f64> {
 
 /// Ligação de duas linhas (A da estaca menor, B da maior), orientada para dar área em
 /// planta positiva quando as seções não se cruzam.
-fn ligar(a: &[Ponto3], b: &[Ponto3], lado: Lado) -> Vec<[Ponto3; 3]> {
+pub(crate) fn ligar(a: &[Ponto3], b: &[Ponto3], lado: Lado) -> Vec<[Ponto3; 3]> {
     let (ra, rb) = (relativas(a), relativas(b));
     let (mut i, mut j) = (0_usize, 0_usize);
     let mut tris = Vec::new();

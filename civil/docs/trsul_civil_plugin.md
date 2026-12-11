@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com os grupos Desvio, Volumes, Hidráulica, Pranchas.
+- `faixa`: aba "Usina" com 5 grupos (`Terreno`, `Eixo e perfil`, `Desvio`, `Resultados`, `Projeto`) e 15 botões (4+4+3+2+2, incluindo "Usar desenho" no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -201,6 +201,16 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
 - Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
 
+## Objetos nativos do desenho (`TRS_USARDESENHO` e `leitura_nativa`)
+- `leitura_nativa`: converte objetos civis nativos (`EntityType::Extended` / `ArchEntityData`) do documento em `Entrada` do `civil_cli` usando a origem local de `civil_base::origem`:
+  - `TinSurface` (`tin_surface()` ou `tin_snapshot()`): filtra apenas triângulos visíveis (`is_visible()`), compacta vértices descartando órfãos e recusa superfície não triangulada (`"a superfície «X» ainda não foi triangulada"`).
+  - `Alignment` (`alignment_pieces_with_curvature()` e `alignment_start_station()`): converte segmentos `Line` e `Curve` (sinal de curvatura negativo = horário) para `ElementoPlanta` e recusa `Spiral` ou outro elemento não suportado (`"o eixo «X» tem um elemento que o TRSul não calcula (espiral)"`).
+  - `Profile` (`profile_pvis()` e `profile_alignment()`): associa o perfil ao eixo pelo handle e converte PVIs (`point.x` = estaca, `point.y` = cota, `curve_length` = comprimento da parábola simétrica).
+- `TRS_USARDESENHO` (etapas: `TRS_USARDESENHO` → `TRS_USARDESENHO_EXECUTAR`): lista superfícies TIN, eixos e perfis nativos do desenho na janela `"TRSul: usar objetos do desenho"`, grava `fonte = desenho`, `superficie.terreno`, `superficie.rocha`, `eixo` e `perfil` no grupo de desfazer `"TRSul: usar desenho"`, sem desenhar entidades.
+- **Regra D5**: a janela inclui a caixa obrigatória `"Este desenho é uma cópia de trabalho do TRSul (não é o DWG original do Civil 3D)"`. Sem marcá-la, `TRS_USARDESENHO` recusa gravar o projeto (e avisa especialmente se houver objetos `AECC_*` sem projeto TRSul).
+- `projeto_para_calcular` devolve a fonte (`LandXml` ou `Desenho(DadosNativosBrutos)`); quando `fonte = desenho`, lê os objetos nativos na chamada do comando e executa conversão e cálculo dentro do fio com pulso. `TRS_CANALDESVIO`, `TRS_SECOES`, `TRS_VOLUMES`, `TRS_HIDRAULICA` e `TRS_EXPORTARLANDXML` usam a fonte devolvida mantendo o caminho `fonte = landxml` inalterado.
+- Roteiro de integração: `scripts/plugin_nativo.py` (casos N1 a N7), rodado pelo `ci.sh` quando `OCS_BIN` está definido.
+
 ## TRS_CANALDESVIO
 - Sem janela. Lê o projeto do desenho (XRecord `PROJETO`) e o LandXML (XRecord `LANDXML`), calcula
   num fio com pulso e desenha. Vale o prazo de 30 s por chamada.
@@ -348,7 +358,178 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Erro de validação do `TRS_HIDRAULICA` fecha a janela e a tabela digitada se perde.
 - A tabela da adução não é editável pela automação `--serve` (o roteiro só confere ida e volta).
 
+## Aba "Usina" e atalhos (passo 4E)
+- `faixa.rs` declara a aba `Usina` (id `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
+  fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
+- 5 grupos, 14 botões (3 + 4 + 3 + 2 + 2), com o primeiro botão de cada grupo como `LargeTool` e os
+  demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
+  em `civil/crates/trsul_civil_plugin/icones/`:
+  - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
+  - `Eixo e perfil`: `Criar eixo` (`CREATEALIGNMENT`), `Perfil do terreno` (`CREATESURFACEPROFILE`), `Criar perfil` (`CREATEPROFILE`), `Vista de perfil` (`CREATEPROFILEVIEW`).
+  - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
+  - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
+  - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
+- Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
+  apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
+  de instalação em `civil/docs/guia-rapido.md`.
+- Roteiro de aceite: `scripts/plugin_aceite.py` (casos A1 a A4), chamado pelo `ci.sh` quando `OCS_BIN`
+  está definido.
+## Armaduras (etapa 6 — passos 6.4 e 6.5)
+- `armaduras`: comandos `TRS_ARMADURAIFC` (e interno `TRS_ARMADURAIFC_EXECUTAR`),
+  `TRS_POSICAOAVULSA` (e interno `TRS_POSICAOAVULSA_EXECUTAR`), `TRS_LISTAFERROS` e `TRS_CHAMADAS`.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Armaduras"` com botões e ícones SVG em `assets/icons/`.
+- XRecord `ARMADURAS` no dicionário `TRSUL_CIVIL` (esquema `1`): persiste `ListaDeFerros`
+  completa (posições, flags `avulsa`/`ajustada`, valores originais do modelo e avisos).
+- `TRS_LISTAFERROS`: desenha o quadro gráfico na camada `TRS-ARMADURA-QUADRO` (carimbo XDATA
+  `ARMADURA_QUADRO`) com `POS. | BIT. | QUANT. | C.UNT. | C.Tot. | OBS.` + `RESUMO +10%` e
+  exporta `<desenho>-ferros.csv` com BOM UTF-8.
+- `TRS_CHAMADAS`: desenha corte (`ARMADURA_CORTE_BARRA`), chamadas agrupadas (`N60`, `5N267`)
+  com carimbo `ARMADURA_CHAMADA_TEXTO` (guarda `id_chamada` e posição padrão para preservar a
+  posição de textos movidos pelo usuário ao redesenhar), e detalhes dobrados na camada
+  `TRS-ARMADURA-DETALHES` (`ARMADURA_DETALHE`) com etiqueta `N96 Ø12.5 mm C/15 cm C=500 cm`.
+
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
+
+## Pranchas automáticas (`TRS_PRANCHAS`, Parte 3)
+- Módulo puro `folhas.rs` (sem `HostApi`): `formato` (`A1` 841×594 mm / útil 811×574 mm / planta 801×289 mm / perfil 801×200 mm; `A3` 420×297 mm / útil 390×277 mm / planta 380×112 mm / perfil 380×80 mm), `folhas_de_planta` (sobreposição padrão 20 m) e `grade_de_secoes` (célula com +10 m largura e +16 m altura como `TRS_SECOES`).
+- Comando `TRS_PRANCHAS` (janela) + `TRS_PRANCHAS_EXECUTAR`:
+  - Parâmetros persistidos no XRecord `TRSUL_CIVIL/PRANCHAS` (esquema 1, `chave = valor`).
+  - Desenha no modelo em `TRS-PRANCHA-PERFIL` (exagero vertical 10) e `TRS-PRANCHA-SECOES` sem alterar `TRS_SECOES` nem `TRS_CANALDESVIO`.
+  - Cria layouts `TRS-PP-01...` e `TRS-SE-01...`, ajusta página, cria `Viewport`s com `owner_handle = layout.block_record` (incluindo `twist_angle` para alinhar o trecho da planta) e desenha o carimbo isolado (`180 x 60 mm` em `TRS-PRANCHA-CARIMBO` com `"folha i de N"`).
+  - Limite de 200 folhas por rodada; reexecução limpa layouts `TRS-PP-*`/`TRS-SE-*` e entidades `PRANCHA_*` dentro do grupo de desfazer `"TRSul: pranchas"`.
+  - Exporta PDF multipágina `<desenho>-pranchas.pdf` via `-PUBLISH "<caminho>" <layouts>` (desenho nunca salvo cria folhas, não gera PDF e avisa).
+- Aba `Usina`: grupo `Pranchas` com botão `Pranchas` (`TRS_PRANCHAS`, ícone `icones/pranchas.svg`). Aliases `CREATEVIEWFRAMES` e `CREATESHEETS` em `trsul.pgp`.
+- Roteiro de integração: `scripts/plugin_pranchas.py` (P1–P6), chamado pelo `ci.sh` quando `OCS_BIN` está definido.
+
+## Ensecadeira (`TRS_ENSECADEIRA`, `TRS_ENSECADEIRASECOES`, `TRS_ENSECADEIRAVOLUMES`)
+
+Módulos `desenho_ensecadeira`, `ensecadeira`, `ensecadeira_secoes` e `ensecadeira_volumes`.
+Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `Ensecadeira`,
+`Seções Ensec.` e `Vol. Ensec.`.
+
+### Esquema no XRecord `PROJETO`, camadas e carimbo XDATA
+- **Chaves no XRecord `PROJETO`**: várias ensecadeiras podem coexistir no mesmo desenho sob
+  `ensecadeira.<id>.*`, preservando o canal e as demais ensecadeiras:
+  - `ensecadeira.<id>.nome`, `eixo` (opcional), `cota_crista` **ou** `perfil`, `largura_crista`,
+    `afastamento_crista`, `talude_montante`, `talude_jusante`, `material_casca`,
+    `espessura_limpeza`, `faixa_busca`;
+  - trincheira opcional: `ensecadeira.<id>.trincheira.{largura_fundo, talude, afastamento, material}`;
+  - zonas (`1..=8`, em ordem de prioridade): `ensecadeira.<id>.zona.<k>.{nome, material, afastamento, largura_topo, rebaixo_topo, talude_montante, talude_jusante}`.
+- **Camadas**:
+  - `TRS-ENSECADEIRA`: planta (bordas da crista, pés de montante e jusante, traços e rótulos de estaca).
+  - `TRS-ENSECADEIRA-SECOES`: seções transversais em escala 1:1.
+- **Carimbo XDATA (`TRSUL_CIVIL`)**:
+  `[String(classe), Integer16(1), String(nome_ensecadeira)]`, com 4º valor `String(estaca_3_casas)`
+  quando a entidade pertence a uma estaca específica.
+  - Classes da planta (`TRS_ENSECADEIRA`): `ENSECADEIRA_CRISTA`, `ENSECADEIRA_PE`,
+    `ENSECADEIRA_ESTACA`, `ENSECADEIRA_ROTULO`.
+  - Classes das seções (`TRS_ENSECADEIRASECOES`): `ENSECADEIRA_SECAO_TERRENO`,
+    `ENSECADEIRA_SECAO_ROCHA`, `ENSECADEIRA_SECAO_LIMPEZA`, `ENSECADEIRA_SECAO_TRINCHEIRA`,
+    `ENSECADEIRA_SECAO_CONTORNO`, `ENSECADEIRA_SECAO_ZONA`, `ENSECADEIRA_SECAO_EIXO`,
+    `ENSECADEIRA_SECAO_QUADRO`, `ENSECADEIRA_SECAO_GRADE`, `ENSECADEIRA_SECAO_TITULO`,
+    `ENSECADEIRA_SECAO_AREAS`.
+  - O redesenho filtra simultaneamente por **classe** e **nome da ensecadeira**, garantindo
+    isolamento total entre planta, seções, canal e outras ensecadeiras do mesmo DWG.
+
+### `TRS_ENSECADEIRA`
+- Recusa DWG original do Civil 3D (`AECC_*` sem projeto TRSul).
+- Janela interativa (`modal_dialog`, campos de texto para evitar limites de `Number`, e `Table` de
+  0 a 8 linhas para zonas) pré-preenchida a partir do XRecord `PROJETO`. Guarda o pedido com
+  `VALIDADE_PEDIDO` e devolve `CommandStep::Dispatch("TRS_ENSECADEIRA_EXECUTAR")`.
+- `TRS_ENSECADEIRA_EXECUTAR` valida os campos, grava as chaves `ensecadeira.<id>.*` no XRecord
+  `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada
+  `TRS-ENSECADEIRA` dentro de um único grupo de desfazer (`TRSul: ensecadeira`). Seções vazias em
+  ombreira quebram as polilinhas longitudinais em trechos contínuos.
+
+### `TRS_ENSECADEIRASECOES`
+- Se o projeto tem apenas uma ensecadeira, executa diretamente; se tem mais de uma, abre janela de
+  escolha (`DialogControl::Choice`) e despacha `TRS_ENSECADEIRASECOES_EXECUTAR` com
+  `VALIDADE_PEDIDO`.
+- Recalcula sempre a partir do projeto salvo no DWG em fio separado com `com_pulso`.
+- Desenha todas as seções em escala 1:1 na camada `TRS-ENSECADEIRA-SECOES` (grade igual a
+  `TRS_SECOES`, limite `MAX_SECOES = 2000`): terreno, rocha, limpeza, trincheira, contorno externo,
+  zonas hachuradas a partir de `SecaoEnsecadeira::poligonos()` (hachura recusada vira aviso sem
+  falhar o comando), eixo, quadro, grade, título e quadro de textos com estaca e áreas em m² com 3
+  casas decimais.
+- Tudo gravado em um único grupo de desfazer (`TRSul: seções da ensecadeira`).
+
+### `TRS_ENSECADEIRAVOLUMES` e `TRS_ENSECADEIRAVOLUMES_CSV`
+- Mesma regra de seleção (direto para 1 ensecadeira; janela de escolha →
+  `TRS_ENSECADEIRAVOLUMES_EXECUTAR` para mais de uma).
+- Somente leitura do desenho: sem grupo de desfazer, sem `set_dirty` e sem recusa AECC (idêntico a
+  `TRS_VOLUMES`).
+- Calcula volumes por material (semissoma por estaca) em fio separado com `com_pulso` via
+  `civil_cli::ensecadeira_do_projeto`.
+- Exibe o painel lateral dedicado `br.trsul.civil.volumes_ensecadeira` (título `"TRSul: volumes da
+  ensecadeira"`, largura `600.0`, todas as tabelas travadas com `Enabled(false)`): tabela de totais
+  por grandeza, tabelas por estaca (`areas`, `parciais`, `acumulados`) com linha `TOTAL` e corte em
+  `MAX_LINHAS_PAINEL = 500` estacas, botão **Exportar CSV** (`TRS_ENSECADEIRAVOLUMES_CSV`) e botão
+  **Recalcular** (`TRS_ENSECADEIRAVOLUMES`).
+- `TRS_ENSECADEIRAVOLUMES_CSV` grava `<desenho>-ensecadeira-<slug>-volumes.csv` com BOM UTF-8 ao
+  lado do DWG; se o desenho ainda não foi salvo, avisa para salvar antes de exportar.
+
+## Acessos de obra (`TRS_ACESSO`, `TRS_ACESSOSECOES`, `TRS_ACESSOVOLUMES`)
+
+- Armazenamento: cada acesso é gravado em XRecord próprio (`ACESSO_01` a `ACESSO_99`) no dicionário
+  `TRSUL_CIVIL`, com o mesmo esquema 1 do `PROJETO` (`tipo = acesso`, `fonte = desenho`, `nome` único).
+- Camadas: `TRS-ACESSO` (planta: plataforma, pés, cristas, bermas e estacas), `TRS-ACESSO-SECOES`
+  (seções transversais 1:1) e `TRS-ACESSO-ESCAVACAO` (malha 3D, criada desligada).
+- Classes XDATA: `ACESSO_PE`, `ACESSO_CRISTA`, `ACESSO_BERMA`, `ACESSO_ESTACA`, `ACESSO_ROTULO`,
+  `ACESSO_ESCAVACAO`, `ACESSO_SECAO_TERRENO`, `ACESSO_SECAO_ROCHA`, `ACESSO_SECAO_PROJETO`,
+  `ACESSO_SECAO_REVESTIMENTO`, `ACESSO_SECAO_GRADE`, `ACESSO_SECAO_TEXTO`, `ACESSO_SECAO_HACHURA`.
+  Toda entidade de acesso grava o nome do seu registro (`ACESSO_NN`) no fim do registro XDATA
+  `TRSUL_CIVIL`, garantindo que redesenhar um acesso preserve todos os demais no mesmo desenho.
+- Comandos:
+  - `TRS_ACESSO` (internos `TRS_ACESSO_ABRIR` e `TRS_ACESSO_EXECUTAR`): cadastra um novo acesso ou
+    edita um existente a partir de superfície TIN, rocha opcional, eixo e perfil nativos do desenho;
+    grava `ACESSO_NN` e desenha a planta.
+  - `TRS_ACESSOSECOES` (interno `TRS_ACESSOSECOES_EXECUTAR`): desenha as seções transversais do
+    acesso escolhido em `TRS-ACESSO-SECOES` (pergunta qual acesso quando há mais de um).
+  - `TRS_ACESSOVOLUMES` (interno `TRS_ACESSOVOLUMES_EXECUTAR`): exibe os volumes no painel
+    `br.trsul.civil.acesso` e grava `<desenho>-acesso-<nome>-volumes.csv` ao lado do DWG.
+- Faixa de opções: grupo `"Acessos"` na aba `"Usina"` com os botões `TRS_ACESSO`, `TRS_ACESSOSECOES`
+  e `TRS_ACESSOVOLUMES`.
+- Roteiro de integração: `scripts/plugin_acessos.py`, chamado pelo `ci.sh` quando `OCS_BIN` está definido.
+## Barragem de Aterro (`TRS_BARRAGEM`, `TRS_BARRAGEMSECOES`, `TRS_BARRAGEMVOLUMES`)
+
+Módulos `desenho_barragem`, `barragem`, `barragem_secoes` e `barragem_volumes`.
+Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): `Barragem`, `Seções Barr.` e `Vol. Barr.`.
+
+### Esquema no XRecord `PROJETO`, camadas e carimbo XDATA
+- **Chaves no XRecord `PROJETO`**: múltiplas barragens podem coexistir no desenho sob `barragem.<id>.*`, isoladas de canal e ensecadeiras:
+  - `barragem.<id>.nome`, `eixo` (opcional), `cota_crista` **ou** `perfil`, `largura_crista`, `afastamento_crista`, `talude_montante`, `talude_jusante`, `material_casca`, `espessura_limpeza`, `faixa_busca`, `na_max` (opcional), `borda_livre_min`;
+  - bermas (`berma.<k>.{lado, cota, largura}`), proteções (`protecao.<k>.{lado, espessura_vertical, cota_minima, material}`), tapete (`tapete.{x_inicio, x_fim, espessura, material}`), trincheira (`trincheira.{largura_fundo, talude, afastamento, material}`), zonas por medidas (`zona.<k>.*`) e zonas por polilinha (`zona_polilinha.<k>.{nome, material, pontos}`).
+- **Camadas**:
+  - `TRS-BARRAGEM`: planta (crista, pés de montante e jusante, traços e rótulos de estaca).
+  - `TRS-BARRAGEM-SECOES`: seções transversais em escala 1:1.
+- **Carimbo XDATA (`TRSUL_CIVIL`)**: `[String(classe), Integer16(1), String(nome_barragem)]` (com 4º campo `String(estaca)` nas seções).
+  - Planta (`TRS_BARRAGEM`): `BARRAGEM_CRISTA`, `BARRAGEM_PE`, `BARRAGEM_ESTACA`, `BARRAGEM_ROTULO`.
+  - Seções (`TRS_BARRAGEMSECOES`): `BARRAGEM_SECAO_TERRENO`, `BARRAGEM_SECAO_ROCHA`, `BARRAGEM_SECAO_LIMPEZA`, `BARRAGEM_SECAO_TRINCHEIRA`, `BARRAGEM_SECAO_CONTORNO`, `BARRAGEM_SECAO_ZONA`, `BARRAGEM_SECAO_EIXO`, `BARRAGEM_SECAO_QUADRO`, `BARRAGEM_SECAO_GRADE`, `BARRAGEM_SECAO_TITULO`, `BARRAGEM_SECAO_AREAS`.
+
+### `TRS_BARRAGEM`, `TRS_BARRAGEMSECOES` e `TRS_BARRAGEMVOLUMES`
+- **`TRS_BARRAGEM`**: recusa DWG AECC sem projeto TRSul, abre janela interativa pré-preenchida e despacha `TRS_BARRAGEM_EXECUTAR` (com `VALIDADE_PEDIDO`). Grava `barragem.<id>.*` no XRecord `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada `TRS-BARRAGEM` num grupo de desfazer (`TRSul: barragem`).
+- **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
+- **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.
+## TRS_CAVA, TRS_CAVASECAO e TRS_CAVAVOLUMES (Parte D)
+- XRecord `CAVA` (dicionário `TRSUL_CIVIL`, esquema 1): guarda a definição textual da cava no DWG.
+- `TRS_CAVA`: lê o XRecord `CAVA`, calcula a cava em fio separado com pulso (`calcular_cava_definicao`),
+  atualiza o XRecord `CAVA`, apaga entidades anteriores pelas classes XDATA `CAVA_CONTORNO`,
+  `CAVA_RAIO` e `CAVA_MALHA` e desenha contornos, raios 3D e triângulos na camada `TRS-CAVA`.
+- `TRS_CAVASECAO`: corta terreno, rocha (se houver) e escavação em fatias transversais e desenha
+  as seções em grade na camada `TRS-CAVA-SECOES` (classes `CAVA_SECAO_*`).
+- `TRS_CAVAVOLUMES`: exibe o painel lateral `br.trsul.civil.cava` (`TRSul: volumes da cava`) e
+  exporta `<desenho>-cava-volumes.csv` com BOM UTF-8 ao lado do desenho.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
+## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
+- **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
+- Cada comando abre janela modal (`DialogDef`), constrói `civil_bim::ElementoBim`, materializa a geometria 3D na camada `TRSul-BIM`:
+  - `HostApi::solid_operation(SolidOperation::Create { primitive: SolidPrimitive::Box | Cylinder, .. })` para pilares retangulares sem rotação, pilares circulares e vigas retangulares horizontais ortogonais;
+  - `EntityType::PolyfaceMesh` (a partir de `civil_bim::gerar_malha`) para geometrias rotacionadas, inclinadas ou compostas (sapata tronco-piramidal, muro trapezoidal, laje poligonal, bueiro multicelular, viga T).
+- **Idempotência e XDATA**: ao recriar um elemento com o mesmo `id`, a entidade anterior com carimbo XDATA `TRSBIM` correspondente é removida antes da criação. Cada entidade recebe o registro XDATA `TRSBIM` (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`, `area_forma_m2`, `peso_kn`) e o projeto é persistido no XRecord `TRS_BIM_PROJETO` (dicionário `TRSUL_CIVIL`, esquema 1).
+- **`TRS_BIMQUANTITATIVOS`**: lê os elementos ativos do projeto BIM, calcula `civil_bim::resumir_projeto`, atualiza/abre o painel `br.trsul.civil.bim` ("TRSul: quantitativos BIM") com tabelas por elemento, por pavimento e por tipo, e grava `<desenho>-bim-quantitativos.csv` (com BOM UTF-8).
+- **`TRS_EXPORTARIFC`**: lê o projeto BIM e as armaduras do desenho (XRecord `ARMADURAS`), chama `civil_bim::exportar_ifc_com_armaduras` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`, `IFCREINFORCINGBAR`, `IFCRELAGGREGATES` e `Pset_TRSulArmadura`) e grava o arquivo `.ifc` de forma atômica (via janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação).
+- **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e `ARMADURAS`, gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
+- Aba `"Usina"` (`faixa.rs`): inclui o grupo `"BIM"` (`TRS_BIM`, `TRS_BIMQUANTITATIVOS`, `TRS_BIMPRANCHA`, `TRS_EXPORTARIFC`) integrado ao grupo `"Armaduras"`.

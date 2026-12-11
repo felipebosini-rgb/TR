@@ -10,4 +10,4 @@ license = "GPL-3.0-or-later"
 api_version = 46
 ribbon_order = 90
 command_prefixes = ["TRS_"]
-xdata_apps = ["TRSUL_CIVIL"]
+xdata_apps = ["TRSUL_CIVIL", "TRSBIM"]

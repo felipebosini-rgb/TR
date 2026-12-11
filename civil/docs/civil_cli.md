@@ -15,6 +15,9 @@ trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
 trsul-civil exportar PROJETO.txt
 trsul-civil ficha PROJETO.txt
+trsul-civil comparar A.xml SUPERFICIE_A B.xml SUPERFICIE_B [--passo P] [--volume-referencia V]
+trsul-civil cava ARQUIVO.cava [--saida-csv CSV] [--saida-xml XML] [--terreno-final XML] [--passo-conferencia 2.0]
+trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]
 trsul-civil ajuda          (também -h e --help)
 ```
 - `exportar` e `ficha` (etapa 4F): ver a seção "Exportar e ficha" abaixo.
@@ -73,7 +76,8 @@ LandXML sintético dos testes: `exemplos/projeto-exemplo.txt`.
 
 | Chave | Obrigatória | Padrão e observações |
 |---|---|---|
-| `landxml` | sim | caminho do LandXML |
+| `fonte` | não | `landxml` (padrão) ou `desenho` (outro valor dá erro com o número da linha); com `fonte = desenho`, `landxml` é opcional e o binário `trsul-civil` recusa com `"este projeto lê do desenho; rode no CAD"` |
+| `landxml` | se `fonte = landxml` | caminho do LandXML (se vier com `fonte = desenho`, sai o aviso `"landxml ignorado porque fonte = desenho"`) |
 | `superficie.terreno` | sim | nome da superfície (veja `sumario`) |
 | `superficie.rocha` | não | sem ela, todo o corte é solo e sai um aviso |
 | `eixo` | não | nome do alinhamento; se omitido, vale o único do arquivo (senão erro listando os nomes); nome repetido no arquivo é erro; alinhamento com defeito pulado na leitura, quando escolhido, dá o erro dele com o nome |
@@ -218,10 +222,40 @@ Tabela do canal e, se o projeto tem `aducao.*`, o circuito.
   tabela do canal já calculada sai na saída padrão.
 - Viscosidade do Darcy-Weisbach: a padrão da água (`civil_base::constantes`); não há chave para ela.
 
+## `ferros`
+Lê um arquivo IFC (STEP) com entidades `IFCREINFORCINGBAR` e propriedades `ISOCD3766` e
+emite o CSV da lista de ferros (`POS.;BIT.;QUANT.;C.UNT.;C.Tot.;OBS.`) seguido do `RESUMO` por
+aço (`CA-50` e `CA-60`) e bitola. `--perda` define a perda percentual (padrão `10`);
+`--saida` grava o CSV também no arquivo informado.
+
 ## `sumario`
 CSV de superfícies (`superficie;pontos;faces;faces_invisiveis`) e, depois de uma linha em branco,
 de alinhamentos (`alinhamento;elementos;perfis_projeto;perfis_superficie;nao_suportados`; listas de
 nomes separadas por ` | `).
+
+## `comparar`
+Compara duas superfícies TIN de arquivos LandXML (lidas pelo leitor tolerante):
+`trsul-civil comparar <a.xml> <superfície A> <b.xml> <superfície B> [--passo 1] [--volume-referencia V]`
+
+- Calcula a área em planta comum (`A ∩ B`) e os volumes em que B está acima de A e abaixo de A usando
+  `civil_superficie::integrar` (sem fórmula nova).
+- Amostra a diferença de cota `B − A` numa grade regular de `--passo` metros (padrão `1` m) sobre a
+  área comum: máxima, mínima, média, média quadrática (`diferenca_rms`) e o ponto `(N, E)` da maior
+  diferença em módulo.
+- Se `--volume-referencia V` for informado, acrescenta `volume_referencia`, `diferenca_volume_pct`
+  (`(acima + abaixo) / V × 100`) e `veredito`: `dentro` quando `<= 0,1%` (tolerância D5) e `fora` caso
+  contrário.
+- CSV (`grandeza;valor;unidade`, vírgula decimal, 3 casas métricas): `area_comum`,
+  `volume_b_acima_a`, `volume_b_abaixo_a`, `diferenca_maxima`, `diferenca_minima`,
+  `diferenca_media`, `diferenca_rms`, `ponto_maior_diferenca_norte`, `ponto_maior_diferenca_leste`,
+  `pontos_grade` e, com `--volume-referencia`, `volume_referencia`, `diferenca_volume_pct` e
+  `veredito`.
+- Erros claros (código 1): superfície não encontrada (lista as existentes no arquivo), superfícies sem
+  sobreposição em planta, `--passo <= 0` ou não finito, `--volume-referencia <= 0` ou não finito.
+- Exemplo de uso:
+  ```
+  trsul-civil comparar C2-canal.xml "Eixo - TRSul terreno final" C2-paste.xml "TOPOGRAFIA_PASTE" --passo 1 --volume-referencia 200000
+  ```
 
 ## Uso como biblioteca
 
@@ -230,6 +264,8 @@ A lib (`civil_cli`) expõe as três funções de cálculo que recebem um `Projet
 `(&Projeto) -> Result<Corpo, ErroCli>`. O plugin `trsul_civil_plugin` valida o `projeto.txt` com
 `Projeto::ler`; as três funções ficam prontas para o cálculo dentro do CAD. A saída é idêntica à do
 binário com o mesmo projeto.
+
+Para cálculo a partir de uma [`Entrada`] já montada (ex.: objetos nativos lidos no CAD pelo plugin), a lib expõe `pub struct Entrada`, `entrada_do_landxml(&Projeto) -> Result<Entrada, ErroCli>` e as variantes `_com`: `volumes_do_projeto_com`, `superficies_do_projeto_com`, `hidraulica_do_projeto_com`, `terreno_final_do_projeto_com`, `exportar_do_projeto_com` e `corredor_do_projeto_com` (todas idênticas byte a byte às funções sem `_com` quando alimentadas por `entrada_do_landxml`).
 
 `corredor_do_projeto(&Projeto) -> Result<CorredorDoProjeto, ErroCli>` calcula o corredor (seções, origem,
 eixo, perfil e avisos) para o desenho do canal; `estaca_texto(Estaca, comprimento)` formata a estaca
@@ -277,6 +313,8 @@ Para o terreno final e a exportação, o plugin usa também:
 - Os arquivos temporários dos testes ficam numa pasta própria por teste, sob `temp_dir`, e são
   apagados ao fim (guarda `Drop` em `tests/comum/mod.rs`).
 - `sumario.rs` e `corredor_volume.rs` (a semissoma sobre corredores reais; ver `civil_volume.md`).
+- `comparar.rs`: casos C1 (iguais), C2 (degrau), C3 (sobreposição parcial), C4 (cunha),
+  C5 (veredito `dentro`/`fora` e fronteira exata `0,1%`) e C6 (erros de nome, sem sobreposição e `--passo 0`).
 
 **Regerar os arquivos de `tests/dados/`** (só quando a mudança for intencional, e depois de conferir
 o resultado à mão): `CIVIL_CLI_REGERAR=1 cargo test -p civil_cli -j 3 -- --test-threads=1`. Sem a
@@ -300,3 +338,56 @@ muda. Devolve os avisos da leitura (`Ok`) ou o erro com a linha (`Err`). O plugi
 gravar qualquer edição parcial do projeto no desenho (`TRS_IMPORTARLANDXML`, `TRS_SECAOTIPO`), para
 que um erro de linha nunca chegue ao desenho. O cálculo (`volumes`, `superficies`, `hidraulica`)
 continua exigindo o projeto completo.
+
+## Acessos de obra (`tipo = acesso`)
+
+Um projeto de acesso reutiliza a mesma seção-tipo e o mesmo motor de corredor/volumes do canal,
+com as chaves opcionais abaixo em `Projeto`:
+
+- `tipo = canal | acesso` (padrão `canal`).
+- `nome`: identificador livre do acesso (usado pelo plugin para distinguir vários acessos no mesmo desenho).
+- `acesso.rampa_maxima`: limite máximo de rampa em `%` (padrão `12`; válido em `(0, 100]`).
+- `acesso.raio_minimo`: raio mínimo em planta em metros (padrão `25`; válido `> 0`).
+
+Em projetos com `tipo = canal`, as chaves `nome`, `acesso.rampa_maxima` e `acesso.raio_minimo` são
+aceitas e ignoradas.
+
+Quando `tipo = acesso`:
+- O aviso `"margem sem contenção"` é omitido (aterro é condição normal em acesso).
+- Cada trecho entre PIVs consecutivos com rampa `|Δcota| / Δestaca × 100 > acesso.rampa_maxima`
+  gera o aviso `rampa de X% entre as estacas E ... e E ... acima da máxima (Y%)`.
+- Cada arco em planta com raio `< acesso.raio_minimo` gera o aviso
+  `curva na estaca E ... com raio de X m abaixo do mínimo (Y m)`.
+- `trsul-civil hidraulica` recusa com `"acesso não tem hidráulica"`.
+## `barragem`
+Calcula o corredor e os volumes por semissoma de uma barragem de aterro definida no `projeto.txt` sob `barragem.<id>.*`:
+`trsul-civil barragem <projeto.txt> [id]`. Se `[id]` for omitido e houver apenas uma barragem no projeto, ela é usada automaticamente; se houver várias, o `[id]` é obrigatório.
+
+- **Chaves de entrada (`barragem.<id>.*`)**:
+  - Obrigatórias: `nome`, `largura_crista`, `talude_montante`, `talude_jusante`, `material_casca` e `cota_crista` (ou `perfil`);
+  - Opcionais gerais: `eixo`, `afastamento_crista`, `espessura_limpeza`, `faixa_busca`, `na_max`, `borda_livre_min`;
+  - Trincheira: `barragem.<id>.trincheira.{largura_fundo, talude, afastamento, material}`;
+  - Bermas (`berma.<k>`): `lado` (`montante`/`jusante`), `cota`, `largura` (`> 0`);
+  - Proteções superficiais (`protecao.<k>`): `lado`, `espessura_vertical` (`> 0`), `cota_minima`, `material`;
+  - Tapete drenante (`tapete`): `x_inicio`, `x_fim` (`> x_inicio`), `espessura` (`> 0`), `material`;
+  - Zonas por medidas (`zona.<k>`): mesmas chaves da ensecadeira;
+  - Zonas por polilinha (`zona_polilinha.<k>`): `nome`, `material`, `pontos` (lista `x:z|x:z|...`).
+- **CSV de saída**: cabeçalho `estaca;cota_crista_m;area_limpeza_m2;area_trincheira_m2;area_tapete_m2;area_protecao_montante_m2;area_protecao_jusante_m2;area_casca_m2;area_macico_m2;area_aterro_total_m2;borda_livre_m;vol_limpeza_m3;vol_trincheira_m3;vol_tapete_m3;vol_protecao_montante_m3;vol_protecao_jusante_m3;vol_casca_m3;vol_aterro_total_m3` e linha final `TOTAL`.
+- **Uso como biblioteca**: `barragem_do_projeto(&Projeto, Option<&str>) -> Result<Corpo, ErroCli>` e `corredor_barragem_do_projeto(&Projeto, Option<&str>) -> Result<CorredorBarragemDoProjeto, ErroCli>`.
+## `cava` (Parte C)
+Calcula a cava por contorno (`civil_secao::calcular_cava` + `civil_volume::volume_da_cava`) a
+partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):
+- Terreno e rocha (opcional): `terreno.cota` / `rocha.cota` (planos) ou `landxml` com
+  `superficie.terreno` / `superficie.rocha`.
+- Taludes e discretização: `talude.solo`, `talude.rocha`, `talude.aterro`, `berma.solo.*`,
+  `berma.rocha.*`, `largura_transicao`, `passo`, `flecha` e `faixa_busca`.
+- Patamares (`1..=32`): `patamar.N.nome`, `patamar.N.cota`, `patamar.N.regularizacao` e
+  múltiplas linhas `patamar.N.vertice = N, E` (ou `N; E`).
+- CSV na saída padrão (e em `--saida-csv` se informado): totais (`corte_total`, `corte_solo`,
+  `corte_rocha`, `acima_do_terreno`, `regularizacao_total`, `conferencia_fatias`,
+  `diferenca_fatias_pct`) e bloco por patamar.
+- Conferência independente por fatias paralelas: corta terreno e escavação a cada
+  `--passo-conferencia` m (padrão `2.0`), integra por semissoma e avisa se a diferença relativa
+  exceder `tol::RELATIVA_METODOS` (`0,5%`).
+- `--saida-xml <xml>` exporta a superfície de escavação em LandXML; `--terreno-final <xml>` cola
+  a cava no terreno via `civil_superficie::colar` e exporta terreno final + escavação.

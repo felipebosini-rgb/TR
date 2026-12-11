@@ -233,3 +233,83 @@ medindo pelo laço:
   borda acima de T (E acaba no encontro da paralela do fundo); G — E do lado em corte
   começa em (0; zf − ef) com o outro lado em aterro vertical (0,048 a menos em corte e
   revestimento: 0,6209423 / 0,7714423).
+
+## Ensecadeira (`SecaoTipoEnsecadeira`, `SecaoEnsecadeira`, `CorredorEnsecadeira`)
+
+Seção-tipo de aterro zoneado implementada sobre a mesma trait `SecaoTipo` de `civil_secao`, sem
+alterar o comportamento de `SecaoTipoCanal`.
+
+### Tipos e convenção de coordenadas
+- `SecaoTipoEnsecadeira` (criada via `nova(ParametrosEnsecadeira)`): nome não vazio, crista
+  (`CristaEnsecadeira::CotaFixa(z)` ou `Perfil(nome)`), `largura_crista > 0`,
+  `afastamento_crista` (padrão `0.0`), `talude_montante > 0` e `talude_jusante > 0` (H:V),
+  `material_casca` não vazio, `zonas` (`0..=8` `ZonaEnsecadeira` ordenadas por prioridade — a 1ª
+  ganha onde houver sobreposição; taludes `>= 0`, com `0` = face vertical), `espessura_limpeza >= 0`,
+  `trincheira: Option<TrincheiraEnsecadeira>` (`largura_fundo > 0`, `talude > 0`, `afastamento`,
+  `material`) e `faixa_busca > 0`.
+- Convenção de coordenadas: mesmo sistema do canal — `x < 0` à esquerda (montante), `x > 0` à
+  direita (jusante), `z` crescente para cima, no referencial local da origem do terreno.
+- `SecaoEnsecadeira`: expõe `vazia()`, `cota_crista()`, `borda_crista_montante()`,
+  `borda_crista_jusante()`, `pe_montante()`, `pe_jusante()`, `areas_materiais()`,
+  `area_material(nome)`, `area_aterro_total()`, `area_limpeza()`, `area_trincheira()`,
+  `avisos()`, `poligonos()`, `poligonos_material(nome)`, `contorno_externo()`,
+  `linha_limpeza()`, `linha_base()`, `terreno()` e `rocha()`.
+- `CorredorEnsecadeira::calcular(eixo, perfil, terreno, rocha, secao, estacas)`: reaproveita o
+  corte transversal de terreno e rocha ao longo do eixo. Suporta crista em cota fixa (não exige
+  perfil longitudinal) e crista por perfil. Propaga `ErroNoCorredor` com `estaca` e `lado` e
+  acumula `AvisoCorredorEnsecadeira`. Não gera TIN nesta versão.
+
+### Cálculo exato por colunas, limpeza, trincheira e ombreira
+- **Limpeza com piso de rocha**: a linha de limpeza é `zl(x) = máx(terreno(x) − e_limp, rocha(x))`
+  onde há rocha (sempre limitada ao terreno quando a rocha aflora). A limpeza nunca escava rocha.
+- **Pés dos taludes**: o talude de montante desce da borda esquerda da crista até o primeiro
+  encontro com `zl(x)` dentro de `faixa_busca`; o de jusante desce da borda direita. Se o terreno
+  acaba antes, retorna `ForaDoDominio(PontoForaDaSuperficie)`; se não fecha dentro da faixa, retorna
+  `TaludeNaoFecha` com o lado correspondente.
+- **Ombreira**: quando não há nenhum ponto na crista acima de `zl(x)` (ou os pés se cruzam), a
+  seção é marcada `vazia() == true` com áreas `0.0`, sem polígonos e com
+  `AvisoEnsecadeira::SecaoEmOmbreira`.
+- **Trincheira de vedação**: exige superfície de rocha (`ErroCivil::TrincheiraSemRocha` quando
+  ausente). Se o topo de rocha no centro está na cota da limpeza ou acima dela, a trincheira é
+  dispensada com área `0.0` e `AvisoEnsecadeira::RochaAcimaDaLimpeza`. Caso contrário, escava com
+  fundo sobre a rocha e paredes inclinadas até `zl(x)`, rebaixando a base efetiva `nb(x)`. O volume
+  escavado é preenchido com `trincheira.material`.
+- **Integração exata por colunas**: a seção é particionada nos `x` críticos (vértices de terreno,
+  rocha, bordas da crista, pés, vértices de zonas, paredes da trincheira e interseções entre
+  envelopes). Em cada coluna `[a, b]` todas as fronteiras são lineares por partes: as áreas dos
+  trapézios são acumuladas com soma compensada de Neumaier (`SomaCompensada`) e as fatias verticais
+  são fundidas em polígonos anti-horários por material para hachura e desenho.
+
+### Testes da ensecadeira
+- `crates/civil_secao/tests/ensecadeira.rs`: T1 (homogênea sem limpeza: 235 m²), T2 (núcleo até a
+  crista: 80 / 155 m²), T3 (núcleo rebaixado 1 m: 67,5 / 167,5 m²), T4 (limpeza 0,5 m: 255,9375 m²
+  casca, 21,375 m² limpeza), T5 (núcleo + limpeza + trincheira: 107,625 / 169,3125 / 21,375 / 21 m²),
+  T6 e T7 (prioridade de zonas sobrepostas: núcleo vs. transição), T8 (terreno inclinado sem rocha:
+  253,975543 m²), T9 (ombreira vazia com aviso), T10 (erros de validação, `TaludeNaoFecha` por lado,
+  `TrincheiraSemRocha`, `RochaAcimaDaLimpeza`, face vertical `a = 0`), ombreira parcial e teste de
+  propriedade determinístico (soma das áreas dos polígonos = áreas calculadas = área total da
+  seção).
+- `crates/civil_volume/tests/ensecadeira.rs`: T11 (prisma reto 100 m: 8 000 m³ núcleo / 15 500 m³
+  casca) e T12 (crista inclinada de 10 a 11 m em 100 m: 25 609,500 m³, áreas `6·h + 1,75·h²`).
+- Validação por mutação (4 mutantes aplicados e revertidos): inversão de prioridade de zonas (morto
+  por T6 e T7), omissão do piso de rocha na limpeza (morto por T10 / teste de rocha rasa), omissão
+  da subtração da largura da trincheira ou seu preenchimento (morto por T5) e troca de sinal do
+  afastamento da crista/zona (morto por T8 e propriedade).
+## Cava por contorno
+`calcular_cava(patamares, terreno, rocha, parametros) -> Result<CavaCalculada, ErroNaCava>`
+gera a superfície TIN da escavação de múltiplos patamares fechados.
+- Entradas: `Patamar { nome, contorno, cota, regularizacao }` (`1..=32` patamares, `3..=2000`
+  vértices após deduplicar pontos a até `tol::COMPRIMENTO`, área `> tol::AREA`, sem
+  auto-interseção -> `Invalida::ContornoSeCruza`) e `ParametrosCava { talude, passo, flecha,
+  faixa_busca }` (padrões `PASSO_PADRAO = 2.0`, `FLECHA_PADRAO = 0.05`, `faixa_busca = 200.0`).
+- Geometria: cada contorno é orientado em sentido anti-horário; o fundo na cota
+  `zf = cota - regularizacao` é triangulado por corte de orelha (`triangular_contorno`).
+- Raios e leques: ao longo de cada aresta são lançados raios normais externos `(dy, -dx) / L` a
+  cada `passo`. Nos cantos convexos (`giro > tol::ANGULO`), o leque divide o giro em
+  `k = teto(giro / (2 · acos(1 − flecha / alcance)) − tol::ANGULO)` em `1..=90`, reaproveitando
+  os raios de borda.
+- Montagem e envoltória: onde `zf > terreno(q) + tol::COMPRIMENTO`, o talude não é montado e
+  sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
+  `ligar` geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
+  `civil_superficie::envoltoria_inferior`.
+- Testes: `tests/cava.rs` (C9, C15 a C20).

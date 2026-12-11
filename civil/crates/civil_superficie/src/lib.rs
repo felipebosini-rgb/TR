@@ -33,6 +33,7 @@
 
 mod colagem;
 mod corte;
+mod envoltoria;
 mod grade;
 mod integracao;
 mod soma;
@@ -42,6 +43,7 @@ use civil_base::{Ponto2, Ponto3, Retangulo};
 
 pub use colagem::{AvisosColagem, colar};
 pub use corte::Polilinha2;
+pub use envoltoria::{AvisosEnvoltoria, envoltoria_inferior};
 pub use integracao::{VolumesEntreSuperficies, integrar};
 pub use tin::{AvisosTin, Tin};
 

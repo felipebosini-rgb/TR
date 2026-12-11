@@ -1,0 +1,240 @@
+name: TRSul CAD Windows MSI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão do instalador (ex: 0.1.0)'
+        required: true
+        default: '0.1.0'
+        type: string
+  push:
+    tags:
+      - 'civil-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-msi:
+    name: Build Windows x86_64 MSI
+    runs-on: windows-latest
+    env:
+      AZURE_SIGNING_CONFIGURED: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME != '' }}
+      PFX_CONFIGURED: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/civil-v*') {
+            $raw = $env:GITHUB_REF_NAME -replace '^civil-v', ''
+          } else {
+            $raw = $env:INPUT_VERSION -replace '^(civil-)?v', ''
+          }
+          if ($raw -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+            throw "Versão inválida para MSI: '$raw' (esperado X.Y.Z)"
+          }
+          "msi=$raw" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Convert app and filetype icons to ICO
+        shell: pwsh
+        run: |
+          magick assets/app-icon.png `
+            -define icon:auto-resize=16,24,32,48,64,128,256 `
+            civil/empacotamento/windows/AppIcon.ico
+          magick -background none -density 1536 assets/mimetypes/image-vnd.dwg.svg `
+            -define icon:auto-resize=16,24,32,48,64,128,256 `
+            civil/empacotamento/windows/dwg.ico
+          magick -background none -density 1536 assets/mimetypes/image-vnd.dxf.svg `
+            -define icon:auto-resize=16,24,32,48,64,128,256 `
+            civil/empacotamento/windows/dxf.ico
+
+      - name: Build OpenCADStudio and thumbnailer
+        shell: bash
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin OpenCADStudio
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p dwg-thumbnailer-win
+          mkdir -p target/release
+          cp target/x86_64-pc-windows-msvc/release/OpenCADStudio.exe target/release/
+          cp target/x86_64-pc-windows-msvc/release/dwg_thumbnailer_win.dll target/release/
+
+      - name: Build trsul_civil_plugin
+        shell: bash
+        run: |
+          cd civil
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p trsul_civil_plugin
+          mkdir -p target/release
+          cp target/x86_64-pc-windows-msvc/release/trsul_civil_plugin.dll target/release/
+
+      - name: Stage package directory
+        shell: pwsh
+        run: |
+          python civil/empacotamento/montar_pasta.py `
+            --exe target/release/OpenCADStudio.exe `
+            --plugin-dll civil/target/release/trsul_civil_plugin.dll `
+            --saida civil/empacotamento/stage
+
+      - name: Sign binaries (Azure Trusted Signing)
+        if: env.AZURE_SIGNING_CONFIGURED == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+          files: |
+            ${{ github.workspace }}\civil\empacotamento\stage\OpenCADStudio.exe
+            ${{ github.workspace }}\target\release\dwg_thumbnailer_win.dll
+            ${{ github.workspace }}\civil\empacotamento\stage\plugins\br.trsul.civil\trsul_civil_plugin.dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Import signing certificate (PFX fallback)
+        if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+
+      - name: Sign binaries (certificate)
+        if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.DirectoryName -match 'x64' } |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found in the Windows SDK" }
+          $filesToSign = @(
+            "civil\empacotamento\stage\OpenCADStudio.exe",
+            "target\release\dwg_thumbnailer_win.dll",
+            "civil\empacotamento\stage\plugins\br.trsul.civil\trsul_civil_plugin.dll"
+          )
+          foreach ($file in $filesToSign) {
+            & $signtool sign /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 `
+              /f (Join-Path $env:RUNNER_TEMP "signing.pfx") /p $env:WINDOWS_PFX_PASSWORD `
+              (Resolve-Path $file).Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $file" }
+          }
+
+      - name: Build MSI installer
+        shell: pwsh
+        env:
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
+        run: |
+          $version = $env:MSI_VERSION
+          $candle = Join-Path $env:WIX "bin\candle.exe"
+          $light  = Join-Path $env:WIX "bin\light.exe"
+
+          $stageDir      = (Resolve-Path civil\empacotamento\stage).Path
+          $exePath       = Join-Path $stageDir "OpenCADStudio.exe"
+          $civilPlugin   = Join-Path $stageDir "plugins\br.trsul.civil"
+          $thumbDll      = (Resolve-Path target\release\dwg_thumbnailer_win.dll).Path
+          $iconPath      = (Resolve-Path civil\empacotamento\windows\AppIcon.ico).Path
+          $dwgIconPath   = (Resolve-Path civil\empacotamento\windows\dwg.ico).Path
+          $dxfIconPath   = (Resolve-Path civil\empacotamento\windows\dxf.ico).Path
+          $licensePath   = (Resolve-Path civil\empacotamento\windows\License.rtf).Path
+          $mainWxs       = (Resolve-Path civil\empacotamento\windows\main.wxs).Path
+          $uiWxs         = (Resolve-Path civil\empacotamento\windows\ui.wxs).Path
+          $wxlPath       = (Resolve-Path civil\empacotamento\windows\strings.pt-BR.wxl).Path
+          $objDir        = Join-Path $PWD "civil\empacotamento\windows\"
+          $msiPath       = Join-Path $PWD "TRSulCAD-$version-windows-x86_64.msi"
+
+          & $candle `
+            -arch x64 `
+            "-dVersion=$version" `
+            "-dSource=$exePath" `
+            "-dThumbDll=$thumbDll" `
+            "-dIcon=$iconPath" `
+            "-dDwgIcon=$dwgIconPath" `
+            "-dDxfIcon=$dxfIconPath" `
+            "-dLicense=$licensePath" `
+            "-dCivilPluginDir=$civilPlugin" `
+            "-dExtrasDir=$stageDir" `
+            $mainWxs $uiWxs -out $objDir
+          if ($LASTEXITCODE -ne 0) { throw "candle failed" }
+
+          $mainObj = Join-Path $objDir "main.wixobj"
+          $uiObj   = Join-Path $objDir "ui.wixobj"
+          & $light $mainObj $uiObj -ext WixUIExtension -cultures:pt-br -loc $wxlPath -out $msiPath
+          if ($LASTEXITCODE -ne 0) { throw "light failed" }
+
+      - name: Sign MSI installer (Azure Trusted Signing)
+        if: env.AZURE_SIGNING_CONFIGURED == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+          files: ${{ github.workspace }}\TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign MSI installer (certificate)
+        if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.DirectoryName -match 'x64' } |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found in the Windows SDK" }
+          $msi = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
+          & $signtool sign /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 `
+            /f (Join-Path $env:RUNNER_TEMP "signing.pfx") /p $env:WINDOWS_PFX_PASSWORD `
+            (Resolve-Path $msi).Path
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for the MSI" }
+
+      - name: Note unsigned MSI
+        if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED != 'true'
+        shell: pwsh
+        run: |
+          "MSI sem assinatura (nenhum segredo de assinatura configurado)." >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload MSI artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64
+          path: TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
+          if-no-files-found: error
+
+      - name: Create Release on tag
+        if: startsWith(github.ref, 'refs/tags/civil-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $msi = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
+          gh release create $tag $msi `
+            --title "TRSul CAD $($env:MSI_VERSION)" `
+            --generate-notes `
+            --repo $env:GITHUB_REPOSITORY

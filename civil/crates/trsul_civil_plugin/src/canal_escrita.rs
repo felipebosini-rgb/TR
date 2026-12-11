@@ -54,19 +54,23 @@ fn v3(p: [f64; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
 }
 
-/// Carimbo `[String classe, Integer16(1)]`; com estaca, 3º valor `String` `fixo(m, 3)`.
-fn carimbo(classe: &str, estaca: Option<f64>) -> ExtendedDataRecord {
+/// Carimbo `[String classe, Integer16(1)]`; com estaca, `String` `fixo(m, 3)`; com
+/// registro (`ACESSO_NN`), `String` do registro no fim.
+fn carimbo(classe: &str, estaca: Option<f64>, marca_registro: Option<&str>) -> ExtendedDataRecord {
     let mut registro = ExtendedDataRecord::new(APP_XDATA);
     registro.add_value(XDataValue::String(classe.into()));
     registro.add_value(XDataValue::Integer16(1));
     if let Some(m) = estaca {
         registro.add_value(XDataValue::String(fixo(m, 3)));
     }
+    if let Some(reg) = marca_registro {
+        registro.add_value(XDataValue::String(reg.into()));
+    }
     registro
 }
 
 /// Monta a entidade da peça na camada certa, com o carimbo no `common`.
-fn entidade(peca: &Peca) -> EntityType {
+fn entidade(peca: &Peca, marca_registro: Option<&str>) -> EntityType {
     let mut entidade = match &peca.forma {
         Forma::Poli3d(pontos) => {
             let v: Vec<Vector3> = pontos.iter().map(|p| v3(*p)).collect();
@@ -103,21 +107,34 @@ fn entidade(peca: &Peca) -> EntityType {
         }
     };
     entidade.common_mut().layer = peca.camada.into();
-    entidade
-        .common_mut()
-        .extended_data
-        .add_record(carimbo(peca.classe, peca.estaca));
+    entidade.common_mut().extended_data.add_record(carimbo(
+        peca.classe,
+        peca.estaca,
+        marca_registro,
+    ));
     entidade
 }
 
-/// `true` se a entidade tem carimbo `TRSUL_CIVIL` com uma das classes dadas.
-fn tem_classe(host: &dyn HostApi, handle: Handle, classes: &[&str]) -> bool {
-    match host
-        .read_record(handle, APP_XDATA)
-        .and_then(|r| r.values.first())
-    {
-        Some(XDataValue::String(classe)) => classes.contains(&classe.as_str()),
-        _ => false,
+/// `true` se a entidade tem carimbo `TRSUL_CIVIL` com uma das classes dadas (e, quando
+/// `marca_registro` é `Some`, termina com o nome do registro).
+fn tem_classe(
+    host: &dyn HostApi,
+    handle: Handle,
+    classes: &[&str],
+    marca_registro: Option<&str>,
+) -> bool {
+    let Some(record) = host.read_record(handle, APP_XDATA) else {
+        return false;
+    };
+    let Some(XDataValue::String(classe)) = record.values.first() else {
+        return false;
+    };
+    if !classes.contains(&classe.as_str()) {
+        return false;
+    }
+    match marca_registro {
+        None => true,
+        Some(reg) => record.values.last() == Some(&XDataValue::String(reg.to_owned())),
     }
 }
 
@@ -135,9 +152,45 @@ pub(crate) fn desenhar(
     camadas: &[Camada],
     comprimento: f64,
 ) -> Result<Desenhado, String> {
+    desenhar_em(
+        host,
+        rotulo,
+        classes,
+        None,
+        pecas,
+        camadas,
+        comprimento,
+        "CANAL_ESCAVACAO",
+        "CANAL_TERRENO_FINAL",
+    )
+}
+
+/// Versão parametrizada de [`desenhar`] com filtro de registro no XDATA e classes de faces.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn desenhar_em(
+    host: &mut dyn HostApi,
+    rotulo: &str,
+    classes: &[&str],
+    marca_registro: Option<&str>,
+    pecas: &[Peca],
+    camadas: &[Camada],
+    comprimento: f64,
+    classe_escavacao: &str,
+    classe_terreno_final: &str,
+) -> Result<Desenhado, String> {
     host.begin_undo_group(rotulo);
     let mut mudou = false;
-    let resultado = desenhar_no_grupo(host, classes, pecas, camadas, comprimento, &mut mudou);
+    let resultado = desenhar_no_grupo(
+        host,
+        classes,
+        marca_registro,
+        pecas,
+        camadas,
+        comprimento,
+        classe_escavacao,
+        classe_terreno_final,
+        &mut mudou,
+    );
     host.end_undo_group();
     // Se o comando já apagou ou criou entidades e depois falhou, o desenho mudou: fica sujo assim mesmo.
     if resultado.is_ok() || mudou {
@@ -148,19 +201,23 @@ pub(crate) fn desenhar(
 
 /// `mudou` vira `true` assim que alguma entidade do desenho foi apagada ou criada, mesmo que depois dê
 /// erro. Camadas criadas não contam.
+#[allow(clippy::too_many_arguments)]
 fn desenhar_no_grupo(
     host: &mut dyn HostApi,
     classes: &[&str],
+    marca_registro: Option<&str>,
     pecas: &[Peca],
     camadas: &[Camada],
     comprimento: f64,
+    classe_escavacao: &str,
+    classe_terreno_final: &str,
     mudou: &mut bool,
 ) -> Result<Desenhado, String> {
     let velhos: Vec<Handle> = host
         .document()
         .entities()
         .map(|e| e.common().handle)
-        .filter(|h| tem_classe(host, *h, classes))
+        .filter(|h| tem_classe(host, *h, classes, marca_registro))
         .collect();
     // Em lotes de `LOTE`: apagar milhares de entidades numa chamada passa do tempo do plugin.
     for lote in velhos.chunks(LOTE) {
@@ -189,7 +246,7 @@ fn desenhar_no_grupo(
     let mut restante: Vec<Entrada> = pecas
         .iter()
         .map(|p| Entrada {
-            entidade: entidade(p),
+            entidade: entidade(p, marca_registro),
             classe: p.classe,
             hachura: matches!(p.forma, Forma::Hachura(_)),
             estaca: p.estaca,
@@ -212,9 +269,9 @@ fn desenhar_no_grupo(
             if !handle.is_null() {
                 criadas.push(*handle);
                 *mudou = true;
-                if classe == "CANAL_ESCAVACAO" {
+                if classe == classe_escavacao {
                     desenhado.faces += 1;
-                } else if classe == "CANAL_TERRENO_FINAL" {
+                } else if classe == classe_terreno_final {
                     desenhado.faces_terreno_final += 1;
                 }
             } else if hachura {

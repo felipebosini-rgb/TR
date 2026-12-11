@@ -1,0 +1,940 @@
+//! Comando `TRS_BARRAGEM`: janela de parâmetros da barragem de aterro, gravação no XRecord
+//! `PROJETO`, cálculo do corredor em fio separado com pulso e desenho da planta na camada
+//! `TRS-BARRAGEM`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use civil_cli::formato::fixo;
+use civil_cli::projeto::conferir_rascunho;
+use civil_cli::{
+    CorredorBarragemDoProjeto, ErroCli, corredor_barragem_do_projeto_com, estaca_texto,
+};
+use civil_secao::MAX_ZONAS_BARRAGEM;
+use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
+use ocs_plugin_api::host::document::entities::{Line, Polyline3D, Text};
+use ocs_plugin_api::host::document::types::Vector3;
+use ocs_plugin_api::host::{
+    CommandStep, EntityType, ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig,
+    XDataValue,
+};
+
+use crate::canal::avisos;
+use crate::canal_escrita::APP_XDATA;
+use crate::desenho_barragem::{CAMADA_BARRAGEM, CLASSES_BARRAGEM, PecaBarragem, pecas_da_planta};
+use crate::desenho_canal::Forma;
+use crate::ensecadeira::slug_do_nome;
+use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
+use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_barragem};
+use crate::projeto_texto::{CABECALHO, definir, valor};
+use crate::pulso::com_pulso;
+
+/// Comando do usuário.
+pub(crate) const COMANDO: &str = "TRS_BARRAGEM";
+/// Comando interno que grava o projeto, calcula o corredor e desenha a planta.
+pub(crate) const COMANDO_EXECUTAR: &str = "TRS_BARRAGEM_EXECUTAR";
+
+const ROTULO_DESFAZER: &str = "TRSul: barragem";
+const ID_ZONAS: &str = "barragem.zonas";
+const LOTE: usize = 5000;
+
+const TEXTO_JANELA: &str = "Parâmetros da barragem de aterro. Informe cota fixa da crista OU \
+    nome do perfil longitudinal. Bermas, proteções, tapete e zonas por polilinha podem ser \
+    definidos no projeto.txt ou editados abaixo.";
+
+/// Campos de texto da janela: `(id, rótulo)`.
+pub(crate) const CAMPOS: [(&str, &str); 23] = [
+    ("nome", "Nome da barragem"),
+    ("eixo", "Eixo (vazio = eixo do projeto)"),
+    ("terreno", "Superfície de terreno"),
+    ("rocha", "Superfície de rocha (opcional)"),
+    ("cota_crista", "Cota fixa da crista (m)"),
+    ("perfil", "Perfil longitudinal da crista (ou cota fixa)"),
+    ("largura_crista", "Largura da crista (m)"),
+    ("afastamento_crista", "Afastamento da crista (m, vazio = 0)"),
+    ("talude_montante", "Talude de montante (H por V)"),
+    ("talude_jusante", "Talude de jusante (H por V)"),
+    ("material_casca", "Material da casca"),
+    ("espessura_limpeza", "Espessura de limpeza (m, vazio = 0)"),
+    ("faixa_busca", "Faixa de busca (m, vazio = 200)"),
+    (
+        "trincheira.largura_fundo",
+        "Trincheira: largura do fundo (m)",
+    ),
+    ("trincheira.talude", "Trincheira: talude (H por V)"),
+    ("trincheira.afastamento", "Trincheira: afastamento (m)"),
+    ("trincheira.material", "Trincheira: material"),
+    ("tapete.x_inicio", "Tapete drenante: x início (m)"),
+    ("tapete.x_fim", "Tapete drenante: x fim (m)"),
+    ("tapete.espessura", "Tapete drenante: espessura (m)"),
+    ("tapete.material", "Tapete drenante: material"),
+    ("na_max", "N.A. máximo (m, opcional)"),
+    ("borda_livre_min", "Borda livre mínima (m, vazio = 1,5)"),
+];
+
+/// Colunas da tabela de zonas medidas.
+pub(crate) const COLUNAS_ZONAS: [(&str, &str); 7] = [
+    ("Nome", "nome"),
+    ("Material", "material"),
+    ("Afastamento (m)", "afastamento"),
+    ("Largura do topo (m)", "largura_topo"),
+    ("Rebaixo do topo (m)", "rebaixo_topo"),
+    ("Talude montante (H/V)", "talude_montante"),
+    ("Talude jusante (H/V)", "talude_jusante"),
+];
+
+/// Pedido capturado pela janela `TRS_BARRAGEM`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DadosBarragem {
+    /// Texto de cada campo de [`CAMPOS`], por id.
+    pub(crate) campos: BTreeMap<String, String>,
+    /// Linhas da tabela de zonas.
+    pub(crate) zonas: Vec<Vec<String>>,
+}
+
+static PENDENTE_BARRAGEM: Guarda<DadosBarragem> = Mutex::new(None);
+
+fn lido<'a>(d: &'a DadosBarragem, id: &str) -> &'a str {
+    d.campos.get(id).map_or("", |v| v.trim())
+}
+
+fn rotulo_do_campo(id: &str) -> &'static str {
+    CAMPOS
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map_or("", |(_, r)| *r)
+}
+
+/// Lista os `<id>` distintos encontrados em chaves `barragem.<id>.*`, na ordem de aparição.
+pub(crate) fn ids_de_barragens(texto: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for linha in texto.split('\n') {
+        let t = linha.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let Some((chave, _)) = t.split_once('=') else {
+            continue;
+        };
+        let Some(resto) = chave.trim().strip_prefix("barragem.") else {
+            continue;
+        };
+        let Some((id, _)) = resto.split_once('.') else {
+            continue;
+        };
+        if !id.is_empty() && !ids.iter().any(|x| x == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// Resolve o `<id>` no texto do projeto para uma barragem com `nome`.
+pub(crate) fn id_para_nome(texto_atual: &str, nome: &str) -> String {
+    let existentes = ids_de_barragens(texto_atual);
+    for id in &existentes {
+        let nome_salvo =
+            valor(texto_atual, &format!("barragem.{id}.nome")).unwrap_or_else(|| id.clone());
+        if nome_salvo == nome || id == nome {
+            return id.clone();
+        }
+    }
+    let base = slug_do_nome(nome);
+    if !existentes.iter().any(|x| x == &base) {
+        return base;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidato = format!("{base}_{n}");
+        if !existentes.iter().any(|x| x == &candidato) {
+            return candidato;
+        }
+        n += 1;
+    }
+}
+
+/// Nomes de todas as barragens definidas no texto do projeto, na ordem de definição.
+pub(crate) fn nomes_no_texto(texto: &str) -> Vec<String> {
+    ids_de_barragens(texto)
+        .into_iter()
+        .map(|id| valor(texto, &format!("barragem.{id}.nome")).unwrap_or(id))
+        .collect()
+}
+
+pub(crate) fn padroes(texto: &str, alvo_id: Option<&str>) -> DadosBarragem {
+    let ids = ids_de_barragens(texto);
+    let id_opt = alvo_id.or_else(|| ids.first().map(String::as_str));
+    let mut campos = BTreeMap::new();
+    for (campo, _) in CAMPOS {
+        let v = match campo {
+            "terreno" => valor(texto, "superficie.terreno").unwrap_or_default(),
+            "rocha" => valor(texto, "superficie.rocha").unwrap_or_default(),
+            "eixo" => id_opt
+                .and_then(|id| valor(texto, &format!("barragem.{id}.eixo")))
+                .or_else(|| valor(texto, "eixo"))
+                .unwrap_or_default(),
+            "nome" => id_opt
+                .and_then(|id| {
+                    valor(texto, &format!("barragem.{id}.nome")).or_else(|| Some(id.to_owned()))
+                })
+                .unwrap_or_else(|| "Barragem Principal".to_owned()),
+            _ => id_opt
+                .and_then(|id| valor(texto, &format!("barragem.{id}.{campo}")))
+                .unwrap_or_default(),
+        };
+        campos.insert((*campo).to_owned(), v);
+    }
+
+    let mut zonas = Vec::new();
+    if let Some(id) = id_opt {
+        for n in 1..=MAX_ZONAS_BARRAGEM {
+            let Some(raw) = valor(texto, &format!("barragem.{id}.zona.{n}")) else {
+                break;
+            };
+            let mut pares = HashMap::new();
+            for parte in raw.split(';') {
+                if let Some((k, v)) = parte.split_once('=') {
+                    pares.insert(k.trim().to_owned(), v.trim().to_owned());
+                }
+            }
+            let linha: Vec<String> = COLUNAS_ZONAS
+                .iter()
+                .map(|(_, chave)| pares.get(*chave).cloned().unwrap_or_default())
+                .collect();
+            zonas.push(linha);
+        }
+    }
+
+    DadosBarragem { campos, zonas }
+}
+
+pub(crate) fn aplicar(d: &DadosBarragem, base: &str) -> Result<(String, String), String> {
+    let nome = lido(d, "nome");
+    if nome.is_empty() {
+        return Err("informe o nome da barragem".to_owned());
+    }
+    let terreno = lido(d, "terreno");
+    if terreno.is_empty() {
+        return Err("informe a superfície de terreno".to_owned());
+    }
+    let cota = lido(d, "cota_crista");
+    let perfil = lido(d, "perfil");
+    match (cota.is_empty(), perfil.is_empty()) {
+        (true, true) => {
+            return Err(
+                "informe a cota fixa da crista ou o nome do perfil longitudinal".to_owned(),
+            );
+        }
+        (false, false) => {
+            return Err(
+                "informe apenas a cota fixa OU o perfil longitudinal, não os dois".to_owned(),
+            );
+        }
+        _ => {}
+    }
+
+    let id = id_para_nome(base, nome);
+    let texto_atual = if base.trim().is_empty() {
+        CABECALHO
+    } else {
+        base
+    };
+
+    let mut mudancas: Vec<(String, Option<String>)> = Vec::new();
+    mudancas.push(("superficie.terreno".to_owned(), Some(terreno.to_owned())));
+    let rocha = lido(d, "rocha");
+    mudancas.push((
+        "superficie.rocha".to_owned(),
+        (!rocha.is_empty()).then(|| rocha.to_owned()),
+    ));
+    mudancas.push((format!("barragem.{id}.nome"), Some(nome.to_owned())));
+
+    for (campo, opcional) in [
+        ("eixo", true),
+        ("cota_crista", true),
+        ("perfil", true),
+        ("largura_crista", false),
+        ("afastamento_crista", true),
+        ("talude_montante", false),
+        ("talude_jusante", false),
+        ("material_casca", false),
+        ("espessura_limpeza", true),
+        ("faixa_busca", true),
+        ("na_max", true),
+        ("borda_livre_min", true),
+    ] {
+        let chave = format!("barragem.{id}.{campo}");
+        let v = lido(d, campo);
+        if v.is_empty() {
+            if !opcional {
+                return Err(format!("falta o campo «{}»", rotulo_do_campo(campo)));
+            }
+            if valor(texto_atual, &chave).is_some() {
+                mudancas.push((chave, None));
+            }
+        } else {
+            mudancas.push((chave, Some(v.to_owned())));
+        }
+    }
+
+    let tr_campos = [
+        "trincheira.largura_fundo",
+        "trincheira.talude",
+        "trincheira.afastamento",
+        "trincheira.material",
+    ];
+    let algum_tr = tr_campos.iter().any(|c| !lido(d, c).is_empty());
+    if algum_tr && rocha.is_empty() {
+        return Err("trincheira exige informar a superfície de rocha".to_owned());
+    }
+    for c in tr_campos {
+        let chave = format!("barragem.{id}.{c}");
+        let v = lido(d, c);
+        if !algum_tr || v.is_empty() {
+            if valor(texto_atual, &chave).is_some() {
+                mudancas.push((chave, None));
+            }
+        } else {
+            mudancas.push((chave, Some(v.to_owned())));
+        }
+    }
+
+    let tp_campos = [
+        "tapete.x_inicio",
+        "tapete.x_fim",
+        "tapete.espessura",
+        "tapete.material",
+    ];
+    let algum_tp = tp_campos.iter().any(|c| !lido(d, c).is_empty());
+    for c in tp_campos {
+        let chave = format!("barragem.{id}.{c}");
+        let v = lido(d, c);
+        if !algum_tp || v.is_empty() {
+            if valor(texto_atual, &chave).is_some() {
+                mudancas.push((chave, None));
+            }
+        } else {
+            mudancas.push((chave, Some(v.to_owned())));
+        }
+    }
+
+    for n in 1..=MAX_ZONAS_BARRAGEM {
+        let chave = format!("barragem.{id}.zona.{n}");
+        if valor(texto_atual, &chave).is_some() {
+            mudancas.push((chave, None));
+        }
+    }
+    let zonas_nao_vazias: Vec<&Vec<String>> = d
+        .zonas
+        .iter()
+        .filter(|linha| linha.iter().any(|c| !c.trim().is_empty()))
+        .collect();
+    if zonas_nao_vazias.len() > MAX_ZONAS_BARRAGEM {
+        return Err(format!(
+            "máximo de {MAX_ZONAS_BARRAGEM} zonas internas por barragem"
+        ));
+    }
+    for (idx, linha) in zonas_nao_vazias.iter().enumerate() {
+        let mut partes = Vec::new();
+        for (col_idx, (_, chave_campo)) in COLUNAS_ZONAS.iter().enumerate() {
+            let v = linha.get(col_idx).map_or("", |s| s.trim());
+            if v.is_empty() {
+                if matches!(*chave_campo, "nome" | "afastamento" | "rebaixo_topo") {
+                    continue;
+                }
+                let cab = COLUNAS_ZONAS.get(col_idx).map_or("", |(h, _)| *h);
+                return Err(format!("zona {}: falta «{cab}»", idx + 1));
+            }
+            partes.push(format!("{chave_campo}={v}"));
+        }
+        mudancas.push((
+            format!("barragem.{id}.zona.{}", idx + 1),
+            Some(partes.join("; ")),
+        ));
+    }
+
+    let pares: Vec<(&str, Option<&str>)> = mudancas
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_deref()))
+        .collect();
+    Ok((id, definir(texto_atual, &pares)))
+}
+
+fn valor_da_resposta<'a>(
+    mapa: &'a HashMap<String, DialogValue>,
+    id: &str,
+) -> Option<&'a DialogValue> {
+    if let Some(v) = mapa.get(id) {
+        return Some(v);
+    }
+    mapa.values().find_map(|v| match v {
+        DialogValue::Fields(interno) => interno.get(id),
+        _ => None,
+    })
+}
+
+fn campo_texto(id: &str, padrao: &str) -> DialogControl {
+    DialogControl::Text {
+        id: id.to_owned(),
+        label: rotulo_do_campo(id).to_owned(),
+        default: padrao.to_owned(),
+    }
+}
+
+fn grupo(id: &str, titulo: &str, controles: Vec<DialogControl>) -> DialogRow {
+    DialogRow::single(DialogControl::Fields {
+        id: id.to_owned(),
+        title: Some(titulo.to_owned()),
+        controls: controles,
+        collapsed: false,
+    })
+}
+
+#[derive(Debug)]
+struct JanelaBarragem {
+    dados: DadosBarragem,
+}
+
+impl JanelaBarragem {
+    fn dialogo(&self) -> DialogDef {
+        let val = |id: &str| self.dados.campos.get(id).cloned().unwrap_or_default();
+
+        let identificacao = vec![
+            campo_texto("nome", &val("nome")),
+            campo_texto("eixo", &val("eixo")),
+            campo_texto("terreno", &val("terreno")),
+            campo_texto("rocha", &val("rocha")),
+        ];
+        let crista = vec![
+            campo_texto("cota_crista", &val("cota_crista")),
+            campo_texto("perfil", &val("perfil")),
+            campo_texto("largura_crista", &val("largura_crista")),
+            campo_texto("afastamento_crista", &val("afastamento_crista")),
+            campo_texto("talude_montante", &val("talude_montante")),
+            campo_texto("talude_jusante", &val("talude_jusante")),
+            campo_texto("material_casca", &val("material_casca")),
+            campo_texto("espessura_limpeza", &val("espessura_limpeza")),
+            campo_texto("faixa_busca", &val("faixa_busca")),
+            campo_texto("na_max", &val("na_max")),
+            campo_texto("borda_livre_min", &val("borda_livre_min")),
+        ];
+        let trincheira = vec![
+            campo_texto("trincheira.largura_fundo", &val("trincheira.largura_fundo")),
+            campo_texto("trincheira.talude", &val("trincheira.talude")),
+            campo_texto("trincheira.afastamento", &val("trincheira.afastamento")),
+            campo_texto("trincheira.material", &val("trincheira.material")),
+        ];
+        let tapete = vec![
+            campo_texto("tapete.x_inicio", &val("tapete.x_inicio")),
+            campo_texto("tapete.x_fim", &val("tapete.x_fim")),
+            campo_texto("tapete.espessura", &val("tapete.espessura")),
+            campo_texto("tapete.material", &val("tapete.material")),
+        ];
+
+        DialogDef::new("TRSul: barragem de aterro")
+            .width(1280.0)
+            .with_row(DialogRow::single(DialogControl::InfoText {
+                text: TEXTO_JANELA.to_owned(),
+                align_h: None,
+            }))
+            .with_row(grupo(
+                "identificacao",
+                "Identificação e referências",
+                identificacao,
+            ))
+            .with_row(grupo("crista", "Crista, taludes e borda livre", crista))
+            .with_row(grupo("trincheira", "Trincheira até a rocha", trincheira))
+            .with_row(grupo("tapete", "Tapete drenante", tapete))
+            .with_row(DialogRow::single(DialogControl::Table {
+                id: ID_ZONAS.to_owned(),
+                label: Some("Zonas internas (0 a 8)".to_owned()),
+                headers: COLUNAS_ZONAS.iter().map(|(h, _)| (*h).to_owned()).collect(),
+                rows: self.dados.zonas.clone(),
+                allow_add: true,
+                allow_delete: true,
+            }))
+    }
+}
+
+impl InteractiveCommand for JanelaBarragem {
+    fn prompt(&self) -> String {
+        COMANDO.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(self.dialogo())
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        match resposta {
+            DialogResponse::Submitted(mapa) => {
+                let mut campos = BTreeMap::new();
+                for (id, _) in CAMPOS {
+                    let v = match valor_da_resposta(&mapa, id) {
+                        Some(DialogValue::Text(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    campos.insert(id.to_owned(), v);
+                }
+                let zonas = match mapa.get(ID_ZONAS) {
+                    Some(DialogValue::Table(linhas)) => linhas.clone(),
+                    _ => Vec::new(),
+                };
+                guardar(&PENDENTE_BARRAGEM, Ok(DadosBarragem { campos, zonas }));
+                CommandStep::Dispatch(COMANDO_EXECUTAR.into())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+pub(crate) fn carimbo_barragem(
+    classe: &str,
+    nome: &str,
+    estaca: Option<f64>,
+) -> ExtendedDataRecord {
+    let mut reg = ExtendedDataRecord::new(APP_XDATA);
+    reg.add_value(XDataValue::String(classe.into()));
+    reg.add_value(XDataValue::Integer16(1));
+    reg.add_value(XDataValue::String(nome.into()));
+    if let Some(m) = estaca {
+        reg.add_value(XDataValue::String(fixo(m, 3)));
+    }
+    reg
+}
+
+fn v3(p: [f64; 3]) -> Vector3 {
+    Vector3::new(p[0], p[1], p[2])
+}
+
+fn entidade_barragem(peca: &PecaBarragem) -> EntityType {
+    let mut entidade = match &peca.forma {
+        Forma::Poli3d(pontos) => {
+            let v: Vec<Vector3> = pontos.iter().map(|p| v3(*p)).collect();
+            EntityType::Polyline3D(Polyline3D::from_points(v))
+        }
+        Forma::Linha(a, b) => EntityType::Line(Line::from_points(v3(*a), v3(*b))),
+        Forma::Texto {
+            ponto,
+            altura,
+            rotacao,
+            valor,
+        } => {
+            let mut texto = Text::with_value(valor.as_str(), v3(*ponto));
+            texto.height = *altura;
+            texto.rotation = *rotacao;
+            EntityType::Text(texto)
+        }
+        Forma::Poli2d { .. } | Forma::Face(_) | Forma::Hachura(_) => {
+            EntityType::Line(Line::from_points(Vector3::ZERO, Vector3::ZERO))
+        }
+    };
+    entidade.common_mut().layer = peca.camada.into();
+    entidade
+        .common_mut()
+        .extended_data
+        .add_record(carimbo_barragem(peca.classe, &peca.nome, peca.estaca));
+    entidade
+}
+
+fn pertence_a_barragem(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
+    let Some(reg) = host.read_record(handle, APP_XDATA) else {
+        return false;
+    };
+    let classe_ok = matches!(
+        reg.values.first(),
+        Some(XDataValue::String(c)) if CLASSES_BARRAGEM.contains(&c.as_str())
+    );
+    let nome_ok = matches!(
+        reg.values.get(2),
+        Some(XDataValue::String(n)) if n == nome
+    );
+    classe_ok && nome_ok
+}
+
+fn gravar_e_desenhar(
+    host: &mut dyn HostApi,
+    texto: &str,
+    desenho: Option<(&str, &[PecaBarragem])>,
+) -> Result<usize, String> {
+    host.begin_undo_group(ROTULO_DESFAZER);
+    let mut mudou = false;
+    let resultado = gravar_e_desenhar_no_grupo(host, texto, desenho, &mut mudou);
+    host.end_undo_group();
+    if resultado.is_ok() || mudou {
+        host.set_dirty();
+    }
+    resultado
+}
+
+fn gravar_e_desenhar_no_grupo(
+    host: &mut dyn HostApi,
+    texto: &str,
+    desenho: Option<(&str, &[PecaBarragem])>,
+    mudou: &mut bool,
+) -> Result<usize, String> {
+    gravar_texto(host, texto)
+        .map_err(|m| format!("não foi possível gravar a barragem no desenho: {m}"))?;
+    *mudou = true;
+
+    let Some((nome, pecas)) = desenho else {
+        return Ok(0);
+    };
+
+    let velhos: Vec<Handle> = host
+        .document()
+        .entities()
+        .map(|e| e.common().handle)
+        .filter(|h| pertence_a_barragem(host, *h, nome))
+        .collect();
+    for lote in velhos.chunks(LOTE) {
+        let total = lote.len();
+        let apagadas = host.remove_entities(lote.to_vec());
+        if apagadas.len() != total || apagadas.iter().any(|ok| !*ok) {
+            return Err(format!(
+                "não foi possível apagar as entidades anteriores da barragem «{nome}» \
+                 (camada travada?)"
+            ));
+        }
+    }
+
+    let config = LayerConfig {
+        name: CAMADA_BARRAGEM.into(),
+        off: Some(false),
+        ..Default::default()
+    };
+    let _ = host.add_layer(config);
+
+    let mut restante: Vec<EntityType> = pecas.iter().map(entidade_barragem).collect();
+    let mut criadas: Vec<Handle> = Vec::new();
+    while !restante.is_empty() {
+        let cauda = restante.split_off(restante.len().min(LOTE));
+        let lote = std::mem::replace(&mut restante, cauda);
+        let esperado = lote.len();
+        let handles = host.add_entities(lote);
+        let mut recusadas = esperado.saturating_sub(handles.len());
+        for handle in handles {
+            if handle.is_null() {
+                recusadas += 1;
+            } else {
+                criadas.push(handle);
+            }
+        }
+        if recusadas > 0 {
+            let _ = host.remove_entities(criadas);
+            return Err(format!(
+                "o desenho não aceitou {recusadas} entidades da barragem «{nome}»; \
+                 as desta rodada foram apagadas: rode de novo ou desfaça"
+            ));
+        }
+    }
+    Ok(criadas.len())
+}
+
+/// Comando `TRS_BARRAGEM`.
+pub(crate) fn despachar(host: &mut dyn HostApi) {
+    if recusa_aecc(host, COMANDO, "defina a barragem") {
+        return;
+    }
+    let texto = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    host.start_interactive(Box::new(JanelaBarragem {
+        dados: padroes(&texto, None),
+    }));
+}
+
+/// Comando interno `TRS_BARRAGEM_EXECUTAR`.
+pub(crate) fn executar(host: &mut dyn HostApi) {
+    let pendente = match tirar(&PENDENTE_BARRAGEM) {
+        Ok(p) => p,
+        Err(()) => {
+            host.push_error(&format!(
+                "{COMANDO}: estado interno envenenado; repita o comando"
+            ));
+            return;
+        }
+    };
+    let dados = match pendente {
+        None => {
+            host.push_error(&format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
+            return;
+        }
+        Some((inicio, _)) if vencido(inicio, Instant::now()) => {
+            host.push_error(&format!(
+                "o pedido de {COMANDO} venceu; rode {COMANDO} de novo"
+            ));
+            return;
+        }
+        Some((_, Err(motivo))) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+        Some((_, Ok(dados))) => dados,
+    };
+    executar_com(host, dados);
+}
+
+/// Valida, calcula a planta da barragem em fio separado com pulso e grava/desenha.
+pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
+    if recusa_aecc(host, COMANDO, "defina a barragem") {
+        return;
+    }
+    let base = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_else(|| CABECALHO.to_owned()),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    let (id, texto) = match aplicar(&dados, &base) {
+        Ok(r) => r,
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    let avisos_conferencia = match conferir_rascunho(&texto) {
+        Ok(a) => a,
+        Err(erro) => {
+            host.push_error(&format!("{COMANDO}: dados inválidos: {erro}"));
+            return;
+        }
+    };
+
+    let preparada = match preparar_barragem(host, Some(&texto), Some(&id)) {
+        Ok(lido) => lido,
+        Err(motivo) => {
+            if let Err(erro_grav) = gravar_e_desenhar(host, &texto, None) {
+                host.push_error(&format!("{COMANDO}: {erro_grav}"));
+                return;
+            }
+            host.push_info("Barragem gravada no projeto do desenho. Salve o desenho para guardar.");
+            avisos(host, &avisos_conferencia);
+            host.push_info(&format!(
+                "aviso: planta da barragem não calculada: {motivo}"
+            ));
+            return;
+        }
+    };
+
+    let avisos_proj = preparada.avisos;
+    let para_o_fio = preparada.projeto;
+    let comp = para_o_fio.comprimento_estaca;
+    let fonte = preparada.fonte;
+    let nome_eixo = preparada.nome_eixo;
+    let nome_perfil = preparada.nome_perfil;
+    let id_fio = id.clone();
+    let resposta = com_pulso(host, "calculando a barragem", move || {
+        let entrada = entrada_obra_da_fonte(
+            &para_o_fio,
+            &fonte,
+            nome_eixo.as_deref(),
+            nome_perfil.as_deref(),
+        )?;
+        let calc = corredor_barragem_do_projeto_com(&para_o_fio, Some(&id_fio), &entrada)?;
+        let pecas = pecas_da_planta(&calc, para_o_fio.comprimento_estaca);
+        Ok::<(CorredorBarragemDoProjeto, Vec<PecaBarragem>), ErroCli>((calc, pecas))
+    });
+
+    let (calc, pecas) = match resposta {
+        None => {
+            avisos(host, &avisos_conferencia);
+            host.push_error(&format!("{COMANDO}: o cálculo falhou sem resposta"));
+            return;
+        }
+        Some(Ok(r)) => r,
+        Some(Err(erro)) => {
+            if let Err(erro_grav) = gravar_e_desenhar(host, &texto, None) {
+                host.push_error(&format!("{COMANDO}: {erro_grav}"));
+                return;
+            }
+            avisos(host, &avisos_proj);
+            avisos(host, &erro.avisos);
+            host.push_error(&format!("{COMANDO}: {}", erro.mensagem));
+            return;
+        }
+    };
+
+    let n_entidades = match gravar_e_desenhar(host, &texto, Some((&calc.nome, &pecas))) {
+        Ok(n) => n,
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+
+    let mut todos_avisos = avisos_proj;
+    todos_avisos.extend(calc.avisos);
+    avisos(host, &todos_avisos);
+    let trecho = match (
+        calc.corredor.secoes().first(),
+        calc.corredor.secoes().last(),
+    ) {
+        (Some(a), Some(b)) => format!(
+            "{} a {}",
+            estaca_texto(a.estaca, comp),
+            estaca_texto(b.estaca, comp)
+        ),
+        _ => String::from("-"),
+    };
+    let n_sec = calc.corredor.secoes().len();
+    let max_area = calc
+        .corredor
+        .secoes()
+        .iter()
+        .map(|s| s.secao.area_aterro_total())
+        .fold(0.0_f64, f64::max);
+    host.push_info(&format!(
+        "Barragem «{}» ({trecho}, {n_sec} seções, área máx. {} m²): {n_entidades} entidades em \
+         {CAMADA_BARRAGEM}. Salve o desenho para guardar.",
+        calc.nome,
+        fixo(max_area, 3)
+    ));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+    use crate::teste_host::host_com_projeto;
+
+    fn dados_exemplo(nome: &str) -> DadosBarragem {
+        let mut campos = BTreeMap::new();
+        campos.insert("nome".to_owned(), nome.to_owned());
+        campos.insert("terreno".to_owned(), "TERRENO".to_owned());
+        campos.insert("cota_crista".to_owned(), "15".to_owned());
+        campos.insert("largura_crista".to_owned(), "6".to_owned());
+        campos.insert("talude_montante".to_owned(), "2".to_owned());
+        campos.insert("talude_jusante".to_owned(), "1,5".to_owned());
+        campos.insert("material_casca".to_owned(), "enrocamento".to_owned());
+        DadosBarragem {
+            campos,
+            zonas: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn gravar_e_desenhar_planta_barragem_em_trs_barragem() {
+        let mut host = host_com_projeto("20", "");
+
+        executar_com(&mut host, dados_exemplo("Barragem A"));
+        assert!(host.erros.is_empty(), "erros inesperados: {:?}", host.erros);
+        let na_camada = host
+            .doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_BARRAGEM)
+            .count();
+        assert!(na_camada > 0, "esperava entidades em {CAMADA_BARRAGEM}");
+        let texto = texto_do_desenho(&host).unwrap().unwrap();
+        assert!(texto.contains("barragem.barragem_a.nome = Barragem A"));
+    }
+
+    #[test]
+    fn fonte_desenho_planta_secoes_e_volumes_com_crista_fixa_sem_perfil_e_erro_se_faltar_objeto() {
+        use ocs_plugin_api::host::document::classes::civil::create::{
+            add_alignment, add_tin_surface_from_triangles,
+        };
+        use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+        let mut h = crate::teste_host::FakeHost::default();
+        let vertices = [
+            Vector3::new(-50.0, -50.0, 10.0),
+            Vector3::new(150.0, -50.0, 10.0),
+            Vector3::new(150.0, 50.0, 10.0),
+            Vector3::new(-50.0, 50.0, 10.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "TERRENO",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        add_alignment(
+            &mut h.doc,
+            "Eixo Barragem",
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap();
+        // Sem perfil longitudinal no desenho: crista fixa não pode exigir perfil de canal.
+        gravar_texto(
+            &mut h,
+            "fonte = desenho\nsuperficie.terreno = TERRENO\nestacas.intervalo = 50\n",
+        )
+        .unwrap();
+
+        let mut dados = dados_exemplo("Barragem Nativa");
+        dados
+            .campos
+            .insert("eixo".to_owned(), "Eixo Barragem".to_owned());
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "erros: {:?}", h.erros);
+        assert!(
+            h.doc
+                .entities()
+                .any(|e| e.common().layer == CAMADA_BARRAGEM),
+            "esperava entidades em {CAMADA_BARRAGEM}"
+        );
+
+        // TRS_BARRAGEMSECOES com fonte = desenho.
+        crate::barragem_secoes::executar_para(&mut h, Some("Barragem Nativa".to_owned()));
+        assert!(h.erros.is_empty(), "secoes: {:?}", h.erros);
+        assert!(
+            h.doc
+                .entities()
+                .any(|e| e.common().layer == crate::desenho_barragem::CAMADA_BARRAGEM_SECOES),
+            "esperava seções da barragem"
+        );
+
+        // TRS_BARRAGEMVOLUMES com fonte = desenho.
+        crate::barragem_volumes::executar_para(&mut h, Some("Barragem Nativa".to_owned()));
+        assert!(h.erros.is_empty(), "volumes: {:?}", h.erros);
+        assert!(
+            h.paineis
+                .iter()
+                .any(|p| p.id == crate::barragem_volumes::PAINEL_VOLUMES_BARRAGEM),
+            "esperava painel da barragem"
+        );
+
+        // Erro claro quando o objeto nativo (ex.: perfil ausente quando crista usa perfil) falta.
+        h.erros.clear();
+        let mut sem_perfil = dados_exemplo("Barragem Perfil");
+        sem_perfil
+            .campos
+            .insert("eixo".to_owned(), "Eixo Barragem".to_owned());
+        sem_perfil.campos.remove("cota_crista");
+        sem_perfil
+            .campos
+            .insert("perfil".to_owned(), "Perfil Ausente".to_owned());
+        executar_com(&mut h, sem_perfil);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i.contains("o perfil «Perfil Ausente» não está no desenho")),
+            "{:?}",
+            h.infos
+        );
+        crate::barragem_volumes::executar_para(&mut h, Some("Barragem Perfil".to_owned()));
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e.contains("o perfil «Perfil Ausente» não está no desenho")),
+            "{:?}",
+            h.erros
+        );
+    }
+}

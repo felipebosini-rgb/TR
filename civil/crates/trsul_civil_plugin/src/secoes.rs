@@ -2,65 +2,74 @@
 //! estaca, em grade e na escala 1:1, com a área de cada corte. Sem janela; não mexe na planta do
 //! `TRS_CANALDESVIO` (só apaga as entidades `SECAO_*` que ele mesmo criou antes).
 
-use civil_cli::{ErroCli, corredor_do_projeto};
+use civil_cli::{ErroCli, corredor_do_projeto_com};
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal::avisos;
-use crate::canal_escrita::{Camada, desenhar};
-use crate::desenho_canal::{CAMADA_SECOES, Peca, pecas_das_secoes};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::canal_escrita::{Camada, desenhar_em};
+use crate::desenho_canal::{CONTEXTO_CANAL, ContextoDesenho, Peca, pecas_das_secoes_em};
+use crate::projeto_calculo::{entrada_da_fonte, projeto_do_registro};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
 pub(crate) const COMANDO: &str = "TRS_SECOES";
 /// Rótulo do grupo de desfazer.
 const ROTULO: &str = "TRSul: seções";
-/// Classes deste comando: só estas são apagadas numa rodada nova.
-const CLASSES: [&str; 10] = [
-    "SECAO_TERRENO",
-    "SECAO_ROCHA",
-    "SECAO_FACE",
-    "SECAO_ESCAVACAO",
-    "SECAO_REVESTIMENTO",
-    "SECAO_EIXO",
-    "SECAO_QUADRO",
-    "SECAO_GRADE",
-    "SECAO_TITULO",
-    "SECAO_AREAS",
-];
 
 /// Executa `TRS_SECOES`. Os erros saem por `push_error`, com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    executar_em(
+        host,
+        COMANDO,
+        ROTULO,
+        crate::projeto_dwg::NOME,
+        None,
+        &CONTEXTO_CANAL,
+    );
+}
+
+/// Versão parametrizada para canal ou acesso.
+pub(crate) fn executar_em(
+    host: &mut dyn HostApi,
+    comando: &str,
+    rotulo: &str,
+    registro: &str,
+    marca_registro: Option<&str>,
+    ctx: &ContextoDesenho,
+) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_do_registro(host, registro) {
         Ok(lido) => lido,
         Err(motivo) => {
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
     };
     let para_o_fio = projeto.clone();
+    let ctx_copia = *ctx;
     let calculado = com_pulso(host, "calculando o corredor", move || {
-        let corredor = corredor_do_projeto(&para_o_fio)?;
-        let pecas: Result<Vec<Peca>, String> = pecas_das_secoes(&corredor, &para_o_fio);
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        let corredor = corredor_do_projeto_com(&para_o_fio, &entrada)?;
+        let pecas: Result<Vec<Peca>, String> =
+            pecas_das_secoes_em(&corredor, &para_o_fio, &ctx_copia);
         Ok::<_, ErroCli>((corredor, pecas))
     });
     let (corredor, pecas) = match calculado {
         None => {
             avisos(host, &avisos_do_projeto);
-            host.push_error(&format!("{COMANDO}: o cálculo falhou sem resposta"));
+            host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
             return;
         }
         Some(Err(erro)) => {
             avisos(host, &avisos_do_projeto);
             avisos(host, &erro.avisos);
-            host.push_error(&format!("{COMANDO}: {}", erro.mensagem));
+            host.push_error(&format!("{comando}: {}", erro.mensagem));
             return;
         }
         // Recusa das peças (seções acima do limite): os avisos do projeto e do corredor saem antes.
         Some(Ok((corredor, Err(motivo)))) => {
             avisos(host, &avisos_do_projeto);
             avisos(host, &corredor.avisos);
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
         Some(Ok((corredor, Ok(pecas)))) => (corredor, pecas),
@@ -68,19 +77,23 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
     let mut todos: Vec<String> = avisos_do_projeto;
     todos.extend(corredor.avisos.iter().cloned());
-    let camadas: [Camada; 1] = [(CAMADA_SECOES, false)];
-    let desenhado = match desenhar(
+    let camadas: [Camada; 1] = [(ctx.camada_secoes, false)];
+    let classes = ctx.classes_secoes();
+    let desenhado = match desenhar_em(
         host,
-        ROTULO,
-        &CLASSES,
+        rotulo,
+        &classes,
+        marca_registro,
         &pecas,
         &camadas,
         projeto.comprimento_estaca,
+        ctx.classe_escavacao,
+        ctx.classe_terreno_final,
     ) {
         Ok(d) => d,
         Err(motivo) => {
             avisos(host, &todos);
-            host.push_error(&format!("{COMANDO}: {motivo}"));
+            host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
     };
@@ -88,7 +101,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     avisos(host, &todos);
     avisos(host, &desenhado.avisos);
     host.push_info(&format!(
-        "{COMANDO}: {} seções desenhadas",
+        "{comando}: {} seções desenhadas",
         corredor.corredor.secoes().len()
     ));
 }
