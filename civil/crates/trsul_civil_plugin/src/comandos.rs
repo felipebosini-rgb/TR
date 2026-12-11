@@ -3,6 +3,9 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
+use crate::barragem;
+use crate::barragem_secoes;
+use crate::barragem_volumes;
 use crate::canal;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
@@ -42,6 +45,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     acesso::COMANDO,
     acesso::COMANDO_SECOES,
     acesso::COMANDO_VOLUMES,
+    barragem::COMANDO,
+    barragem_secoes::COMANDO,
+    barragem_volumes::COMANDO,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -179,6 +185,34 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES_EXECUTAR) {
         acesso::executar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO) {
+        barragem::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO_EXECUTAR) {
+        barragem::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO) {
+        barragem_secoes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_secoes::COMANDO_EXECUTAR) {
+        barragem_secoes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO) {
+        barragem_volumes::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXECUTAR) {
+        barragem_volumes::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXPORTAR_CSV) {
+        barragem_volumes::exportar_csv(host);
         return true;
     }
     #[cfg(feature = "sondas")]

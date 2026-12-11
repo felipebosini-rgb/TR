@@ -135,7 +135,7 @@ fn superficies_com_dois_argumentos_e_uso_errado() {
         saida
             .stderr
             .contains(
-                "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ensecadeira|ajuda> [ARQUIVO]"
+                "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ensecadeira|barragem|ajuda> [ARQUIVO]"
             ),
         "{}",
         saida.stderr

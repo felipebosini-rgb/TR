@@ -9,8 +9,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use civil_base::{Estaca, INTERVALO_PADRAO};
-use civil_secao::{FAIXA_PADRAO, MAX_ZONAS_ENSECADEIRA};
+use civil_base::{Estaca, INTERVALO_PADRAO, Ponto2};
+use civil_secao::{
+    BORDA_LIVRE_MIN_PADRAO, FAIXA_PADRAO, LadoBarragem, MAX_ZONAS_BARRAGEM, MAX_ZONAS_ENSECADEIRA,
+};
 
 use crate::formato::ler_numero;
 
@@ -263,6 +265,109 @@ pub struct EnsecadeiraDoProjeto {
     pub intervalo: Option<f64>,
 }
 
+/// Berma horizontal no talude externo de uma barragem (`barragem.<id>.berma.<N>`).
+#[derive(Debug, Clone, Copy)]
+pub struct BermaDaBarragem {
+    /// Linha do arquivo.
+    pub linha: usize,
+    /// Lado do talude (montante ou jusante).
+    pub lado: LadoBarragem,
+    /// Cota do patamar da berma, em m.
+    pub cota: f64,
+    /// Largura horizontal da berma, em m (`> 0`).
+    pub largura: f64,
+}
+
+/// Proteção superficial de talude de uma barragem (`barragem.<id>.protecao.<N>`).
+#[derive(Debug, Clone)]
+pub struct ProtecaoDaBarragem {
+    /// Linha do arquivo.
+    pub linha: usize,
+    /// Lado do talude (montante ou jusante).
+    pub lado: LadoBarragem,
+    /// Espessura vertical da proteção, em m (`> 0`).
+    pub espessura_vertical: f64,
+    /// Cota mínima de aplicação, em m.
+    pub cota_minima: f64,
+    /// Nome do material.
+    pub material: String,
+}
+
+/// Tapete drenante na base de uma barragem (`barragem.<id>.tapete.*`).
+#[derive(Debug, Clone)]
+pub struct TapeteDaBarragem {
+    /// Abscissa inicial, em m.
+    pub x_inicio: f64,
+    /// Abscissa final, em m (`> x_inicio`).
+    pub x_fim: f64,
+    /// Espessura, em m (`> 0`).
+    pub espessura: f64,
+    /// Nome do material.
+    pub material: String,
+}
+
+/// Zona interna por polilinha `(x, z)` de uma barragem (`barragem.<id>.zona_polilinha.<N>`).
+#[derive(Debug, Clone)]
+pub struct ZonaPolilinhaDaBarragem {
+    /// Linha do arquivo.
+    pub linha: usize,
+    /// Nome da zona.
+    pub nome: String,
+    /// Nome do material.
+    pub material: String,
+    /// Vértices `(afastamento, cota)` em m.
+    pub pontos_xz: Vec<Ponto2>,
+}
+
+/// Parâmetros de uma barragem de aterro nomeada no `projeto.txt` (`barragem.<id>.*`).
+#[derive(Debug, Clone)]
+pub struct BarragemDoProjeto {
+    /// Identificador curto usado nas chaves (`barragem.<id>.*`).
+    pub id: String,
+    /// Nome único da barragem (padrão = `id`).
+    pub nome: String,
+    /// Nome do alinhamento próprio, se informado (senão usa `Projeto::eixo`).
+    pub eixo: Option<String>,
+    /// Definição da cota da crista (fixa ou por perfil).
+    pub crista: CristaDaEnsecadeira,
+    /// Largura da crista, em m (`> 0`).
+    pub largura_crista: f64,
+    /// Afastamento do centro da crista em relação ao eixo, em m.
+    pub afastamento_crista: f64,
+    /// Talude de montante (`H:V`, `> 0`).
+    pub talude_montante: f64,
+    /// Talude de jusante (`H:V`, `> 0`).
+    pub talude_jusante: f64,
+    /// Nome do material da casca externa.
+    pub material_casca: String,
+    /// Zonas internas por medidas (0 a 8).
+    pub zonas: Vec<ZonaDaEnsecadeira>,
+    /// Zonas internas por polilinha `(x, z)` (0 a 8).
+    pub zonas_polilinha: Vec<ZonaPolilinhaDaBarragem>,
+    /// Espessura de limpeza do terreno, em m (`>= 0`).
+    pub espessura_limpeza: f64,
+    /// Trincheira de vedação opcional.
+    pub trincheira: Option<TrincheiraDaEnsecadeira>,
+    /// Bermas horizontais nos taludes externos.
+    pub bermas: Vec<BermaDaBarragem>,
+    /// Proteções superficiais nos taludes externos.
+    pub protecoes: Vec<ProtecaoDaBarragem>,
+    /// Tapete drenante opcional.
+    pub tapete: Option<TapeteDaBarragem>,
+    /// Nível d'água máximo opcional, em m.
+    pub na_max: Option<f64>,
+    /// Borda livre mínima exigida, em m (`>= 0`).
+    pub borda_livre_min: f64,
+    /// Faixa de busca lateral, em m (`> 0`).
+    pub faixa_busca: f64,
+    /// Estaca inicial específica da barragem, se informada.
+    pub estaca_inicio: Option<Estaca>,
+    /// Estaca final específica da barragem, se informada.
+    pub estaca_fim: Option<Estaca>,
+    /// Intervalo de cálculo específico da barragem, em m, se informado.
+    pub intervalo: Option<f64>,
+}
+
 /// O `projeto.txt` lido e validado.
 #[derive(Debug, Clone)]
 pub struct Projeto {
@@ -321,6 +426,8 @@ pub struct Projeto {
     pub aducao: Vec<ElementoDaAducao>,
     /// Ensecadeiras nomeadas do projeto, na ordem de aparição no arquivo.
     pub ensecadeiras: Vec<EnsecadeiraDoProjeto>,
+    /// Barragens de aterro nomeadas do projeto, na ordem de aparição no arquivo.
+    pub barragens: Vec<BarragemDoProjeto>,
     /// Avisos da leitura (com a linha), por exemplo número que parece separador de milhar.
     pub avisos: Vec<String>,
 }
@@ -401,6 +508,16 @@ struct Mapa {
     ensecadeira_ids: Vec<String>,
     /// Quantidade de `ensecadeira.<id>.zona.N` lidas por id.
     zonas_por_ensecadeira: BTreeMap<String, usize>,
+    /// Identificadores de barragens na ordem de primeira aparição.
+    barragem_ids: Vec<String>,
+    /// Quantidade de `barragem.<id>.zona.N` lidas por id.
+    zonas_por_barragem: BTreeMap<String, usize>,
+    /// Quantidade de `barragem.<id>.zona_polilinha.N` lidas por id.
+    zonas_polilinha_por_barragem: BTreeMap<String, usize>,
+    /// Quantidade de `barragem.<id>.berma.N` lidas por id.
+    bermas_por_barragem: BTreeMap<String, usize>,
+    /// Quantidade de `barragem.<id>.protecao.N` lidas por id.
+    protecoes_por_barragem: BTreeMap<String, usize>,
     /// Avisos da leitura, na ordem das linhas.
     avisos: Vec<String>,
 }
@@ -478,6 +595,11 @@ impl Mapa {
             aducoes: 0,
             ensecadeira_ids: Vec::new(),
             zonas_por_ensecadeira: BTreeMap::new(),
+            barragem_ids: Vec::new(),
+            zonas_por_barragem: BTreeMap::new(),
+            zonas_polilinha_por_barragem: BTreeMap::new(),
+            bermas_por_barragem: BTreeMap::new(),
+            protecoes_por_barragem: BTreeMap::new(),
             avisos: Vec::new(),
         };
         for (indice, bruta) in texto.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -499,7 +621,12 @@ impl Mapa {
             }
             let e_aducao = numero_da_aducao(chave);
             let e_ensecadeira = chave_de_ensecadeira(chave);
-            if e_aducao.is_none() && e_ensecadeira.is_none() && !chave_conhecida(chave) {
+            let e_barragem = chave_de_barragem(chave);
+            if e_aducao.is_none()
+                && e_ensecadeira.is_none()
+                && e_barragem.is_none()
+                && !chave_conhecida(chave)
+            {
                 return Err(ErroProjeto::em(
                     linha,
                     format!("chave desconhecida `{chave}`"),
@@ -570,6 +697,101 @@ impl Mapa {
                         }
                     }
                 } else if !subchave_ensecadeira_de_texto(subchave) {
+                    mapa.avisos.extend(aviso_de_milhar(linha, chave, valor));
+                }
+            } else if let Some((id, subchave)) = e_barragem {
+                if !mapa.barragem_ids.iter().any(|x| x == id) {
+                    mapa.barragem_ids.push(id.to_owned());
+                }
+                if let Some(n) = numero_da_zona(subchave) {
+                    let atual = mapa.zonas_por_barragem.get(id).copied().unwrap_or(0);
+                    if n == 0 || n > MAX_ZONAS_BARRAGEM {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a                                  {MAX_ZONAS_BARRAGEM})"
+                            ),
+                        ));
+                    }
+                    if n != atual + 1 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}` fora de ordem: as zonas da barragem «{id}» são                                  contíguas e em ordem, esperado `barragem.{id}.zona.{}`",
+                                atual + 1
+                            ),
+                        ));
+                    }
+                    mapa.zonas_por_barragem.insert(id.to_owned(), n);
+                    for parte in valor.split(';') {
+                        if let Some((nome, v)) = parte.split_once('=') {
+                            let rotulo = format!("{chave}: {}", nome.trim());
+                            if !matches!(nome.trim(), "nome" | "material") {
+                                mapa.avisos.extend(aviso_de_milhar(linha, &rotulo, v));
+                            }
+                        }
+                    }
+                } else if let Some(n) = numero_da_zona_polilinha(subchave) {
+                    let atual = mapa
+                        .zonas_polilinha_por_barragem
+                        .get(id)
+                        .copied()
+                        .unwrap_or(0);
+                    if n == 0 || n > MAX_ZONAS_BARRAGEM {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}`: índice de zona_polilinha fora da faixa (aceito de 1                                  a {MAX_ZONAS_BARRAGEM})"
+                            ),
+                        ));
+                    }
+                    if n != atual + 1 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}` fora de ordem: esperado `barragem.{id}.zona_polilinha.{}`",
+                                atual + 1
+                            ),
+                        ));
+                    }
+                    mapa.zonas_polilinha_por_barragem.insert(id.to_owned(), n);
+                } else if let Some(n) = numero_da_berma(subchave) {
+                    let atual = mapa.bermas_por_barragem.get(id).copied().unwrap_or(0);
+                    if n == 0 || n > 16 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!("`{chave}`: índice de berma fora da faixa (1 a 16)"),
+                        ));
+                    }
+                    if n != atual + 1 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}` fora de ordem: esperado `barragem.{id}.berma.{}`",
+                                atual + 1
+                            ),
+                        ));
+                    }
+                    mapa.bermas_por_barragem.insert(id.to_owned(), n);
+                } else if let Some(n) = numero_da_protecao(subchave) {
+                    let atual = mapa.protecoes_por_barragem.get(id).copied().unwrap_or(0);
+                    if n == 0 || n > 16 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!("`{chave}`: índice de proteção fora da faixa (1 a 16)"),
+                        ));
+                    }
+                    if n != atual + 1 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}` fora de ordem: esperado `barragem.{id}.protecao.{}`",
+                                atual + 1
+                            ),
+                        ));
+                    }
+                    mapa.protecoes_por_barragem.insert(id.to_owned(), n);
+                } else if !subchave_barragem_de_texto(subchave) {
                     mapa.avisos.extend(aviso_de_milhar(linha, chave, valor));
                 }
             } else if !chave_de_texto(chave) {
@@ -734,28 +956,30 @@ impl Projeto {
         let estaca_fim = estaca("estacas.fim")?;
         let tem_canal = mapa.itens.keys().any(|k| k.starts_with("secao."));
         let tem_ensecadeiras = !mapa.ensecadeira_ids.is_empty();
+        let tem_barragens = !mapa.barragem_ids.is_empty();
         let com_rocha = superficie_rocha.is_some();
-        let (largura_fundo, faixa_busca, esquerdo, direito) = if tem_canal || !tem_ensecadeiras {
-            let lf = mapa.exigir("secao.largura_fundo", Dominio::NaoNegativo)?;
-            let fb = mapa
-                .numero("secao.faixa_busca", Dominio::Positivo)?
-                .unwrap_or(FAIXA_PADRAO);
-            let esq = lado(&mapa, "esquerdo", com_rocha)?;
-            let dir = lado(&mapa, "direito", com_rocha)?;
-            (lf, fb, esq, dir)
-        } else {
-            let neutro = ParametrosDoLado {
-                talude_rocha: 0.0,
-                berma_rocha_altura: 0.0,
-                berma_rocha_largura: 0.0,
-                largura_transicao: 0.0,
-                talude_solo: 0.0,
-                berma_solo_altura: 0.0,
-                berma_solo_largura: 0.0,
-                talude_aterro: 0.0,
+        let (largura_fundo, faixa_busca, esquerdo, direito) =
+            if tem_canal || (!tem_ensecadeiras && !tem_barragens) {
+                let lf = mapa.exigir("secao.largura_fundo", Dominio::NaoNegativo)?;
+                let fb = mapa
+                    .numero("secao.faixa_busca", Dominio::Positivo)?
+                    .unwrap_or(FAIXA_PADRAO);
+                let esq = lado(&mapa, "esquerdo", com_rocha)?;
+                let dir = lado(&mapa, "direito", com_rocha)?;
+                (lf, fb, esq, dir)
+            } else {
+                let neutro = ParametrosDoLado {
+                    talude_rocha: 0.0,
+                    berma_rocha_altura: 0.0,
+                    berma_rocha_largura: 0.0,
+                    largura_transicao: 0.0,
+                    talude_solo: 0.0,
+                    berma_solo_altura: 0.0,
+                    berma_solo_largura: 0.0,
+                    talude_aterro: 0.0,
+                };
+                (0.0, FAIXA_PADRAO, neutro, neutro)
             };
-            (0.0, FAIXA_PADRAO, neutro, neutro)
-        };
         let revestimento = revestimento(&mapa)?;
         let sentido = match mapa.texto("canal.sentido") {
             None | Some("crescente") => Sentido::Crescente,
@@ -799,6 +1023,7 @@ impl Projeto {
             }
         }
         let ensecadeiras = ler_ensecadeiras(&mapa, comprimento_estaca)?;
+        let barragens = ler_barragens(&mapa, comprimento_estaca)?;
         Ok(Projeto {
             nome,
             tipo,
@@ -827,6 +1052,7 @@ impl Projeto {
             queda_bruta,
             aducao,
             ensecadeiras,
+            barragens,
             avisos,
         })
     }
@@ -1371,5 +1597,412 @@ fn ler_zona_ensecadeira(
             .unwrap_or(0.0),
         talude_montante: campos.exigir("talude_montante", Dominio::NaoNegativo)?,
         talude_jusante: campos.exigir("talude_jusante", Dominio::NaoNegativo)?,
+    })
+}
+
+const SUBCHAVES_BARRAGEM: &[&str] = &[
+    "nome",
+    "eixo",
+    "cota_crista",
+    "perfil",
+    "largura_crista",
+    "afastamento_crista",
+    "talude_montante",
+    "talude_jusante",
+    "material_casca",
+    "espessura_limpeza",
+    "faixa_busca",
+    "estacas.inicio",
+    "estacas.fim",
+    "estacas.intervalo",
+    "trincheira.largura_fundo",
+    "trincheira.talude",
+    "trincheira.afastamento",
+    "trincheira.material",
+    "tapete.x_inicio",
+    "tapete.x_fim",
+    "tapete.espessura",
+    "tapete.material",
+    "na_max",
+    "borda_livre_min",
+];
+
+fn numero_com_prefixo(subchave: &str, prefixo: &str) -> Option<usize> {
+    let resto = subchave.strip_prefix(prefixo)?;
+    let n: usize = resto.parse().ok()?;
+    (subchave == format!("{prefixo}{n}")).then_some(n)
+}
+
+fn numero_da_zona_polilinha(subchave: &str) -> Option<usize> {
+    numero_com_prefixo(subchave, "zona_polilinha.")
+}
+
+fn numero_da_berma(subchave: &str) -> Option<usize> {
+    numero_com_prefixo(subchave, "berma.")
+}
+
+fn numero_da_protecao(subchave: &str) -> Option<usize> {
+    numero_com_prefixo(subchave, "protecao.")
+}
+
+fn chave_de_barragem(chave: &str) -> Option<(&str, &str)> {
+    let resto = chave.strip_prefix("barragem.")?;
+    let (id, sub) = resto.split_once('.')?;
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if SUBCHAVES_BARRAGEM.contains(&sub)
+        || numero_da_zona(sub).is_some()
+        || numero_da_zona_polilinha(sub).is_some()
+        || numero_da_berma(sub).is_some()
+        || numero_da_protecao(sub).is_some()
+    {
+        Some((id, sub))
+    } else {
+        None
+    }
+}
+
+fn subchave_barragem_de_texto(subchave: &str) -> bool {
+    subchave_ensecadeira_de_texto(subchave) || subchave == "tapete.material"
+}
+
+fn ler_barragens(
+    mapa: &Mapa,
+    comprimento_estaca: f64,
+) -> Result<Vec<BarragemDoProjeto>, ErroProjeto> {
+    let mut lista = Vec::with_capacity(mapa.barragem_ids.len());
+    for id in &mapa.barragem_ids {
+        let ch = |sub: &str| format!("barragem.{id}.{sub}");
+        let nome = mapa.texto(&ch("nome")).unwrap_or(id).to_owned();
+        if lista.iter().any(|b: &BarragemDoProjeto| b.nome == nome) {
+            return Err(ErroProjeto::geral(format!(
+                "nome de barragem repetido: «{nome}»"
+            )));
+        }
+
+        let cota_fixa = mapa.numero(&ch("cota_crista"), Dominio::Qualquer)?;
+        let perfil = mapa.texto(&ch("perfil")).map(str::to_owned);
+        let crista = match (cota_fixa, perfil) {
+            (Some(z), None) => CristaDaEnsecadeira::CotaFixa(z),
+            (None, Some(pf)) => CristaDaEnsecadeira::Perfil(pf),
+            (Some(_), Some(_)) => {
+                return Err(ErroProjeto::geral(format!(
+                    "barragem «{nome}»: informe apenas `{}` ou `{}`, não os dois",
+                    ch("cota_crista"),
+                    ch("perfil")
+                )));
+            }
+            (None, None) => {
+                return Err(ErroProjeto::geral(format!(
+                    "barragem «{nome}»: falta `{}` ou `{}`",
+                    ch("cota_crista"),
+                    ch("perfil")
+                )));
+            }
+        };
+
+        let largura_crista = mapa.exigir(&ch("largura_crista"), Dominio::Positivo)?;
+        let afastamento_crista = mapa
+            .numero(&ch("afastamento_crista"), Dominio::Qualquer)?
+            .unwrap_or(0.0);
+        let talude_montante = mapa.exigir(&ch("talude_montante"), Dominio::Positivo)?;
+        let talude_jusante = mapa.exigir(&ch("talude_jusante"), Dominio::Positivo)?;
+        let material_casca = mapa
+            .texto(&ch("material_casca"))
+            .ok_or_else(|| ErroProjeto::geral(format!("falta a chave `{}`", ch("material_casca"))))?
+            .to_owned();
+        let espessura_limpeza = mapa
+            .numero(&ch("espessura_limpeza"), Dominio::NaoNegativo)?
+            .unwrap_or(0.0);
+        let faixa_busca = mapa
+            .numero(&ch("faixa_busca"), Dominio::Positivo)?
+            .unwrap_or(FAIXA_PADRAO);
+
+        let estaca_opt = |sub: &str| -> Result<Option<Estaca>, ErroProjeto> {
+            let chave = ch(sub);
+            let Some((linha, texto)) = mapa.itens.get(&chave) else {
+                return Ok(None);
+            };
+            if let Some(m) = ler_numero(texto) {
+                return Ok(Some(Estaca(m)));
+            }
+            Estaca::ler(texto, comprimento_estaca).map(Some).map_err(|_| {
+                ErroProjeto::em(
+                    *linha,
+                    format!(
+                        "`{chave}`: «{texto}» não é metro nem estaca (exemplos: 250 ou E 12+10,000)"
+                    ),
+                )
+            })
+        };
+        let estaca_inicio = estaca_opt("estacas.inicio")?;
+        let estaca_fim = estaca_opt("estacas.fim")?;
+        let intervalo = mapa.numero(&ch("estacas.intervalo"), Dominio::Positivo)?;
+
+        let n_zonas = mapa.zonas_por_barragem.get(id).copied().unwrap_or(0);
+        let mut zonas = Vec::with_capacity(n_zonas);
+        for n in 1..=n_zonas {
+            let chave_z = ch(&format!("zona.{n}"));
+            if let Some((linha, valor)) = mapa.itens.get(&chave_z) {
+                zonas.push(ler_zona_ensecadeira(&chave_z, n, *linha, valor)?);
+            }
+        }
+
+        let n_poli = mapa
+            .zonas_polilinha_por_barragem
+            .get(id)
+            .copied()
+            .unwrap_or(0);
+        let mut zonas_polilinha = Vec::with_capacity(n_poli);
+        for n in 1..=n_poli {
+            let chave_p = ch(&format!("zona_polilinha.{n}"));
+            if let Some((linha, valor)) = mapa.itens.get(&chave_p) {
+                zonas_polilinha.push(ler_zona_polilinha_barragem(&chave_p, n, *linha, valor)?);
+            }
+        }
+
+        let n_bermas = mapa.bermas_por_barragem.get(id).copied().unwrap_or(0);
+        let mut bermas = Vec::with_capacity(n_bermas);
+        for n in 1..=n_bermas {
+            let chave_b = ch(&format!("berma.{n}"));
+            if let Some((linha, valor)) = mapa.itens.get(&chave_b) {
+                bermas.push(ler_berma_barragem(&chave_b, *linha, valor)?);
+            }
+        }
+
+        let n_protecoes = mapa.protecoes_por_barragem.get(id).copied().unwrap_or(0);
+        let mut protecoes = Vec::with_capacity(n_protecoes);
+        for n in 1..=n_protecoes {
+            let chave_pr = ch(&format!("protecao.{n}"));
+            if let Some((linha, valor)) = mapa.itens.get(&chave_pr) {
+                protecoes.push(ler_protecao_barragem(&chave_pr, *linha, valor)?);
+            }
+        }
+
+        let tr_chaves = [
+            ch("trincheira.largura_fundo"),
+            ch("trincheira.talude"),
+            ch("trincheira.afastamento"),
+            ch("trincheira.material"),
+        ];
+        let trincheira = if tr_chaves.iter().any(|c| mapa.itens.contains_key(c)) {
+            Some(TrincheiraDaEnsecadeira {
+                largura_fundo: mapa.exigir(&ch("trincheira.largura_fundo"), Dominio::Positivo)?,
+                talude: mapa.exigir(&ch("trincheira.talude"), Dominio::Positivo)?,
+                afastamento: mapa
+                    .numero(&ch("trincheira.afastamento"), Dominio::Qualquer)?
+                    .unwrap_or(0.0),
+                material: mapa
+                    .texto(&ch("trincheira.material"))
+                    .ok_or_else(|| {
+                        ErroProjeto::geral(format!("falta a chave `{}`", ch("trincheira.material")))
+                    })?
+                    .to_owned(),
+            })
+        } else {
+            None
+        };
+
+        let tp_chaves = [
+            ch("tapete.x_inicio"),
+            ch("tapete.x_fim"),
+            ch("tapete.espessura"),
+            ch("tapete.material"),
+        ];
+        let tapete = if tp_chaves.iter().any(|c| mapa.itens.contains_key(c)) {
+            Some(TapeteDaBarragem {
+                x_inicio: mapa.exigir(&ch("tapete.x_inicio"), Dominio::Qualquer)?,
+                x_fim: mapa.exigir(&ch("tapete.x_fim"), Dominio::Qualquer)?,
+                espessura: mapa.exigir(&ch("tapete.espessura"), Dominio::Positivo)?,
+                material: mapa
+                    .texto(&ch("tapete.material"))
+                    .ok_or_else(|| {
+                        ErroProjeto::geral(format!("falta a chave `{}`", ch("tapete.material")))
+                    })?
+                    .to_owned(),
+            })
+        } else {
+            None
+        };
+
+        let na_max = mapa.numero(&ch("na_max"), Dominio::Qualquer)?;
+        let borda_livre_min = mapa
+            .numero(&ch("borda_livre_min"), Dominio::NaoNegativo)?
+            .unwrap_or(BORDA_LIVRE_MIN_PADRAO);
+
+        lista.push(BarragemDoProjeto {
+            id: id.clone(),
+            nome,
+            eixo: mapa.texto(&ch("eixo")).map(str::to_owned),
+            crista,
+            largura_crista,
+            afastamento_crista,
+            talude_montante,
+            talude_jusante,
+            material_casca,
+            zonas,
+            zonas_polilinha,
+            espessura_limpeza,
+            trincheira,
+            bermas,
+            protecoes,
+            tapete,
+            na_max,
+            borda_livre_min,
+            faixa_busca,
+            estaca_inicio,
+            estaca_fim,
+            intervalo,
+        });
+    }
+    Ok(lista)
+}
+
+fn dividir_campos(
+    chave: &str,
+    linha: usize,
+    valor: &str,
+    permitidos: &[&str],
+) -> Result<Campos, ErroProjeto> {
+    let mut itens = BTreeMap::new();
+    for parte in valor.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some((nome, v)) = parte.split_once('=') else {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: esperado `campo=valor`, achei «{parte}»"),
+            ));
+        };
+        let (nome, v) = (nome.trim(), v.trim());
+        if !permitidos.contains(&nome) {
+            return Err(ErroProjeto::em(
+                linha,
+                format!(
+                    "{chave}: campo `{nome}` desconhecido (campos: {})",
+                    permitidos.join(", ")
+                ),
+            ));
+        }
+        if v.is_empty() {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: o campo `{nome}` está sem valor"),
+            ));
+        }
+        if itens.insert(nome.to_owned(), v.to_owned()).is_some() {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: campo `{nome}` repetido"),
+            ));
+        }
+    }
+    Ok(Campos {
+        chave: chave.to_owned(),
+        linha,
+        itens,
+    })
+}
+
+fn ler_lado_barragem(campos: &Campos) -> Result<LadoBarragem, ErroProjeto> {
+    match campos.texto("lado") {
+        Some("montante") => Ok(LadoBarragem::Montante),
+        Some("jusante") => Ok(LadoBarragem::Jusante),
+        Some(outro) => Err(ErroProjeto::em(
+            campos.linha,
+            format!(
+                "{}: `lado` «{outro}» deve ser `montante` ou `jusante`",
+                campos.chave
+            ),
+        )),
+        None => Err(ErroProjeto::em(
+            campos.linha,
+            format!(
+                "{}: falta o campo `lado` (montante ou jusante)",
+                campos.chave
+            ),
+        )),
+    }
+}
+
+fn ler_berma_barragem(
+    chave: &str,
+    linha: usize,
+    valor: &str,
+) -> Result<BermaDaBarragem, ErroProjeto> {
+    const PERMITIDOS: &[&str] = &["lado", "cota", "largura"];
+    let campos = dividir_campos(chave, linha, valor, PERMITIDOS)?;
+    Ok(BermaDaBarragem {
+        linha,
+        lado: ler_lado_barragem(&campos)?,
+        cota: campos.exigir("cota", Dominio::Qualquer)?,
+        largura: campos.exigir("largura", Dominio::Positivo)?,
+    })
+}
+
+fn ler_protecao_barragem(
+    chave: &str,
+    linha: usize,
+    valor: &str,
+) -> Result<ProtecaoDaBarragem, ErroProjeto> {
+    const PERMITIDOS: &[&str] = &["lado", "espessura_vertical", "cota_minima", "material"];
+    let campos = dividir_campos(chave, linha, valor, PERMITIDOS)?;
+    let material = campos
+        .texto("material")
+        .ok_or_else(|| ErroProjeto::em(linha, format!("{chave}: falta o campo `material`")))?
+        .to_owned();
+    Ok(ProtecaoDaBarragem {
+        linha,
+        lado: ler_lado_barragem(&campos)?,
+        espessura_vertical: campos.exigir("espessura_vertical", Dominio::Positivo)?,
+        cota_minima: campos.exigir("cota_minima", Dominio::Qualquer)?,
+        material,
+    })
+}
+
+fn ler_zona_polilinha_barragem(
+    chave: &str,
+    n: usize,
+    linha: usize,
+    valor: &str,
+) -> Result<ZonaPolilinhaDaBarragem, ErroProjeto> {
+    const PERMITIDOS: &[&str] = &["nome", "material", "pontos"];
+    let campos = dividir_campos(chave, linha, valor, PERMITIDOS)?;
+    let nome = campos
+        .texto("nome")
+        .map_or_else(|| format!("zona_polilinha.{n}"), str::to_owned);
+    let material = campos
+        .texto("material")
+        .ok_or_else(|| ErroProjeto::em(linha, format!("{chave}: falta o campo `material`")))?
+        .to_owned();
+    let texto_pts = campos
+        .texto("pontos")
+        .ok_or_else(|| ErroProjeto::em(linha, format!("{chave}: falta o campo `pontos`")))?;
+    let mut pontos_xz = Vec::new();
+    for par in texto_pts
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some((xs, zs)) = par.split_once(':') else {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: ponto «{par}» inválido; use `x:z` separados por `|`"),
+            ));
+        };
+        let x = converter(linha, &format!("{chave}: x"), xs.trim(), Dominio::Qualquer)?;
+        let z = converter(linha, &format!("{chave}: z"), zs.trim(), Dominio::Qualquer)?;
+        pontos_xz.push(Ponto2::novo(x, z));
+    }
+    if pontos_xz.len() < 2 {
+        return Err(ErroProjeto::em(
+            linha,
+            format!("{chave}: informe ao menos 2 pontos em `pontos`"),
+        ));
+    }
+    Ok(ZonaPolilinhaDaBarragem {
+        linha,
+        nome,
+        material,
+        pontos_xz,
     })
 }

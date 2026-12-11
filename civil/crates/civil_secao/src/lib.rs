@@ -13,7 +13,9 @@
 //! As regras de montagem e de área estão em `docs/civil_secao.md`.
 #![forbid(unsafe_code)]
 
+mod barragem_aterro;
 mod corredor;
+mod corredor_barragem_aterro;
 mod corredor_ensecadeira;
 mod ensecadeira;
 mod geometria;
@@ -24,7 +26,15 @@ mod revestimento;
 mod secao;
 mod soma;
 
+pub use barragem_aterro::{
+    AvisoBarragemAterro, BORDA_LIVRE_MIN_PADRAO, BermaTalude, LadoBarragem, MAX_ZONAS_BARRAGEM,
+    ParametrosBarragemAterro, ProtecaoTalude, SecaoBarragemAterro, SecaoTipoBarragemAterro,
+    TapeteDrenante, ZonaPolilinha,
+};
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
+pub use corredor_barragem_aterro::{
+    AvisoCorredorBarragem, CorredorBarragemAterro, SecaoBarragemNoCorredor,
+};
 pub use corredor_ensecadeira::{
     AvisoCorredorEnsecadeira, CorredorEnsecadeira, SecaoEnsecadeiraNoCorredor,
 };

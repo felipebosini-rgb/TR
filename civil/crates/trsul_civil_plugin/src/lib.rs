@@ -6,10 +6,14 @@
 //! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
 
 mod acesso;
+mod barragem;
+mod barragem_secoes;
+mod barragem_volumes;
 mod canal;
 mod canal_escrita;
 mod comandos;
 mod csv_saida;
+mod desenho_barragem;
 mod desenho_canal;
 mod desenho_eixo;
 mod desenho_ensecadeira;

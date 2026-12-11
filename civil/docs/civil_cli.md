@@ -351,3 +351,18 @@ Quando `tipo = acesso`:
 - Cada arco em planta com raio `< acesso.raio_minimo` gera o aviso
   `curva na estaca E ... com raio de X m abaixo do mínimo (Y m)`.
 - `trsul-civil hidraulica` recusa com `"acesso não tem hidráulica"`.
+## `barragem`
+Calcula o corredor e os volumes por semissoma de uma barragem de aterro definida no `projeto.txt` sob `barragem.<id>.*`:
+`trsul-civil barragem <projeto.txt> [id]`. Se `[id]` for omitido e houver apenas uma barragem no projeto, ela é usada automaticamente; se houver várias, o `[id]` é obrigatório.
+
+- **Chaves de entrada (`barragem.<id>.*`)**:
+  - Obrigatórias: `nome`, `largura_crista`, `talude_montante`, `talude_jusante`, `material_casca` e `cota_crista` (ou `perfil`);
+  - Opcionais gerais: `eixo`, `afastamento_crista`, `espessura_limpeza`, `faixa_busca`, `na_max`, `borda_livre_min`;
+  - Trincheira: `barragem.<id>.trincheira.{largura_fundo, talude, afastamento, material}`;
+  - Bermas (`berma.<k>`): `lado` (`montante`/`jusante`), `cota`, `largura` (`> 0`);
+  - Proteções superficiais (`protecao.<k>`): `lado`, `espessura_vertical` (`> 0`), `cota_minima`, `material`;
+  - Tapete drenante (`tapete`): `x_inicio`, `x_fim` (`> x_inicio`), `espessura` (`> 0`), `material`;
+  - Zonas por medidas (`zona.<k>`): mesmas chaves da ensecadeira;
+  - Zonas por polilinha (`zona_polilinha.<k>`): `nome`, `material`, `pontos` (lista `x:z|x:z|...`).
+- **CSV de saída**: cabeçalho `estaca;cota_crista_m;area_limpeza_m2;area_trincheira_m2;area_tapete_m2;area_protecao_montante_m2;area_protecao_jusante_m2;area_casca_m2;area_macico_m2;area_aterro_total_m2;borda_livre_m;vol_limpeza_m3;vol_trincheira_m3;vol_tapete_m3;vol_protecao_montante_m3;vol_protecao_jusante_m3;vol_casca_m3;vol_aterro_total_m3` e linha final `TOTAL`.
+- **Uso como biblioteca**: `barragem_do_projeto(&Projeto, Option<&str>) -> Result<Corpo, ErroCli>` e `corredor_barragem_do_projeto(&Projeto, Option<&str>) -> Result<CorredorBarragemDoProjeto, ErroCli>`.

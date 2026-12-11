@@ -8,6 +8,9 @@ use std::sync::OnceLock;
 
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
+use crate::barragem;
+use crate::barragem_secoes;
+use crate::barragem_volumes;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
@@ -219,6 +222,32 @@ const GRUPOS: &[GrupoDef] = &[
             },
         ],
     },
+    GrupoDef {
+        titulo: "Barragem",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_BARRAGEM",
+                rotulo: "Barragem",
+                comando: barragem::COMANDO,
+                grande: true,
+                icone: include_bytes!("../icones/canal_desvio.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BARRAGEM_SECOES",
+                rotulo: "Seções Barr.",
+                comando: barragem_secoes::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/secoes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BARRAGEM_VOLUMES",
+                rotulo: "Vol. Barr.",
+                comando: barragem_volumes::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/volumes.svg"),
+            },
+        ],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -309,12 +338,13 @@ mod tests {
                 "Projeto",
                 "Pranchas",
                 "Acessos",
+                "Barragem",
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3]);
-        assert_eq!(contagens.iter().sum::<usize>(), 22);
+        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3]);
+        assert_eq!(contagens.iter().sum::<usize>(), 25);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -381,6 +411,14 @@ mod tests {
                     ("Acesso", "TRS_ACESSO"),
                     ("Seções acesso", "TRS_ACESSOSECOES"),
                     ("Volumes acesso", "TRS_ACESSOVOLUMES"),
+                ],
+            ),
+            (
+                "Barragem",
+                &[
+                    ("Barragem", barragem::COMANDO),
+                    ("Seções Barr.", barragem_secoes::COMANDO),
+                    ("Vol. Barr.", barragem_volumes::COMANDO),
                 ],
             ),
         ];

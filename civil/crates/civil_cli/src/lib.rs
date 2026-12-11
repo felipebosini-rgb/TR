@@ -25,6 +25,7 @@
 //! 0 ok, 1 erro nos dados, 2 uso errado.
 #![forbid(unsafe_code)]
 
+mod cmd_barragem;
 mod cmd_comparar;
 mod cmd_corredor;
 mod cmd_ensecadeira;
@@ -39,6 +40,10 @@ pub mod projeto;
 
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
+pub use cmd_barragem::{
+    CorredorBarragemDoProjeto, barragem, barragem_do_projeto, corredor_barragem_do_projeto,
+    csv_da_barragem,
+};
 pub use cmd_comparar::{
     PASSO_PADRAO, ResultadoComparacao, TOLERANCIA_VEREDITO_PCT, VereditoComparacao, comparar,
     comparar_arquivos, comparar_tins, csv_da_comparacao,
@@ -80,6 +85,7 @@ uso:
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
   trsul-civil ensecadeira PROJETO.txt [NOME]  volumes por material da ensecadeira (CSV)
+  trsul-civil barragem PROJETO.txt [NOME]     volumes por material da barragem de aterro (CSV)
   trsul-civil comparar A.xml SUP_A B.xml SUP_B [--passo P] [--volume-referencia V]
                                       compara duas superfícies TIN (área comum, volumes e
                                       diferença de cota B − A)
@@ -124,13 +130,18 @@ pub fn executar(args: &[String]) -> Saida {
             "exportar" => exportar(arquivo),
             "ficha" => ficha(arquivo),
             "ensecadeira" => ensecadeira(arquivo, None),
+            "barragem" => barragem(arquivo, None),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
             outro => Err(ErroCli::uso(format!("comando desconhecido: `{outro}`"))),
         },
         [c, arquivo, nome] if c == "ensecadeira" => ensecadeira(arquivo, Some(nome)),
+        [c, arquivo, nome] if c == "barragem" => barragem(arquivo, Some(nome)),
         [c, ..] => match c.as_str() {
             "ensecadeira" => Err(ErroCli::uso(
                 "`ensecadeira` leva o arquivo do projeto e, opcionalmente, o nome/id da ensecadeira",
+            )),
+            "barragem" => Err(ErroCli::uso(
+                "`barragem` leva o arquivo do projeto e, opcionalmente, o nome/id da barragem",
             )),
             "sumario" | "volumes" | "superficies" | "hidraulica" | "exportar" | "ficha" => Err(
                 ErroCli::uso(format!("`{c}` leva exatamente um argumento (o arquivo)")),
@@ -151,7 +162,7 @@ pub fn executar(args: &[String]) -> Saida {
             stderr.push_str(&linha("erro", &e.mensagem));
             if e.codigo == 2 {
                 stderr.push_str(
-                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ensecadeira|ajuda> [ARQUIVO]\n",
+                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ensecadeira|barragem|ajuda> [ARQUIVO]\n",
                 );
                 stderr.push_str(
                     "uso: trsul-civil comparar <A.xml> <SUPERFICIE_A> <B.xml> <SUPERFICIE_B> [--passo P] [--volume-referencia V]\n",
