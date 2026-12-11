@@ -7,6 +7,7 @@ use crate::exportar_landxml;
 use crate::hidraulica;
 use crate::importar_landxml;
 use crate::manifesto::texto_versao;
+use crate::pranchas;
 use crate::projeto;
 use crate::secao_tipo;
 use crate::secoes;
@@ -30,6 +31,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     hidraulica::COMANDO,
     secao_tipo::COMANDO,
     usar_desenho::COMANDO,
+    pranchas::COMANDO,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -103,6 +105,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO_EXECUTAR) {
         usar_desenho::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(pranchas::COMANDO) {
+        pranchas::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(pranchas::COMANDO_EXECUTAR) {
+        pranchas::executar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

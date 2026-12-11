@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use ocs_plugin_api::dialog::{DialogValue, PanelDef};
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
-    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, XRecordEntry,
+    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, TableOperation,
+    XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -274,6 +275,42 @@ impl HostApi for FakeHost {
         self.eventos.push(format!("update_xrecord:{name}"));
         self.xrecords.insert(name.to_owned(), entries);
         Ok(Handle::NULL)
+    }
+
+    fn table_operation(&mut self, operation: TableOperation) -> Result<Handle, String> {
+        use ocs_plugin_api::host::document::objects::ObjectType;
+        match operation {
+            TableOperation::LayoutCreate { name } => {
+                self.doc.add_layout(&name).map_err(|e| e.to_string())
+            }
+            TableOperation::LayoutDelete { name } => {
+                let alvo = self.doc.objects.iter().find_map(|(h, obj)| match obj {
+                    ObjectType::Layout(l) if l.name.eq_ignore_ascii_case(&name) => {
+                        Some((*h, l.block_record))
+                    }
+                    _ => None,
+                });
+                if let Some((h, blk)) = alvo {
+                    let donas: Vec<Handle> = self
+                        .doc
+                        .entities()
+                        .filter(|e| e.common().owner_handle == blk)
+                        .map(|e| e.common().handle)
+                        .collect();
+                    for ent in donas {
+                        self.doc.remove_entity(ent);
+                    }
+                    self.doc.objects.remove(&h);
+                    Ok(h)
+                } else {
+                    Err(format!("layout {name} não existe"))
+                }
+            }
+            TableOperation::LayoutSetPage { .. } | TableOperation::LayoutSetTabOrder { .. } => {
+                Ok(Handle::NULL)
+            }
+            _ => Err("operação de tabela não suportada no FakeHost".to_owned()),
+        }
     }
 
     fn run_command(&mut self, request: CommandRequest) -> Result<CommandOutcome, String> {
