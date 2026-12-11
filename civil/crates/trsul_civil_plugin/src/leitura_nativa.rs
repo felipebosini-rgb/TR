@@ -187,7 +187,7 @@ pub(crate) fn extrair_dados_nativos_para(
                     let mut encontrados = perfis_do_eixo.iter().filter(|(n, _, _)| n == alvo);
                     let Some((n, _, a)) = encontrados.next() else {
                         return Err(format!(
-                            "o perfil «{alvo}» não está no desenho; rode TRS_USARDESENHO"
+                            "o perfil «{alvo}» não está no desenho (no eixo «{nome_eixo}»); rode TRS_USARDESENHO"
                         ));
                     };
                     if encontrados.next().is_some() {

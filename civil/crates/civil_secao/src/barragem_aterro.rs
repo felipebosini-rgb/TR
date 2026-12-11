@@ -172,8 +172,10 @@ impl ZonaPolilinha {
                 continue;
             }
             if x_mid >= p0.x && x_mid <= p1.x {
-                let za = p0.y + (p1.y - p0.y) * (a - p0.x) / dx;
-                let zb = p0.y + (p1.y - p0.y) * (b - p0.x) / dx;
+                let ta = ((a - p0.x) / dx).clamp(0.0, 1.0);
+                let tb = ((b - p0.x) / dx).clamp(0.0, 1.0);
+                let za = p0.y + (p1.y - p0.y) * ta;
+                let zb = p0.y + (p1.y - p0.y) * tb;
                 return Some((za, zb));
             }
         }
@@ -548,7 +550,7 @@ impl PerfilExterno {
 
     fn cota(&self, x: f64) -> f64 {
         for seg in &self.segmentos {
-            if x <= seg.x1 + tol::COMPRIMENTO {
+            if x <= seg.x1 {
                 return seg.cota(x);
             }
         }
