@@ -1,0 +1,8 @@
+landxml = rocha.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+estacas.intervalo = 20
+secao.largura_fundo = 6
+secao.talude_solo = 1
+secao.talude_rocha = 0,5
+secao.talude_aterro = 1,5

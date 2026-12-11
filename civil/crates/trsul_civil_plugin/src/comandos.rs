@@ -2,6 +2,7 @@
 
 use ocs_plugin_api::host::HostApi;
 
+use crate::acesso;
 use crate::canal;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
@@ -38,6 +39,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     ensecadeira::COMANDO,
     ensecadeira_secoes::COMANDO,
     ensecadeira_volumes::COMANDO,
+    acesso::COMANDO,
+    acesso::COMANDO_SECOES,
+    acesso::COMANDO_VOLUMES,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -147,6 +151,34 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO_EXPORTAR_CSV) {
         ensecadeira_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO) {
+        acesso::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_ABRIR) {
+        acesso::abrir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_EXECUTAR) {
+        acesso::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES) {
+        acesso::despachar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_SECOES_EXECUTAR) {
+        acesso::executar_secoes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES) {
+        acesso::despachar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(acesso::COMANDO_VOLUMES_EXECUTAR) {
+        acesso::executar_volumes(host);
         return true;
     }
     #[cfg(feature = "sondas")]

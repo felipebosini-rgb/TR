@@ -303,3 +303,24 @@ muda. Devolve os avisos da leitura (`Ok`) ou o erro com a linha (`Err`). O plugi
 gravar qualquer edição parcial do projeto no desenho (`TRS_IMPORTARLANDXML`, `TRS_SECAOTIPO`), para
 que um erro de linha nunca chegue ao desenho. O cálculo (`volumes`, `superficies`, `hidraulica`)
 continua exigindo o projeto completo.
+
+## Acessos de obra (`tipo = acesso`)
+
+Um projeto de acesso reutiliza a mesma seção-tipo e o mesmo motor de corredor/volumes do canal,
+com as chaves opcionais abaixo em `Projeto`:
+
+- `tipo = canal | acesso` (padrão `canal`).
+- `nome`: identificador livre do acesso (usado pelo plugin para distinguir vários acessos no mesmo desenho).
+- `acesso.rampa_maxima`: limite máximo de rampa em `%` (padrão `12`; válido em `(0, 100]`).
+- `acesso.raio_minimo`: raio mínimo em planta em metros (padrão `25`; válido `> 0`).
+
+Em projetos com `tipo = canal`, as chaves `nome`, `acesso.rampa_maxima` e `acesso.raio_minimo` são
+aceitas e ignoradas.
+
+Quando `tipo = acesso`:
+- O aviso `"margem sem contenção"` é omitido (aterro é condição normal em acesso).
+- Cada trecho entre PIVs consecutivos com rampa `|Δcota| / Δestaca × 100 > acesso.rampa_maxima`
+  gera o aviso `rampa de X% entre as estacas E ... e E ... acima da máxima (Y%)`.
+- Cada arco em planta com raio `< acesso.raio_minimo` gera o aviso
+  `curva na estaca E ... com raio de X m abaixo do mínimo (Y m)`.
+- `trsul-civil hidraulica` recusa com `"acesso não tem hidráulica"`.

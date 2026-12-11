@@ -193,6 +193,32 @@ const GRUPOS: &[GrupoDef] = &[
             icone: include_bytes!("../icones/pranchas.svg"),
         }],
     },
+    GrupoDef {
+        titulo: "Acessos",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_ACESSO",
+                rotulo: "Acesso",
+                comando: "TRS_ACESSO",
+                grande: true,
+                icone: include_bytes!("../icones/acesso.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ACESSOSECOES",
+                rotulo: "Seções acesso",
+                comando: "TRS_ACESSOSECOES",
+                grande: false,
+                icone: include_bytes!("../icones/acesso_secoes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ACESSOVOLUMES",
+                rotulo: "Volumes acesso",
+                comando: "TRS_ACESSOVOLUMES",
+                grande: false,
+                icone: include_bytes!("../icones/acesso_volumes.svg"),
+            },
+        ],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -281,13 +307,14 @@ mod tests {
                 "Desvio",
                 "Resultados",
                 "Projeto",
-                "Pranchas"
+                "Pranchas",
+                "Acessos",
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1]);
-        assert_eq!(contagens.iter().sum::<usize>(), 19);
+        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3]);
+        assert_eq!(contagens.iter().sum::<usize>(), 22);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -348,6 +375,14 @@ mod tests {
                 ],
             ),
             ("Pranchas", &[("Pranchas", "TRS_PRANCHAS")]),
+            (
+                "Acessos",
+                &[
+                    ("Acesso", "TRS_ACESSO"),
+                    ("Seções acesso", "TRS_ACESSOSECOES"),
+                    ("Volumes acesso", "TRS_ACESSOVOLUMES"),
+                ],
+            ),
         ];
 
         for (grupo, (titulo_esp, botoes_esp)) in faixa.ribbon_groups().iter().zip(esperados) {

@@ -17,7 +17,7 @@ use crate::formato::{
     CASAS_DECLIVIDADE, CASAS_FINAS, CASAS_METRICAS, CASAS_RUGOSIDADE, CASAS_VELOCIDADE, celula,
     fixo, fixo_opcional,
 };
-use crate::projeto::{ElementoDaAducao, FormulaDoConduto, Projeto, Sentido};
+use crate::projeto::{ElementoDaAducao, FormulaDoConduto, Projeto, Sentido, TipoProjeto};
 
 /// Uma linha da tabela do canal, com os números ainda sem formato.
 #[derive(Debug, Clone)]
@@ -70,6 +70,9 @@ pub fn hidraulica(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
 /// projeto saem junto com o erro, antes dele.
 pub fn hidraulica_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
     (|| {
+        if projeto.tipo == TipoProjeto::Acesso {
+            return Err(ErroCli::dados("acesso não tem hidráulica"));
+        }
         let _ = projeto
             .vazao
             .ok_or_else(|| ErroCli::dados("falta a chave `hidraulica.vazao`"))?;
@@ -91,6 +94,9 @@ pub fn hidraulica_do_projeto_com(projeto: &Projeto, entrada: &Entrada) -> Result
 }
 
 fn calcular_hidraulica(projeto: &Projeto, entrada: &Entrada) -> Result<Corpo, ErroCli> {
+    if projeto.tipo == TipoProjeto::Acesso {
+        return Err(ErroCli::dados("acesso não tem hidráulica"));
+    }
     let vazao = projeto
         .vazao
         .ok_or_else(|| ErroCli::dados("falta a chave `hidraulica.vazao`"))?;
