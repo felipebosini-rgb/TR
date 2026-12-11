@@ -500,3 +500,13 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - **`TRS_BARRAGEM`**: recusa DWG AECC sem projeto TRSul, abre janela interativa pré-preenchida e despacha `TRS_BARRAGEM_EXECUTAR` (com `VALIDADE_PEDIDO`). Grava `barragem.<id>.*` no XRecord `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada `TRS-BARRAGEM` num grupo de desfazer (`TRSul: barragem`).
 - **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
 - **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.
+## TRS_CAVA, TRS_CAVASECAO e TRS_CAVAVOLUMES (Parte D)
+- XRecord `CAVA` (dicionário `TRSUL_CIVIL`, esquema 1): guarda a definição textual da cava no DWG.
+- `TRS_CAVA`: lê o XRecord `CAVA`, calcula a cava em fio separado com pulso (`calcular_cava_definicao`),
+  atualiza o XRecord `CAVA`, apaga entidades anteriores pelas classes XDATA `CAVA_CONTORNO`,
+  `CAVA_RAIO` e `CAVA_MALHA` e desenha contornos, raios 3D e triângulos na camada `TRS-CAVA`.
+- `TRS_CAVASECAO`: corta terreno, rocha (se houver) e escavação em fatias transversais e desenha
+  as seções em grade na camada `TRS-CAVA-SECOES` (classes `CAVA_SECAO_*`).
+- `TRS_CAVAVOLUMES`: exibe o painel lateral `br.trsul.civil.cava` (`TRSul: volumes da cava`) e
+  exporta `<desenho>-cava-volumes.csv` com BOM UTF-8 ao lado do desenho.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.

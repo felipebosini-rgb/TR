@@ -59,7 +59,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use civil_base::{Degeneracao, ErroCivil, Grandeza, Invalida, Ponto2, Ponto3, tol};
+use civil_base::{Degeneracao, ErroCivil, Grandeza, Invalida, Origem, Ponto2, Ponto3, tol};
 
 use crate::Superficie;
 use crate::integracao::{area_poligono, caixa, recortar, se_sobrepoe};
@@ -143,6 +143,21 @@ pub fn colar(base: &Tin, sobre: &Tin) -> Result<(Tin, AvisosColagem), ErroCivil>
         }
     }
     avisos.pontos_ajustados_na_borda = ajustados.len();
+    let (tin, av, juncoes, restantes) = soldar_e_conformar(origem, &tri)?;
+    avisos.juncoes_resolvidas = juncoes;
+    avisos.juncoes_restantes = restantes;
+    avisos.tin = av;
+    Ok((tin, avisos))
+}
+
+/// Solda vértices próximos, descarta faces degeneradas, resolve junções em T e monta a [`Tin`].
+///
+/// Os triângulos de entrada `tri` devem estar em coordenada local relativa a `origem`.
+/// Devolve `(tin, avisos_tin, juncoes_resolvidas, juncoes_restantes)`.
+pub(crate) fn soldar_e_conformar(
+    origem: Origem,
+    tri: &[[Ponto3; 3]],
+) -> Result<(Tin, AvisosTin, usize, usize), ErroCivil> {
     // solda por bits de x, y, z locais, com zero negativo trocado por zero; depois, ponto a até
     // tol::SOLDA_PLANTA em planta (qualquer cota) de um já visto vira o mesmo ponto, com a cota
     // que `cotar` deu ao primeiro visto (a grade olha a célula do ponto e as 8 vizinhas)
@@ -157,7 +172,7 @@ pub fn colar(base: &Tin, sobre: &Tin) -> Result<(Tin, AvisosColagem), ErroCivil>
     let mut locais: Vec<Ponto3> = Vec::new();
     let mut globais: Vec<Ponto3> = Vec::new();
     let mut faces: Vec<[u32; 3]> = Vec::with_capacity(tri.len());
-    for t in &tri {
+    for t in tri {
         let mut face = [0_u32; 3];
         for (slot, p) in face.iter_mut().zip(t) {
             let chave = (
@@ -216,11 +231,8 @@ pub fn colar(base: &Tin, sobre: &Tin) -> Result<(Tin, AvisosColagem), ErroCivil>
         })
         .collect();
     let (faces, juncoes, restantes) = resolver_juncoes_t(&faces, &locais);
-    avisos.juncoes_resolvidas = juncoes;
-    avisos.juncoes_restantes = restantes;
     let (tin, av) = Tin::de_triangulos(origem, &globais, &faces)?;
-    avisos.tin = av;
-    Ok((tin, avisos))
+    Ok((tin, av, juncoes, restantes))
 }
 
 /// Passadas de inserção de vértices em arestas antes de desistir.

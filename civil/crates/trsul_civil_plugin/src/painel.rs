@@ -15,6 +15,8 @@ pub(crate) const PAINEL_VOLUMES: &str = "br.trsul.civil.volumes";
 pub(crate) const PAINEL_ACESSO_VOLUMES: &str = "br.trsul.civil.acesso";
 /// Id do painel de hidráulica (um por programa, não por desenho).
 pub(crate) const PAINEL_HIDRAULICA: &str = "br.trsul.civil.hidraulica";
+/// Id do painel de volumes da cava (um por programa, não por desenho).
+pub(crate) const PAINEL_CAVA: &str = "br.trsul.civil.cava";
 /// Estacas mostradas nas tabelas por estaca; acima disso o painel corta e diz quantas há.
 pub(crate) const MAX_LINHAS_PAINEL: usize = 500;
 /// Situação que o painel recebe quando o último cálculo falhou.
@@ -440,6 +442,49 @@ pub(crate) fn mostrar(host: &mut dyn HostApi, painel: PanelDef) -> Result<(), St
         return Err(recusa());
     }
     Ok(())
+}
+
+/// Painel de volumes da cava (`br.trsul.civil.cava`): totais (corte, solo, rocha, acima do
+/// terreno, regularização e conferência por fatias) e tabela por patamar.
+pub(crate) fn painel_cava(cava_csv: &str, situacao: &str) -> PanelDef {
+    let (bloco_totais, bloco_patamares) = blocos_da_hidraulica(cava_csv);
+    let totais: Vec<Vec<String>> = linhas_csv(bloco_totais).into_iter().skip(1).collect();
+    let patamares: Vec<Vec<String>> = bloco_patamares
+        .map(|b| linhas_csv(b).into_iter().skip(1).collect())
+        .unwrap_or_default();
+    PanelDef::new(PAINEL_CAVA, "TRSul: volumes da cava")
+        .with_width(LARGURA)
+        .with_control(situacao_do_painel(situacao))
+        .with_control(info(
+            "Volumes da cava por contorno (m³) e conferência independente por fatias.",
+        ))
+        .with_control(tabela(
+            "totais_cava",
+            &["Grandeza", "Valor (m³ / %)"],
+            totais,
+        ))
+        .with_control(info(
+            "Detalhamento por patamar (cotas em m, área em m², volume em m³).",
+        ))
+        .with_control(tabela(
+            "patamares_cava",
+            &[
+                "Patamar",
+                "Cota proj. (m)",
+                "Regul. (m)",
+                "Cota fundo (m)",
+                "Área fundo (m²)",
+                "Vol. regul. (m³)",
+            ],
+            patamares,
+        ))
+        .with_control(DialogControl::Button {
+            id: "recalcular_cava".to_owned(),
+            label: "Recalcular".to_owned(),
+            action: Some("TRS_CAVAVOLUMES".to_owned()),
+            align_h: None,
+            width: None,
+        })
 }
 
 /// Põe a situação do painel em `AVISO_FALHOU`, sem mexer no resto. O resultado da base é ignorado

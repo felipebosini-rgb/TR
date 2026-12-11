@@ -7,6 +7,7 @@ use crate::barragem;
 use crate::barragem_secoes;
 use crate::barragem_volumes;
 use crate::canal;
+use crate::cava;
 use crate::ensecadeira;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
@@ -48,6 +49,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     barragem::COMANDO,
     barragem_secoes::COMANDO,
     barragem_volumes::COMANDO,
+    cava::COMANDO_CAVA,
+    cava::COMANDO_SECAO,
+    cava::COMANDO_VOLUMES,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -213,6 +217,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(barragem_volumes::COMANDO_EXPORTAR_CSV) {
         barragem_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_CAVA) {
+        cava::executar_cava(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_SECAO) {
+        cava::executar_secao(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava::COMANDO_VOLUMES) {
+        cava::executar_volumes(host);
         return true;
     }
     #[cfg(feature = "sondas")]

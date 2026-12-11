@@ -248,6 +248,32 @@ const GRUPOS: &[GrupoDef] = &[
             },
         ],
     },
+    GrupoDef {
+        titulo: "Cava",
+        botoes: &[
+            BotaoDef {
+                id: "TRS_BTN_CAVA",
+                rotulo: "Cava",
+                comando: "TRS_CAVA",
+                grande: true,
+                icone: include_bytes!("../icones/cava.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CAVASECAO",
+                rotulo: "Seções",
+                comando: "TRS_CAVASECAO",
+                grande: false,
+                icone: include_bytes!("../icones/cava_secao.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CAVAVOLUMES",
+                rotulo: "Volumes",
+                comando: "TRS_CAVAVOLUMES",
+                grande: false,
+                icone: include_bytes!("../icones/cava_volumes.svg"),
+            },
+        ],
+    },
 ];
 
 fn montar_grupos() -> Vec<RibbonGroup> {
@@ -339,12 +365,13 @@ mod tests {
                 "Pranchas",
                 "Acessos",
                 "Barragem",
+                "Cava",
             ]
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3]);
-        assert_eq!(contagens.iter().sum::<usize>(), 25);
+        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3, 3]);
+        assert_eq!(contagens.iter().sum::<usize>(), 28);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -419,6 +446,14 @@ mod tests {
                     ("Barragem", barragem::COMANDO),
                     ("Seções Barr.", barragem_secoes::COMANDO),
                     ("Vol. Barr.", barragem_volumes::COMANDO),
+                ],
+            ),
+            (
+                "Cava",
+                &[
+                    ("Cava", "TRS_CAVA"),
+                    ("Seções", "TRS_CAVASECAO"),
+                    ("Volumes", "TRS_CAVAVOLUMES"),
                 ],
             ),
         ];

@@ -11,14 +11,19 @@
 //! - `trsul-civil exportar PROJETO.txt`: LandXML do canal (terreno final, superfície de
 //!   escavação, eixo e perfil) na saída padrão, para voltar ao Civil 3D;
 //! - `trsul-civil ficha PROJETO.txt`: ficha da seção-tipo (CSV);
+<<<<<<< HEAD
 //! - `trsul-civil comparar <A.xml> <SUP_A> <B.xml> <SUP_B> [--passo P] [--volume-referencia V]`:
 //!   compara duas superfícies TIN (área comum, volumes e diferença de cota `B − A`);
+=======
+//! - `trsul-civil cava ARQUIVO.cava [--saida-csv CSV] [--saida-xml XML] [--terreno-final XML] [--passo-conferencia 2.0]`:
+//!   cálculo de cava por contorno, volumes e conferência por fatias;
+>>>>>>> civil/cava-cd
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
 //! `superficies_do_projeto`, `hidraulica_do_projeto`, `corredor_do_projeto`,
-//! `terreno_final_do_projeto` (com `avisos_da_colagem`), `exportar_do_projeto` e
-//! `ficha_secao_tipo`, que recebem um `Projeto` já lido em memória.
+//! `terreno_final_do_projeto` (com `avisos_da_colagem`), `exportar_do_projeto`,
+//! `ficha_secao_tipo` e `calcular_cava_definicao`.
 //!
 //! O resultado (CSV com `;` e vírgula decimal; LandXML no `exportar`) vai para a saída padrão;
 //! avisos e erros, em português, para a de erro, prefixados `aviso:` e `erro:`. Código de saída:
@@ -26,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 mod cmd_barragem;
+mod cmd_cava;
 mod cmd_comparar;
 mod cmd_corredor;
 mod cmd_ensecadeira;
@@ -43,6 +49,11 @@ pub use civil_superficie::AvisosColagem;
 pub use cmd_barragem::{
     CorredorBarragemDoProjeto, barragem, barragem_do_projeto, corredor_barragem_do_projeto,
     csv_da_barragem,
+};
+pub use cmd_cava::{
+    CavaDefinicao, ConferenciaFatias, FonteSuperficieCava, PASSO_CONFERENCIA_PADRAO, ResultadoCava,
+    calcular_cava_definicao, cava, conferir_por_fatias, csv_da_cava, landxml_da_cava,
+    terreno_final_da_cava,
 };
 pub use cmd_comparar::{
     PASSO_PADRAO, ResultadoComparacao, TOLERANCIA_VEREDITO_PCT, VereditoComparacao, comparar,
@@ -72,7 +83,7 @@ pub use comum::{Corpo, Entrada, ErroCli, MAX_ESTACAS, entrada_do_landxml, estaca
 
 /// Texto de ajuda.
 pub const AJUDA: &str = "\
-trsul-civil: cálculo civil da extensão TRSul (volumes, hidráulica e exportação do canal de desvio)
+trsul-civil: cálculo civil da extensão TRSul (volumes, hidráulica, cava e exportação do canal de desvio)
 
 uso:
   trsul-civil sumario ARQUIVO.xml     lista superfícies e alinhamentos do LandXML
@@ -89,6 +100,9 @@ uso:
   trsul-civil comparar A.xml SUP_A B.xml SUP_B [--passo P] [--volume-referencia V]
                                       compara duas superfícies TIN (área comum, volumes e
                                       diferença de cota B − A)
+  trsul-civil cava ARQUIVO.cava [opções]
+                                      cava por contorno, volumes, conferência por fatias,
+                                      --saida-csv, --saida-xml, --terreno-final, --passo-conferencia
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -122,6 +136,7 @@ pub fn executar(args: &[String]) -> Saida {
             };
         }
         [c, resto @ ..] if c == "comparar" => cmd_comparar::executar_comparar(resto),
+        [c, resto @ ..] if c == "cava" => cava(resto),
         [c, arquivo] => match c.as_str() {
             "sumario" => sumario(arquivo),
             "volumes" => volumes(arquivo),

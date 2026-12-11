@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod barragem_aterro;
+mod cava;
 mod corredor;
 mod corredor_barragem_aterro;
 mod corredor_ensecadeira;
@@ -30,6 +31,10 @@ pub use barragem_aterro::{
     AvisoBarragemAterro, BORDA_LIVRE_MIN_PADRAO, BermaTalude, LadoBarragem, MAX_ZONAS_BARRAGEM,
     ParametrosBarragemAterro, ProtecaoTalude, SecaoBarragemAterro, SecaoTipoBarragemAterro,
     TapeteDrenante, ZonaPolilinha,
+};
+pub use cava::{
+    AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,
+    RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
 };
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
 pub use corredor_barragem_aterro::{

@@ -89,6 +89,8 @@ pub enum Invalida {
     TextoVazio,
     /// Quantidade de itens acima do limite aceito (ex.: mais de 8 zonas na ensecadeira).
     LimiteExcedido,
+    /// Contorno fechado que se cruza (auto-interseção).
+    ContornoSeCruza,
 }
 
 /// Erro comum a todas as crates de cálculo da extensão civil.
@@ -241,6 +243,9 @@ impl fmt::Display for ErroCivil {
                 Invalida::LimiteExcedido => {
                     write!(f, "entrada inválida: limite máximo de elementos excedido")
                 }
+                Invalida::ContornoSeCruza => {
+                    write!(f, "entrada inválida: contorno se cruza")
+                }
             },
         }
     }
@@ -295,6 +300,7 @@ mod testes {
             ErroCivil::EntradaInvalida(Invalida::TrechosSobrepostos),
             ErroCivil::EntradaInvalida(Invalida::TextoVazio),
             ErroCivil::EntradaInvalida(Invalida::LimiteExcedido),
+            ErroCivil::EntradaInvalida(Invalida::ContornoSeCruza),
         ];
         for g in GRANDEZAS {
             v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));

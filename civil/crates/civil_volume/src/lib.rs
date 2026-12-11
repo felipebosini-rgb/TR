@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod barragem_aterro;
+mod cava;
 mod ensecadeira;
 mod entrada;
 mod entre_superficies;
@@ -24,6 +25,7 @@ pub use barragem_aterro::{
     AreasSecaoBarragemAterro, EntradaVolumeBarragemAterro, LinhaVolumeBarragemAterro,
     RelatorioVolumeBarragemAterro, VolumesBarragemAterro,
 };
+pub use cava::{AvisoVolumeCava, RelatorioCava, volume_da_cava};
 pub use ensecadeira::{
     AreasSecaoEnsecadeira, EntradaVolumeEnsecadeira, LinhaVolumeEnsecadeira,
     RelatorioVolumeEnsecadeira, VolumesEnsecadeira,
