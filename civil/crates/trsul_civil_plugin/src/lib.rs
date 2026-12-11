@@ -16,6 +16,7 @@ mod faixa;
 mod hidraulica;
 mod importar_landxml;
 mod landxml_dwg;
+mod leitura_nativa;
 mod manifesto;
 mod painel;
 mod projeto;
@@ -29,6 +30,7 @@ mod secoes;
 mod sondas;
 #[cfg(test)]
 mod teste_host;
+mod usar_desenho;
 mod volumes;
 
 use ocs_plugin_api::host::{BuiltinPlugin, HostApi};

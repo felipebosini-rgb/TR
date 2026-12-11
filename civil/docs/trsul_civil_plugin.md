@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 5 grupos (`Terreno`, `Eixo e perfil`, `Desvio`, `Resultados`, `Projeto`) e 14 botões (3+4+3+2+2), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 5 grupos (`Terreno`, `Eixo e perfil`, `Desvio`, `Resultados`, `Projeto`) e 15 botões (4+4+3+2+2, incluindo "Usar desenho" no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -200,6 +200,16 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Projeto incompleto é aceito (D1): com o talude em rocha vazio e sem `superficie.rocha`, a seção grava;
   importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
 - Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
+
+## Objetos nativos do desenho (`TRS_USARDESENHO` e `leitura_nativa`)
+- `leitura_nativa`: converte objetos civis nativos (`EntityType::Extended` / `ArchEntityData`) do documento em `Entrada` do `civil_cli` usando a origem local de `civil_base::origem`:
+  - `TinSurface` (`tin_surface()` ou `tin_snapshot()`): filtra apenas triângulos visíveis (`is_visible()`), compacta vértices descartando órfãos e recusa superfície não triangulada (`"a superfície «X» ainda não foi triangulada"`).
+  - `Alignment` (`alignment_pieces_with_curvature()` e `alignment_start_station()`): converte segmentos `Line` e `Curve` (sinal de curvatura negativo = horário) para `ElementoPlanta` e recusa `Spiral` ou outro elemento não suportado (`"o eixo «X» tem um elemento que o TRSul não calcula (espiral)"`).
+  - `Profile` (`profile_pvis()` e `profile_alignment()`): associa o perfil ao eixo pelo handle e converte PVIs (`point.x` = estaca, `point.y` = cota, `curve_length` = comprimento da parábola simétrica).
+- `TRS_USARDESENHO` (etapas: `TRS_USARDESENHO` → `TRS_USARDESENHO_EXECUTAR`): lista superfícies TIN, eixos e perfis nativos do desenho na janela `"TRSul: usar objetos do desenho"`, grava `fonte = desenho`, `superficie.terreno`, `superficie.rocha`, `eixo` e `perfil` no grupo de desfazer `"TRSul: usar desenho"`, sem desenhar entidades.
+- **Regra D5**: a janela inclui a caixa obrigatória `"Este desenho é uma cópia de trabalho do TRSul (não é o DWG original do Civil 3D)"`. Sem marcá-la, `TRS_USARDESENHO` recusa gravar o projeto (e avisa especialmente se houver objetos `AECC_*` sem projeto TRSul).
+- `projeto_para_calcular` devolve a fonte (`LandXml` ou `Desenho(DadosNativosBrutos)`); quando `fonte = desenho`, lê os objetos nativos na chamada do comando e executa conversão e cálculo dentro do fio com pulso. `TRS_CANALDESVIO`, `TRS_SECOES`, `TRS_VOLUMES`, `TRS_HIDRAULICA` e `TRS_EXPORTARLANDXML` usam a fonte devolvida mantendo o caminho `fonte = landxml` inalterado.
+- Roteiro de integração: `scripts/plugin_nativo.py` (casos N1 a N7), rodado pelo `ci.sh` quando `OCS_BIN` está definido.
 
 ## TRS_CANALDESVIO
 - Sem janela. Lê o projeto do desenho (XRecord `PROJETO`) e o LandXML (XRecord `LANDXML`), calcula

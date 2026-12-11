@@ -10,6 +10,7 @@ use crate::manifesto::texto_versao;
 use crate::projeto;
 use crate::secao_tipo;
 use crate::secoes;
+use crate::usar_desenho;
 use crate::volumes;
 
 /// Prefixo dos comandos descartáveis do passo 4.0 (só com a feature `sondas`).
@@ -28,6 +29,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     volumes::COMANDO,
     hidraulica::COMANDO,
     secao_tipo::COMANDO,
+    usar_desenho::COMANDO,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -93,6 +95,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(secao_tipo::COMANDO_EXECUTAR) {
         secao_tipo::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO) {
+        usar_desenho::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(usar_desenho::COMANDO_EXECUTAR) {
+        usar_desenho::executar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

@@ -3,7 +3,7 @@
 //! terreno, na camada `TRS-DESVIO-TERRENO-FINAL`, desligada), a partir do projeto do desenho. Sem
 //! janela: lê o projeto, calcula num fio com pulso, apaga o que é deste comando e desenha.
 
-use civil_cli::{ErroCli, TerrenoFinalDoProjeto, estaca_texto, terreno_final_do_projeto};
+use civil_cli::{ErroCli, TerrenoFinalDoProjeto, estaca_texto, terreno_final_do_projeto_com};
 use ocs_plugin_api::host::HostApi;
 
 use crate::canal_escrita::{Camada, desenhar};
@@ -11,7 +11,7 @@ use crate::desenho_canal::{
     CAMADA_CANAL, CAMADA_ESCAVACAO, CAMADA_TERRENO_FINAL, Peca, pecas_da_planta,
     pecas_do_terreno_final,
 };
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
@@ -30,7 +30,7 @@ const CLASSES: [&str; 6] = [
 
 /// Executa `TRS_CANALDESVIO`. Os erros saem por `push_error`, com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -39,7 +39,8 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     };
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "calculando o corredor", move || {
-        let terreno = terreno_final_do_projeto(&para_o_fio)?;
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        let terreno = terreno_final_do_projeto_com(&para_o_fio, &entrada)?;
         let (mut pecas, mut avisos) = pecas_da_planta(&terreno.corredor, &para_o_fio);
         if let Some(tin) = &terreno.terreno_final {
             let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
@@ -202,14 +203,14 @@ mod testes {
 
     /// Faces da malha de escavação do plano, pelo próprio cálculo (não repete o número da TIN).
     fn faces_da_malha(h: &FakeHost) -> usize {
-        let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
+        let (projeto, _, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
         let c = civil_cli::corredor_do_projeto(&projeto).unwrap();
         c.corredor.escavacao().numero_de_triangulos()
     }
 
     /// Faces do terreno final do plano, pelo próprio cálculo do `civil_cli`.
     fn faces_do_terreno_final(h: &FakeHost) -> usize {
-        let (projeto, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
+        let (projeto, _, _) = crate::projeto_calculo::projeto_para_calcular(h).unwrap();
         let t = civil_cli::terreno_final_do_projeto(&projeto).unwrap();
         t.terreno_final.unwrap().numero_de_triangulos()
     }

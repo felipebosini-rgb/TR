@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Instant;
 
+#[cfg(test)]
+use civil_cli::hidraulica_do_projeto;
 use civil_cli::projeto::conferir_rascunho;
-use civil_cli::{Corpo, ErroCli, hidraulica_do_projeto};
+use civil_cli::{Corpo, ErroCli, hidraulica_do_projeto_com};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
 
@@ -21,7 +23,7 @@ use crate::painel::{
     sem_repetir, situacao_hidraulica,
 };
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::projeto_texto::{CABECALHO, definir, valor};
 use crate::pulso::com_pulso;
 
@@ -485,7 +487,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: Dados) {
 /// Calcula a hidráulica do projeto gravado e mostra o painel e o CSV. `ja_mostrados` são os avisos
 /// da conferência, que já saíram: o cálculo não os repete.
 fn calcular_e_mostrar(host: &mut dyn HostApi, ja_mostrados: &[String]) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_HIDRAULICA);
@@ -495,7 +497,8 @@ fn calcular_e_mostrar(host: &mut dyn HostApi, ja_mostrados: &[String]) {
     };
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "calculando a hidráulica", move || {
-        hidraulica_do_projeto(&para_o_fio)
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        hidraulica_do_projeto_com(&para_o_fio, &entrada)
     });
     let resultado: Result<Corpo, ErroCli> = match calculado {
         None => {

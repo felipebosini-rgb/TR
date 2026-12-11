@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use civil_cli::{Carimbo, ErroCli, SaidaExportar, exportar_do_projeto, ficha_secao_tipo};
+use civil_cli::{Carimbo, ErroCli, SaidaExportar, exportar_do_projeto_com, ficha_secao_tipo};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
 
@@ -22,7 +22,7 @@ use crate::canal::avisos;
 use crate::csv_saida::{caminho_do_desenho, gravar_csv, nome_do_desenho};
 use crate::importar_landxml::{Guarda, guardar, tirar};
 use crate::projeto::{caminho_completo, caminho_do_campo, texto_do_desenho, vencido};
-use crate::projeto_calculo::projeto_para_calcular;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário.
@@ -166,7 +166,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 /// Calcula o projeto e grava o XML em `caminho` e a ficha ao lado. Erros e avisos saem pelo host.
 /// O desenho não é tocado: nenhuma entidade, nenhum XRecord, nenhum grupo de desfazer.
 pub(crate) fn executar_com(host: &mut dyn HostApi, caminho: &Path) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, fonte, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -179,7 +179,13 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, caminho: &Path) {
         .map_or(0, |d| d.as_secs());
     let para_o_fio = projeto.clone();
     let calculado = com_pulso(host, "exportando o LandXML", move || {
-        let saida = exportar_do_projeto(&para_o_fio, &nome, Carimbo::de_segundos_unix(agora))?;
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
+        let saida = exportar_do_projeto_com(
+            &para_o_fio,
+            &entrada,
+            &nome,
+            Carimbo::de_segundos_unix(agora),
+        )?;
         let ficha = ficha_secao_tipo(&para_o_fio);
         Ok::<(SaidaExportar, String), ErroCli>((saida, ficha))
     });

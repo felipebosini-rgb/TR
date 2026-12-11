@@ -6,7 +6,7 @@ use civil_alinhamento::{EixoPlanta, PerfilProjeto};
 use civil_base::Origem;
 use civil_secao::Corredor;
 
-use crate::comum::{ErroCli, calcular};
+use crate::comum::{Entrada, ErroCli, calcular_com, entrada_do_landxml};
 use crate::projeto::Projeto;
 
 /// Corredor calculado a partir de um Projeto, para quem desenha (plugin).
@@ -30,7 +30,20 @@ pub struct CorredorDoProjeto {
 /// Erro do LandXML, do eixo e do perfil, ou do corredor (código 1). Os avisos da leitura do
 /// projeto saem junto com o erro, antes dele.
 pub fn corredor_do_projeto(projeto: &Projeto) -> Result<CorredorDoProjeto, ErroCli> {
-    let calculo = calcular(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let entrada = entrada_do_landxml(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    corredor_do_projeto_com(projeto, &entrada)
+}
+
+/// Calcula o corredor de um [`Projeto`] com uma [`Entrada`] já carregada, sem CSV.
+///
+/// # Erros
+/// Erro do corredor (código 1). Os avisos da leitura do projeto saem antes do erro.
+pub fn corredor_do_projeto_com(
+    projeto: &Projeto,
+    entrada: &Entrada,
+) -> Result<CorredorDoProjeto, ErroCli> {
+    let calculo =
+        calcular_com(projeto, entrada).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
     let mut avisos = projeto.avisos.clone();
     avisos.extend(calculo.avisos);
     Ok(CorredorDoProjeto {

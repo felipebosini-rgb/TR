@@ -51,6 +51,13 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../icones/importar_landxml.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_USARDESENHO",
+                rotulo: "Usar desenho",
+                comando: "TRS_USARDESENHO",
+                grande: false,
+                icone: include_bytes!("../icones/usar_desenho.svg"),
+            },
         ],
     },
     GrupoDef {
@@ -242,8 +249,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![3, 4, 3, 2, 2]);
-        assert_eq!(contagens.iter().sum::<usize>(), 14);
+        assert_eq!(contagens, vec![4, 4, 3, 2, 2]);
+        assert_eq!(contagens.iter().sum::<usize>(), 15);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -269,6 +276,7 @@ mod tests {
                     ("Importar pontos", "IMPORTPOINTS"),
                     ("Criar superfície", "CREATESURFACE"),
                     ("Importar LandXML", "TRS_IMPORTARLANDXML"),
+                    ("Usar desenho", "TRS_USARDESENHO"),
                 ],
             ),
             (

@@ -11,7 +11,7 @@ use civil_landxml::{
 use civil_superficie::{AvisosColagem, Tin, colar};
 
 use crate::cmd_corredor::CorredorDoProjeto;
-use crate::comum::{Corpo, ErroCli, calcular, ler_projeto};
+use crate::comum::{Corpo, Entrada, ErroCli, calcular_com, entrada_do_landxml, ler_projeto};
 use crate::formato::{CASAS_METRICAS, celula, fixo};
 use crate::projeto::{ParametrosDoLado, Projeto};
 
@@ -84,7 +84,20 @@ pub struct TerrenoFinalDoProjeto {
 /// # Erros
 /// Erro do cálculo (código 1), com os avisos da leitura antes dele.
 pub fn terreno_final_do_projeto(projeto: &Projeto) -> Result<TerrenoFinalDoProjeto, ErroCli> {
-    let calculo = calcular(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let entrada = entrada_do_landxml(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    terreno_final_do_projeto_com(projeto, &entrada)
+}
+
+/// Calcula o corredor e cola a escavação no terreno usando uma [`Entrada`] já carregada.
+///
+/// # Erros
+/// Erro do cálculo (código 1), com os avisos da leitura antes dele.
+pub fn terreno_final_do_projeto_com(
+    projeto: &Projeto,
+    entrada: &Entrada,
+) -> Result<TerrenoFinalDoProjeto, ErroCli> {
+    let calculo =
+        calcular_com(projeto, entrada).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
     let mut avisos = projeto.avisos.clone();
     avisos.extend(calculo.avisos);
     let (terreno_final, avisos_colagem) =
@@ -130,7 +143,22 @@ pub fn exportar_do_projeto(
     projeto_nome: &str,
     carimbo: Carimbo,
 ) -> Result<SaidaExportar, ErroCli> {
-    let calculo = calcular(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let entrada = entrada_do_landxml(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    exportar_do_projeto_com(projeto, &entrada, projeto_nome, carimbo)
+}
+
+/// Gera o LandXML do canal a partir de um [`Projeto`] e uma [`Entrada`] já carregada.
+///
+/// # Erros
+/// Erro do cálculo, da colagem ou de escrita do LandXML (código 1).
+pub fn exportar_do_projeto_com(
+    projeto: &Projeto,
+    entrada: &Entrada,
+    projeto_nome: &str,
+    carimbo: Carimbo,
+) -> Result<SaidaExportar, ErroCli> {
+    let calculo =
+        calcular_com(projeto, entrada).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
     let mut avisos = projeto.avisos.clone();
     avisos.extend(calculo.avisos.iter().cloned());
     let (terreno_final, avisos_colagem) = colar(&calculo.terreno, calculo.corredor.escavacao())

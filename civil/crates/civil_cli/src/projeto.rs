@@ -50,6 +50,16 @@ impl fmt::Display for ErroProjeto {
 
 impl std::error::Error for ErroProjeto {}
 
+/// Origem dos dados geométricos do projeto (superfícies, eixo e perfil).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fonte {
+    /// Lê de um arquivo LandXML (padrão).
+    #[default]
+    LandXml,
+    /// Lê dos objetos civis nativos do próprio desenho no CAD.
+    Desenho,
+}
+
 /// Sentido do escoamento em relação às estacas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sentido {
@@ -163,7 +173,9 @@ pub enum ElementoDaAducao {
 pub struct Projeto {
     /// Pasta do `projeto.txt` (base dos caminhos relativos).
     pub pasta: PathBuf,
-    /// Caminho do LandXML.
+    /// Origem dos dados geométricos (`landxml` ou `desenho`).
+    pub fonte: Fonte,
+    /// Caminho do LandXML (vazio quando `fonte = desenho`).
     pub landxml: PathBuf,
     /// Nome da superfície do terreno.
     pub superficie_terreno: String,
@@ -223,6 +235,7 @@ const CHAVES_POR_LADO: [&str; 8] = [
 
 /// Chaves fixas (fora as de lado e as `aducao.N`).
 const CHAVES_FIXAS: &[&str] = &[
+    "fonte",
     "landxml",
     "superficie.terreno",
     "superficie.rocha",
@@ -292,7 +305,8 @@ fn chave_conhecida(chave: &str) -> bool {
 fn chave_de_texto(chave: &str) -> bool {
     matches!(
         chave,
-        "landxml"
+        "fonte"
+            | "landxml"
             | "superficie.terreno"
             | "superficie.rocha"
             | "eixo"
@@ -469,14 +483,32 @@ impl Projeto {
     /// `aducao.vazao` e `aducao.queda_bruta` quando há qualquer `aducao.*`).
     pub fn ler(texto: &str, pasta: &Path) -> Result<Projeto, ErroProjeto> {
         let mapa = Mapa::ler(texto)?;
-        let caminho = |chave: &str| -> Result<PathBuf, ErroProjeto> {
-            let t = mapa
-                .texto(chave)
-                .ok_or_else(|| ErroProjeto::geral(format!("falta a chave `{chave}`")))?;
-            let p = PathBuf::from(t);
-            Ok(if p.is_absolute() { p } else { pasta.join(p) })
+        let fonte = match mapa.texto("fonte") {
+            None | Some("landxml") => Fonte::LandXml,
+            Some("desenho") => Fonte::Desenho,
+            Some(outro) => {
+                return Err(ErroProjeto::em(
+                    mapa.linha("fonte").unwrap_or(0),
+                    format!("`fonte`: «{outro}» não é `landxml` nem `desenho`"),
+                ));
+            }
         };
-        let landxml = caminho("landxml")?;
+        let mut avisos = mapa.avisos.clone();
+        let landxml = match fonte {
+            Fonte::LandXml => {
+                let t = mapa
+                    .texto("landxml")
+                    .ok_or_else(|| ErroProjeto::geral("falta a chave `landxml`"))?;
+                let p = PathBuf::from(t);
+                if p.is_absolute() { p } else { pasta.join(p) }
+            }
+            Fonte::Desenho => {
+                if mapa.texto("landxml").is_some() {
+                    avisos.push("landxml ignorado porque fonte = desenho".to_owned());
+                }
+                PathBuf::new()
+            }
+        };
         let superficie_terreno = mapa
             .texto("superficie.terreno")
             .ok_or_else(|| ErroProjeto::geral("falta a chave `superficie.terreno`"))?
@@ -568,6 +600,7 @@ impl Projeto {
         }
         Ok(Projeto {
             pasta: pasta.to_path_buf(),
+            fonte,
             landxml,
             superficie_terreno,
             superficie_rocha,
@@ -588,7 +621,7 @@ impl Projeto {
             vazao_aducao,
             queda_bruta,
             aducao,
-            avisos: mapa.avisos,
+            avisos,
         })
     }
 }
@@ -864,8 +897,9 @@ pub fn conferir_rascunho(texto: &str) -> Result<Vec<String>, ErroProjeto> {
     if !texto.is_empty() && !texto.ends_with('\n') {
         completo.push('\n');
     }
+    let fonte_desenho = mapa.texto("fonte") == Some("desenho");
     for chave in CHAVES_OBRIGATORIAS {
-        if mapa.itens.contains_key(chave) {
+        if mapa.itens.contains_key(chave) || (chave == "landxml" && fonte_desenho) {
             continue;
         }
         let provisorio = match chave {

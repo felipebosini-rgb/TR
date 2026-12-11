@@ -6,7 +6,9 @@ use civil_volume::{
     SemissomaPorEstaca, entre_superficies,
 };
 
-use crate::comum::{Corpo, ErroCli, calcular, estaca_texto, ler_projeto};
+use crate::comum::{
+    Corpo, Entrada, ErroCli, calcular_com, entrada_do_landxml, estaca_texto, ler_projeto,
+};
 use crate::formato::{CASAS_METRICAS, fixo, fixo_opcional};
 use crate::projeto::Projeto;
 
@@ -27,11 +29,20 @@ pub fn superficies(caminho_projeto: &str) -> Result<Corpo, ErroCli> {
 /// Erro do LandXML, do corredor, da semissoma ou do volume entre superfícies (código 1). Os
 /// avisos da leitura do projeto saem junto com o erro, antes dele.
 pub fn superficies_do_projeto(projeto: &Projeto) -> Result<Corpo, ErroCli> {
-    calcular_superficies(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+    let entrada = entrada_do_landxml(projeto).map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    superficies_do_projeto_com(projeto, &entrada)
 }
 
-fn calcular_superficies(projeto: &Projeto) -> Result<Corpo, ErroCli> {
-    let calculo = calcular(projeto)?;
+/// Calcula o volume entre superfícies de um [`Projeto`] com uma [`Entrada`] já carregada.
+///
+/// # Erros
+/// Erro do corredor, da semissoma ou do volume entre superfícies (código 1).
+pub fn superficies_do_projeto_com(projeto: &Projeto, entrada: &Entrada) -> Result<Corpo, ErroCli> {
+    calcular_superficies(projeto, entrada).map_err(|e| e.com_avisos_antes(&projeto.avisos))
+}
+
+fn calcular_superficies(projeto: &Projeto, entrada: &Entrada) -> Result<Corpo, ErroCli> {
+    let calculo = calcular_com(projeto, entrada)?;
     let material = projeto.revestimento.as_ref().map(|r| r.material.clone());
     let entrada = EntradaVolume::do_corredor(&calculo.corredor)
         .map_err(|e| ErroCli::dados(format!("áreas das seções: {e}")))?
