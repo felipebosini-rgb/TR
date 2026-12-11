@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use civil_base::{Estaca, INTERVALO_PADRAO};
-use civil_secao::FAIXA_PADRAO;
+use civil_secao::{FAIXA_PADRAO, MAX_ZONAS_ENSECADEIRA};
 
 use crate::formato::ler_numero;
 
@@ -168,6 +168,86 @@ pub enum ElementoDaAducao {
     },
 }
 
+/// Definição da crista de uma ensecadeira no `projeto.txt`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CristaDaEnsecadeira {
+    /// Cota fixa constante, em m.
+    CotaFixa(f64),
+    /// Nome de perfil longitudinal no LandXML.
+    Perfil(String),
+}
+
+/// Zona interna de uma ensecadeira no `projeto.txt` (`ensecadeira.<id>.zona.<N>`).
+#[derive(Debug, Clone)]
+pub struct ZonaDaEnsecadeira {
+    /// Linha do arquivo.
+    pub linha: usize,
+    /// Nome da zona.
+    pub nome: String,
+    /// Nome do material de aterro.
+    pub material: String,
+    /// Afastamento do centro do topo em relação ao eixo, em m.
+    pub afastamento: f64,
+    /// Largura do topo da zona, em m (`>= 0`).
+    pub largura_topo: f64,
+    /// Rebaixo do topo em relação à crista, em m (`>= 0`).
+    pub rebaixo_topo: f64,
+    /// Talude de montante (`H:V`, `>= 0`; zero = face vertical).
+    pub talude_montante: f64,
+    /// Talude de jusante (`H:V`, `>= 0`; zero = face vertical).
+    pub talude_jusante: f64,
+}
+
+/// Trincheira de vedação de uma ensecadeira no `projeto.txt`.
+#[derive(Debug, Clone)]
+pub struct TrincheiraDaEnsecadeira {
+    /// Largura do fundo sobre a rocha, em m (`> 0`).
+    pub largura_fundo: f64,
+    /// Talude das paredes (`H:V`, `> 0`).
+    pub talude: f64,
+    /// Afastamento do centro do fundo em relação ao eixo, em m.
+    pub afastamento: f64,
+    /// Nome do material de preenchimento.
+    pub material: String,
+}
+
+/// Parâmetros de uma ensecadeira nomeada no `projeto.txt` (`ensecadeira.<id>.*`).
+#[derive(Debug, Clone)]
+pub struct EnsecadeiraDoProjeto {
+    /// Identificador curto usado nas chaves (`ensecadeira.<id>.*`).
+    pub id: String,
+    /// Nome único da ensecadeira (padrão = `id`).
+    pub nome: String,
+    /// Nome do alinhamento próprio, se informado (senão usa `Projeto::eixo`).
+    pub eixo: Option<String>,
+    /// Definição da cota da crista (fixa ou por perfil).
+    pub crista: CristaDaEnsecadeira,
+    /// Largura da crista, em m (`> 0`).
+    pub largura_crista: f64,
+    /// Afastamento do centro da crista em relação ao eixo, em m.
+    pub afastamento_crista: f64,
+    /// Talude de montante (`H:V`, `> 0`).
+    pub talude_montante: f64,
+    /// Talude de jusante (`H:V`, `> 0`).
+    pub talude_jusante: f64,
+    /// Nome do material da casca externa.
+    pub material_casca: String,
+    /// Zonas internas em ordem de prioridade (0 a 8).
+    pub zonas: Vec<ZonaDaEnsecadeira>,
+    /// Espessura de limpeza do terreno, em m (`>= 0`).
+    pub espessura_limpeza: f64,
+    /// Trincheira de vedação opcional.
+    pub trincheira: Option<TrincheiraDaEnsecadeira>,
+    /// Faixa de busca lateral, em m (`> 0`).
+    pub faixa_busca: f64,
+    /// Estaca inicial específica da ensecadeira, se informada.
+    pub estaca_inicio: Option<Estaca>,
+    /// Estaca final específica da ensecadeira, se informada.
+    pub estaca_fim: Option<Estaca>,
+    /// Intervalo de cálculo específico da ensecadeira, em m, se informado.
+    pub intervalo: Option<f64>,
+}
+
 /// O `projeto.txt` lido e validado.
 #[derive(Debug, Clone)]
 pub struct Projeto {
@@ -216,6 +296,8 @@ pub struct Projeto {
     pub queda_bruta: Option<f64>,
     /// Elementos da adução, em ordem.
     pub aducao: Vec<ElementoDaAducao>,
+    /// Ensecadeiras nomeadas do projeto, na ordem de aparição no arquivo.
+    pub ensecadeiras: Vec<EnsecadeiraDoProjeto>,
     /// Avisos da leitura (com a linha), por exemplo número que parece separador de milhar.
     pub avisos: Vec<String>,
 }
@@ -260,6 +342,7 @@ const CHAVES_FIXAS: &[&str] = &[
 
 #[derive(Debug, Clone, Copy)]
 enum Dominio {
+    Qualquer,
     NaoNegativo,
     Positivo,
 }
@@ -267,6 +350,7 @@ enum Dominio {
 impl Dominio {
     fn aceita(self, v: f64) -> bool {
         match self {
+            Dominio::Qualquer => v.is_finite(),
             Dominio::NaoNegativo => v >= 0.0,
             Dominio::Positivo => v > 0.0,
         }
@@ -274,6 +358,7 @@ impl Dominio {
 
     fn exigencia(self) -> &'static str {
         match self {
+            Dominio::Qualquer => "um número finito",
             Dominio::NaoNegativo => "um número maior ou igual a zero",
             Dominio::Positivo => "um número maior que zero",
         }
@@ -285,6 +370,10 @@ struct Mapa {
     itens: BTreeMap<String, (usize, String)>,
     /// Quantidade de `aducao.N` lidos, na ordem.
     aducoes: usize,
+    /// Identificadores de ensecadeiras na ordem de primeira aparição.
+    ensecadeira_ids: Vec<String>,
+    /// Quantidade de `ensecadeira.<id>.zona.N` lidas por id.
+    zonas_por_ensecadeira: BTreeMap<String, usize>,
     /// Avisos da leitura, na ordem das linhas.
     avisos: Vec<String>,
 }
@@ -358,6 +447,8 @@ impl Mapa {
         let mut mapa = Mapa {
             itens: BTreeMap::new(),
             aducoes: 0,
+            ensecadeira_ids: Vec::new(),
+            zonas_por_ensecadeira: BTreeMap::new(),
             avisos: Vec::new(),
         };
         for (indice, bruta) in texto.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -378,7 +469,8 @@ impl Mapa {
                 return Err(ErroProjeto::em(linha, "falta o nome da chave antes do `=`"));
             }
             let e_aducao = numero_da_aducao(chave);
-            if e_aducao.is_none() && !chave_conhecida(chave) {
+            let e_ensecadeira = chave_de_ensecadeira(chave);
+            if e_aducao.is_none() && e_ensecadeira.is_none() && !chave_conhecida(chave) {
                 return Err(ErroProjeto::em(
                     linha,
                     format!("chave desconhecida `{chave}`"),
@@ -415,6 +507,41 @@ impl Mapa {
                             mapa.avisos.extend(aviso_de_milhar(linha, &rotulo, v));
                         }
                     }
+                }
+            } else if let Some((id, subchave)) = e_ensecadeira {
+                if !mapa.ensecadeira_ids.iter().any(|x| x == id) {
+                    mapa.ensecadeira_ids.push(id.to_owned());
+                }
+                if let Some(n) = numero_da_zona(subchave) {
+                    let atual = mapa.zonas_por_ensecadeira.get(id).copied().unwrap_or(0);
+                    if n == 0 || n > MAX_ZONAS_ENSECADEIRA {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a                                  {MAX_ZONAS_ENSECADEIRA})"
+                            ),
+                        ));
+                    }
+                    if n != atual + 1 {
+                        return Err(ErroProjeto::em(
+                            linha,
+                            format!(
+                                "`{chave}` fora de ordem: as zonas da ensecadeira «{id}» são                                  contíguas e em ordem, esperado `ensecadeira.{id}.zona.{}`",
+                                atual + 1
+                            ),
+                        ));
+                    }
+                    mapa.zonas_por_ensecadeira.insert(id.to_owned(), n);
+                    for parte in valor.split(';') {
+                        if let Some((nome, v)) = parte.split_once('=') {
+                            let rotulo = format!("{chave}: {}", nome.trim());
+                            if !matches!(nome.trim(), "nome" | "material") {
+                                mapa.avisos.extend(aviso_de_milhar(linha, &rotulo, v));
+                            }
+                        }
+                    }
+                } else if !subchave_ensecadeira_de_texto(subchave) {
+                    mapa.avisos.extend(aviso_de_milhar(linha, chave, valor));
                 }
             } else if !chave_de_texto(chave) {
                 mapa.avisos.extend(aviso_de_milhar(linha, chave, valor));
@@ -549,13 +676,30 @@ impl Projeto {
         };
         let estaca_inicio = estaca("estacas.inicio")?;
         let estaca_fim = estaca("estacas.fim")?;
-        let largura_fundo = mapa.exigir("secao.largura_fundo", Dominio::NaoNegativo)?;
-        let faixa_busca = mapa
-            .numero("secao.faixa_busca", Dominio::Positivo)?
-            .unwrap_or(FAIXA_PADRAO);
+        let tem_canal = mapa.itens.keys().any(|k| k.starts_with("secao."));
+        let tem_ensecadeiras = !mapa.ensecadeira_ids.is_empty();
         let com_rocha = superficie_rocha.is_some();
-        let esquerdo = lado(&mapa, "esquerdo", com_rocha)?;
-        let direito = lado(&mapa, "direito", com_rocha)?;
+        let (largura_fundo, faixa_busca, esquerdo, direito) = if tem_canal || !tem_ensecadeiras {
+            let lf = mapa.exigir("secao.largura_fundo", Dominio::NaoNegativo)?;
+            let fb = mapa
+                .numero("secao.faixa_busca", Dominio::Positivo)?
+                .unwrap_or(FAIXA_PADRAO);
+            let esq = lado(&mapa, "esquerdo", com_rocha)?;
+            let dir = lado(&mapa, "direito", com_rocha)?;
+            (lf, fb, esq, dir)
+        } else {
+            let neutro = ParametrosDoLado {
+                talude_rocha: 0.0,
+                berma_rocha_altura: 0.0,
+                berma_rocha_largura: 0.0,
+                largura_transicao: 0.0,
+                talude_solo: 0.0,
+                berma_solo_altura: 0.0,
+                berma_solo_largura: 0.0,
+                talude_aterro: 0.0,
+            };
+            (0.0, FAIXA_PADRAO, neutro, neutro)
+        };
         let revestimento = revestimento(&mapa)?;
         let sentido = match mapa.texto("canal.sentido") {
             None | Some("crescente") => Sentido::Crescente,
@@ -598,6 +742,7 @@ impl Projeto {
                 }
             }
         }
+        let ensecadeiras = ler_ensecadeiras(&mapa, comprimento_estaca)?;
         Ok(Projeto {
             pasta: pasta.to_path_buf(),
             fonte,
@@ -621,6 +766,7 @@ impl Projeto {
             vazao_aducao,
             queda_bruta,
             aducao,
+            ensecadeiras,
             avisos,
         })
     }
@@ -911,4 +1057,259 @@ pub fn conferir_rascunho(texto: &str) -> Result<Vec<String>, ErroProjeto> {
         let _ = writeln!(completo, "{chave} = {provisorio}");
     }
     Projeto::ler(&completo, Path::new("")).map(|projeto| projeto.avisos)
+}
+
+const SUBCHAVES_ENSECADEIRA: &[&str] = &[
+    "nome",
+    "eixo",
+    "cota_crista",
+    "perfil",
+    "largura_crista",
+    "afastamento_crista",
+    "talude_montante",
+    "talude_jusante",
+    "material_casca",
+    "espessura_limpeza",
+    "faixa_busca",
+    "estacas.inicio",
+    "estacas.fim",
+    "estacas.intervalo",
+    "trincheira.largura_fundo",
+    "trincheira.talude",
+    "trincheira.afastamento",
+    "trincheira.material",
+];
+
+fn numero_da_zona(subchave: &str) -> Option<usize> {
+    let resto = subchave.strip_prefix("zona.")?;
+    let n: usize = resto.parse().ok()?;
+    (subchave == format!("zona.{n}")).then_some(n)
+}
+
+fn chave_de_ensecadeira(chave: &str) -> Option<(&str, &str)> {
+    let resto = chave.strip_prefix("ensecadeira.")?;
+    let (id, sub) = resto.split_once('.')?;
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if SUBCHAVES_ENSECADEIRA.contains(&sub) || numero_da_zona(sub).is_some() {
+        Some((id, sub))
+    } else {
+        None
+    }
+}
+
+fn subchave_ensecadeira_de_texto(subchave: &str) -> bool {
+    matches!(
+        subchave,
+        "nome"
+            | "eixo"
+            | "perfil"
+            | "material_casca"
+            | "trincheira.material"
+            | "estacas.inicio"
+            | "estacas.fim"
+    )
+}
+
+fn ler_ensecadeiras(
+    mapa: &Mapa,
+    comprimento_estaca: f64,
+) -> Result<Vec<EnsecadeiraDoProjeto>, ErroProjeto> {
+    let mut lista = Vec::with_capacity(mapa.ensecadeira_ids.len());
+    for id in &mapa.ensecadeira_ids {
+        let ch = |sub: &str| format!("ensecadeira.{id}.{sub}");
+        let nome = mapa.texto(&ch("nome")).unwrap_or(id).to_owned();
+        if lista.iter().any(|e: &EnsecadeiraDoProjeto| e.nome == nome) {
+            return Err(ErroProjeto::geral(format!(
+                "nome de ensecadeira repetido: «{nome}»"
+            )));
+        }
+
+        let cota_fixa = mapa.numero(&ch("cota_crista"), Dominio::Qualquer)?;
+        let perfil = mapa.texto(&ch("perfil")).map(str::to_owned);
+        let crista = match (cota_fixa, perfil) {
+            (Some(z), None) => CristaDaEnsecadeira::CotaFixa(z),
+            (None, Some(pf)) => CristaDaEnsecadeira::Perfil(pf),
+            (Some(_), Some(_)) => {
+                return Err(ErroProjeto::geral(format!(
+                    "ensecadeira «{nome}»: informe apenas `{}` ou `{}`, não os dois",
+                    ch("cota_crista"),
+                    ch("perfil")
+                )));
+            }
+            (None, None) => {
+                return Err(ErroProjeto::geral(format!(
+                    "ensecadeira «{nome}»: falta `{}` ou `{}`",
+                    ch("cota_crista"),
+                    ch("perfil")
+                )));
+            }
+        };
+
+        let largura_crista = mapa.exigir(&ch("largura_crista"), Dominio::Positivo)?;
+        let afastamento_crista = mapa
+            .numero(&ch("afastamento_crista"), Dominio::Qualquer)?
+            .unwrap_or(0.0);
+        let talude_montante = mapa.exigir(&ch("talude_montante"), Dominio::Positivo)?;
+        let talude_jusante = mapa.exigir(&ch("talude_jusante"), Dominio::Positivo)?;
+        let material_casca = mapa
+            .texto(&ch("material_casca"))
+            .ok_or_else(|| ErroProjeto::geral(format!("falta a chave `{}`", ch("material_casca"))))?
+            .to_owned();
+        let espessura_limpeza = mapa
+            .numero(&ch("espessura_limpeza"), Dominio::NaoNegativo)?
+            .unwrap_or(0.0);
+        let faixa_busca = mapa
+            .numero(&ch("faixa_busca"), Dominio::Positivo)?
+            .unwrap_or(FAIXA_PADRAO);
+
+        let estaca_opt = |sub: &str| -> Result<Option<Estaca>, ErroProjeto> {
+            let chave = ch(sub);
+            let Some((linha, texto)) = mapa.itens.get(&chave) else {
+                return Ok(None);
+            };
+            if let Some(m) = ler_numero(texto) {
+                return Ok(Some(Estaca(m)));
+            }
+            Estaca::ler(texto, comprimento_estaca).map(Some).map_err(|_| {
+                ErroProjeto::em(
+                    *linha,
+                    format!(
+                        "`{chave}`: «{texto}» não é metro nem estaca (exemplos: 250 ou E 12+10,000)"
+                    ),
+                )
+            })
+        };
+        let estaca_inicio = estaca_opt("estacas.inicio")?;
+        let estaca_fim = estaca_opt("estacas.fim")?;
+        let intervalo = mapa.numero(&ch("estacas.intervalo"), Dominio::Positivo)?;
+
+        let n_zonas = mapa.zonas_por_ensecadeira.get(id).copied().unwrap_or(0);
+        let mut zonas = Vec::with_capacity(n_zonas);
+        for n in 1..=n_zonas {
+            let chave_z = ch(&format!("zona.{n}"));
+            if let Some((linha, valor)) = mapa.itens.get(&chave_z) {
+                zonas.push(ler_zona_ensecadeira(&chave_z, n, *linha, valor)?);
+            }
+        }
+
+        let tr_chaves = [
+            ch("trincheira.largura_fundo"),
+            ch("trincheira.talude"),
+            ch("trincheira.afastamento"),
+            ch("trincheira.material"),
+        ];
+        let trincheira = if tr_chaves.iter().any(|c| mapa.itens.contains_key(c)) {
+            Some(TrincheiraDaEnsecadeira {
+                largura_fundo: mapa.exigir(&ch("trincheira.largura_fundo"), Dominio::Positivo)?,
+                talude: mapa.exigir(&ch("trincheira.talude"), Dominio::Positivo)?,
+                afastamento: mapa
+                    .numero(&ch("trincheira.afastamento"), Dominio::Qualquer)?
+                    .unwrap_or(0.0),
+                material: mapa
+                    .texto(&ch("trincheira.material"))
+                    .ok_or_else(|| {
+                        ErroProjeto::geral(format!("falta a chave `{}`", ch("trincheira.material")))
+                    })?
+                    .to_owned(),
+            })
+        } else {
+            None
+        };
+
+        lista.push(EnsecadeiraDoProjeto {
+            id: id.clone(),
+            nome,
+            eixo: mapa.texto(&ch("eixo")).map(str::to_owned),
+            crista,
+            largura_crista,
+            afastamento_crista,
+            talude_montante,
+            talude_jusante,
+            material_casca,
+            zonas,
+            espessura_limpeza,
+            trincheira,
+            faixa_busca,
+            estaca_inicio,
+            estaca_fim,
+            intervalo,
+        });
+    }
+    Ok(lista)
+}
+
+fn ler_zona_ensecadeira(
+    chave: &str,
+    n: usize,
+    linha: usize,
+    valor: &str,
+) -> Result<ZonaDaEnsecadeira, ErroProjeto> {
+    const PERMITIDOS: &[&str] = &[
+        "nome",
+        "material",
+        "afastamento",
+        "largura_topo",
+        "rebaixo_topo",
+        "talude_montante",
+        "talude_jusante",
+    ];
+    let mut itens = BTreeMap::new();
+    for parte in valor.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let Some((nome, v)) = parte.split_once('=') else {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: esperado `campo=valor`, achei «{parte}»"),
+            ));
+        };
+        let (nome, v) = (nome.trim(), v.trim());
+        if !PERMITIDOS.contains(&nome) {
+            return Err(ErroProjeto::em(
+                linha,
+                format!(
+                    "{chave}: campo `{nome}` desconhecido (campos: {})",
+                    PERMITIDOS.join(", ")
+                ),
+            ));
+        }
+        if v.is_empty() {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: o campo `{nome}` está sem valor"),
+            ));
+        }
+        if itens.insert(nome.to_owned(), v.to_owned()).is_some() {
+            return Err(ErroProjeto::em(
+                linha,
+                format!("{chave}: campo `{nome}` repetido"),
+            ));
+        }
+    }
+    let campos = Campos {
+        chave: chave.to_owned(),
+        linha,
+        itens,
+    };
+    let nome = campos
+        .texto("nome")
+        .map_or_else(|| format!("zona.{n}"), str::to_owned);
+    let material = campos
+        .texto("material")
+        .ok_or_else(|| ErroProjeto::em(linha, format!("{chave}: falta o campo `material`")))?
+        .to_owned();
+    Ok(ZonaDaEnsecadeira {
+        linha,
+        nome,
+        material,
+        afastamento: campos
+            .numero("afastamento", Dominio::Qualquer)?
+            .unwrap_or(0.0),
+        largura_topo: campos.exigir("largura_topo", Dominio::NaoNegativo)?,
+        rebaixo_topo: campos
+            .numero("rebaixo_topo", Dominio::NaoNegativo)?
+            .unwrap_or(0.0),
+        talude_montante: campos.exigir("talude_montante", Dominio::NaoNegativo)?,
+        talude_jusante: campos.exigir("talude_jusante", Dominio::NaoNegativo)?,
+    })
 }

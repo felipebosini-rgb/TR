@@ -13,15 +13,19 @@ use crate::revestimento::{Espessuras, envoltoria_inferior, linha_de_escavacao};
 
 /// Contrato de uma seção-tipo.
 pub trait SecaoTipo {
-    /// Aplica a seção-tipo ao perfil transversal com o fundo na cota dada.
+    /// Tipo da seção calculada por esta seção-tipo.
+    type Saida;
+
+    /// Aplica a seção-tipo ao perfil transversal na cota de referência dada
+    /// (cota do fundo no canal; cota da crista na ensecadeira).
     ///
     /// # Erros
-    /// Os de [`SecaoTipoCanal::montar`], sem o lado.
+    /// Os da montagem da seção, sem o lado.
     fn aplicar(
         &self,
         terreno: &PerfilTransversal,
-        cota_fundo: f64,
-    ) -> Result<SecaoCalculada, ErroCivil>;
+        cota_referencia: f64,
+    ) -> Result<Self::Saida, ErroCivil>;
 }
 
 /// Aviso de uma seção (não impede o cálculo).
@@ -475,6 +479,8 @@ fn areas(
 }
 
 impl SecaoTipo for SecaoTipoCanal {
+    type Saida = SecaoCalculada;
+
     fn aplicar(
         &self,
         terreno: &PerfilTransversal,

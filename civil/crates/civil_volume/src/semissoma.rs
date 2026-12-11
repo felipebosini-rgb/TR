@@ -125,7 +125,7 @@ fn avisos(entrada: &EntradaVolume, distancias: &[f64]) -> Vec<AvisoVolume> {
 }
 
 /// Mediana (média dos dois do meio se o número de valores é par); `None` se vazio.
-fn mediana(valores: &[f64]) -> Option<f64> {
+pub(crate) fn mediana(valores: &[f64]) -> Option<f64> {
     let mut ordenados = valores.to_vec();
     ordenados.sort_by(f64::total_cmp);
     let n = ordenados.len();

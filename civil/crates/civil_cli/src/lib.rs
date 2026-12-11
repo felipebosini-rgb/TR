@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 
 mod cmd_corredor;
+mod cmd_ensecadeira;
 mod cmd_exportar;
 mod cmd_hidraulica;
 mod cmd_sumario;
@@ -36,6 +37,10 @@ pub mod projeto;
 pub use civil_landxml::Carimbo;
 pub use civil_superficie::AvisosColagem;
 pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto, corredor_do_projeto_com};
+pub use cmd_ensecadeira::{
+    CorredorEnsecadeiraDoProjeto, corredor_ensecadeira_do_projeto, csv_da_ensecadeira, ensecadeira,
+    ensecadeira_do_projeto,
+};
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,
     exportar_do_projeto_com, terreno_final_do_projeto, terreno_final_do_projeto_com,
@@ -67,6 +72,7 @@ uso:
   trsul-civil exportar PROJETO.txt    LandXML do canal (terreno final, superfície de
                                       escavação, eixo e perfil) para voltar ao Civil 3D
   trsul-civil ficha PROJETO.txt       ficha da seção-tipo (CSV)
+  trsul-civil ensecadeira PROJETO.txt [NOME]  volumes por material da ensecadeira (CSV)
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 
 O resultado é um CSV (separador `;`, vírgula decimal) na saída padrão; no `exportar`, LandXML.
@@ -106,10 +112,15 @@ pub fn executar(args: &[String]) -> Saida {
             "hidraulica" => hidraulica(arquivo),
             "exportar" => exportar(arquivo),
             "ficha" => ficha(arquivo),
+            "ensecadeira" => ensecadeira(arquivo, None),
             outro if e_ajuda(outro) => Err(ErroCli::uso("`ajuda` não leva argumento")),
             outro => Err(ErroCli::uso(format!("comando desconhecido: `{outro}`"))),
         },
+        [c, arquivo, nome] if c == "ensecadeira" => ensecadeira(arquivo, Some(nome)),
         [c, ..] => match c.as_str() {
+            "ensecadeira" => Err(ErroCli::uso(
+                "`ensecadeira` leva o arquivo do projeto e, opcionalmente, o nome/id da ensecadeira",
+            )),
             "sumario" | "volumes" | "superficies" | "hidraulica" | "exportar" | "ficha" => Err(
                 ErroCli::uso(format!("`{c}` leva exatamente um argumento (o arquivo)")),
             ),
@@ -129,7 +140,7 @@ pub fn executar(args: &[String]) -> Saida {
             stderr.push_str(&linha("erro", &e.mensagem));
             if e.codigo == 2 {
                 stderr.push_str(
-                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ajuda> [ARQUIVO]\n",
+                    "uso: trsul-civil <sumario|volumes|superficies|hidraulica|exportar|ficha|ensecadeira|ajuda> [ARQUIVO]\n",
                 );
             }
             Saida {

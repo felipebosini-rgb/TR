@@ -72,7 +72,15 @@ pub(crate) fn projeto_para_calcular(
         "o desenho não tem projeto TRSul; rode TRS_IMPORTARLANDXML e TRS_SECAOTIPO (ou TRS_PROJETO)"
             .to_owned()
     })?;
-    let mut projeto = Projeto::ler(&texto, Path::new(""))
+    projeto_de_texto(host, &texto)
+}
+
+/// Lê e resolve o LandXML de um texto de projeto já pronto em memória.
+pub(crate) fn projeto_de_texto(
+    host: &dyn HostApi,
+    texto: &str,
+) -> Result<(Projeto, Vec<String>), String> {
+    let mut projeto = Projeto::ler(texto, Path::new(""))
         .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;
     let mut avisos = Vec::new();
 

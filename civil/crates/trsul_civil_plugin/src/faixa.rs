@@ -1,11 +1,16 @@
 //! Aba "Usina" na faixa de opções (etapa 4E).
 //!
 //! Os grupos e botões são declarados na tabela estática [`GRUPOS`], facilitando a adição
-//! dos grupos futuros (Pranchas, Ensecadeira e Acessos) sem alterar a lógica de montagem.
+//! dos grupos futuros (Pranchas, Ensecadeira, Acessos, Barragem, Cava, BIM e Armaduras)
+//! sem alterar a lógica de montagem.
 
 use std::sync::OnceLock;
 
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
+
+use crate::ensecadeira;
+use crate::ensecadeira_secoes;
+use crate::ensecadeira_volumes;
 
 /// Definição estática de um botão na faixa.
 struct BotaoDef {
@@ -116,6 +121,27 @@ const GRUPOS: &[GrupoDef] = &[
                 comando: "TRS_SECOES",
                 grande: false,
                 icone: include_bytes!("../icones/secoes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ENSECADEIRA",
+                rotulo: "Ensecadeira",
+                comando: ensecadeira::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/canal_desvio.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ENSECADEIRA_SECOES",
+                rotulo: "Seções Ensec.",
+                comando: ensecadeira_secoes::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/secoes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ENSECADEIRA_VOLUMES",
+                rotulo: "Vol. Ensec.",
+                comando: ensecadeira_volumes::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/volumes.svg"),
             },
         ],
     },
@@ -260,8 +286,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 3, 2, 2, 1]);
-        assert_eq!(contagens.iter().sum::<usize>(), 16);
+        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1]);
+        assert_eq!(contagens.iter().sum::<usize>(), 19);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -305,6 +331,9 @@ mod tests {
                     ("Seção-tipo", "TRS_SECAOTIPO"),
                     ("Canal de desvio", "TRS_CANALDESVIO"),
                     ("Seções", "TRS_SECOES"),
+                    ("Ensecadeira", ensecadeira::COMANDO),
+                    ("Seções Ensec.", ensecadeira_secoes::COMANDO),
+                    ("Vol. Ensec.", ensecadeira_volumes::COMANDO),
                 ],
             ),
             (

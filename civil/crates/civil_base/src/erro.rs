@@ -85,6 +85,10 @@ pub enum Invalida {
     CurvaVerticalSobreposta,
     /// Trechos de uma mesma linha (ex.: topo de rocha numa seção) que se sobrepõem em x.
     TrechosSobrepostos,
+    /// Texto obrigatório vazio (nome de seção, perfil, zona ou material).
+    TextoVazio,
+    /// Quantidade de itens acima do limite aceito (ex.: mais de 8 zonas na ensecadeira).
+    LimiteExcedido,
 }
 
 /// Erro comum a todas as crates de cálculo da extensão civil.
@@ -116,6 +120,8 @@ pub enum ErroCivil {
     /// Áreas calculadas por caminhos diferentes não fecham entre si (defeito interno ou
     /// geometria fora do previsto); o resultado não é confiável.
     AreaInconsistente,
+    /// Trincheira de vedação solicitada sem superfície de topo de rocha no perfil.
+    TrincheiraSemRocha,
 }
 
 impl Grandeza {
@@ -189,6 +195,12 @@ impl fmt::Display for ErroCivil {
                     "áreas da seção não fecham entre si: resultado não confiável"
                 )
             }
+            Self::TrincheiraSemRocha => {
+                write!(
+                    f,
+                    "trincheira de vedação exige superfície de topo de rocha no perfil"
+                )
+            }
             Self::EntradaInvalida(i) => match i {
                 Invalida::NaoFinito(g) => {
                     write!(f, "entrada inválida: {} não é um número finito", g.nome())
@@ -222,6 +234,12 @@ impl fmt::Display for ErroCivil {
                 }
                 Invalida::TrechosSobrepostos => {
                     write!(f, "entrada inválida: trechos sobrepostos")
+                }
+                Invalida::TextoVazio => {
+                    write!(f, "entrada inválida: texto obrigatório vazio")
+                }
+                Invalida::LimiteExcedido => {
+                    write!(f, "entrada inválida: limite máximo de elementos excedido")
                 }
             },
         }
@@ -267,6 +285,7 @@ mod testes {
             ErroCivil::SecoesSeCruzam,
             ErroCivil::RevestimentoNaoCabe,
             ErroCivil::AreaInconsistente,
+            ErroCivil::TrincheiraSemRocha,
             ErroCivil::EntradaInvalida(Invalida::TextoDeEstaca),
             ErroCivil::EntradaInvalida(Invalida::ElementosInsuficientes),
             ErroCivil::EntradaInvalida(Invalida::ElementosDescontinuos),
@@ -274,6 +293,8 @@ mod testes {
             ErroCivil::EntradaInvalida(Invalida::EstacasNaoCrescentes),
             ErroCivil::EntradaInvalida(Invalida::CurvaVerticalSobreposta),
             ErroCivil::EntradaInvalida(Invalida::TrechosSobrepostos),
+            ErroCivil::EntradaInvalida(Invalida::TextoVazio),
+            ErroCivil::EntradaInvalida(Invalida::LimiteExcedido),
         ];
         for g in GRANDEZAS {
             v.push(ErroCivil::EntradaInvalida(Invalida::NaoFinito(g)));

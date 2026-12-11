@@ -14,14 +14,25 @@
 #![forbid(unsafe_code)]
 
 mod corredor;
+mod corredor_ensecadeira;
+mod ensecadeira;
 mod geometria;
 mod montagem;
 mod parametros;
 mod perfil;
 mod revestimento;
 mod secao;
+mod soma;
 
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
+pub use corredor_ensecadeira::{
+    AvisoCorredorEnsecadeira, CorredorEnsecadeira, SecaoEnsecadeiraNoCorredor,
+};
+pub use ensecadeira::{
+    AreaMaterialEnsecadeira, AvisoEnsecadeira, CristaEnsecadeira, MAX_ZONAS_ENSECADEIRA,
+    ParametrosEnsecadeira, PoligonosMaterial, SecaoEnsecadeira, SecaoTipoEnsecadeira,
+    TrincheiraEnsecadeira, ZonaEnsecadeira,
+};
 pub use montagem::Regime;
 pub use parametros::{
     Bermas, FAIXA_PADRAO, Lado, MAX_BERMAS, ParametrosLado, Revestimento, SecaoTipoCanal,
