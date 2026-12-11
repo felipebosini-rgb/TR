@@ -743,7 +743,6 @@ fn texto(ponto: [f64; 2], altura: f64, valor: String) -> Forma {
 ///
 /// # Erros
 /// Mais de `MAX_SECOES` seções: nada é desenhado.
-#[cfg(test)]
 pub(crate) fn pecas_das_secoes(
     c: &CorredorDoProjeto,
     p: &civil_cli::projeto::Projeto,

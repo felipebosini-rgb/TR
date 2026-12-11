@@ -144,7 +144,6 @@ fn tem_classe(
 ///
 /// # Erros
 /// Falha ao apagar as anteriores (camada travada), ou entidade recusada pelo desenho.
-#[cfg(test)]
 pub(crate) fn desenhar(
     host: &mut dyn HostApi,
     rotulo: &str,

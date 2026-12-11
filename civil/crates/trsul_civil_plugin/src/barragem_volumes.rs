@@ -341,7 +341,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Calcula os volumes da barragem escolhida em fio separado e mostra o painel lateral.
 pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
-    let (projeto, avisos_proj) = match projeto_para_calcular(host) {
+    let (projeto, _, avisos_proj) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_BARRAGEM);

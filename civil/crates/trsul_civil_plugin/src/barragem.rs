@@ -710,7 +710,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
         }
     };
 
-    let (projeto, avisos_proj) = match projeto_de_texto(host, &texto) {
+    let (projeto, _, avisos_proj) = match projeto_de_texto(host, &texto) {
         Ok(lido) => lido,
         Err(motivo) => {
             if let Err(erro_grav) = gravar_e_desenhar(host, &texto, None) {

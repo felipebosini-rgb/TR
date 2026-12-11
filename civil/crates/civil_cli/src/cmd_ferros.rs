@@ -98,13 +98,14 @@ mod testes {
 
     #[test]
     fn gabarito_ifc_pelo_comando_ferros() {
-        let corpo = ferros(&[
-            "/working_dir/c_f76ee0c17f14fc95/user_uploaded_files/ttl=63d/user_uploaded/SFQ-CM_Super.ifc"
-                .to_owned(),
-            "--perda".to_owned(),
-            "10".to_owned(),
-        ])
-        .expect("comando ferros no gabarito");
+        let Ok(caminho) = std::env::var("TR_GABARITO_SFQ_IFC") else {
+            return;
+        };
+        if !Path::new(&caminho).exists() {
+            return;
+        }
+        let corpo = ferros(&[caminho, "--perda".to_owned(), "10".to_owned()])
+            .expect("comando ferros no gabarito");
         assert!(
             corpo
                 .csv

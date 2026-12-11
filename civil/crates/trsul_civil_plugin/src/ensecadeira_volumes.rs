@@ -304,7 +304,7 @@ fn ler_ultimo_csv() -> Option<(String, String)> {
 /// Comando `TRS_ENSECADEIRAVOLUMES`: executa direto se houver 1 ensecadeira ou abre escolha se
 /// houver mais de uma. Somente leitura do desenho.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    let (projeto, _) = match projeto_para_calcular(host) {
+    let (projeto, _, _) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_ENSECADEIRA);
@@ -372,7 +372,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Calcula os volumes da ensecadeira `nome` a partir do projeto salvo no DWG e exibe o painel.
 pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, _, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, PAINEL_VOLUMES_ENSECADEIRA);

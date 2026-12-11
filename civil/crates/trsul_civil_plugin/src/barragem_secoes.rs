@@ -298,7 +298,7 @@ pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
     if recusa_aecc(host, COMANDO, "desenhe as seções da barragem") {
         return;
     }
-    let (projeto, avisos_proj) = match projeto_para_calcular(host) {
+    let (projeto, _, avisos_proj) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));

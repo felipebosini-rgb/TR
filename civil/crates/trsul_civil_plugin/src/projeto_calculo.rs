@@ -34,13 +34,6 @@ pub(crate) fn mudou(salvo: &RegistroLandXml, atual: &RegistroLandXml) -> bool {
     }
 }
 
-/// Lê o projeto do desenho para calcular. Devolve o projeto (com o LandXML já resolvido) e os
-/// avisos próprios desta etapa (troca de arquivo e LandXML mudado). Os avisos do próprio projeto
-/// vêm depois, pelo corredor.
-///
-/// # Erros
-/// Sem projeto no desenho, projeto incompleto ou inválido, LandXML ausente (também na pasta do
-/// desenho), ou arquivo que não se consegue ler.
 /// Fonte geométrica do projeto pronta para o fio de cálculo.
 #[derive(Debug, Clone)]
 pub(crate) enum FonteCalculo {
@@ -65,12 +58,20 @@ pub(crate) fn entrada_da_fonte(
     })
 }
 
+/// Lê o projeto do desenho para calcular. Devolve o projeto (com a fonte já resolvida) e os
+/// avisos próprios desta etapa (troca de arquivo e LandXML mudado). Os avisos do próprio projeto
+/// vêm depois, pelo corredor.
+///
+/// # Erros
+/// Sem projeto no desenho, projeto incompleto ou inválido, LandXML ausente (também na pasta do
+/// desenho), ou arquivo que não se consegue ler.
 pub(crate) fn projeto_para_calcular(
     host: &dyn HostApi,
 ) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
     projeto_do_registro(host, crate::projeto_dwg::NOME)
 }
 
+/// Lê e resolve o projeto a partir de um XRecord específico no dicionário `TRSUL_CIVIL`.
 pub(crate) fn projeto_do_registro(
     host: &dyn HostApi,
     registro: &str,
@@ -90,7 +91,7 @@ pub(crate) fn projeto_do_registro(
 pub(crate) fn projeto_de_texto(
     host: &dyn HostApi,
     texto: &str,
-) -> Result<(Projeto, Vec<String>), String> {
+) -> Result<(Projeto, FonteCalculo, Vec<String>), String> {
     let mut projeto = Projeto::ler(texto, Path::new(""))
         .map_err(|e| format!("o projeto do desenho está incompleto ou inválido: {e}"))?;
     let mut avisos = Vec::new();

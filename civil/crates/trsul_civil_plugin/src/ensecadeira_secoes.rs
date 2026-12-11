@@ -285,7 +285,7 @@ fn desenhar_secoes_no_grupo(
 /// Comando `TRS_ENSECADEIRASECOES`: executa direto se houver 1 ensecadeira ou abre escolha se
 /// houver mais de uma.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    let (projeto, _) = match projeto_para_calcular(host) {
+    let (projeto, _, _) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -347,7 +347,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Recalcula a ensecadeira `nome` a partir do projeto salvo no DWG e desenha suas seções 1:1.
 pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
-    let (projeto, avisos_do_projeto) = match projeto_para_calcular(host) {
+    let (projeto, _, avisos_do_projeto) = match projeto_para_calcular(host) {
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
