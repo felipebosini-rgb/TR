@@ -15,6 +15,7 @@ trsul-civil superficies PROJETO.txt
 trsul-civil hidraulica PROJETO.txt
 trsul-civil exportar PROJETO.txt
 trsul-civil ficha PROJETO.txt
+trsul-civil comparar A.xml SUPERFICIE_A B.xml SUPERFICIE_B [--passo P] [--volume-referencia V]
 trsul-civil ajuda          (também -h e --help)
 ```
 - `exportar` e `ficha` (etapa 4F): ver a seção "Exportar e ficha" abaixo.
@@ -224,6 +225,30 @@ CSV de superfícies (`superficie;pontos;faces;faces_invisiveis`) e, depois de um
 de alinhamentos (`alinhamento;elementos;perfis_projeto;perfis_superficie;nao_suportados`; listas de
 nomes separadas por ` | `).
 
+## `comparar`
+Compara duas superfícies TIN de arquivos LandXML (lidas pelo leitor tolerante):
+`trsul-civil comparar <a.xml> <superfície A> <b.xml> <superfície B> [--passo 1] [--volume-referencia V]`
+
+- Calcula a área em planta comum (`A ∩ B`) e os volumes em que B está acima de A e abaixo de A usando
+  `civil_superficie::integrar` (sem fórmula nova).
+- Amostra a diferença de cota `B − A` numa grade regular de `--passo` metros (padrão `1` m) sobre a
+  área comum: máxima, mínima, média, média quadrática (`diferenca_rms`) e o ponto `(N, E)` da maior
+  diferença em módulo.
+- Se `--volume-referencia V` for informado, acrescenta `volume_referencia`, `diferenca_volume_pct`
+  (`(acima + abaixo) / V × 100`) e `veredito`: `dentro` quando `<= 0,1%` (tolerância D5) e `fora` caso
+  contrário.
+- CSV (`grandeza;valor;unidade`, vírgula decimal, 3 casas métricas): `area_comum`,
+  `volume_b_acima_a`, `volume_b_abaixo_a`, `diferenca_maxima`, `diferenca_minima`,
+  `diferenca_media`, `diferenca_rms`, `ponto_maior_diferenca_norte`, `ponto_maior_diferenca_leste`,
+  `pontos_grade` e, com `--volume-referencia`, `volume_referencia`, `diferenca_volume_pct` e
+  `veredito`.
+- Erros claros (código 1): superfície não encontrada (lista as existentes no arquivo), superfícies sem
+  sobreposição em planta, `--passo <= 0` ou não finito, `--volume-referencia <= 0` ou não finito.
+- Exemplo de uso:
+  ```
+  trsul-civil comparar C2-canal.xml "Eixo - TRSul terreno final" C2-paste.xml "TOPOGRAFIA_PASTE" --passo 1 --volume-referencia 200000
+  ```
+
 ## Uso como biblioteca
 
 A lib (`civil_cli`) expõe as três funções de cálculo que recebem um `Projeto` já lido, sem arquivo:
@@ -280,6 +305,8 @@ Para o terreno final e a exportação, o plugin usa também:
 - Os arquivos temporários dos testes ficam numa pasta própria por teste, sob `temp_dir`, e são
   apagados ao fim (guarda `Drop` em `tests/comum/mod.rs`).
 - `sumario.rs` e `corredor_volume.rs` (a semissoma sobre corredores reais; ver `civil_volume.md`).
+- `comparar.rs`: casos C1 (iguais), C2 (degrau), C3 (sobreposição parcial), C4 (cunha),
+  C5 (veredito `dentro`/`fora` e fronteira exata `0,1%`) e C6 (erros de nome, sem sobreposição e `--passo 0`).
 
 **Regerar os arquivos de `tests/dados/`** (só quando a mudança for intencional, e depois de conferir
 o resultado à mão): `CIVIL_CLI_REGERAR=1 cargo test -p civil_cli -j 3 -- --test-threads=1`. Sem a

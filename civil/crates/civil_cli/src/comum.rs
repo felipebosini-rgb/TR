@@ -112,7 +112,7 @@ pub(crate) fn ler_projeto(caminho: &str) -> Result<Projeto, ErroCli> {
     Projeto::ler(&texto, pasta).map_err(|e| ErroCli::dados(format!("{}: {e}", caminho.display())))
 }
 
-fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn nomes<'a>(it: impl Iterator<Item = &'a str>) -> String {
     let v: Vec<String> = it.map(|n| format!("«{n}»")).collect();
     if v.is_empty() {
         "(nenhum)".to_owned()
