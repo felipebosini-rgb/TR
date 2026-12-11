@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TRSul Engenharia — Instalador TRSul CAD</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0B3B49;
+      color: #172B35;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes shimmer {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(220%); }
+    }
+    @keyframes checkPop {
+      0% { transform: scale(0.75); opacity: 0; }
+      70% { transform: scale(1.06); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+
+    .app {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: #F8FAFB;
+      position: relative;
+      border: 1px solid rgba(11, 59, 73, 0.45);
+    }
+
+    /* Barra superior Windows */
+    .titlebar {
+      height: 40px;
+      flex-shrink: 0;
+      background: linear-gradient(90deg, #072B38 0%, #0B3C4D 55%, #0D4356 100%);
+      color: #FFFFFF;
+      padding: 0 12px 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .titlebar-drag {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      height: 100%;
+      cursor: default;
+    }
+    .titlebar-text {
+      font-size: 12.5px;
+      font-weight: 500;
+      letter-spacing: 0.015em;
+      color: rgba(255, 255, 255, 0.95);
+    }
+    .win-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .win-btn {
+      width: 32px;
+      height: 28px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.82);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 140ms, color 140ms;
+    }
+    .win-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+    .win-btn.close:hover { background: #C42B1C; color: #FFFFFF; }
+    .win-btn.disabled { opacity: 0.35; cursor: default; }
+    .win-btn.disabled:hover { background: transparent; color: rgba(255, 255, 255, 0.82); }
+
+    /* Corpo principal */
+    .body-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 265px 1fr;
+    }
+
+    /* Sidebar TRSul Engenharia */
+    .sidebar {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow: hidden;
+      background: linear-gradient(180deg, #072B38 0%, #0A3D4F 58%, #083040 100%);
+      color: #FFFFFF;
+    }
+    .sidebar-blueprint {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 290px;
+      opacity: 0.12;
+      pointer-events: none;
+    }
+    .sidebar-brand {
+      position: relative;
+      z-index: 2;
+      padding: 26px 24px 12px;
+      text-align: center;
+    }
+    .brand-logo {
+      width: 92px;
+      height: 76px;
+      display: block;
+      margin: 0 auto 6px;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.25));
+    }
+    .brand-title {
+      font-size: 31px;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      color: #FFFFFF;
+    }
+    .brand-sub {
+      font-size: 11.5px;
+      font-weight: 500;
+      letter-spacing: 0.28em;
+      color: #B8DDE4;
+      margin-top: 6px;
+    }
+    .brand-rule {
+      width: 40px;
+      height: 1.5px;
+      background: rgba(34, 192, 206, 0.6);
+      margin: 14px auto;
+    }
+    .brand-tagline {
+      font-size: 13px;
+      line-height: 1.38;
+      color: #D6ECF0;
+      max-width: 185px;
+      margin: 0 auto;
+    }
+    .sidebar-steps {
+      margin: 16px auto 0;
+      max-width: 185px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      text-align: left;
+    }
+    .step-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 12px;
+      color: #CFE6EC;
+      opacity: 0.45;
+    }
+    .step-item.done { opacity: 0.82; }
+    .step-item.active { opacity: 1; color: #FFFFFF; font-weight: 600; }
+    .step-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 700;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: rgba(255, 255, 255, 0.78);
+    }
+    .step-item.done .step-dot {
+      background: rgba(25, 167, 181, 0.28);
+      border-color: rgba(34, 192, 206, 0.55);
+      color: #7CE5EE;
+    }
+    .step-item.active .step-dot {
+      background: #22C0CE;
+      border-color: #22C0CE;
+      color: #062936;
+    }
+    .sidebar-photo {
+      position: relative;
+      height: 178px;
+      width: 100%;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .sidebar-photo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center;
+      display: block;
+    }
+    .sidebar-photo::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, #083040 0%, rgba(8, 48, 64, 0.18) 38%, rgba(6, 34, 46, 0.32) 100%);
+    }
+
+    /* Área principal direita */
+    .main-pane {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #F8FAFB;
+      overflow: hidden;
+    }
+    .dam-watermark {
+      position: absolute;
+      right: 0;
+      bottom: 54px;
+      width: 350px;
+      height: 330px;
+      opacity: 0.16;
+      pointer-events: none;
+    }
+    .screen-host {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      padding: 26px 34px 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .screen-enter {
+      animation: fadeSlide 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* Tipografia e componentes das telas */
+    .step-kicker {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #0F7385;
+    }
+    .welcome-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .welcome-lead {
+      font-size: 24px;
+      font-weight: 400;
+      color: #103847;
+      line-height: 1.2;
+    }
+    .version-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: #E7F4F6;
+      color: #0E6375;
+      border: 1px solid #C6E4E9;
+      flex-shrink: 0;
+    }
+    .main-h1 {
+      font-size: 29px;
+      font-weight: 700;
+      color: #093242;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+      margin-top: 2px;
+    }
+    .main-h2 {
+      font-size: 23px;
+      font-weight: 700;
+      color: #093242;
+      line-height: 1.2;
+      margin-top: 2px;
+    }
+    .accent-line {
+      height: 2px;
+      width: 310px;
+      max-width: 100%;
+      margin-top: 11px;
+      background: linear-gradient(90deg, #1BB2C1 0%, rgba(91, 202, 213, 0.55) 60%, transparent 100%);
+    }
+    .intro-text {
+      font-size: 13.8px;
+      line-height: 1.55;
+      color: #2C4752;
+      max-width: 440px;
+      margin-top: 16px;
+    }
+    .sub-text {
+      font-size: 13px;
+      line-height: 1.48;
+      color: #3B5763;
+      margin-top: 12px;
+      max-width: 475px;
+    }
+
+    /* Lista de diferenciais (Boas-vindas) */
+    .feature-list {
+      list-style: none;
+      margin-top: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      max-width: 430px;
+    }
+    .feature-item {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #1D3944;
+    }
+    .feature-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background: #EBF6F8;
+      border: 1px solid #CFE7EC;
+      color: #0F6C7D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    /* Caixa de licença */
+    .license-box {
+      margin-top: 12px;
+      height: 222px;
+      overflow-y: auto;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #CFE0E6;
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-size: 12px;
+      line-height: 1.58;
+      color: #2D4854;
+      user-select: text;
+    }
+    .license-box p + p { margin-top: 9px; }
+    .license-box code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 11px;
+      background: #EEF5F7;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    .license-box::-webkit-scrollbar, .install-log::-webkit-scrollbar { width: 6px; }
+    .license-box::-webkit-scrollbar-track, .install-log::-webkit-scrollbar-track { background: #EDF3F5; border-radius: 3px; }
+    .license-box::-webkit-scrollbar-thumb, .install-log::-webkit-scrollbar-thumb { background: #B4CCD4; border-radius: 3px; }
+
+    /* Checkbox */
+    .check-row {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      color: #163642;
+      cursor: pointer;
+    }
+    .check-row input {
+      width: 16px;
+      height: 16px;
+      accent-color: #0E6375;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    /* Diretório */
+    .field-group { margin-top: 18px; max-width: 495px; }
+    .field-label { display: block; font-size: 12px; font-weight: 600; color: #1E3F4B; margin-bottom: 6px; }
+    .path-row { display: flex; gap: 8px; }
+    .path-input {
+      flex: 1;
+      padding: 8px 11px;
+      font-size: 13px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      color: #103542;
+      background: #FFFFFF;
+      border: 1px solid #C2D6DD;
+      border-radius: 6px;
+      outline: none;
+    }
+    .path-input:focus { border-color: #1591A2; box-shadow: 0 0 0 3px rgba(25, 167, 181, 0.16); }
+    .btn-browse {
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      border-radius: 6px;
+      border: 1px solid #BDCDD4;
+      background: #FFFFFF;
+      color: #153946;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .btn-browse:hover { background: #EDF5F7; }
+
+    .info-card {
+      margin-top: 16px;
+      max-width: 495px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #D3E3E8;
+      border-radius: 8px;
+      padding: 13px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .info-row { display: flex; justify-content: space-between; gap: 12px; }
+    .info-key { color: #4B6874; }
+    .info-val { font-weight: 600; color: #0B3645; font-variant-numeric: tabular-nums; }
+    .info-val.ok { color: #0E6D7E; }
+    .info-val.mono { font-family: Consolas, "Cascadia Mono", monospace; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .disk-bar { width: 100%; height: 6px; background: #E6F0F3; border-radius: 999px; overflow: hidden; }
+    .disk-fill { height: 100%; background: #19A7B5; border-radius: 999px; width: 14%; }
+
+    /* Opções de atalhos */
+    .options-list {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      max-width: 505px;
+    }
+    .option-card {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #D3E2E7;
+      cursor: pointer;
+      transition: border-color 140ms, background 140ms;
+    }
+    .option-card.selected { border-color: rgba(25, 167, 181, 0.65); background: #F3FAFB; }
+    .option-card:hover { border-color: #19A7B5; }
+    .option-card input { margin-top: 2px; width: 16px; height: 16px; accent-color: #0E6375; cursor: pointer; flex-shrink: 0; }
+    .option-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: #EBF6F8;
+      color: #0F6C7D;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .option-title { font-size: 13px; font-weight: 600; color: #103542; line-height: 1.3; }
+    .option-desc { font-size: 12px; color: #55717C; line-height: 1.35; margin-top: 2px; }
+
+    /* Progresso da instalação */
+    .progress-wrap { margin-top: 20px; max-width: 505px; }
+    .progress-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; margin-bottom: 7px; gap: 10px; }
+    .progress-status { color: #0E4A5B; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .progress-pct { font-weight: 700; color: #0B3B49; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .progress-track {
+      width: 100%;
+      height: 12px;
+      background: #DFECEF;
+      border: 1px solid #C6DCE2;
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0E6375 0%, #1593A5 55%, #22C0CE 100%);
+      transition: width 240ms ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .progress-bar::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 45%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
+      animation: shimmer 1.6s infinite linear;
+    }
+    .install-log {
+      margin-top: 16px;
+      max-width: 505px;
+      height: 185px;
+      overflow-y: auto;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid #D3E3E8;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 11.5px;
+      line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .log-line { display: flex; gap: 8px; color: #5A7580; }
+    .log-line.current { color: #0B3B49; font-weight: 600; }
+    .log-mark { color: #19A7B5; flex-shrink: 0; }
+
+    .error-banner {
+      margin-top: 16px;
+      max-width: 505px;
+      background: #FDF2F2;
+      border: 1px solid #EABABA;
+      border-radius: 8px;
+      padding: 12px 14px;
+      color: #842029;
+      font-size: 12.5px;
+      line-height: 1.45;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Conclusão */
+    .done-header { display: flex; align-items: center; gap: 14px; }
+    .done-badge {
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #0E6375, #1FBAC7);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(14, 99, 117, 0.25);
+      flex-shrink: 0;
+      animation: checkPop 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+
+    /* Rodapé fixo */
+    .footer {
+      position: relative;
+      z-index: 2;
+      height: 66px;
+      flex-shrink: 0;
+      padding: 0 34px;
+      border-top: 1px solid #DCE6EA;
+      background: rgba(244, 248, 250, 0.96);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .axiordos-block { display: flex; flex-direction: column; gap: 2px; }
+    .axiordos-label { font-size: 10.5px; color: #5F7882; line-height: 1.1; }
+    .axiordos-brand { display: flex; align-items: center; gap: 7px; }
+    .axiordos-name { font-size: 14px; font-weight: 700; letter-spacing: 0.06em; color: #0D3847; }
+
+    .footer-actions { display: flex; align-items: center; gap: 9px; }
+    .btn {
+      padding: 8px 18px;
+      font-size: 13px;
+      font-weight: 500;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: background 140ms, border-color 140ms, opacity 140ms;
+    }
+    .btn-cancel {
+      background: #E8EEF0;
+      border: 1px solid #C3D3D9;
+      color: #223C47;
+    }
+    .btn-cancel:hover { background: #DCE6E9; }
+    .btn-back {
+      background: #FFFFFF;
+      border: 1px solid #C3D3D9;
+      color: #1A3945;
+    }
+    .btn-back:hover { background: #EDF5F7; }
+    .btn-primary {
+      padding: 8px 24px;
+      background: #0E6375;
+      border: 1px solid #0E6375;
+      color: #FFFFFF;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(9, 50, 66, 0.16);
+    }
+    .btn-primary:hover { background: #0B4F5E; border-color: #0B4F5E; }
+    .btn-primary:disabled {
+      background: #9CB9C1;
+      border-color: #9CB9C1;
+      color: rgba(255, 255, 255, 0.85);
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    /* Modal de cancelamento */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      background: rgba(7, 43, 56, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: #FFFFFF;
+      border: 1px solid #D4E2E7;
+      border-radius: 10px;
+      box-shadow: 0 16px 36px rgba(7, 43, 56, 0.28);
+      max-width: 360px;
+      width: 100%;
+      padding: 20px;
+    }
+    .modal-head { display: flex; gap: 12px; align-items: flex-start; }
+    .modal-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      background: #E8F4F7;
+      color: #0E6375;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .modal-title { font-size: 14px; font-weight: 600; color: #0B3645; }
+    .modal-desc { font-size: 12.5px; color: #546E78; margin-top: 4px; line-height: 1.45; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Barra de título Windows -->
+    <div class="titlebar">
+      <div class="titlebar-drag" onmousedown="iniciarArraste(event)">
+        <svg width="20" height="18" viewBox="0 0 36 32" fill="none" aria-hidden="true">
+          <path d="M18 3L32 23H26.5L18 10.5L9.5 23H4L18 3Z" fill="#FFFFFF"/>
+          <path d="M18 12L25 22H11L18 12Z" fill="#23B8C6"/>
+          <path d="M5 25.5C9.5 23.2 14 23.5 18.5 25.5C23 27.5 27.5 27.2 31.5 25C28 29 23 29.8 18 27.8C13.5 26 9.2 26.2 5 28.2V25.5Z" fill="#23B8C6"/>
+        </svg>
+        <span class="titlebar-text">TRSul Engenharia — Instalador TRSul CAD</span>
+      </div>
+      <div class="win-controls">
+        <button type="button" class="win-btn" title="Minimizar" onclick="enviarHost({ type: 'minimize' })">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+        <button type="button" class="win-btn disabled" title="Maximizar" disabled>
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><rect x="2.2" y="2.2" width="7.6" height="7.6" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button type="button" id="win-close-btn" class="win-btn close" title="Fechar" onclick="solicitarFechar()">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Corpo principal -->
+    <div class="body-grid">
+      <!-- Sidebar esquerda (TRSul Engenharia) -->
+      <aside class="sidebar">
+        <svg class="sidebar-blueprint" viewBox="0 0 265 290" fill="none" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+          <circle cx="42" cy="48" r="108" stroke="#62D5E0" stroke-width="0.7" stroke-dasharray="3 4"/>
+          <circle cx="42" cy="48" r="74" stroke="#62D5E0" stroke-width="0.6"/>
+          <path d="M0 110H265M0 165H265M72 0V240M195 0V240" stroke="#62D5E0" stroke-width="0.45" opacity="0.6"/>
+          <path d="M0 205L265 95" stroke="#62D5E0" stroke-width="0.5" opacity="0.5"/>
+        </svg>
+
+        <div class="sidebar-brand">
+          <svg class="brand-logo" viewBox="0 0 120 92" fill="none" aria-hidden="true">
+            <path d="M60 6L106 60H91.5L60 23.5L28.5 60H14L60 6Z" fill="#FFFFFF"/>
+            <path d="M60 28L84.5 57.5H68.5L60 47.5L51.5 57.5H35.5L60 28Z" fill="#1FBAC7"/>
+            <path d="M60 46L70 57.5H50L60 46Z" fill="#0B5C6E"/>
+            <path d="M16 64C30 57 44 58 60 64.5C76 71 90 70 105 63C93 74.5 76 77.5 58 70.5C43 64.5 29 65 16 72V64Z" fill="#22C0CE"/>
+            <path d="M24 75.5C37 70 50 71 64 76.5C78 82 90 80.5 101 75C90 85 75 87 59 81C46 76 35 76.5 24 81.5V75.5Z" fill="#138E9E"/>
+          </svg>
+          <div class="brand-title">TRSul</div>
+          <div class="brand-sub">ENGENHARIA</div>
+          <div class="brand-rule"></div>
+          <p class="brand-tagline">Projetos que movem a energia do Brasil</p>
+          <div id="sidebar-steps" class="sidebar-steps"></div>
+        </div>
+
+        <div class="sidebar-photo">
+          <img src="data:image/jpeg;base64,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" alt="Usina hidrelétrica e vertedouro" />
+        </div>
+      </aside>
+
+      <!-- Painel direito -->
+      <main class="main-pane">
+        <!-- Marca d'água técnica de barragem / vertedouro -->
+        <svg class="dam-watermark" viewBox="0 0 360 340" fill="none" aria-hidden="true">
+          <line x1="120" y1="26" x2="120" y2="285" stroke="#53899C" stroke-width="0.9" stroke-dasharray="4 3"/>
+          <line x1="65" y1="74" x2="345" y2="74" stroke="#53899C" stroke-width="0.7" stroke-dasharray="3 3"/>
+          <line x1="50" y1="158" x2="345" y2="158" stroke="#53899C" stroke-width="0.7"/>
+          <line x1="40" y1="248" x2="355" y2="248" stroke="#53899C" stroke-width="0.9"/>
+          <path d="M115 74H125M115 158H125M115 248H125" stroke="#2D6A7D" stroke-width="1.2"/>
+          <path d="M242 28H352V62H242V28Z" stroke="#2D6A7D" stroke-width="1.3" fill="#D4E5EC" fill-opacity="0.35"/>
+          <path d="M254 28V62M272 28V62M290 28V62M308 28V62M326 28V62M344 28V62" stroke="#2D6A7D" stroke-width="1.1"/>
+          <path d="M236 62H356V76H236V62Z" stroke="#2D6A7D" stroke-width="1.3" fill="#C7DCE6" fill-opacity="0.4"/>
+          <path d="M236 76L122 252H356V76H236Z" fill="#CFE2EA" fill-opacity="0.45" stroke="#2D6A7D" stroke-width="1.4"/>
+          <path d="M256 76L164 248M286 76L210 248M318 76L258 248" stroke="#2D6A7D" stroke-width="1.2"/>
+          <path d="M268 76L182 248M300 76L230 248" stroke="#53899C" stroke-width="0.8" stroke-dasharray="5 3"/>
+          <path d="M20 256C55 249 85 261 122 255C165 248 205 262 252 255C295 249 328 258 358 253V318H20V256Z" fill="#B5D3DF" fill-opacity="0.45"/>
+          <path d="M28 268C75 262 118 274 170 267C222 260 278 272 348 265" stroke="#3C788B" stroke-width="0.9"/>
+          <path d="M46 282C98 277 148 287 205 280C258 274 302 284 352 279" stroke="#3C788B" stroke-width="0.7"/>
+        </svg>
+
+        <div id="screen-host" class="screen-host"></div>
+
+        <!-- Rodapé consistente: AXIORDOS discreto + navegação -->
+        <footer class="footer">
+          <div class="axiordos-block">
+            <span class="axiordos-label">Desenvolvido por:</span>
+            <div class="axiordos-brand">
+              <svg width="20" height="16" viewBox="0 0 28 22" fill="none" aria-hidden="true">
+                <path d="M13 2L2 20H7.5L13 10.6L15.4 14.8H11.5L9.5 18.2H17.4L18.4 20H24L13 2Z" fill="#0B3B49"/>
+                <path d="M13 2L18.8 11.8L21.5 16.4L18.4 20H24L13 2Z" fill="#1AA8B7"/>
+              </svg>
+              <span class="axiordos-name">AXIORDOS</span>
+            </div>
+          </div>
+          <div id="footer-actions" class="footer-actions"></div>
+        </footer>
+      </main>
+    </div>
+
+    <!-- Modal de confirmação de cancelamento -->
+    <div id="cancel-modal" class="modal-backdrop">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div class="modal-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg>
+          </div>
+          <div>
+            <div class="modal-title">Cancelar a instalação?</div>
+            <div class="modal-desc">O TRSul CAD ainda não foi instalado. Você poderá executar o instalador novamente a qualquer momento.</div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-back" onclick="fecharModalCancelar()">Continuar</button>
+          <button type="button" class="btn btn-primary" onclick="enviarHost({ type: 'close' })">Sim, cancelar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const ETAPAS = [
+      { id: 1, nome: "Boas-vindas" },
+      { id: 2, nome: "Licença" },
+      { id: 3, nome: "Diretório" },
+      { id: 4, nome: "Atalhos" },
+      { id: 5, nome: "Instalação" },
+      { id: 6, nome: "Conclusão" }
+    ];
+
+    const estado = {
+      etapa: 1,
+      versao: "0.1.0",
+      licencaAceita: false,
+      caminho: "C:\\Program Files\\TRSul CAD\\",
+      espacoLivreBytes: -1,
+      espacoNecessarioBytes: 192937984,
+      todosUsuarios: true,
+      atalhoDesktop: true,
+      atalhoMenuIniciar: true,
+      associarDwgDxf: true,
+      miniaturasExplorer: true,
+      executarAoFinal: true,
+      progresso: 0,
+      logs: [],
+      instalando: false,
+      erroInstalacao: null,
+      logPath: null,
+      reiniciarNecessario: false
+    };
+
+    const temWebView = !!(window.chrome && window.chrome.webview);
+
+    function enviarHost(msg) {
+      if (temWebView) {
+        window.chrome.webview.postMessage(msg);
+      }
+    }
+
+    function iniciarArraste(e) {
+      if (e.button === 0) {
+        enviarHost({ type: "drag" });
+      }
+    }
+
+    function solicitarFechar() {
+      if (estado.instalando) return;
+      if (estado.etapa === 6) {
+        enviarHost({ type: "close" });
+      } else {
+        document.getElementById("cancel-modal").classList.add("open");
+      }
+    }
+
+    function fecharModalCancelar() {
+      document.getElementById("cancel-modal").classList.remove("open");
+    }
+
+    function formatarBytes(bytes) {
+      if (bytes < 0) return "Indisponível";
+      const gb = bytes / (1024 * 1024 * 1024);
+      if (gb >= 1) return gb.toFixed(1).replace(".", ",") + " GB";
+      const mb = bytes / (1024 * 1024);
+      return Math.round(mb) + " MB";
+    }
+
+    function escaparHtml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function irPara(etapa) {
+      estado.etapa = etapa;
+      if (etapa === 5) {
+        estado.progresso = 5;
+        estado.logs = ["Preparando instalação do TRSul CAD..."];
+        estado.erroInstalacao = null;
+        estado.instalando = true;
+        render();
+        enviarHost({
+          type: "install",
+          installDir: estado.caminho,
+          desktopShortcut: estado.atalhoDesktop
+        });
+      } else {
+        render();
+      }
+    }
+
+    function renderSidebarSteps() {
+      document.getElementById("sidebar-steps").innerHTML = ETAPAS.map(e => {
+        const cls = e.id === estado.etapa ? "active" : e.id < estado.etapa ? "done" : "";
+        return `
+          <div class="step-item ${cls}">
+            <span class="step-dot">${e.id < estado.etapa ? "✓" : e.id}</span>
+            <span>${e.nome}</span>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderTela1() {
+      return `
+        <div class="screen-enter">
+          <div class="welcome-row">
+            <div class="welcome-lead">Bem-vindo ao Instalador</div>
+            <span class="version-pill">v${escaparHtml(estado.versao)} • x64</span>
+          </div>
+          <h1 class="main-h1">TRSul Engenharia</h1>
+          <div class="accent-line"></div>
+          <p class="intro-text">
+            Este assistente instalará o software de cálculo de escavação e armações para barragens, adutoras e demais obras hidráulicas.
+          </p>
+          <ul class="feature-list">
+            <li class="feature-item">
+              <div class="feature-icon">
+                <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 20l4-11h14l4 11"/>
+                  <path d="M9 9v11M14 9v11M19 9v11"/>
+                  <path d="M2 22c2.5-1.5 5 1.5 7.5 0s5 1.5 7.5 0 5 1.5 7.5 0"/>
+                </svg>
+              </div>
+              <span>Cálculo de escavações</span>
+            </li>
+            <li class="feature-item">
+              <div class="feature-icon">
+                <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                  <path d="M6 10l16-3M6 15l16-3M6 20l16-3"/>
+                  <path d="M10 6v16M15 5.5v16M20 5v16"/>
+                </svg>
+              </div>
+              <span>Dimensionamento de armações</span>
+            </li>
+            <li class="feature-item">
+              <div class="feature-icon">
+                <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <ellipse cx="8" cy="18" rx="3.2" ry="4.5" transform="rotate(-28 8 18)"/>
+                  <path d="M6.2 14.1L18.5 7.5c1.8-1 4.2.2 5 2.4.7 2-.2 4.3-2 5.2L9.8 21.8"/>
+                  <path d="M14.5 9.6c1.5.6 2.5 2.4 2.4 4.2"/>
+                </svg>
+              </div>
+              <span>Adutoras e estruturas hidráulicas</span>
+            </li>
+            <li class="feature-item">
+              <div class="feature-icon">
+                <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 22h18"/>
+                  <rect x="7" y="16" width="3" height="6" rx="0.5"/>
+                  <rect x="12.5" y="13" width="3" height="9" rx="0.5"/>
+                  <rect x="18" y="9" width="3" height="13" rx="0.5"/>
+                  <path d="M6 12l5-3 4 2 6-5m0 0h-3.5m3.5 0v3.5"/>
+                </svg>
+              </div>
+              <span>Precisão e produtividade para seus projetos</span>
+            </li>
+          </ul>
+        </div>
+      `;
+    }
+
+    function renderTela2() {
+      return `
+        <div class="screen-enter">
+          <div class="step-kicker">Etapa 2 de 6</div>
+          <h2 class="main-h2">Contrato de Licença</h2>
+          <div class="accent-line"></div>
+          <p class="sub-text">Leia atentamente os termos abaixo antes de prosseguir com a instalação.</p>
+          <div class="license-box">
+            <p><strong>TERMOS DE LICENÇA DE USO — TRSul CAD (Extensão Civil TRSul Engenharia)</strong></p>
+            <p><strong>1. Objeto:</strong> Este pacote instala o ambiente CAD com a extensão de engenharia civil da <strong>TRSul Engenharia</strong>, desenvolvida com tecnologia <strong>AXIORDOS</strong>, destinada a projetos de PCHs, UHEs, barragens, ensecadeiras, canais de desvio, cavas, adutoras, modelos BIM e detalhamento de armações.</p>
+            <p><strong>2. Concessão de Uso:</strong> O uso deste software é autorizado para fins técnicos e de engenharia nos termos acordados com a TRSul Engenharia. Componentes de código aberto integrados ao núcleo CAD mantêm suas respectivas licenças originais, incluídas na pasta de instalação.</p>
+            <p><strong>3. Responsabilidade Técnica:</strong> Os cálculos de terraplenagem, volumes, hidráulica, estabilidade geométrica e quantitativos de aço constituem ferramenta de apoio à engenharia e devem ser conferidos por profissional legalmente habilitado (CREA/ART).</p>
+            <p><strong>4. Integridade e Atualizações:</strong> Não remova nem modifique bibliotecas internas do plugin (<code>trsul_civil_plugin.dll</code>) fora dos procedimentos oficiais de atualização.</p>
+            <p><strong>5. Suporte:</strong> Dúvidas técnicas e novas versões são distribuídas pelos canais oficiais da TRSul Engenharia.</p>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" ${estado.licencaAceita ? "checked" : ""} onchange="estado.licencaAceita = this.checked; renderFooter();" />
+            <span>Li e aceito os termos do Contrato de Licença</span>
+          </label>
+        </div>
+      `;
+    }
+
+    function renderTela3() {
+      const espacoLivreTxt = estado.espacoLivreBytes >= 0 ? formatarBytes(estado.espacoLivreBytes) : "Verificando...";
+      const espacoNecTxt = formatarBytes(estado.espacoNecessarioBytes);
+      return `
+        <div class="screen-enter">
+          <div class="step-kicker">Etapa 3 de 6</div>
+          <h2 class="main-h2">Diretório de Instalação</h2>
+          <div class="accent-line"></div>
+          <p class="sub-text">Escolha a pasta onde o <strong>TRSul CAD</strong> e seus módulos de cálculo hidráulico e estrutural serão instalados.</p>
+          <div class="field-group">
+            <label class="field-label" for="path-input">Pasta de destino</label>
+            <div class="path-row">
+              <input
+                id="path-input"
+                type="text"
+                class="path-input"
+                value="${escaparHtml(estado.caminho)}"
+                oninput="estado.caminho = this.value; enviarHost({ type: 'checkDisk', path: this.value });"
+              />
+              <button type="button" class="btn-browse" onclick="enviarHost({ type: 'browse', currentDir: estado.caminho })">Procurar...</button>
+            </div>
+          </div>
+          <div class="info-card">
+            <div class="info-row">
+              <span class="info-key">Espaço necessário</span>
+              <span class="info-val">${espacoNecTxt}</span>
+            </div>
+            <div class="info-row">
+              <span class="info-key">Espaço disponível na unidade</span>
+              <span id="disk-free-val" class="info-val ok">${espacoLivreTxt}</span>
+            </div>
+            <div class="disk-bar"><div class="disk-fill"></div></div>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" checked disabled />
+            <span>Instalar para todos os usuários deste computador (padrão do sistema)</span>
+          </label>
+        </div>
+      `;
+    }
+
+    function renderTela4() {
+      const opcoes = [
+        {
+          chave: "atalhoDesktop",
+          editavel: true,
+          titulo: "Atalho na Área de Trabalho",
+          desc: "Cria um acesso rápido para abrir o TRSul CAD direto do Desktop.",
+          icone: `<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>`
+        },
+        {
+          chave: "atalhoMenuIniciar",
+          editavel: false,
+          titulo: "Pasta no Menu Iniciar (TRSul CAD)",
+          desc: "Adiciona o aplicativo ao Menu Iniciar do Windows para todos os usuários.",
+          icone: `<rect x="3" y="3" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1"/>`
+        },
+        {
+          chave: "associarDwgDxf",
+          editavel: false,
+          titulo: "Associar arquivos .DWG e .DXF",
+          desc: "Permite abrir projetos CAD diretamente no TRSul CAD com duplo clique.",
+          icone: `<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8.5 14h7M8.5 17.5h4.5"/>`
+        },
+        {
+          chave: "miniaturasExplorer",
+          editavel: false,
+          titulo: "Miniaturas de desenhos no Windows Explorer",
+          desc: "Registra visualização prévia de plantas DWG nas pastas do Windows.",
+          icone: `<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15.5l-5-4.5-6 6-2.5-2.5L3 19"/>`
+        }
+      ];
+
+      return `
+        <div class="screen-enter">
+          <div class="step-kicker">Etapa 4 de 6</div>
+          <h2 class="main-h2">Atalhos e Integração</h2>
+          <div class="accent-line"></div>
+          <p class="sub-text">Revise os atalhos e integrações que serão configurados no Windows:</p>
+          <div class="options-list">
+            ${opcoes.map(op => `
+              <label class="option-card ${estado[op.chave] ? "selected" : ""}">
+                <input
+                  type="checkbox"
+                  ${estado[op.chave] ? "checked" : ""}
+                  ${op.editavel ? `onchange="estado.${op.chave} = this.checked; render();"` : "disabled"}
+                />
+                <div class="option-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${op.icone}</svg>
+                </div>
+                <div>
+                  <div class="option-title">${op.titulo}</div>
+                  <div class="option-desc">${op.desc}</div>
+                </div>
+              </label>
+            `).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTela5() {
+      const ultima = estado.logs[estado.logs.length - 1] || "Preparando instalação...";
+      return `
+        <div class="screen-enter">
+          <div class="step-kicker">Etapa 5 de 6</div>
+          <h2 class="main-h2">Instalando o TRSul CAD</h2>
+          <div class="accent-line"></div>
+          <p class="sub-text">Aguarde enquanto os componentes são instalados em <code>${escaparHtml(estado.caminho)}</code>.</p>
+          <div class="progress-wrap">
+            <div class="progress-head">
+              <span id="install-status" class="progress-status">${escaparHtml(ultima)}</span>
+              <span id="install-pct" class="progress-pct">${estado.progresso}%</span>
+            </div>
+            <div class="progress-track">
+              <div id="install-bar" class="progress-bar" style="width: ${estado.progresso}%"></div>
+            </div>
+          </div>
+          ${estado.erroInstalacao ? `
+            <div class="error-banner">
+              <div><strong>Falha na instalação:</strong> ${escaparHtml(estado.erroInstalacao)}</div>
+              ${estado.logPath ? `<div><button type="button" class="btn-browse" onclick="enviarHost({ type: 'openLog' })">Abrir log da instalação</button></div>` : ""}
+            </div>
+          ` : `
+            <div id="install-log" class="install-log"></div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderTela6() {
+      const integracoes = [
+        estado.atalhoDesktop ? "Área de Trabalho" : null,
+        "Menu Iniciar",
+        "DWG/DXF"
+      ].filter(Boolean).join(" • ");
+
+      return `
+        <div class="screen-enter">
+          <div class="done-header">
+            <div class="done-badge">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>
+            </div>
+            <div>
+              <div class="step-kicker">Etapa 6 de 6</div>
+              <h2 class="main-h2">Instalação Concluída</h2>
+            </div>
+          </div>
+          <div class="accent-line"></div>
+          <p class="intro-text">
+            O <strong>TRSul CAD</strong> foi instalado com sucesso e está pronto para uso em projetos de PCHs, UHEs, barragens, adutoras e estruturas hidráulicas.
+          </p>
+          <div class="info-card">
+            <div class="info-row">
+              <span class="info-key">Versão instalada</span>
+              <span class="info-val">TRSul CAD v${escaparHtml(estado.versao)} (x64)</span>
+            </div>
+            <div class="info-row">
+              <span class="info-key">Diretório</span>
+              <span class="info-val mono">${escaparHtml(estado.caminho)}</span>
+            </div>
+            <div class="info-row">
+              <span class="info-key">Integrações</span>
+              <span class="info-val">${integracoes}</span>
+            </div>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" ${estado.executarAoFinal ? "checked" : ""} onchange="estado.executarAoFinal = this.checked" />
+            <span>Executar o TRSul CAD agora</span>
+          </label>
+        </div>
+      `;
+    }
+
+    function atualizarLogDOM() {
+      const logEl = document.getElementById("install-log");
+      if (!logEl) return;
+      logEl.innerHTML = estado.logs.map((linha, i) => `
+        <div class="log-line ${i === estado.logs.length - 1 ? "current" : ""}">
+          <span class="log-mark">${i === estado.logs.length - 1 && estado.progresso < 100 ? "▸" : "✓"}</span>
+          <span>${escaparHtml(linha)}</span>
+        </div>
+      `).join("");
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function renderFooter() {
+      const container = document.getElementById("footer-actions");
+      const closeBtn = document.getElementById("win-close-btn");
+      if (closeBtn) {
+        closeBtn.disabled = estado.instalando;
+        closeBtn.classList.toggle("disabled", estado.instalando);
+      }
+
+      const e = estado.etapa;
+      let html = "";
+      if (e < 6 && !estado.instalando) {
+        html += `<button type="button" class="btn btn-cancel" onclick="solicitarFechar()">Cancelar</button>`;
+      }
+      if (e > 1 && e < 5) {
+        html += `<button type="button" class="btn btn-back" onclick="irPara(${e - 1})">Voltar</button>`;
+      }
+      if (e === 1) {
+        html += `<button type="button" class="btn btn-primary" onclick="irPara(2)">Avançar</button>`;
+      } else if (e === 2) {
+        html += `<button type="button" class="btn btn-primary" ${estado.licencaAceita ? "" : "disabled"} onclick="irPara(3)">Avançar</button>`;
+      } else if (e === 3) {
+        html += `<button type="button" class="btn btn-primary" onclick="irPara(4)">Avançar</button>`;
+      } else if (e === 4) {
+        html += `<button type="button" class="btn btn-primary" onclick="irPara(5)">Instalar</button>`;
+      } else if (e === 5) {
+        if (estado.erroInstalacao) {
+          html += `<button type="button" class="btn btn-back" onclick="irPara(4)">Voltar</button>`;
+          html += `<button type="button" class="btn btn-primary" onclick="irPara(5)">Tentar novamente</button>`;
+        } else {
+          html += `<button type="button" class="btn btn-primary" disabled>Instalando...</button>`;
+        }
+      } else if (e === 6) {
+        html += `<button type="button" class="btn btn-primary" onclick="enviarHost({ type: 'finish', launchApp: estado.executarAoFinal })">Concluir</button>`;
+      }
+      container.innerHTML = html;
+    }
+
+    function render() {
+      renderSidebarSteps();
+      const host = document.getElementById("screen-host");
+      if (estado.etapa === 1) host.innerHTML = renderTela1();
+      else if (estado.etapa === 2) host.innerHTML = renderTela2();
+      else if (estado.etapa === 3) host.innerHTML = renderTela3();
+      else if (estado.etapa === 4) host.innerHTML = renderTela4();
+      else if (estado.etapa === 5) {
+        host.innerHTML = renderTela5();
+        atualizarLogDOM();
+      } else if (estado.etapa === 6) host.innerHTML = renderTela6();
+      renderFooter();
+    }
+
+    if (temWebView) {
+      window.chrome.webview.addEventListener("message", event => {
+        const msg = event.data;
+        if (!msg || !msg.type) return;
+
+        if (msg.type === "init") {
+          estado.versao = msg.version || estado.versao;
+          estado.caminho = msg.defaultDir || estado.caminho;
+          estado.espacoLivreBytes = typeof msg.freeBytes === "number" ? msg.freeBytes : -1;
+          estado.espacoNecessarioBytes = typeof msg.requiredBytes === "number" ? msg.requiredBytes : estado.espacoNecessarioBytes;
+          render();
+        } else if (msg.type === "dirSelected") {
+          estado.caminho = msg.path;
+          estado.espacoLivreBytes = typeof msg.freeBytes === "number" ? msg.freeBytes : -1;
+          render();
+        } else if (msg.type === "diskInfo") {
+          estado.espacoLivreBytes = typeof msg.freeBytes === "number" ? msg.freeBytes : -1;
+          const el = document.getElementById("disk-free-val");
+          if (el) el.textContent = formatarBytes(estado.espacoLivreBytes);
+        } else if (msg.type === "progress") {
+          estado.progresso = msg.pct;
+          if (msg.message && estado.logs[estado.logs.length - 1] !== msg.message) {
+            estado.logs.push(msg.message);
+          }
+          const bar = document.getElementById("install-bar");
+          const pct = document.getElementById("install-pct");
+          const st = document.getElementById("install-status");
+          if (bar) bar.style.width = estado.progresso + "%";
+          if (pct) pct.textContent = estado.progresso + "%";
+          if (st) st.textContent = msg.message || "";
+          atualizarLogDOM();
+        } else if (msg.type === "installComplete") {
+          estado.instalando = false;
+          if (msg.success) {
+            estado.caminho = msg.installDir || estado.caminho;
+            estado.reiniciarNecessario = !!msg.rebootRequired;
+            estado.etapa = 6;
+            render();
+          } else {
+            estado.erroInstalacao = msg.errorMessage || "Erro desconhecido.";
+            estado.logPath = msg.logPath || null;
+            render();
+          }
+        }
+      });
+    }
+
+    render();
+    enviarHost({ type: "ready" });
+  </script>
+</body>
+</html>

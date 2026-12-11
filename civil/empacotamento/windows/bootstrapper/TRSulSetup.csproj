@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>TRSulSetup</AssemblyName>
+    <RootNamespace>TRSulSetup</RootNamespace>
+    <Product>TRSul CAD</Product>
+    <Company>TRSul Engenharia</Company>
+    <Description>Instalador TRSul Engenharia — Software de cálculo hidráulico e estrutural (Tecnologia AXIORDOS)</Description>
+    <Copyright>TRSul Engenharia — Desenvolvido por AXIORDOS</Copyright>
+    <SetupVersion Condition="'$(SetupVersion)' == ''">0.1.0</SetupVersion>
+    <Version>$(SetupVersion)</Version>
+    <FileVersion>$(SetupVersion).0</FileVersion>
+    <AssemblyVersion>$(SetupVersion).0</AssemblyVersion>
+    <ApplicationIcon Condition="Exists('$(SetupIcon)')">$(SetupIcon)</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="ui\installer.html" LogicalName="TRSulSetup.installer.html" />
+    <EmbeddedResource Include="$(EmbeddedMsi)" LogicalName="TRSulSetup.payload.msi" Condition="'$(EmbeddedMsi)' != '' and Exists('$(EmbeddedMsi)')" />
+  </ItemGroup>
+</Project>

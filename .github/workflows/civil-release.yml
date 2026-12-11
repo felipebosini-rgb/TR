@@ -180,7 +180,34 @@ jobs:
           & $light $mainObj $uiObj -ext WixUIExtension -cultures:pt-br -loc $wxlPath -out $msiPath
           if ($LASTEXITCODE -ne 0) { throw "light failed" }
 
-      - name: Sign MSI installer (Azure Trusted Signing)
+      - name: Setup .NET 8 for visual bootstrapper
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build TRSul Engenharia Setup.exe (visual installer)
+        shell: pwsh
+        env:
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
+        run: |
+          $version  = $env:MSI_VERSION
+          $msiPath  = (Resolve-Path "TRSulCAD-$version-windows-x86_64.msi").Path
+          $iconPath = (Resolve-Path "civil\empacotamento\windows\AppIcon.ico").Path
+          $csproj   = (Resolve-Path "civil\empacotamento\windows\bootstrapper\TRSulSetup.csproj").Path
+          $outDir   = Join-Path $PWD "civil\empacotamento\windows\bootstrapper\out"
+
+          dotnet publish $csproj `
+            -c Release `
+            -r win-x64 `
+            "-p:SetupVersion=$version" `
+            "-p:EmbeddedMsi=$msiPath" `
+            "-p:SetupIcon=$iconPath" `
+            -o $outDir
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish TRSulSetup failed" }
+
+          Copy-Item (Join-Path $outDir "TRSulSetup.exe") "TRSulCAD-$version-windows-x86_64-Setup.exe" -Force
+
+      - name: Sign MSI and Setup.exe (Azure Trusted Signing)
         if: env.AZURE_SIGNING_CONFIGURED == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
@@ -190,12 +217,14 @@ jobs:
           endpoint: ${{ secrets.AZURE_ENDPOINT }}
           signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
-          files: ${{ github.workspace }}\TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
+          files: |
+            ${{ github.workspace }}\TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
+            ${{ github.workspace }}\TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64-Setup.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Sign MSI installer (certificate)
+      - name: Sign MSI and Setup.exe (certificate)
         if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
         shell: pwsh
         env:
@@ -206,23 +235,30 @@ jobs:
             Where-Object { $_.DirectoryName -match 'x64' } |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found in the Windows SDK" }
-          $msi = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
-          & $signtool sign /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 `
-            /f (Join-Path $env:RUNNER_TEMP "signing.pfx") /p $env:WINDOWS_PFX_PASSWORD `
-            (Resolve-Path $msi).Path
-          if ($LASTEXITCODE -ne 0) { throw "signtool failed for the MSI" }
+          $installers = @(
+            "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi",
+            "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64-Setup.exe"
+          )
+          foreach ($inst in $installers) {
+            & $signtool sign /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 `
+              /f (Join-Path $env:RUNNER_TEMP "signing.pfx") /p $env:WINDOWS_PFX_PASSWORD `
+              (Resolve-Path $inst).Path
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $inst" }
+          }
 
-      - name: Note unsigned MSI
+      - name: Note unsigned installers
         if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED != 'true'
         shell: pwsh
         run: |
-          "MSI sem assinatura (nenhum segredo de assinatura configurado)." >> $env:GITHUB_STEP_SUMMARY
+          "Instaladores (.msi e Setup.exe) sem assinatura (nenhum segredo de assinatura configurado)." >> $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload MSI artifact
+      - name: Upload installer artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64
-          path: TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
+          path: |
+            TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64-Setup.exe
+            TRSulCAD-${{ steps.version.outputs.msi }}-windows-x86_64.msi
           if-no-files-found: error
 
       - name: Create Release on tag
@@ -232,9 +268,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MSI_VERSION: ${{ steps.version.outputs.msi }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $msi = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
-          gh release create $tag $msi `
+          $tag   = $env:GITHUB_REF_NAME
+          $msi   = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
+          $setup = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64-Setup.exe"
+          gh release create $tag $setup $msi `
             --title "TRSul CAD $($env:MSI_VERSION)" `
             --generate-notes `
             --repo $env:GITHUB_REPOSITORY
