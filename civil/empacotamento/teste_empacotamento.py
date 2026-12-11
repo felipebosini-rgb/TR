@@ -200,6 +200,42 @@ def teste_plugin_toml_embarcado() -> None:
         assert meta["opencad"]["api_version"] == 46, meta
 
 
+def teste_bootstrapper_visual() -> None:
+    """Caso 6: bootstrapper visual TRSul Engenharia / AXIORDOS íntegro e 100% offline."""
+    pasta = PASTA_WIX / "bootstrapper"
+    esperados = [
+        pasta / "TRSulSetup.csproj",
+        pasta / "app.manifest",
+        pasta / "Program.cs",
+        pasta / "InstallerForm.cs",
+        pasta / "ui" / "installer.html",
+    ]
+    for arq in esperados:
+        assert arq.is_file(), f"arquivo ausente no bootstrapper: {arq}"
+
+    ET.parse(pasta / "TRSulSetup.csproj")
+    manifesto = (pasta / "app.manifest").read_text(encoding="utf-8")
+    assert "requireAdministrator" in manifesto, "app.manifest sem requireAdministrator"
+
+    html = (pasta / "ui" / "installer.html").read_text(encoding="utf-8")
+    assert "{{DAM_B64}}" not in html, "placeholder {{DAM_B64}} não substituído em installer.html"
+    assert "https://" not in html and "http://" not in html, (
+        "installer.html não pode depender de CDN/URL externa (deve funcionar 100% offline)"
+    )
+    for marcador in (
+        "TRSul Engenharia",
+        "AXIORDOS",
+        "Boas-vindas",
+        "Licença",
+        "Diretório",
+        "Atalhos",
+        "Instalação",
+        "Conclusão",
+        "data:image/jpeg;base64,",
+    ):
+        assert marcador in html, f"conteúdo esperado ausente em installer.html: {marcador}"
+
+
 def main() -> int:
     testes = [
         teste_arvore_montada,
@@ -207,6 +243,7 @@ def main() -> int:
         teste_xml_wix_bem_formados,
         teste_guids_sem_colisao,
         teste_plugin_toml_embarcado,
+        teste_bootstrapper_visual,
     ]
     for fn in testes:
         fn()
