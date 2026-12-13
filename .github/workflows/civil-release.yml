@@ -8,12 +8,18 @@ on:
         required: true
         default: '0.1.0'
         type: string
+      reuse_msi_run_id:
+        description: 'Opcional: ID de um run anterior para reutilizar o .msi e rebuildar só o Setup.exe (~1 min)'
+        required: false
+        default: ''
+        type: string
   push:
     tags:
       - 'civil-v*'
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build-msi:
@@ -22,6 +28,7 @@ jobs:
     env:
       AZURE_SIGNING_CONFIGURED: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME != '' }}
       PFX_CONFIGURED: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
+      REUSE_MSI: ${{ inputs.reuse_msi_run_id != '' }}
 
     steps:
       - name: Checkout
@@ -46,10 +53,19 @@ jobs:
           "msi=$raw" >> $env:GITHUB_OUTPUT
 
       - name: Install Rust
+        if: env.REUSE_MSI != 'true'
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache (base + civil)
+        if: env.REUSE_MSI != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            civil -> civil/target
 
       - name: Convert app and filetype icons to ICO
         shell: pwsh
@@ -57,14 +73,38 @@ jobs:
           magick assets/app-icon.png `
             -define icon:auto-resize=16,24,32,48,64,128,256 `
             civil/empacotamento/windows/AppIcon.ico
-          magick -background none -density 1536 assets/mimetypes/image-vnd.dwg.svg `
-            -define icon:auto-resize=16,24,32,48,64,128,256 `
-            civil/empacotamento/windows/dwg.ico
-          magick -background none -density 1536 assets/mimetypes/image-vnd.dxf.svg `
-            -define icon:auto-resize=16,24,32,48,64,128,256 `
-            civil/empacotamento/windows/dxf.ico
+          if ($env:REUSE_MSI -ne 'true') {
+            magick -background none -density 1536 assets/mimetypes/image-vnd.dwg.svg `
+              -define icon:auto-resize=16,24,32,48,64,128,256 `
+              civil/empacotamento/windows/dwg.ico
+            magick -background none -density 1536 assets/mimetypes/image-vnd.dxf.svg `
+              -define icon:auto-resize=16,24,32,48,64,128,256 `
+              civil/empacotamento/windows/dxf.ico
+          }
+
+      - name: Download existing MSI from previous run
+        if: env.REUSE_MSI == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REUSE_RUN_ID: ${{ inputs.reuse_msi_run_id }}
+          MSI_VERSION: ${{ steps.version.outputs.msi }}
+        run: |
+          if ($env:REUSE_RUN_ID -notmatch '^\d+$') {
+            throw "reuse_msi_run_id inválido: '$($env:REUSE_RUN_ID)'"
+          }
+          gh run download $env:REUSE_RUN_ID `
+            -R $env:GITHUB_REPOSITORY `
+            -n "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64" `
+            --pattern "*.msi" `
+            -D .
+          $expected = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
+          if (-not (Test-Path $expected)) {
+            throw "MSI esperado não encontrado no artefato do run $($env:REUSE_RUN_ID): $expected"
+          }
 
       - name: Build OpenCADStudio and thumbnailer
+        if: env.REUSE_MSI != 'true'
         shell: bash
         run: |
           cargo build --locked --release --target x86_64-pc-windows-msvc --bin OpenCADStudio
@@ -74,6 +114,7 @@ jobs:
           cp target/x86_64-pc-windows-msvc/release/dwg_thumbnailer_win.dll target/release/
 
       - name: Build trsul_civil_plugin
+        if: env.REUSE_MSI != 'true'
         shell: bash
         run: |
           cd civil
@@ -82,6 +123,7 @@ jobs:
           cp target/x86_64-pc-windows-msvc/release/trsul_civil_plugin.dll target/release/
 
       - name: Stage package directory
+        if: env.REUSE_MSI != 'true'
         shell: pwsh
         run: |
           python civil/empacotamento/montar_pasta.py `
@@ -90,7 +132,7 @@ jobs:
             --saida civil/empacotamento/stage
 
       - name: Sign binaries (Azure Trusted Signing)
-        if: env.AZURE_SIGNING_CONFIGURED == 'true'
+        if: env.REUSE_MSI != 'true' && env.AZURE_SIGNING_CONFIGURED == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -117,7 +159,7 @@ jobs:
           [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
 
       - name: Sign binaries (certificate)
-        if: env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
+        if: env.REUSE_MSI != 'true' && env.AZURE_SIGNING_CONFIGURED != 'true' && env.PFX_CONFIGURED == 'true'
         shell: pwsh
         env:
           WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
@@ -139,6 +181,7 @@ jobs:
           }
 
       - name: Build MSI installer
+        if: env.REUSE_MSI != 'true'
         shell: pwsh
         env:
           MSI_VERSION: ${{ steps.version.outputs.msi }}
