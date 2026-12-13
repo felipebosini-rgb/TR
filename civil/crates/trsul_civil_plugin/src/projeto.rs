@@ -185,6 +185,35 @@ pub(crate) fn tem_aecc(host: &dyn HostApi) -> bool {
         .any(|e| matches!(e, EntityType::Extended(x) if x.class_name().starts_with("AECC")))
 }
 
+/// Texto inicial do projeto quando o desenho ainda não tem `TRSUL_CIVIL/PROJETO`.
+///
+/// Se o desenho já contém objetos civis nativos (ex.: superfícies/eixos/perfis de um DWG do
+/// Civil 3D), pré-configura `fonte = desenho` e preenche automaticamente o terreno (e eixo/perfil
+/// quando inequívocos) para permitir uso imediato sem exigir `TRS_USARDESENHO` antes.
+pub(crate) fn base_inicial_do_desenho(host: &dyn HostApi) -> String {
+    let objs = crate::leitura_nativa::listar_objetos_nativos(host.document());
+    let Some(terreno) = objs.superficies.first() else {
+        return crate::projeto_texto::CABECALHO.to_owned();
+    };
+    let mut mudancas: Vec<(&str, Option<&str>)> = vec![
+        ("fonte", Some("desenho")),
+        ("superficie.terreno", Some(terreno.as_str())),
+    ];
+    if let [(nome_eixo, handle_eixo)] = objs.eixos.as_slice() {
+        mudancas.push(("eixo", Some(nome_eixo.as_str())));
+        let perfis_do_eixo: Vec<&str> = objs
+            .perfis
+            .iter()
+            .filter(|(_, h)| *h == Some(*handle_eixo))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if let [nome_perfil] = perfis_do_eixo.as_slice() {
+            mudancas.push(("perfil", Some(nome_perfil)));
+        }
+    }
+    crate::projeto_texto::definir(crate::projeto_texto::CABECALHO, &mudancas)
+}
+
 /// Executa o pedido guardado pela janela. Nunca entra em pânico; erros vão para `push_error`.
 pub(crate) fn executar(host: &mut dyn HostApi) {
     let pendente = match PENDENTE.lock() {
@@ -248,13 +277,12 @@ fn importar(host: &mut dyn HostApi, caminho: &Path) {
         ));
     }
 
-    // Não gravar num DWG do Civil 3D original: só num desenho TRSul (que já tem o projeto) ou sem AECC.
+    // Avisa quando o DWG contém objetos do Civil 3D, mas permite gravar o projeto TRSul diretamente.
     if !tem_projeto(host) && tem_aecc(host) {
-        host.push_error(
-            "TRS_PROJETO: este desenho tem objetos do Civil 3D (AECC) e ainda não é um desenho TRSul. \
-             Para não gravar no DWG original do Civil 3D, abra um desenho novo e importe o projeto nele.",
+        host.push_info(
+            "aviso: TRS_PROJETO: desenho com objetos do Civil 3D (AECC); projeto TRSul será \
+             gravado em TRSUL_CIVIL sem alterar os objetos AECC.",
         );
-        return;
     }
 
     if let Err(e) = projeto_dwg::texto_para_entradas(&texto) {

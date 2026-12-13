@@ -203,15 +203,14 @@ pub(crate) fn tirar<T>(slot: &Guarda<T>) -> Result<Option<Pedido<T>>, ()> {
     slot.lock().map(|mut g| g.take()).map_err(|_| ())
 }
 
-/// Recusa a importação num desenho do Civil 3D sem projeto TRSul (D11: sempre nesta ordem).
-/// `true` se recusou (a mensagem já foi dada). `acao` completa "abra um desenho novo e …".
-pub(crate) fn recusa_aecc(host: &mut dyn HostApi, comando: &str, acao: &str) -> bool {
+/// Emite aviso informativo quando o desenho contém objetos do Civil 3D (`AECC*`) sem projeto
+/// TRSul, permitindo o uso direto sem bloquear o comando (os objetos AECC não são modificados).
+pub(crate) fn recusa_aecc(host: &mut dyn HostApi, comando: &str, _acao: &str) -> bool {
     if !tem_projeto(host) && tem_aecc(host) {
-        host.push_error(&format!(
-            "{comando}: este desenho tem objetos do Civil 3D (AECC) e ainda não é um desenho \
-             TRSul. Para não gravar no DWG original do Civil 3D, abra um desenho novo e {acao} nele."
+        host.push_info(&format!(
+            "aviso: {comando}: desenho com objetos do Civil 3D (AECC); dados TRSul serão \
+             gravados em TRSUL_CIVIL e camadas TRS-* sem alterar os objetos AECC."
         ));
-        return true;
     }
     false
 }

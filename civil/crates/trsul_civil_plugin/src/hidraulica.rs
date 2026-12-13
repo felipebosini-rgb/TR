@@ -24,7 +24,9 @@ use crate::painel::{
 };
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
 use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
-use crate::projeto_texto::{CABECALHO, definir, valor};
+#[cfg(test)]
+use crate::projeto_texto::CABECALHO;
+use crate::projeto_texto::{definir, valor};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário.
@@ -447,7 +449,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: Dados) {
         return;
     }
     let base = match texto_do_desenho(host) {
-        Ok(t) => t.unwrap_or_else(|| CABECALHO.to_owned()),
+        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host)),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
