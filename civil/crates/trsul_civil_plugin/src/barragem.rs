@@ -691,7 +691,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
         return;
     }
     let base = match texto_do_desenho(host) {
-        Ok(t) => t.unwrap_or_else(|| CABECALHO.to_owned()),
+        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host)),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;

@@ -425,10 +425,10 @@ impl InteractiveCommand for JanelaArmaduraIfc {
 pub(crate) fn despachar_ifc(host: &mut dyn HostApi) {
     if tem_aecc(host) && !tem_projeto(host) && host.read_xrecord(DICIONARIO, NOME_XRECORD).is_err()
     {
-        host.push_error(&format!(
-            "{COMANDO_IFC}: desenho com objetos do Civil 3D (AECC); abra um desenho novo"
+        host.push_info(&format!(
+            "aviso: {COMANDO_IFC}: desenho com objetos do Civil 3D (AECC); dados de armaduras \
+             serão gravados em TRSUL_CIVIL sem alterar os objetos AECC."
         ));
-        return;
     }
     host.start_interactive(Box::new(JanelaArmaduraIfc));
 }
@@ -458,10 +458,10 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
 pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     if tem_aecc(host) && !tem_projeto(host) && host.read_xrecord(DICIONARIO, NOME_XRECORD).is_err()
     {
-        host.push_error(&format!(
-            "{COMANDO_IFC}: desenho com objetos do Civil 3D (AECC); abra um desenho novo"
+        host.push_info(&format!(
+            "aviso: {COMANDO_IFC}: desenho com objetos do Civil 3D (AECC); dados de armaduras \
+             serão gravados em TRSUL_CIVIL sem alterar os objetos AECC."
         ));
-        return;
     }
     let lista = match ListaDeFerros::ler_arquivo(caminho) {
         Ok(l) => l,

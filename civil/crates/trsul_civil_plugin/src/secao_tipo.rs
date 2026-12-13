@@ -14,7 +14,7 @@ use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
 
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
-use crate::projeto_texto::{CABECALHO, definir, valor};
+use crate::projeto_texto::{definir, valor};
 
 /// Comando do usuário.
 pub(crate) const COMANDO: &str = "TRS_SECAOTIPO";
@@ -356,7 +356,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             return;
         }
     };
-    let base = existente.unwrap_or_else(|| CABECALHO.to_owned());
+    let base = existente.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host));
     let tem_rocha = valor(&base, "superficie.rocha").is_some();
     let mudancas = match mudancas(&campos, tem_rocha) {
         Ok(m) => m,

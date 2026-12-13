@@ -33,7 +33,7 @@ use crate::desenho_ensecadeira::{
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
 use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_ensecadeira};
-use crate::projeto_texto::{CABECALHO, definir, valor};
+use crate::projeto_texto::{definir, valor};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário.
@@ -808,7 +808,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
         return;
     }
     let base = match texto_do_desenho(host) {
-        Ok(t) => t.unwrap_or_else(|| CABECALHO.to_owned()),
+        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host)),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
@@ -1154,7 +1154,7 @@ mod testes {
     }
 
     #[test]
-    fn recusa_dwg_civil3d_aecc_sem_projeto_trsul() {
+    fn aceita_dwg_civil3d_aecc_com_aviso_informativo() {
         let mut h = FakeHost::default();
         let aecc = EntityType::Extended(Box::new(ExtendedEntity {
             common: EntityCommon::new(),
@@ -1169,26 +1169,15 @@ mod testes {
         let _ = h.doc.add_entity(aecc);
 
         despachar(&mut h);
-        assert_eq!(h.janelas, 0);
+        assert_eq!(h.janelas, 1);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
         assert!(
-            h.erros
+            h.infos
                 .iter()
-                .any(|e| e.starts_with("TRS_ENSECADEIRA: ") && e.contains("Civil 3D")),
+                .any(|i| i.contains("TRS_ENSECADEIRA") && i.contains("Civil 3D (AECC)")),
             "{:?}",
-            h.erros
+            h.infos
         );
-
-        h.erros.clear();
-        executar_com(&mut h, dados_basicos("Montante", "15"));
-        assert!(
-            h.erros
-                .iter()
-                .any(|e| e.starts_with("TRS_ENSECADEIRA: ") && e.contains("Civil 3D")),
-            "{:?}",
-            h.erros
-        );
-        assert!(h.xrecords.is_empty());
-        assert!(!h.sujo);
     }
 
     #[test]

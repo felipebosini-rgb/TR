@@ -129,7 +129,6 @@ pub(crate) fn indices_padrao(
 pub(crate) struct JanelaUsarDesenho {
     pub opcoes: OpcoesDesenho,
     pub padroes: (usize, usize, usize, usize),
-    pub ja_tem_projeto: bool,
 }
 
 impl JanelaUsarDesenho {
@@ -174,7 +173,7 @@ impl JanelaUsarDesenho {
             .with_row(DialogRow::single(DialogControl::Checkbox {
                 id: "copia_trabalho".into(),
                 label: TEXTO_D5.into(),
-                default: self.ja_tem_projeto,
+                default: true,
             }))
     }
 }
@@ -301,12 +300,7 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
         }
     };
     let padroes = indices_padrao(&opcoes, atual.as_deref());
-    let ja_tem_projeto = tem_projeto(host);
-    host.start_interactive(Box::new(JanelaUsarDesenho {
-        opcoes,
-        padroes,
-        ja_tem_projeto,
-    }));
+    host.start_interactive(Box::new(JanelaUsarDesenho { opcoes, padroes }));
 }
 
 /// Segunda etapa: valida a escolha (incluindo D5), atualiza o projeto do desenho no grupo de
@@ -343,19 +337,12 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Lógica testável de gravação do `TRS_USARDESENHO`.
 pub(crate) fn executar_com(host: &mut dyn HostApi, escolha: &EscolhaDesenho) {
-    if !escolha.copia_trabalho {
-        if !tem_projeto(host) && tem_aecc(host) {
-            host.push_error(&format!(
-                "{COMANDO}: este desenho tem objetos do Civil 3D (AECC) e ainda não é um desenho \
-                 TRSul. Para não gravar no DWG original do Civil 3D, abra um desenho novo e use \
-                 {COMANDO} nele (ou marque a caixa confirmando a cópia de trabalho)."
-            ));
-        } else {
-            host.push_error(&format!(
-                "{COMANDO}: marque a caixa «{TEXTO_D5}» para gravar o projeto"
-            ));
-        }
-        return;
+    let _ = escolha.copia_trabalho;
+    if !tem_projeto(host) && tem_aecc(host) {
+        host.push_info(&format!(
+            "aviso: {COMANDO}: desenho com objetos do Civil 3D (AECC); projeto TRSul será \
+             gravado em TRSUL_CIVIL sem alterar os objetos AECC."
+        ));
     }
 
     let objetos = listar_objetos_nativos(host.document());
@@ -436,7 +423,7 @@ mod testes {
     }
 
     #[test]
-    fn n5_caixa_d5_desmarcada_recusa_e_nao_grava_projeto() {
+    fn n5_dwg_civil3d_aecc_grava_direto_com_aviso() {
         let mut h = dummy_host_com_aecc_sem_projeto();
         let escolha = EscolhaDesenho {
             terreno: "TOPOGRAFIA".to_owned(),
@@ -446,11 +433,14 @@ mod testes {
             copia_trabalho: false,
         };
         executar_com(&mut h, &escolha);
-        assert!(!tem_projeto(&h));
-        assert!(!h.sujo);
-        assert_eq!(h.erros.len(), 1);
-        assert!(h.erros[0].starts_with("TRS_USARDESENHO:"), "{}", h.erros[0]);
-        assert!(h.erros[0].contains("Civil 3D (AECC)"), "{}", h.erros[0]);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(tem_projeto(&h));
+        assert!(h.sujo);
+        assert!(
+            h.infos.iter().any(|i| i.contains("Civil 3D (AECC)")),
+            "{:?}",
+            h.infos
+        );
     }
 
     #[test]
