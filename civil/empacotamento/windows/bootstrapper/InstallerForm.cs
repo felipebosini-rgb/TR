@@ -63,7 +63,7 @@ internal sealed class InstallerForm : Form
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(880, 570);
+        ClientSize = new Size(900, 600);
         BackColor = Color.FromArgb(11, 59, 73);
         DoubleBuffered = true;
 
@@ -90,6 +90,12 @@ internal sealed class InstallerForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        var scale = DeviceDpi / 96.0;
+        var workArea = Screen.FromHandle(Handle).WorkingArea;
+        var targetW = Math.Min((int)Math.Round(900 * scale), (int)Math.Round(workArea.Width * 0.92));
+        var targetH = Math.Min((int)Math.Round(600 * scale), (int)Math.Round(workArea.Height * 0.92));
+        ClientSize = new Size(targetW, targetH);
+        CenterToScreen();
         try
         {
             int pref = DwmwcpRound;
