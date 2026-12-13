@@ -96,8 +96,8 @@ jobs:
           gh run download $env:REUSE_RUN_ID `
             -R $env:GITHUB_REPOSITORY `
             -n "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64" `
-            --pattern "*.msi" `
             -D .
+          if ($LASTEXITCODE -ne 0) { throw "gh run download falhou" }
           $expected = "TRSulCAD-$($env:MSI_VERSION)-windows-x86_64.msi"
           if (-not (Test-Path $expected)) {
             throw "MSI esperado não encontrado no artefato do run $($env:REUSE_RUN_ID): $expected"
