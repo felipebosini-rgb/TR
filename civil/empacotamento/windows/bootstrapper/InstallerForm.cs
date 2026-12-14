@@ -87,6 +87,17 @@ internal sealed class InstallerForm : Form
         FormClosed += (_, _) => CleanupTemp();
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        // Durante a instalação o botão fechar fica desabilitado; isto cobre Alt+F4 e similares.
+        if (_installing && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnFormClosing(e);
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -304,10 +315,17 @@ internal sealed class InstallerForm : Form
 
         if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
         {
-            var chosen = dlg.SelectedPath.TrimEnd('\\', '/');
-            if (!chosen.EndsWith("TRSul CAD", StringComparison.OrdinalIgnoreCase))
+            var chosen = NormalizarPasta(dlg.SelectedPath, out var erro);
+            if (chosen is null)
             {
-                chosen = Path.Combine(chosen, "TRSul CAD");
+                MessageBox.Show(
+                    this,
+                    erro,
+                    "TRSul Engenharia — Instalador",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
             }
             _installedDir = chosen;
             PostMessage(
@@ -323,25 +341,30 @@ internal sealed class InstallerForm : Form
 
     private async Task RunInstallAsync(string targetDir, bool desktopShortcut)
     {
-        _installing = true;
-        var cleanDir = targetDir.Trim().TrimEnd('\\', '/');
-        if (string.IsNullOrWhiteSpace(cleanDir))
+        var cleanDir = NormalizarPasta(targetDir, out var erroPasta);
+        if (cleanDir is null)
         {
-            cleanDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "TRSul CAD"
+            PostMessage(
+                new
+                {
+                    type = "installComplete",
+                    success = false,
+                    exitCode = -4,
+                    errorMessage = erroPasta,
+                }
             );
+            return;
         }
+
+        _installing = true;
         _installedDir = cleanDir;
 
         var etapas = new (int Pct, string Msg)[]
         {
-            (10, $"Extraindo pacote TRSulCAD-{_version}-windows-x86_64.msi..."),
-            (24, "Preparando diretório de destino e verificando permissões..."),
-            (42, "Instalando núcleo CAD e biblioteca civil (trsul_civil_plugin.dll)..."),
-            (60, "Configurando aba Usina, ícones técnicos SVG e atalhos (trsul.pgp)..."),
-            (76, "Registrando associações .DWG/.DXF e miniaturas do Windows Explorer..."),
-            (90, "Criando atalhos do Windows e atualizando registro do sistema..."),
+            (10, "Extraindo o pacote de instalação..."),
+            (30, "Windows Installer em andamento..."),
+            (60, "Copiando arquivos do TRSul CAD..."),
+            (85, "Finalizando a instalação..."),
         };
 
         try
@@ -476,10 +499,12 @@ internal sealed class InstallerForm : Form
             var exePath = Path.Combine(_installedDir, "OpenCADStudio.exe");
             if (File.Exists(exePath))
             {
+                // explorer.exe abre o CAD no contexto do usuário logado, não com a elevação do instalador.
                 Process.Start(
                     new ProcessStartInfo
                     {
-                        FileName = exePath,
+                        FileName = "explorer.exe",
+                        Arguments = $"\"{exePath}\"",
                         WorkingDirectory = _installedDir,
                         UseShellExecute = true,
                     }
@@ -545,6 +570,51 @@ internal sealed class InstallerForm : Form
             return path;
         }
         return path.EndsWith('\\') ? path : path + "\\";
+    }
+
+    internal static string? NormalizarPasta(string? entrada, out string? erro)
+    {
+        erro = null;
+        var limpa = (entrada ?? string.Empty).Trim().Trim('"').Trim();
+        if (string.IsNullOrWhiteSpace(limpa))
+        {
+            erro = "Informe a pasta de instalação.";
+            return null;
+        }
+        if (!Path.IsPathFullyQualified(limpa))
+        {
+            erro = "Use um caminho completo, por exemplo C:\\Program Files\\TRSul CAD.";
+            return null;
+        }
+
+        string completo;
+        try
+        {
+            completo = Path.TrimEndingDirectorySeparator(Path.GetFullPath(limpa));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            erro = "Use um caminho completo, por exemplo C:\\Program Files\\TRSul CAD.";
+            return null;
+        }
+
+        var pastaWindows = Path.TrimEndingDirectorySeparator(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows)
+        );
+        if (
+            completo.Equals(pastaWindows, StringComparison.OrdinalIgnoreCase)
+            || completo.StartsWith(pastaWindows + "\\", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            erro = "Não instale dentro da pasta do Windows.";
+            return null;
+        }
+
+        if (!completo.EndsWith("TRSul CAD", StringComparison.OrdinalIgnoreCase))
+        {
+            completo = Path.Combine(completo, "TRSul CAD");
+        }
+        return completo;
     }
 
     private void PostMessage(object payload)
