@@ -488,14 +488,26 @@ def l3(base: Base, tmp: Path, ctx: dict) -> str:
     if run.get("ok") is not True:
         raise Falha(f"LANDXMLIMPORT falhou: {json.dumps(run, ensure_ascii=False)[:200]}")
     time.sleep(2)
+    if janela_aberta(base):
+        raise Falha("já havia uma janela aberta antes de TRS_IMPORTARLANDXML")
     antes = historico(base)
     base.pede("run TRS_IMPORTARLANDXML", {"op": "run", "cmd": "TRS_IMPORTARLANDXML"})
     time.sleep(1)
     textos = novas(antes, historico(base))
-    motivo = exige(textos, TRECHO_AECC)
+    motivo = exige(textos, f"TRS_IMPORTARLANDXML: desenho com {TRECHO_AECC}")
+    if not janela_aberta(base):
+        raise Falha("o aviso AECC não deixou a janela de importar aberta")
+    titulo = titulo_da_janela(base)
+    if titulo != "TRSul: importar LandXML":
+        raise Falha(f"a janela aberta é {titulo!r}, não «TRSul: importar LandXML»")
+    limpa_comando(base)
     if janela_aberta(base):
-        raise Falha("a recusa AECC deixou uma janela aberta")
-    return motivo
+        raise Falha("a janela de importar não fechou com o cancelar")
+    saida = tmp / "l3.txt"
+    exige([exporta_recusada(base, saida)], TRECHO_SEM_PROJETO)
+    if saida.exists():
+        raise Falha("o cancelar da janela AECC gravou o projeto no desenho")
+    return f"{motivo}; janela aberta; cancelada sem projeto"
 
 
 def l4(base: Base, tmp: Path, ctx: dict) -> str:
@@ -698,7 +710,7 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("L7", "talude em solo «abc»: recusado, projeto igual ao de L5", l7),
     ("L8", "largura do fundo vazia: recusada, projeto igual ao de L5", l8),
     ("L9", "L1, seção-tipo, desfazer: projeto igual ao de antes da seção", l9),
-    ("L3", "LANDXMLIMPORT direto; TRS_IMPORTARLANDXML recusado (AECC) sem janela", l3),
+    ("L3", "LANDXMLIMPORT direto; TRS_IMPORTARLANDXML com aviso (AECC) e janela aberta; cancelar sem gravar", l3),
     ("L4", "L1; desfazer uma vez (AECC sai, projeto fica); desfazer de novo (sem projeto, sem eixo)", l4),
     ("L10", "seção-tipo primeiro (sem projeto); importar cópia em pasta com espaço; sem aviso de incompleto", l10),
     ("L10b", "seção-tipo com talude em rocha vazio; importar com Rocha: aviso cita talude_rocha", l10b),

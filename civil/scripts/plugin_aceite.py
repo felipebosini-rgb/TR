@@ -4,7 +4,8 @@
 Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a biblioteca do plugin
 embarcada e roda os casos A1 a A4 num ``tempfile.TemporaryDirectory``:
 
-- A1: a aba "Usina" (id ``trsul_civil``) existe no CAD; a contagem detalhada dos 5 grupos e
+- A1: a aba "Usina" existe no CAD na faixa do plugin (id ``br.trsul.civil``, o id do plugin, não o do
+  módulo ``trsul_civil``); a contagem detalhada dos 5 grupos e
   14 botões é conferida pelo teste de unidade em ``faixa.rs`` quando ``--serve`` não expõe
   a estrutura completa dos grupos.
 - A2: fluxo completo do exemplo (``sintetico.xml`` + ``sintetico.txt``): ``TRS_PROJETO`` importar,
@@ -53,6 +54,7 @@ PRAZO_CALCULO_S = 30.0
 LIMITE_REAL_S = 20.0
 SEM_PRAZO = object()
 
+ID_ABA = "br.trsul.civil"  # id do plugin: a faixa usa este id, não o do módulo (trsul_civil)
 PAINEL_VOLUMES = "br.trsul.civil.volumes"
 PAINEL_HIDRAULICA = "br.trsul.civil.hidraulica"
 TITULO_ESCOLHA = "TRSul: superfícies e eixo do LandXML"
@@ -343,17 +345,17 @@ def linha_total(csv: str) -> list[str]:
 
 
 def a1(base: Base, tmp: Path, ctx: dict) -> str:
-    """Confere existência da aba 'Usina' (id trsul_civil) via ação ribbon_tab."""
+    """Confere existência da aba 'Usina' (id do plugin, ``ID_ABA``) via ação ribbon_tab."""
     novo(base)
-    req: dict = {"op": "action", "name": "ribbon_tab", "value": "trsul_civil", "client_id": CLIENTE}
+    req: dict = {"op": "action", "name": "ribbon_tab", "value": ID_ABA, "client_id": CLIENTE}
     doc = doc_id(base)
     if doc is not None:
         req["document_id"] = doc
-    resp = base.pede("action ribbon_tab trsul_civil", req, envelope=True)
+    resp = base.pede(f"action ribbon_tab {ID_ABA}", req, envelope=True)
     if resp.get("ok") is not True:
-        raise Falha(f"aba 'Usina' (trsul_civil) não encontrada na faixa: {resp}")
+        raise Falha(f"aba 'Usina' ({ID_ABA}) não encontrada na faixa: {resp}")
     return (
-        "aba 'Usina' (trsul_civil) selecionada via ribbon_tab; "
+        f"aba 'Usina' ({ID_ABA}) selecionada via ribbon_tab; "
         "5 grupos e 14 botões conferidos pelos testes unitários de faixa.rs"
     )
 
