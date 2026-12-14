@@ -416,3 +416,255 @@ ensecadeira.jusante.material_casca = enrocamento
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ensecadeira_le_superficies_proprias() {
+    let texto = "\
+landxml = terreno.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+ensecadeira.e1.cota_crista = 10
+ensecadeira.e1.largura_crista = 6
+ensecadeira.e1.talude_montante = 2
+ensecadeira.e1.talude_jusante = 1,5
+ensecadeira.e1.material_casca = enrocamento
+ensecadeira.e1.terreno = T2
+ensecadeira.e1.rocha = R2
+";
+    let proj = Projeto::ler(texto, Path::new(".")).unwrap();
+    let ens = &proj.ensecadeiras[0];
+    assert_eq!(ens.terreno.as_deref(), Some("T2"));
+    assert_eq!(ens.rocha.as_deref(), Some("R2"));
+    assert_eq!(proj.superficie_terreno, "TOPOGRAFIA");
+    assert_eq!(proj.superficie_rocha.as_deref(), Some("Rocha"));
+}
+
+#[test]
+fn projeto_da_ensecadeira_troca_so_o_informado() {
+    let texto = "\
+landxml = terreno.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+ensecadeira.e1.cota_crista = 10
+ensecadeira.e1.largura_crista = 6
+ensecadeira.e1.talude_montante = 2
+ensecadeira.e1.talude_jusante = 1,5
+ensecadeira.e1.material_casca = enrocamento
+";
+    let proj = Projeto::ler(texto, Path::new(".")).unwrap();
+
+    let mut so_terreno = proj.ensecadeiras[0].clone();
+    so_terreno.terreno = Some("T9".to_owned());
+    so_terreno.rocha = None;
+    let trocado = civil_cli::projeto_da_ensecadeira(&proj, &so_terreno);
+    assert_eq!(trocado.superficie_terreno, "T9");
+    assert_eq!(trocado.superficie_rocha.as_deref(), Some("Rocha"));
+    assert_eq!(proj.superficie_terreno, "TOPOGRAFIA");
+
+    let mut so_rocha = proj.ensecadeiras[0].clone();
+    so_rocha.terreno = None;
+    so_rocha.rocha = Some("R9".to_owned());
+    let trocado = civil_cli::projeto_da_ensecadeira(&proj, &so_rocha);
+    assert_eq!(trocado.superficie_terreno, "TOPOGRAFIA");
+    assert_eq!(trocado.superficie_rocha.as_deref(), Some("R9"));
+    assert_eq!(proj.superficie_rocha.as_deref(), Some("Rocha"));
+}
+
+#[test]
+fn ensecadeira_usa_terreno_proprio_no_calculo() {
+    let dir = std::env::temp_dir().join(format!(
+        "trsul_civil_ensecadeira_terreno_proprio_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let xs = [-250.0, 250.0];
+    let ys = [-30.0, 130.0];
+    let terreno = xml_superficie("TOPOGRAFIA", &xs, &ys, |_, _| 0.0);
+    let rocha = xml_superficie("Rocha", &xs, &ys, |_, _| -3.5);
+    let eixo = format!(
+        "<Alignment name=\"Eixo\" length=\"100\" staStart=\"0\"><CoordGeom>\n\
+         <Line length=\"100\"><Start>{}</Start><End>{}</End></Line>\n\
+         </CoordGeom></Alignment>\n",
+        ponto_xml(0.0, 0.0),
+        ponto_xml(0.0, 100.0)
+    );
+    fs::write(
+        dir.join("terreno.xml"),
+        xml_arquivo(&[terreno, rocha], &[eixo]),
+    )
+    .unwrap();
+    let proj = dir.join("projeto.txt");
+    fs::write(
+        &proj,
+        "\
+landxml = terreno.xml
+superficie.terreno = TOPOGRAFIA
+superficie.rocha = Rocha
+estacas.intervalo = 20
+ensecadeira.montante.cota_crista = 10
+ensecadeira.montante.largura_crista = 6
+ensecadeira.montante.talude_montante = 2
+ensecadeira.montante.talude_jusante = 1,5
+ensecadeira.montante.material_casca = enrocamento
+ensecadeira.montante.terreno = NAO_EXISTE
+",
+    )
+    .unwrap();
+
+    let saida = executar(&[
+        "ensecadeira".to_owned(),
+        proj.to_string_lossy().into_owned(),
+    ]);
+    assert_ne!(saida.codigo, 0);
+    assert!(
+        saida.stderr.contains("NAO_EXISTE"),
+        "stderr sem o nome da superfície: {}",
+        saida.stderr
+    );
+    // O erro cita a chave própria da ensecadeira, e não a global (P7).
+    assert!(
+        saida.stderr.contains("ensecadeira.montante.terreno"),
+        "stderr sem a chave própria: {}",
+        saida.stderr
+    );
+    assert!(
+        !saida.stderr.contains("superficie.terreno"),
+        "stderr cita a chave global: {}",
+        saida.stderr
+    );
+
+    // Rocha própria inexistente (P8): falha citando o nome e `ensecadeira.montante.rocha`.
+    let texto = fs::read_to_string(&proj).unwrap().replace(
+        "ensecadeira.montante.terreno = NAO_EXISTE",
+        "ensecadeira.montante.rocha = NAO_EXISTE_R",
+    );
+    fs::write(&proj, texto).unwrap();
+    let saida = executar(&[
+        "ensecadeira".to_owned(),
+        proj.to_string_lossy().into_owned(),
+    ]);
+    assert_ne!(saida.codigo, 0);
+    assert!(
+        saida.stderr.contains("NAO_EXISTE_R"),
+        "stderr sem o nome da rocha: {}",
+        saida.stderr
+    );
+    assert!(
+        saida.stderr.contains("ensecadeira.montante.rocha"),
+        "stderr sem a chave própria da rocha: {}",
+        saida.stderr
+    );
+    assert!(
+        !saida.stderr.contains("superficie.rocha"),
+        "stderr cita a chave global da rocha: {}",
+        saida.stderr
+    );
+
+    // Sem chave própria (A1): a superfície global ausente sai citada como `superficie.*`, sem
+    // nenhum `ensecadeira.` no erro, para terreno e rocha.
+    let rodar = |texto: &str| {
+        fs::write(&proj, texto).unwrap();
+        executar(&[
+            "ensecadeira".to_owned(),
+            proj.to_string_lossy().into_owned(),
+        ])
+    };
+    let corpo = "\
+estacas.intervalo = 20
+ensecadeira.montante.cota_crista = 10
+ensecadeira.montante.largura_crista = 6
+ensecadeira.montante.talude_montante = 2
+ensecadeira.montante.talude_jusante = 1,5
+ensecadeira.montante.material_casca = enrocamento
+";
+    let global_terreno = format!(
+        "landxml = terreno.xml\nsuperficie.terreno = NAO_EXISTE_G\nsuperficie.rocha = Rocha\n{corpo}"
+    );
+    let saida = rodar(&global_terreno);
+    assert_ne!(saida.codigo, 0);
+    assert!(
+        saida.stderr.contains("NAO_EXISTE_G") && saida.stderr.contains("superficie.terreno"),
+        "stderr sem a chave global do terreno: {}",
+        saida.stderr
+    );
+    assert!(
+        !saida.stderr.contains("ensecadeira."),
+        "terreno global cita chave de ensecadeira: {}",
+        saida.stderr
+    );
+
+    let global_rocha = format!(
+        "landxml = terreno.xml\nsuperficie.terreno = TOPOGRAFIA\nsuperficie.rocha = NAO_EXISTE_RG\n{corpo}"
+    );
+    let saida = rodar(&global_rocha);
+    assert_ne!(saida.codigo, 0);
+    assert!(
+        saida.stderr.contains("NAO_EXISTE_RG") && saida.stderr.contains("superficie.rocha"),
+        "stderr sem a chave global da rocha: {}",
+        saida.stderr
+    );
+    assert!(
+        !saida.stderr.contains("ensecadeira."),
+        "rocha global cita chave de ensecadeira: {}",
+        saida.stderr
+    );
+
+    // Id diferente do nome (A3): a chave própria usa o `id` (`e1`), e não o `nome` (`Montante`).
+    let id_e_nome = "landxml = terreno.xml\nsuperficie.terreno = TOPOGRAFIA\nsuperficie.rocha = Rocha\n\
+         estacas.intervalo = 20\nensecadeira.e1.nome = Montante\n\
+         ensecadeira.e1.cota_crista = 10\nensecadeira.e1.largura_crista = 6\n\
+         ensecadeira.e1.talude_montante = 2\nensecadeira.e1.talude_jusante = 1,5\n\
+         ensecadeira.e1.material_casca = enrocamento\nensecadeira.e1.terreno = NAO_EXISTE_E1\n";
+    let saida = rodar(id_e_nome);
+    assert_ne!(saida.codigo, 0);
+    assert!(
+        saida.stderr.contains("ensecadeira.e1.terreno"),
+        "stderr sem a chave pelo id: {}",
+        saida.stderr
+    );
+    assert!(
+        !saida.stderr.contains("ensecadeira.Montante"),
+        "stderr usa o nome no lugar do id: {}",
+        saida.stderr
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mensagem_de_zona_fora_de_ordem_sem_espacos_duplos() {
+    let texto = "\
+landxml = terreno.xml
+superficie.terreno = TOPOGRAFIA
+ensecadeira.e1.cota_crista = 10
+ensecadeira.e1.largura_crista = 6
+ensecadeira.e1.talude_montante = 2
+ensecadeira.e1.talude_jusante = 1,5
+ensecadeira.e1.material_casca = enrocamento
+ensecadeira.e1.zona.2 = material=nucleo; largura_topo=3; talude_montante=0,5; talude_jusante=0,5
+";
+    let erro = Projeto::ler(texto, Path::new(".")).unwrap_err();
+    let msg = erro.to_string();
+    assert!(msg.contains("zona"), "mensagem: {msg}");
+    assert!(!msg.contains("  "), "mensagem com espaços duplos: {msg}");
+
+    // As demais mensagens de zona corrigidas (linhas com `\`): ensecadeira fora da faixa,
+    // barragem fora de ordem, barragem fora da faixa e zona_polilinha fora da faixa.
+    let base = "landxml = terreno.xml\nsuperficie.terreno = TOPOGRAFIA\n";
+    let casos = [
+        "ensecadeira.e1.zona.9 = material=nucleo; largura_topo=3; talude_montante=0,5; talude_jusante=0,5",
+        "barragem.b1.zona.2 = material=nucleo; largura_topo=3; talude_montante=0,5; talude_jusante=0,5",
+        "barragem.b1.zona.99 = material=nucleo; largura_topo=3; talude_montante=0,5; talude_jusante=0,5",
+        "barragem.b1.zona_polilinha.99 = 0,0;1,1",
+    ];
+    for linha in casos {
+        let texto = format!("{base}{linha}\n");
+        let erro = Projeto::ler(&texto, Path::new(".")).unwrap_err();
+        let msg = erro.to_string();
+        assert!(msg.contains("zona"), "mensagem de `{linha}`: {msg}");
+        assert!(
+            !msg.contains("  "),
+            "mensagem com espaços duplos em `{linha}`: {msg}"
+        );
+    }
+}

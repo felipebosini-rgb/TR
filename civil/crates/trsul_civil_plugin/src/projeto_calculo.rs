@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use civil_cli::projeto::{CristaDaEnsecadeira, Fonte, Projeto};
-use civil_cli::{Entrada, EntradaObra, ErroCli, entrada_do_landxml, entrada_obra_do_landxml};
+use civil_cli::{
+    Entrada, EntradaObra, ErroCli, entrada_do_landxml, entrada_obra_do_landxml,
+    projeto_da_ensecadeira, rotular_superficie_propria,
+};
 use ocs_plugin_api::host::HostApi;
 
 use crate::landxml_dwg::{self, RegistroLandXml};
@@ -68,6 +71,27 @@ pub(crate) fn entrada_da_fonte(
         todos.append(&mut e.avisos);
         e.avisos = todos;
         e
+    })
+}
+
+/// [`entrada_obra_da_fonte`] para a ensecadeira `id`: erro da superfície própria dela sai com a
+/// chave `ensecadeira.<id>.terreno`/`.rocha` no texto, e não com `superficie.terreno`/`.rocha`.
+pub(crate) fn entrada_obra_da_ensecadeira(
+    projeto: &Projeto,
+    id: &str,
+    fonte: &FonteCalculo,
+    nome_eixo: Option<&str>,
+    nome_perfil: Option<&str>,
+) -> Result<EntradaObra, ErroCli> {
+    entrada_obra_da_fonte(projeto, fonte, nome_eixo, nome_perfil).map_err(|erro| {
+        match projeto
+            .ensecadeiras
+            .iter()
+            .find(|e| e.id == id || e.nome == id)
+        {
+            Some(ens) => rotular_superficie_propria(erro, ens),
+            None => erro,
+        }
     })
 }
 
@@ -216,7 +240,7 @@ pub(crate) fn preparar_ensecadeira(
     texto: Option<&str>,
     alvo: Option<&str>,
 ) -> Result<ObraPreparada, String> {
-    let mut projeto = match texto {
+    let projeto = match texto {
         Some(t) => ler_projeto_do_texto(t)?,
         None => ler_projeto_do_desenho(host)?,
     };
@@ -241,6 +265,8 @@ pub(crate) fn preparar_ensecadeira(
         Some(p) => PerfilRequisito::Obrigatorio(Some(p)),
         None => PerfilRequisito::Nenhum,
     };
+    // Superfícies próprias da ensecadeira valem antes de resolver a fonte (LandXML ou desenho).
+    let mut projeto = projeto_da_ensecadeira(&projeto, ens);
     let (fonte, avisos) =
         resolver_fonte_para(host, &mut projeto, nome_eixo.as_deref(), perfil_req)?;
     Ok(ObraPreparada {
@@ -382,6 +408,41 @@ mod testes {
         );
         let (_, _, avisos) = projeto_para_calcular(&h).unwrap();
         assert!(avisos.is_empty(), "{avisos:?}");
+    }
+
+    #[test]
+    fn entrada_obra_da_ensecadeira_cita_o_terreno_proprio_inexistente() {
+        use crate::teste_host::PLANO_XML;
+        // Sem host: o LandXML de teste do plugin e um projeto lido direto do texto (A2).
+        let texto = format!(
+            "\
+landxml = {PLANO_XML}
+superficie.terreno = TERRENO
+ensecadeira.e1.cota_crista = 10
+ensecadeira.e1.largura_crista = 6
+ensecadeira.e1.talude_montante = 2
+ensecadeira.e1.talude_jusante = 1,5
+ensecadeira.e1.material_casca = enrocamento
+ensecadeira.e1.terreno = NAO_EXISTE
+"
+        );
+        let proj = Projeto::ler(&texto, Path::new(".")).unwrap();
+        // Como em `preparar_ensecadeira`: o projeto já sai com as superfícies próprias da ensecadeira.
+        let proprio = projeto_da_ensecadeira(&proj, &proj.ensecadeiras[0]);
+        let erro = match entrada_obra_da_ensecadeira(
+            &proprio,
+            "e1",
+            &FonteCalculo::LandXml,
+            Some("Eixo"),
+            None,
+        ) {
+            Err(e) => e,
+            Ok(_) => panic!("terreno próprio inexistente deveria falhar"),
+        };
+        let msg = erro.to_string();
+        assert!(msg.contains("NAO_EXISTE"), "mensagem: {msg}");
+        assert!(msg.contains("ensecadeira.e1.terreno"), "mensagem: {msg}");
+        assert!(!msg.contains("superficie.terreno"), "mensagem: {msg}");
     }
 
     #[test]
