@@ -679,7 +679,8 @@ pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calcu
     for a in corredor.avisos() {
         avisos.push(match a {
             AvisoCorredor::CunhaNaSuperficie { estaca, lado, area } => format!(
-                "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do                  revestimento ({lado}); a semissoma usa a área da seção",
+                "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do \
+                 revestimento ({lado}); a semissoma usa a área da seção",
                 estaca_texto(*estaca, projeto.comprimento_estaca),
                 fixo(*area, CASAS_FINAS)
             ),
