@@ -142,8 +142,11 @@ fn tem_classe(
 /// adiciona as entidades em lotes. Falha antes de desenhar (apagar) ou no meio (entidade recusada)
 /// dá erro; no meio, as criadas nesta rodada saem. O grupo fecha sempre.
 ///
+/// Só os testes usam esta forma (D3 tirou a última chamada de produção, do `cava.rs` antigo).
+///
 /// # Erros
 /// Falha ao apagar as anteriores (camada travada), ou entidade recusada pelo desenho.
+#[cfg(test)]
 pub(crate) fn desenhar(
     host: &mut dyn HostApi,
     rotulo: &str,
@@ -214,7 +217,7 @@ pub(crate) fn desenhar_em(
 /// `mudou` vira `true` assim que alguma entidade do desenho foi apagada ou criada, mesmo que depois dê
 /// erro. Camadas criadas não contam.
 #[allow(clippy::too_many_arguments)]
-fn desenhar_no_grupo(
+pub(crate) fn desenhar_no_grupo(
     host: &mut dyn HostApi,
     classes: &[&str],
     marca_registro: Option<&str>,

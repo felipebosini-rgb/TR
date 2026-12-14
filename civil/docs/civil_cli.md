@@ -403,3 +403,43 @@ partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):
   exceder `tol::RELATIVA_METODOS` (`0,5%`).
 - `--saida-xml <xml>` exporta a superfície de escavação em LandXML; `--terreno-final <xml>` cola
   a cava no terreno via `civil_superficie::colar` e exporta terreno final + escavação.
+
+## `cava`: esquema 2 e corte (Parte D1)
+- `esquema = 2` habilita as chaves novas. Sem a chave vale o esquema 1 de sempre, e as mensagens dele não
+  mudam. Só com `esquema = 2` valem `nome` (nome da cava), `fonte` (`landxml`, `plano` ou `desenho`;
+  ausente = deduzida como antes), `patamar.N.polilinha` (handle hexadecimal de 1 a 16 dígitos, gravado em
+  maiúsculas), `corte.N.nome`, `corte.N.linha` (handle, opcional) e `corte.N.vertice` (`N; E`, dois ou mais).
+  Chave do esquema 2 num texto sem `esquema = 2` é erro de dados: «linha L: `chave` exige `esquema = 2`».
+- `fonte = desenho`: `superficie.terreno` é a superfície TIN do desenho, pelo nome; `superficie.rocha` é
+  opcional. Proíbe `landxml`, `terreno.cota` e `rocha.cota`. Só se resolve dentro do CAD (`TRS_CAVA`): a
+  CLI recusa com «`fonte = desenho` só vale dentro do CAD (TRS_CAVA)» e sai com código 1 (erro de dados).
+- Cortes: nomes únicos e não vazios, numerados de 1 sem lacuna, como os patamares.
+- `CavaDefinicao::escrever()` devolve `Result<String, ErroCli>` e grava o texto canônico, sempre com
+  `esquema = 2`: números com vírgula decimal na representação mais curta que volta ao mesmo valor. Antes de
+  escrever, recusa com erro de dados (a mensagem diz o campo) o que o leitor não aceita ou não devolve igual:
+  - mistura de fontes: `fonte = desenho` com `rocha.cota` ou com rocha de LandXML; terreno por cota com
+    `superficie.rocha` do desenho; terreno de LandXML com rocha do desenho; terreno e rocha em arquivos
+    LandXML diferentes (o texto guarda um só `landxml`);
+  - nome (da cava, de patamar, de corte, de superfície do desenho e de superfície do LandXML) vazio, com
+    quebra de linha (`\n` ou `\r`) ou com espaço no começo ou no fim; nome de patamar ou de corte repetido;
+  - caminho do LandXML vazio, com quebra de linha, com espaço no começo ou no fim, ou que não seja UTF-8;
+  - handle (`polilinha` e `corte.N.linha`) que não seja de 1 a 16 dígitos hexadecimais maiúsculos;
+  - cava sem patamar; patamar com menos de 3 vértices; corte com menos de 2; número de handles de polilinha
+    diferente do número de patamares; berma com altura sem largura (ou o contrário); número não finito;
+  - talude com tipo ou material diferentes dos que a leitura monta: `talude.solo` tem de ser corte em solo,
+    `talude.rocha` corte em rocha e `talude.aterro` aterro em solo. O texto guarda só a razão H:V, então
+    outro tipo ou material voltaria diferente na leitura.
+
+  Se devolve `Ok(texto)`, `ler(texto)` dá a definição de volta campo a campo, com os números bit a bit. A
+  única diferença é o `esquema`, que sai sempre 2 (regravar um CAVA do esquema 1 passa a esquema 2).
+- Caminho do LandXML: a ida e volta é garantida com caminho absoluto. Com caminho relativo, a leitura o
+  resolve contra a pasta do arquivo; o texto gravado guarda o caminho já resolvido, e reler com a mesma pasta
+  o resolve de novo (ex.: `dir/t.xml` vira `dir/dir/t.xml`). Para regravar sem perda, use o caminho absoluto.
+- Biblioteca: `calcular_cava_com_superficies(def, terreno, rocha, passo)` aceita superfícies já prontas;
+  `calcular_cava_definicao` lê as superfícies e delega. `cortar_cava(res, vertices)` corta uma polilinha em
+  `(E, N)` pelo terreno, pela rocha e pela escavação. `x` do perfil é a distância ao longo do corte inteiro;
+  perfis de trechos diferentes não se emendam; trecho de até `tol::COMPRIMENTO` (inclusive) é pulado; sem
+  trecho que sobre, erro «corte sem comprimento»; com 1 vértice, erro «corte: são necessários pelo menos 2 vértices». Devolve `CorteCalculado { comprimento, terreno, rocha, escavacao,
+  area_corte }`, com a área de corte somada por trecho.
+- Testes: `tests/cava_esquema2.rs` (E1 a E6, B1, B2, recusas do `escrever`, T8, T12) e `tests/cava_corte.rs`
+  (K1 a K3, K1 e K2 em UTM com rocha, trecho de tolerância).

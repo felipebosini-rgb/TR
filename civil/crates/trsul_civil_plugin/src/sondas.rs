@@ -648,6 +648,6 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
             host.push_info("TRS_SONDA demora fim");
             true
         }
-        _ => crate::sondas_corpo::despachar(host, cmd),
+        _ => crate::sondas_corpo::despachar(host, cmd) || crate::sondas_cava::despachar(host, cmd),
     }
 }

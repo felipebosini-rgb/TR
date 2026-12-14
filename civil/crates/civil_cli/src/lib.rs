@@ -54,8 +54,9 @@ pub use cmd_barragem::{
 };
 pub use cmd_bim::bim;
 pub use cmd_cava::{
-    CavaDefinicao, ConferenciaFatias, FonteSuperficieCava, PASSO_CONFERENCIA_PADRAO, ResultadoCava,
-    calcular_cava_definicao, cava, conferir_por_fatias, csv_da_cava, landxml_da_cava,
+    CavaDefinicao, ConferenciaFatias, CorteCalculado, CorteDaCava, FonteSuperficieCava,
+    PASSO_CONFERENCIA_PADRAO, ResultadoCava, calcular_cava_com_superficies,
+    calcular_cava_definicao, cava, conferir_por_fatias, cortar_cava, csv_da_cava, landxml_da_cava,
     terreno_final_da_cava,
 };
 pub use cmd_comparar::{

@@ -330,6 +330,17 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
   `ligar` geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
   `civil_superficie::envoltoria_inferior`.
+- Arco em cordas (`contorno.rs`, `cordas_da_polilinha(vertices, fechada, flecha)`): cada trecho com
+  bulge `b` vira cordas pela mesma regra do leque, `n = teto(θ / (2 · acos(1 − flecha / R)) − tol::ANGULO)`,
+  com `R = c (1 + b²) / (4 |b|)` e `θ = 4 atan |b|`, mínimo 1. Arco com sagita `b·c/2 ≤ flecha` vira uma
+  corda. **O arco tem teto próprio de 720 cordas (`MAX_CORDAS_ARCO`), diferente do teto do leque (90,
+  `MAX_PASSOS_LEQUE`)**; o teto do arco só barra número absurdo (flecha minúscula em arco grande), e não é
+  tolerância. A saída tem vértices e intermediários na ordem, sem ponto repetido em sequência (inclusive
+  último = primeiro quando fechada); não reorienta. Trecho reto (sem intermediário) quando
+  `|b| ≤ tol::ANGULO` ou a corda é `≤ tol::COMPRIMENTO`. Bulge negativo e `|b| > 1` (mais de meia volta)
+  valem: os intermediários ficam do lado da barriga e, com `|b| > 1`, o centro também fica do mesmo lado da barriga. Testes: `tests/contorno.rs` (A1 a A11; T5 com
+  bulge −0,5, 2 e −3; T6 com NaN/inf por posição e a variante do erro; T7 com corda mínima com bulge
+  enorme, ponto repetido a meia tolerância e aberta com último = primeiro).
 - Avisos agregados: `PatamarAcimaDoTerreno`, `RochaAcimaDoTaludeEmSolo` e `FimDaCoberturaDaRocha`
   trazem `{ patamar, raios }` e saem no máximo um por tipo e por patamar (`raios` = quantos raios
   deram aquele aviso), na ordem do primeiro raio de cada tipo.

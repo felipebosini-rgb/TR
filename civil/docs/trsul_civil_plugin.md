@@ -555,15 +555,101 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - **Escolha da barragem**: com barragens no desenho, `TRS_BARRAGEM` abre antes a lista (`TRSul: barragens do desenho`) com as existentes e `(nova barragem)`; a escolha segue para o interno `TRS_BARRAGEM_ABRIR`, que abre a janela com os dados da barragem escolhida (ou com `Barragem N+1` vazia, para nova). Sem barragem, a janela abre direto. Renomear barragem não é suportado: `TRS_BARRAGEM_EXECUTAR` recusa nome diferente do salvo na barragem editada e recusa nova barragem com nome de uma existente (nada é gravado).
 - **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
 - **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.
-## TRS_CAVA, TRS_CAVASECAO e TRS_CAVAVOLUMES (Parte D)
-- XRecord `CAVA` (dicionário `TRSUL_CIVIL`, esquema 1): guarda a definição textual da cava no DWG.
-- `TRS_CAVA`: lê o XRecord `CAVA`, calcula a cava em fio separado com pulso (`calcular_cava_definicao`),
-  atualiza o XRecord `CAVA`, apaga entidades anteriores pelas classes XDATA `CAVA_CONTORNO`,
-  `CAVA_RAIO` e `CAVA_MALHA` e desenha contornos, raios 3D e triângulos na camada `TRS-CAVA`.
-- `TRS_CAVASECAO`: corta terreno, rocha (se houver) e escavação em fatias transversais e desenha
-  as seções em grade na camada `TRS-CAVA-SECOES` (classes `CAVA_SECAO_*`).
-- `TRS_CAVAVOLUMES`: exibe o painel lateral `br.trsul.civil.cava` (`TRSul: volumes da cava`) e
-  exporta `<desenho>-cava-volumes.csv` com BOM UTF-8 ao lado do desenho.
+## TRS_CAVA, TRS_CAVASECAO, TRS_CAVAVOLUMES e TRS_CAVATERRENOFINAL (Partes D1, D2 e D3)
+- `TRS_CAVA` (D2): janela própria da cava. Com superfície de terreno no desenho (sem contar as que
+  as próprias cavas geram), a janela abre direto se não há cava, ou pede a escolha entre as cavas
+  existentes e «(nova cava)». Polilinhas fechadas selecionadas antes do comando viram patamares
+  pré-selecionados (cota = elevação da polilinha). Depois do OK, os patamares sem contorno (ou todos,
+  com a caixa «escolher de novo os contornos») pedem o clique da polilinha fechada, na ordem da tabela.
+- Internos: `TRS_CAVA_ABRIR`, `TRS_CAVA_CONTORNOS` e `TRS_CAVA_EXECUTAR` (não são do usuário; sem
+  pedido guardado mandam «comando interno — use TRS_CAVA…»).
+- Registros: uma cava por XRecord `CAVA_NN` (`CAVA_01`..`CAVA_99`, dicionário `TRSUL_CIVIL`, texto do
+  esquema 2 com a chave `nome`). Limite de 99 cavas por desenho. O `CAVA_NN` é o identificador
+  estável: renomear a cava não cria outra nem deixa entidade órfã.
+- Marca XDATA das entidades: `[classe, 1, CAVA_NN]` (o registro, não o nome). Redesenhar apaga só as
+  entidades daquela cava (`desenhar_no_grupo` com `marca_registro`).
+- Vínculo com a polilinha: o patamar guarda o handle em hexadecimal maiúsculo (`patamar.N.polilinha`).
+  Polilinha apagada usa a cópia gravada e avisa «polilinha do
+  patamar «X» não existe mais; usando o último contorno gravado». Polilinha que não é mais fechada
+  (aberta, ou outro tipo de entidade) também usa a cópia e avisa «a polilinha do patamar «X» não é mais
+  uma polilinha fechada; usando o último contorno gravado». Erro ao ler o contorno cita o patamar, e
+  nada é gravado.
+- Vértices no texto como `patamar.N.vertice = <N>; <E>` (norte primeiro).
+- A janela, ao abrir, relê a polilinha com a flecha GRAVADA; a gravação relê com a flecha digitada.
+- A pré-seleção ignora as entidades com carimbo `TRSUL_CIVIL`; clicar uma delas dá a mensagem «…é um desenho gerado pelo TRSul; clique a polilinha original». As superfícies geradas pelas cavas não contam como «outra superfície».
+- Uma polilinha COPIADA de um desenho do TRSul pode levar o carimbo e ser recusada: desenhe uma nova por cima.
+- Nome da cava único no desenho (sem diferença de maiúsculas, inclusive acentuadas, via
+  `to_lowercase`, nem espaços nas pontas). O nome gerado «<nome> - escavação» não pode coincidir com o
+  terreno, a rocha escolhidos nem com outra superfície do desenho. Os cortes
+  gravados (`corte.N.*`) são preservados quando a cava é regravada.
+- Superfície: `<nome> - escavação` criada por `LANDXMLIMPORT` (pelo arquivo temporário
+  `trsul-cava-CAVA_NN.xml`). Aceita = `completed`, sem erro e exatamente uma superfície com o nome.
+  Recusada = as faces 3D (`CAVA_MALHA`) são desenhadas, com o aviso «a base recusou a superfície da
+  cava; desenhadas as faces 3D» (e o erro da base, se houver). A linha de encontro com o terreno vem
+  em `CAVA_ENCONTRO` (bordas externas da escavação).
+- Um grupo de desfazer por gravação («TRSul: cava»): gravar, apagar o que for antigo, a superfície e
+  as peças. Falha ao gravar o XRecord não deixa nada desenhado.
+- Migração: o XRecord antigo `CAVA` (esquema 1) aparece na escolha como «CAVA». Só ao editar essa
+  cava (e não em outra gravação) a gravação vira `CAVA_NN` (`delete_xrecord:CAVA`), e as entidades
+  antigas `CAVA_CONTORNO`, `CAVA_RAIO` e `CAVA_MALHA` (carimbo de 2 valores) são apagadas. Um `CAVA_NN`
+  já existente não é apagado por essa migração.
+- Mensagem final: «TRS_CAVA: cava «X» gravada em CAVA_NN: n patamar(es), corte total … m³; superfície
+  «X - escavação» criada» (ou «; faces 3D desenhadas» se recusada).
+- Código: `cava_janela` (janelas e pré-seleção), `cava_validacao` (validação da resposta e montagem do
+  pedido), `cava_contorno` (cliques e polilinha), `cava_registro` (registros, lista, vínculos),
+  `cava_desenho` (núcleo, superfície e peças), `cava_escolha` (escolha da cava, carga comum e cálculo),
+  `cava_volumes` (`TRS_CAVAVOLUMES` e `TRS_CAVATERRENOFINAL`) e `cava_secao` (`TRS_CAVASECAO`).
+  `cava.rs` ficou só com os nomes dos comandos e a pasta do desenho.
+- Registro antigo `CAVA` (esquema 1): `TRS_CAVAVOLUMES` ainda calcula por ele (só leitura). `TRS_CAVASECAO`
+  e `TRS_CAVATERRENOFINAL` recusam a cava antiga com «…é de versão antiga; abra e grave por TRS_CAVA antes».
+- `TRS_CAVAVOLUMES` (D3): escolhe a cava (uma cava vai direto; mais de uma abre a escolha «TRSul: cavas do
+  desenho»), calcula o corte total e a conferência pelo mesmo cálculo de `TRS_CAVA` e abre o painel lateral
+  `br.trsul.civil.cava` («TRSul: volumes da cava») com três botões: «Recalcular» (refaz sem janela,
+  `TRS_CAVAVOLUMES_RECALCULAR`), «Terreno final» (`TRS_CAVATERRENOFINAL_PAINEL`) e «Exportar CSV»
+  (`TRS_CAVAVOLUMES_CSV`). O CSV sai ao lado do desenho como `<desenho>-<slug>-volumes.csv`, com BOM UTF-8
+  (`<slug>` é o nome da cava normalizado; o antigo `<desenho>-cava-volumes.csv` deixou de ser gerado).
+  Mensagem: «TRS_CAVAVOLUMES: cava «X»: corte total … m³ (conferência … m³); painel «TRSul: volumes da cava»».
+  Se a polilinha viva mudou o vínculo, a cava é regravada no grupo próprio «TRSul: vínculos da cava» (só o
+  vínculo muda; a flecha é a gravada na cava). Desfazer esse grupo volta o registro ao vínculo anterior.
+  O painel vale só para o desenho e a cava em que foi calculado. Os três botões conferem o caminho do desenho
+  e o nome da cava lido do registro: se algum não confere (outro desenho aberto, a cava do registro regravada
+  com outro nome, ou o registro apagado), dão «…: o painel é de outro desenho ou a cava mudou; rode
+  TRS_CAVAVOLUMES de novo» e não fazem nada (nenhuma superfície, nenhum CSV, o painel igual). Dois desenhos
+  não salvos têm caminho igual (vazio): aí só o nome da cava os separa, e é a conferência que vale. Um
+  desenho calculado sem caminho que depois é salvo também recusa: basta rodar `TRS_CAVAVOLUMES` de novo.
+- `TRS_CAVATERRENOFINAL` (D3): cria a superfície «<nome> - terreno final» (a escavação colada no terreno, a
+  mesma conta do `TRS_EXPORTARLANDXML`), por `LANDXMLIMPORT`. Rodar de novo refaz a superfície (não duplica).
+  Feito num grupo de desfazer «TRSul: terreno final da cava». Mensagem: «TRS_CAVATERRENOFINAL: superfície
+  «<nome> - terreno final» criada (n triângulos)»; recusada pela base: «…a base recusou a superfície do terreno
+  final: <erro, ou sem detalhe da base>». O nome entra na validação de unicidade (não pode coincidir com o
+  terreno, a rocha nem outra superfície) e fica fora da lista de terrenos escolhíveis. Internos:
+  `TRS_CAVATERRENOFINAL_EXECUTAR` e `TRS_CAVATERRENOFINAL_PAINEL` (o botão do painel).
+  O terreno final NÃO é refeito pelo `TRS_CAVA`: regravar a cava apaga o terreno final dela («<nome> - terreno
+  final») e avisa «o terreno final da cava «X» foi apagado porque a cava foi regravada; rode TRS_CAVATERRENOFINAL
+  de novo». Renomear a cava apaga também o «<nome antigo> - terreno final» e avisa do mesmo jeito, com o nome
+  atual. Sem terreno final, não há aviso. O terreno final de outra cava não é tocado (mesmo handle).
+- `TRS_CAVASECAO` (D3): `TRS_CAVASECAO_SELECIONAR` pede as linhas (`PegaLinhas`), e `TRS_CAVASECAO_EXECUTAR`
+  calcula e desenha.
+  - Cada linha ou polilinha aberta selecionada vira um corte. Seleções sucessivas acumulam, sem repetir.
+    Polilinha fechada e círculo são recusados com «corte ignorado: …»; entidade já carimbada (desenho gerado
+    pelo TRSul) é ignorada em silêncio. O comando segue com o que sobra; se nada sobra, a seleção é recusada
+    com «selecione ao menos uma linha».
+  - Enter sem seleção redesenha os cortes gravados. Linha movida: usa o traçado novo. Linha apagada: usa o
+    último traçado gravado e avisa «linha do corte «X» não existe mais; usando o último traçado gravado».
+  - Limite de 200 cortes por cava («no máximo 200 cortes por cava»). Nomes: A a Z, depois A1 a Z1, A2…
+  - Desenho: um quadro por corte na camada `TRS-CAVA-SECOES`, ao lado da cava (origem em E máximo + 20, N
+    mínimo; células lado a lado, todas com a mesma largura e a mesma altura, calculadas com os perfis de todos os cortes,
+    e espaço de 10 m), com o título «Corte {nome}
+    – cava «{cava}» – área de corte {área} m²», o perfil do terreno, da rocha e da escavação. Duas marcas com o
+    nome, nas extremidades da linha, na camada `TRS-CAVA` (classe `CAVA_SECAO_MARCA`).
+  - Substitui as seções antigas: o grupo «TRSul: seções da cava» apaga as `CAVA_SECAO_*` de carimbo antigo
+    (2 valores) e as anteriores da mesma cava. Um desfazer tira o desenho inteiro do comando.
+  - Mensagem: «TRS_CAVASECAO: cava «X»: n corte(s) desenhado(s) na camada TRS-CAVA-SECOES».
+  - Regravar a cava pelo `TRS_CAVA` mantém as seções e as marcas (mesmos handles).
+- Desfazer, em resumo: cada comando é um grupo. `TRS_CAVA` tira a gravação, a superfície e as peças;
+  `TRS_CAVATERRENOFINAL` tira a superfície nova e devolve a superfície anterior, com o mesmo handle, se havia uma;
+  um desfazer do `TRS_CAVA` que apagou o terreno final dela devolve essa superfície, com o mesmo handle;
+  `TRS_CAVASECAO` tira os cortes novos e devolve os antigos.
 - Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
 ## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
 - **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).

@@ -15,6 +15,38 @@ mod bim_prancha;
 mod canal;
 mod canal_escrita;
 mod cava;
+mod cava_contorno;
+mod cava_desenho;
+mod cava_escolha;
+mod cava_janela;
+mod cava_registro;
+mod cava_secao;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_b;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_c;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_c2;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_d;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_e;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_f;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_g;
+mod cava_validacao;
+mod cava_volumes;
 mod comandos;
 mod csv_saida;
 mod desenho_barragem;
@@ -44,6 +76,8 @@ mod secao_tipo;
 mod secoes;
 #[cfg(feature = "sondas")]
 mod sondas;
+#[cfg(feature = "sondas")]
+mod sondas_cava;
 #[cfg(feature = "sondas")]
 mod sondas_corpo;
 #[cfg(test)]
