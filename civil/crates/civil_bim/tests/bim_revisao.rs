@@ -821,6 +821,17 @@ fn guid_por_elemento(ifc: &str) -> BTreeMap<String, String> {
     mapa
 }
 
+/// Real como o exportador grava: 9 casas no máximo, sem expoente, sempre com ponto.
+fn real_stp(x: f64) -> String {
+    let arredondado = (x * 1e9).round() / 1e9;
+    let texto = format!("{arredondado}");
+    if texto.contains('.') {
+        texto
+    } else {
+        format!("{texto}.")
+    }
+}
+
 fn projeto_ifc(elementos: Vec<ElementoBim>) -> ProjetoBim {
     ProjetoBim {
         nome: "Casa de Força \\ 'A'".to_owned(),
@@ -841,6 +852,7 @@ fn barras_teste() -> Vec<BarraBim> {
             comprimento_cm: 300.0,
             peso_kg: BarraBim::peso_teorico_kg(12.5, 4, 300.0),
             espacamento_cm: Some(15.0),
+            eixos: Vec::new(),
         },
         BarraBim {
             id_elemento_bim: String::new(),
@@ -851,6 +863,7 @@ fn barras_teste() -> Vec<BarraBim> {
             comprimento_cm: 200.0,
             peso_kg: BarraBim::peso_teorico_kg(6.3, 10, 200.0),
             espacamento_cm: None,
+            eixos: Vec::new(),
         },
     ]
 }
@@ -889,8 +902,8 @@ fn ifc_valido() -> Result<(), ErroBim> {
         for el in &elementos {
             let q = el.quantitativo()?;
             let esperado = format!(
-                "IFCPROPERTYSINGLEVALUE('VolumeConcreto_m3',$,IFCREAL({:.6}),$)",
-                q.volume_m3
+                "IFCPROPERTYSINGLEVALUE('VolumeConcreto_m3',$,IFCREAL({}),$)",
+                real_stp(q.volume_m3)
             );
             assert!(
                 ifc.contains(&esperado),
@@ -901,9 +914,9 @@ fn ifc_valido() -> Result<(), ErroBim> {
     }
     assert!(ifc4.contains("ViewDefinition [ReferenceView_V1.2]"));
     assert!(ifc2.contains("ViewDefinition [CoordinationView_V2.0]"));
-    assert!(ifc4.contains("'AdvancedSweptSolid'"));
+    assert!(!ifc4.contains("IFCSWEPTDISKSOLID("));
     assert!(!ifc4.contains("'SweptSolid'"));
-    assert!(ifc2.contains("'AdvancedSweptSolid'"));
+    assert!(!ifc2.contains("IFCSWEPTDISKSOLID("));
     assert!(ifc2.contains("IFCBUILDINGELEMENTPROXY('"));
     assert!(!ifc2.contains("IFCCIVILELEMENT("));
 
@@ -1093,11 +1106,10 @@ fn contagem_de_atributos_por_esquema() -> Result<(), ErroBim> {
             .any(|l| l.contains("=IFCBUILDINGELEMENTPROXY(") && l.ends_with(",$);"))
     );
     assert!(
-        ifc2.contains("IFCREINFORCINGBAR('")
-            && ifc2.contains("'CA-50',0.012500,0.000123,3.000000,")
+        ifc2.contains("IFCREINFORCINGBAR('") && ifc2.contains("'CA-50',0.0125,0.000122718,3.,")
     );
     // IFC4: CrossSectionArea fica `$` (opcional no esquema).
-    assert!(ifc4.contains("'CA-50',0.012500,$,3.000000,"));
+    assert!(ifc4.contains("'CA-50',0.0125,$,3.,"));
     Ok(())
 }
 
@@ -1163,8 +1175,8 @@ fn zero_negativo_sai_como_zero() -> Result<(), ErroBim> {
         material: mat(),
     };
     let ifc = exportar_ifc_com_armaduras(&projeto_ifc(vec![el]), &[], VersaoIfc::Ifc4)?;
-    assert!(!ifc.contains("-0.000000"), "zero negativo vazou para o IFC");
-    assert!(ifc.contains(",0.000000))"), "vértice da base sem zero");
+    assert!(!ifc.contains("-0."), "zero negativo vazou para o IFC");
+    assert!(ifc.contains(",0.))"), "vértice da base sem zero");
     Ok(())
 }
 

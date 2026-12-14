@@ -50,6 +50,7 @@ fn barras_exemplo() -> Vec<BarraBim> {
             comprimento_cm: 420.0,
             peso_kg: b1_peso,
             espacamento_cm: None,
+            eixos: Vec::new(),
         },
         BarraBim {
             id_elemento_bim: "V1".to_owned(),
@@ -60,6 +61,7 @@ fn barras_exemplo() -> Vec<BarraBim> {
             comprimento_cm: 520.0,
             peso_kg: b2_peso,
             espacamento_cm: None,
+            eixos: Vec::new(),
         },
         BarraBim {
             id_elemento_bim: String::new(), // não vinculada -> vai para IFCBUILDINGSTOREY
@@ -70,6 +72,7 @@ fn barras_exemplo() -> Vec<BarraBim> {
             comprimento_cm: 140.0,
             peso_kg: b3_peso,
             espacamento_cm: Some(15.0),
+            eixos: Vec::new(),
         },
     ]
 }

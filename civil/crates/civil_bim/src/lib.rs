@@ -9,7 +9,8 @@
 //!   cálculo de volume pelo teorema da divergência;
 //! - [`ifc`]: exportação em `std` puro para arquivos STEP Physical File (`IFC2X3` e `IFC4`)
 //!   com estrutura espacial completa, geometria `IFCFACETEDBREP`, `IFCREINFORCINGBAR`,
-//!   `Pset_TRSulQuantitativos` e `Pset_TRSulArmadura`.
+//!   `Pset_TRSulQuantitativos` e `Pset_TRSulArmadura`. O escritor STEP ([`step`]) e os GUIDs
+//!   ([`guid`]) são adaptados do ConstructCraft (GPL-3.0-or-later).
 #![forbid(unsafe_code)]
 
 use std::fmt;
@@ -17,7 +18,9 @@ use std::fmt;
 pub mod armadura;
 pub mod elementos;
 pub mod geometria;
+pub mod guid;
 pub mod ifc;
+pub mod step;
 
 pub use armadura::{
     AcoTipoBim, BarraBim, ResumoArmaduraElemento, ResumoProjetoBimArmaduras,
@@ -28,7 +31,10 @@ pub use elementos::{
     TotaisGrupo, resumir_projeto,
 };
 pub use geometria::{MalhaBim, gerar_malha, volume_malha_fechada};
-pub use ifc::{ProjetoBim, VersaoIfc, exportar_ifc, exportar_ifc_com_armaduras};
+pub use ifc::{
+    OpcoesIfc, ProjetoBim, VersaoIfc, exportar_ifc, exportar_ifc_com_armaduras,
+    exportar_ifc_com_opcoes, normalizar_epsg,
+};
 
 /// Erro retornado pelas operações do motor BIM.
 #[derive(Debug, Clone, PartialEq)]

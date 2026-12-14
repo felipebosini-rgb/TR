@@ -189,7 +189,52 @@ fn contar_barras(entities: &HashMap<u64, (String, String)>, rep_id: u64) -> u32 
     total_u32.max(1)
 }
 
+/// Quantidade gravada pelo exportador do civil: propriedade `Quantidade` (`IFCINTEGER(n)`) do
+/// `Pset_TRSulArmadura` da barra. Ausente, ilegível ou menor que 1: `None` (vale a contagem dos itens).
+fn quantidade_do_pset_armadura(
+    entities: &HashMap<u64, (String, String)>,
+    psets_da_barra: &[u64],
+) -> Option<u32> {
+    for pid in psets_da_barra {
+        let Some((ptyp, pargs)) = entities.get(pid) else {
+            continue;
+        };
+        if ptyp != "IFCPROPERTYSET" {
+            continue;
+        }
+        let pa = split_args(pargs);
+        if pa.get(2).map(|nome| nome.trim_matches('\'')) != Some("Pset_TRSulArmadura") {
+            continue;
+        }
+        let Some(props_str) = pa.get(4) else {
+            continue;
+        };
+        for pr in extrair_refs(props_str) {
+            let Some((prtyp, prargs)) = entities.get(&pr) else {
+                continue;
+            };
+            if prtyp != "IFCPROPERTYSINGLEVALUE" {
+                continue;
+            }
+            let pra = split_args(prargs);
+            if pra.first().map(|nome| nome.trim_matches('\'')) != Some("Quantidade") {
+                continue;
+            }
+            let valor = pra.get(2).copied().unwrap_or("");
+            return valor
+                .strip_prefix("IFCINTEGER(")
+                .and_then(|resto| resto.strip_suffix(')'))
+                .and_then(|numero| numero.trim().parse::<u32>().ok())
+                .filter(|&n| n >= 1);
+        }
+    }
+    None
+}
+
 /// Lê o conteúdo textual de um arquivo IFC (formato STEP) e consolida a lista de armaduras.
+///
+/// A quantidade de cada barra é o `Pset_TRSulArmadura.Quantidade` quando existir (IFC do civil,
+/// inclusive barra sem forma); senão, o número de itens da representação.
 pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
     let mut entities: HashMap<u64, (String, String)> = HashMap::new();
     let mut buf = String::new();
@@ -261,7 +306,9 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         };
         let a = split_args(raw);
         let rep_id = a.get(6).and_then(|s| parse_ref(s)).unwrap_or(0);
-        let qty = contar_barras(&entities, rep_id);
+        let psets_da_barra: &[u64] = rebar_psets.get(&rid).map_or(&[], Vec::as_slice);
+        let qty = quantidade_do_pset_armadura(&entities, psets_da_barra)
+            .unwrap_or_else(|| contar_barras(&entities, rep_id));
 
         let diam_raw = a
             .get(9)

@@ -50,6 +50,7 @@ pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Vec<BarraBim> {
                 comprimento_cm: f64::from(p.c_unt_cm),
                 peso_kg,
                 espacamento_cm: None,
+                eixos: Vec::new(),
             }
         })
         .collect()

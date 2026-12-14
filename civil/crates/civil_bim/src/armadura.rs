@@ -69,6 +69,16 @@ pub struct BarraBim {
     pub peso_kg: f64,
     /// Espaçamento entre barras (quando aplicável), em centímetros.
     pub espacamento_cm: Option<f64>,
+    /// Eixo 3D de cada barra, em metros (coordenadas do desenho): uma polilinha por barra, com
+    /// `quantidade` polilinhas quando preenchido. Vazio = barra sem eixo, que sai sem forma.
+    pub eixos: Vec<Vec<[f64; 3]>>,
+}
+
+/// Comprimento de um trecho entre dois pontos 3D.
+pub(crate) fn comprimento_trecho(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    let &[ax, ay, az] = a;
+    let &[bx, by, bz] = b;
+    ((bx - ax).powi(2) + (by - ay).powi(2) + (bz - az).powi(2)).sqrt()
 }
 
 impl BarraBim {
@@ -127,6 +137,46 @@ impl BarraBim {
                 campo: "espacamento_cm".to_owned(),
                 valor: esp,
             });
+        }
+        if !self.eixos.is_empty() {
+            self.validar_eixos()?;
+        }
+        Ok(())
+    }
+
+    /// Valida os eixos (quando informados): um por barra, pelo menos 2 pontos, coordenadas
+    /// finitas e cada trecho com comprimento acima de `tol::COMPRIMENTO`.
+    fn validar_eixos(&self) -> Result<(), ErroBim> {
+        if self.eixos.len() != usize::try_from(self.quantidade).unwrap_or(0) {
+            return Err(ErroBim::ParametroInvalido {
+                mensagem: format!(
+                    "posição `{}`: {} eixo(s) para {} barra(s); deve haver um eixo por barra",
+                    self.posicao,
+                    self.eixos.len(),
+                    self.quantidade
+                ),
+            });
+        }
+        for (indice, eixo) in self.eixos.iter().enumerate() {
+            let erro = |motivo: &str| ErroBim::ParametroInvalido {
+                mensagem: format!(
+                    "posição `{}`, barra de índice {indice}: {motivo}",
+                    self.posicao
+                ),
+            };
+            if eixo.len() < 2 {
+                return Err(erro("eixo com menos de 2 pontos"));
+            }
+            if eixo.iter().any(|p| !p.iter().all(|c| c.is_finite())) {
+                return Err(erro("coordenada de eixo não finita"));
+            }
+            for par in eixo.windows(2) {
+                if let [a, b] = par
+                    && comprimento_trecho(a, b) <= tol::COMPRIMENTO
+                {
+                    return Err(erro("trecho de eixo de comprimento nulo"));
+                }
+            }
         }
         Ok(())
     }
@@ -315,6 +365,7 @@ mod testes {
                 comprimento_cm: 300.0,
                 peso_kg: 24.0,
                 espacamento_cm: None,
+                eixos: Vec::new(),
             },
             BarraBim {
                 id_elemento_bim: String::new(),
@@ -325,6 +376,7 @@ mod testes {
                 comprimento_cm: 140.0,
                 peso_kg: 6.0,
                 espacamento_cm: Some(15.0),
+                eixos: Vec::new(),
             },
         ];
 
@@ -334,5 +386,51 @@ mod testes {
         assert!((res.peso_aco_nao_vinculado_kg - 6.0).abs() <= 1e-9);
         assert!((res.peso_aco_total_kg - 30.0).abs() <= 1e-9);
         assert!((res.taxa_media_kg_m3 - 50.0).abs() <= 1e-6);
+    }
+
+    #[test]
+    fn validar_eixos_recusa_eixo_curto_nulo_e_infinito() {
+        let base = BarraBim {
+            id_elemento_bim: String::new(),
+            posicao: "N1".to_owned(),
+            aco_tipo: AcoTipoBim::Ca50,
+            bitola_mm: 12.5,
+            quantidade: 1,
+            comprimento_cm: 300.0,
+            peso_kg: 1.0,
+            espacamento_cm: None,
+            eixos: Vec::new(),
+        };
+        let com = |eixo: Vec<[f64; 3]>| BarraBim {
+            eixos: vec![eixo],
+            ..base.clone()
+        };
+        assert!(
+            com(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+                .validar()
+                .is_ok()
+        );
+        assert!(com(vec![[0.0, 0.0, 0.0]]).validar().is_err());
+        assert!(
+            com(vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+                .validar()
+                .is_err()
+        );
+        assert!(
+            com(vec![[0.0, 0.0, 0.0], [f64::INFINITY, 0.0, 0.0]])
+                .validar()
+                .is_err()
+        );
+        assert!(
+            com(vec![[0.0, 0.0, 0.0], [f64::NAN, 0.0, 0.0]])
+                .validar()
+                .is_err()
+        );
+        // NaN no 1º ponto: o trecho daria NaN, e `NaN <= tol` é falso; a barra não pode passar.
+        assert!(
+            com(vec![[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]])
+                .validar()
+                .is_err()
+        );
     }
 }
