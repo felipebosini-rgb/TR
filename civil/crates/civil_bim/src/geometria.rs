@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use civil_base::tol;
 
 use crate::ErroBim;
-use crate::elementos::{ElementoBim, QuadroEixo, quadro_eixo};
+use crate::elementos::{ElementoBim, QuadroEixo, limpar_repetidos, quadro_eixo};
 
 /// Número de segmentos da aproximação poligonal para pilares circulares.
 const SEGMENTOS_PILAR_CIRCULAR: usize = 64;
@@ -233,21 +233,29 @@ struct PoligonoTriangulado {
 }
 
 fn triangular_poligono_2d(contorno: &[[f64; 2]]) -> Result<PoligonoTriangulado, ErroBim> {
-    let n = contorno.len();
+    // Vértices consecutivos repetidos (fecho de polilinha, perfis com mesa = alma) saem antes.
+    let mut pts = limpar_repetidos(contorno);
+    let n = pts.len();
     if n < 3 {
         return Err(ErroBim::GeometriaDegenerada {
             mensagem: "polígono exige pelo menos 3 vértices".to_owned(),
         });
     }
-    let mut pts = contorno.to_vec();
+    // Contas de triangulação em coordenadas relativas ao 1º vértice (UTM).
+    let Some(&[ox, oy]) = pts.first() else {
+        return Err(ErroBim::GeometriaDegenerada {
+            mensagem: "índice de polígono inválido".to_owned(),
+        });
+    };
+    let mut rel: Vec<[f64; 2]> = pts.iter().map(|&[x, y]| [x - ox, y - oy]).collect();
     let mut area2 = 0.0;
     for i in 0..n {
-        let Some(&[x0, y0]) = pts.get(i) else {
+        let Some(&[x0, y0]) = rel.get(i) else {
             return Err(ErroBim::GeometriaDegenerada {
                 mensagem: "índice de polígono inválido".to_owned(),
             });
         };
-        let Some(&[x1, y1]) = pts.get((i + 1) % n) else {
+        let Some(&[x1, y1]) = rel.get((i + 1) % n) else {
             return Err(ErroBim::GeometriaDegenerada {
                 mensagem: "índice de polígono inválido".to_owned(),
             });
@@ -261,6 +269,7 @@ fn triangular_poligono_2d(contorno: &[[f64; 2]]) -> Result<PoligonoTriangulado, 
     }
     if area2 < 0.0 {
         pts.reverse();
+        rel.reverse();
     }
 
     let mut restantes: Vec<usize> = (0..n).collect();
@@ -284,7 +293,7 @@ fn triangular_poligono_2d(contorno: &[[f64; 2]]) -> Result<PoligonoTriangulado, 
             let (Some(ip), Some(ic), Some(inext)) = (prev_idx, curr_idx, next_idx) else {
                 continue;
             };
-            let (Some(&a), Some(&b), Some(&c)) = (pts.get(ip), pts.get(ic), pts.get(inext)) else {
+            let (Some(&a), Some(&b), Some(&c)) = (rel.get(ip), rel.get(ic), rel.get(inext)) else {
                 continue;
             };
             if cross2(a, b, c) <= 0.0 {
@@ -295,7 +304,7 @@ fn triangular_poligono_2d(contorno: &[[f64; 2]]) -> Result<PoligonoTriangulado, 
                 if outro == ip || outro == ic || outro == inext {
                     continue;
                 }
-                if let Some(&p) = pts.get(outro)
+                if let Some(&p) = rel.get(outro)
                     && ponto_em_triangulo_2d(p, a, b, c)
                 {
                     contem_outro = true;
@@ -473,82 +482,86 @@ fn gerar_malha_bueiro(
     let h_ext = altura_interna + 2.0 * espessura_laje;
     let hw = 0.5 * w_ext;
 
-    let mut vertices = Vec::new();
-    let mut faces = Vec::new();
-
-    let mut adiciona_par_pontos = |pv: f64, pw: f64| -> (usize, usize) {
-        let i0 = vertices.len();
-        vertices.push([
-            inicio[0] + pv * v[0] + pw * w[0],
-            inicio[1] + pv * v[1] + pw * w[1],
-            inicio[2] + pv * v[2] + pw * w[2],
-        ]);
-        let i1 = vertices.len();
-        vertices.push([
-            fim[0] + pv * v[0] + pw * w[0],
-            fim[1] + pv * v[1] + pw * w[1],
-            fim[2] + pv * v[2] + pw * w[2],
-        ]);
-        (i0, i1)
-    };
-
-    // Contorno externo (CCW em (v, w))
-    let ext = [
-        adiciona_par_pontos(-hw, 0.0),
-        adiciona_par_pontos(hw, 0.0),
-        adiciona_par_pontos(hw, h_ext),
-        adiciona_par_pontos(-hw, h_ext),
-    ];
-    for i in 0..4 {
-        let j = (i + 1) % 4;
-        if let (Some(&(i0, i1)), Some(&(j0, j1))) = (ext.get(i), ext.get(j)) {
-            faces.push([i0, j0, j1]);
-            faces.push([i0, j1, i1]);
-        }
-    }
-
-    // Paredes internas das células (CW em (v, w) -> normal para dentro do vazio)
-    let w_bot = espessura_laje;
-    let w_top = espessura_laje + altura_interna;
+    // Grade da seção: X = [-hw, vc0_0, vc1_0, ..., vc1_{n-1}, +hw] e W = [0, e_laje, e_laje + h_int, h_ext].
+    // Intervalos ímpares de X são os vãos das células; o intervalo j = 1 de W é a altura interna.
+    let mut xs: Vec<f64> = Vec::with_capacity(2 * celulas as usize + 2);
+    xs.push(-hw);
     for c in 0..celulas {
         let vc0 = -hw + espessura_parede + f64::from(c) * (largura_interna + espessura_parede);
-        let vc1 = vc0 + largura_interna;
-        let cel = [
-            adiciona_par_pontos(vc0, w_bot),
-            adiciona_par_pontos(vc0, w_top),
-            adiciona_par_pontos(vc1, w_top),
-            adiciona_par_pontos(vc1, w_bot),
-        ];
-        for i in 0..4 {
-            let j = (i + 1) % 4;
-            if let (Some(&(i0, i1)), Some(&(j0, j1))) = (cel.get(i), cel.get(j)) {
-                faces.push([i0, j0, j1]);
-                faces.push([i0, j1, i1]);
+        xs.push(vc0);
+        xs.push(vc0 + largura_interna);
+    }
+    xs.push(hw);
+    let ys = [0.0, espessura_laje, espessura_laje + altura_interna, h_ext];
+    let nx = xs.len();
+    let ny = ys.len();
+
+    // Um vértice por (ponto da grade, ponta): índice = ponta * nx * ny + k * ny + m.
+    let mut vertices = Vec::with_capacity(2 * nx * ny);
+    for base in [inicio, fim] {
+        for &pv in &xs {
+            for &pw in &ys {
+                vertices.push([
+                    base[0] + pv * v[0] + pw * w[0],
+                    base[1] + pv * v[1] + pw * w[1],
+                    base[2] + pv * v[2] + pw * w[2],
+                ]);
             }
         }
     }
+    let vid = |k: usize, m: usize, ponta: usize| -> usize { ponta * nx * ny + k * ny + m };
 
-    // Tampas das extremidades decompostas em retângulos sem sobreposição:
-    // laje inferior, laje superior e (celulas + 1) paredes verticais.
-    let mut adiciona_tampa_retangulo = |v0: f64, v1: f64, w0: f64, w1: f64| {
-        let (a0, a1) = adiciona_par_pontos(v0, w0);
-        let (b0, b1) = adiciona_par_pontos(v1, w0);
-        let (c0, c1) = adiciona_par_pontos(v1, w1);
-        let (d0, d1) = adiciona_par_pontos(v0, w1);
-        // Início (-u)
-        faces.push([a0, c0, b0]);
-        faces.push([a0, d0, c0]);
-        // Fim (+u)
-        faces.push([a1, b1, c1]);
-        faces.push([a1, c1, d1]);
-    };
+    // Casa (i, j) cheia, salvo o vão de uma célula (intervalo ímpar de X e j = 1).
+    let cheia =
+        |i: usize, j: usize| -> bool { i + 1 < nx && j + 1 < ny && !(i % 2 == 1 && j == 1) };
 
-    adiciona_tampa_retangulo(-hw, hw, 0.0, w_bot);
-    adiciona_tampa_retangulo(-hw, hw, w_top, h_ext);
-    for k in 0..=celulas {
-        let vw0 = -hw + f64::from(k) * (largura_interna + espessura_parede);
-        let vw1 = vw0 + espessura_parede;
-        adiciona_tampa_retangulo(vw0, vw1, w_bot, w_top);
+    let mut faces: Vec<[usize; 3]> = Vec::new();
+    for i in 0..nx - 1 {
+        for j in 0..ny - 1 {
+            if !cheia(i, j) {
+                continue;
+            }
+            // Tampas: 2 triângulos no início (normal -u) e 2 no fim (normal +u), em torno da casa.
+            let (a0, b0, c0, d0) = (
+                vid(i, j, 0),
+                vid(i + 1, j, 0),
+                vid(i + 1, j + 1, 0),
+                vid(i, j + 1, 0),
+            );
+            let (a1, b1, c1, d1) = (
+                vid(i, j, 1),
+                vid(i + 1, j, 1),
+                vid(i + 1, j + 1, 1),
+                vid(i, j + 1, 1),
+            );
+            faces.push([a0, c0, b0]);
+            faces.push([a0, d0, c0]);
+            faces.push([a1, b1, c1]);
+            faces.push([a1, c1, d1]);
+
+            // Laterais: arestas da casa (sentido anti-horário em (v, w)) voltadas para casa vazia ou fora.
+            let abaixo_vazia = j == 0 || !cheia(i, j - 1);
+            let direita_vazia = !cheia(i + 1, j);
+            let acima_vazia = !cheia(i, j + 1);
+            let esquerda_vazia = i == 0 || !cheia(i - 1, j);
+            let arestas = [
+                (abaixo_vazia, (i, j), (i + 1, j)),
+                (direita_vazia, (i + 1, j), (i + 1, j + 1)),
+                (acima_vazia, (i + 1, j + 1), (i, j + 1)),
+                (esquerda_vazia, (i, j + 1), (i, j)),
+            ];
+            for (vazia, (ka, ma), (kb, mb)) in arestas {
+                if !vazia {
+                    continue;
+                }
+                let a_ini = vid(ka, ma, 0);
+                let b_ini = vid(kb, mb, 0);
+                let b_fim = vid(kb, mb, 1);
+                let a_fim = vid(ka, ma, 1);
+                faces.push([a_ini, b_ini, b_fim]);
+                faces.push([a_ini, b_fim, a_fim]);
+            }
+        }
     }
 
     Ok(MalhaBim {
