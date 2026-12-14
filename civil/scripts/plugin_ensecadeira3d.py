@@ -340,7 +340,10 @@ def volume_massprop(base: Base, handle: str) -> float:
 
 
 def rotulo_planta(base: Base) -> int:
-    textos, _ = janela(base, COMANDO_PLANTA, ["submit"])
+    # Com ensecadeira no projeto, TRS_ENSECADEIRA abre antes a lista (escolher a existente ou nova)
+    # e só depois a janela de parâmetros: são dois submits. Com um só, a janela de parâmetros fica
+    # aberta, o janela() a cancela e a planta não é desenhada.
+    textos, _ = janela(base, COMANDO_PLANTA, ["submit", "submit"])
     erros = [t for t in textos if t.startswith(COMANDO_PLANTA + ":")]
     if erros:
         raise Falha(f"{COMANDO_PLANTA} falhou: {erros[0]}")
