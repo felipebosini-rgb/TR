@@ -15,6 +15,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -264,6 +265,48 @@ def teste_licenca_componente_e_csharp() -> None:
         assert marcador in cs, f"C#: marcador ausente em InstallerForm.cs: {marcador}"
 
 
+CHAVE_APPLICATIONS_LIMPEZA = r"SOFTWARE\Classes\Applications\TRSulCAD.exe"
+
+
+def teste_sem_chave_applications() -> None:
+    """Revisão 1B, problemas 1 e 2 (rodada 2): o ``main.wxs`` não grava em ``Classes\\Applications\\``.
+
+    O Windows procura essa chave pelo nome do executável instalado (``OpenCADStudio.exe``); com
+    outro nome ela fica órfã. Confere todo elemento com atributo ``Key`` (não só ``RegistryValue``,
+    para pegar também um ``RegistryKey`` pai). A única exceção é um ``RemoveRegistryKey`` com
+    ``Action='removeOnInstall'`` e a chave exata ``CHAVE_APPLICATIONS_LIMPEZA``, que apaga a chave
+    gravada por versões anteriores; ele tem de existir uma vez, dentro do componente
+    ``DefaultPrograms``. O componente ``DefaultPrograms`` tem de ter exatamente um ``KeyPath='yes'``,
+    senão o MSI não sabe qual valor usar para detectar a instalação.
+    """
+    raiz = ET.parse(PASTA_WIX / "main.wxs").getroot()
+    excecoes = []
+    for el in raiz.iter():
+        chave = el.attrib.get("Key")
+        if chave is None or not re.search(r"classes\\applications(\\|$)", chave, re.IGNORECASE):
+            continue
+        eh_excecao = (
+            el.tag == f"{NS_WIX}RemoveRegistryKey"
+            and el.attrib.get("Action") == "removeOnInstall"
+            and chave == CHAVE_APPLICATIONS_LIMPEZA
+        )
+        assert eh_excecao, (
+            f"chave de Applications no main.wxs (o Windows usa o nome do .exe instalado): {chave}"
+        )
+        excecoes.append(el)
+
+    componentes = [c for c in raiz.iter(f"{NS_WIX}Component") if c.attrib.get("Id") == "DefaultPrograms"]
+    assert len(componentes) == 1, "componente DefaultPrograms ausente ou repetido no main.wxs"
+    assert len(excecoes) == 1, (
+        f"esperado exatamente 1 RemoveRegistryKey de {CHAVE_APPLICATIONS_LIMPEZA}, achei {len(excecoes)}"
+    )
+    assert any(el is excecoes[0] for el in componentes[0].iter()), (
+        "o RemoveRegistryKey de Applications não está dentro do componente DefaultPrograms"
+    )
+    keypaths = sum(1 for el in componentes[0].iter() if el.attrib.get("KeyPath") == "yes")
+    assert keypaths == 1, f"componente DefaultPrograms com {keypaths} KeyPath='yes' (esperado 1)"
+
+
 def main() -> int:
     testes = [
         teste_arvore_montada,
@@ -273,6 +316,7 @@ def main() -> int:
         teste_plugin_toml_embarcado,
         teste_bootstrapper_visual,
         teste_licenca_componente_e_csharp,
+        teste_sem_chave_applications,
     ]
     for fn in testes:
         fn()

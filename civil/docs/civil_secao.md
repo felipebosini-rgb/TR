@@ -273,7 +273,11 @@ alterar o comportamento de `SecaoTipoCanal`.
   ausente). Se o topo de rocha no centro está na cota da limpeza ou acima dela, a trincheira é
   dispensada com área `0.0` e `AvisoEnsecadeira::RochaAcimaDaLimpeza`. Caso contrário, escava com
   fundo sobre a rocha e paredes inclinadas até `zl(x)`, rebaixando a base efetiva `nb(x)`. O volume
-  escavado é preenchido com `trincheira.material`.
+  escavado é preenchido com `trincheira.material`. A trincheira é recortada à pegada
+  `[x_pe_m, x_pe_j]`: fora dos pés não há trincheira, e a parede que não encontra `zl` até o
+  pé termina numa face vertical no pé. A trincheira é a região ligada ao fundo (paredes até o
+  1º encontro com `zl`); rocha ausente sob o fundo é erro mesmo se o fundo cair fora da
+  pegada.
 - **Integração exata por colunas**: a seção é particionada nos `x` críticos (vértices de terreno,
   rocha, bordas da crista, pés, vértices de zonas, paredes da trincheira e interseções entre
   envelopes). Em cada coluna `[a, b]` todas as fronteiras são lineares por partes: as áreas dos

@@ -88,35 +88,11 @@
           </Component>
 
           <Component Id='DefaultPrograms' Guid='0ef1842a-db11-4330-95e8-f46808eabdc7' Win64='yes'>
-            <RegistryValue
+            <!-- A chave foi gravada por versões anteriores com nome de executável errado; apagar ao instalar. -->
+            <RemoveRegistryKey
+              Action='removeOnInstall'
               Root='HKLM'
-              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe\DefaultIcon'
-              Type='string'
-              Value='[APPLICATIONROOTDIRECTORY]OpenCADStudio.exe,0'
-              KeyPath='yes' />
-            <RegistryValue
-              Root='HKLM'
-              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe'
-              Name='FriendlyAppName'
-              Type='string'
-              Value='TRSul CAD' />
-            <RegistryValue
-              Root='HKLM'
-              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe\shell\open\command'
-              Type='string'
-              Value='"[APPLICATIONROOTDIRECTORY]OpenCADStudio.exe" "%1"' />
-            <RegistryValue
-              Root='HKLM'
-              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe\SupportedTypes'
-              Name='.dwg'
-              Type='string'
-              Value='' />
-            <RegistryValue
-              Root='HKLM'
-              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe\SupportedTypes'
-              Name='.dxf'
-              Type='string'
-              Value='' />
+              Key='SOFTWARE\Classes\Applications\TRSulCAD.exe' />
             <RegistryValue
               Root='HKLM'
               Key='SOFTWARE\Classes\.dwg\OpenWithProgids'
@@ -158,7 +134,8 @@
               Key='Software\RegisteredApplications'
               Name='TRSul CAD'
               Type='string'
-              Value='Software\TRSul\TRSul CAD\Capabilities' />
+              Value='Software\TRSul\TRSul CAD\Capabilities'
+              KeyPath='yes' />
           </Component>
 
           <?ifdef CivilPluginDir ?>

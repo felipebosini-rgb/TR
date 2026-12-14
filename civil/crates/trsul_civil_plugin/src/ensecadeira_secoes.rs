@@ -30,7 +30,9 @@ use crate::desenho_ensecadeira::{
 use crate::ensecadeira::carimbo_ensecadeira;
 use crate::importar_landxml::{Guarda, guardar, tirar};
 use crate::projeto::vencido;
-use crate::projeto_calculo::{entrada_obra_da_fonte, ler_projeto_do_desenho, preparar_ensecadeira};
+use crate::projeto_calculo::{
+    entrada_obra_da_ensecadeira, ler_projeto_do_desenho, preparar_ensecadeira,
+};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para desenhar as seções transversais da ensecadeira.
@@ -363,8 +365,9 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
     let alvo = nome.to_owned();
     let comprimento = para_o_fio.comprimento_estaca;
     let calculado = com_pulso(host, "calculando seções da ensecadeira", move || {
-        let entrada = entrada_obra_da_fonte(
+        let entrada = entrada_obra_da_ensecadeira(
             &para_o_fio,
+            &alvo,
             &fonte,
             nome_eixo.as_deref(),
             nome_perfil.as_deref(),

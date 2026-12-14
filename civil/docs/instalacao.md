@@ -23,6 +23,8 @@ Como o instalador interno ainda não possui certificado digital comercial, o Win
 4. Clique em **Instalar** e confirme a solicitação de administrador do Windows (UAC).
 5. Ao terminar, deixe marcada a opção **Abrir o TRSul CAD** e clique em **Concluir**.
 
+Ao instalar por cima de uma versão anterior, o instalador apaga a chave antiga `HKLM\SOFTWARE\Classes\Applications\TRSulCAD.exe`, que versões anteriores gravavam por engano.
+
 ## 4. Conferir se está tudo funcionando
 
 1. Abra o **TRSul CAD** pelo menu Iniciar (ou pelo atalho da área de trabalho).

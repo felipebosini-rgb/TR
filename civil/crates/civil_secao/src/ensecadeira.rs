@@ -7,7 +7,8 @@
 //!
 //! O cálculo de áreas e polígonos é feito por colunas exatas (regra do trapézio),
 //! particionando o eixo `x` em todos os vértices do terreno e da rocha, bordas da crista,
-//! pés dos taludes, quebras das zonas, bordas da trincheira e todos os cruzamentos exatos
+//! pés dos taludes, quebras das zonas, bordas da trincheira (recortada nos pés) e todos os
+//! cruzamentos exatos
 //! entre pares das funções lineares por partes envolvidas. Faces verticais de zonas
 //! (`talude_montante == 0` ou `talude_jusante == 0`) são tratadas por limites laterais em
 //! cada subintervalo.
@@ -494,8 +495,7 @@ impl SecaoTipoEnsecadeira {
     /// - `TrincheiraSemRocha`: trincheira configurada sem superfície de rocha no perfil;
     /// - `ForaDoDominio(PontoForaDaSuperficie)`: terreno (ou rocha sob a trincheira) acaba
     ///   antes de fechar a seção;
-    /// - `TaludeNaoFecha`: pé de talude (ou parede da trincheira) não encontrado dentro de
-    ///   `faixa_busca`;
+    /// - `TaludeNaoFecha`: pé de talude não encontrado dentro de `faixa_busca`;
     /// - `AreaInconsistente`: área negativa além de [`tol::AREA`] (defeito interno).
     pub fn montar(
         &self,
@@ -612,19 +612,16 @@ impl SecaoTipoEnsecadeira {
 
         let mut avisos = Vec::new();
         let trincheira_ativa = match &self.trincheira {
-            Some(tr) => self.resolver_trincheira(tr, terreno, rochas, &segs_zl, &mut avisos)?,
+            Some(tr) => {
+                self.resolver_trincheira(tr, rochas, &segs_zl, x_pe_m, x_pe_j, &mut avisos)?
+            }
             None => None,
         };
 
-        // Intervalo total de integração (pés do talude + eventual alcance da trincheira).
-        let x_min = match &trincheira_ativa {
-            Some(ta) => x_pe_m.min(ta.x_esq),
-            None => x_pe_m,
-        };
-        let x_max = match &trincheira_ativa {
-            Some(ta) => x_pe_j.max(ta.x_dir),
-            None => x_pe_j,
-        };
+        // Intervalo de integração = pegada da ensecadeira [x_pe_m, x_pe_j]. A trincheira é
+        // recortada nos pés (ver `resolver_trincheira`), então não sai dessa faixa.
+        let x_min = x_pe_m;
+        let x_max = x_pe_j;
 
         let xs = self.construir_pontos_criticos(
             terreno,
@@ -693,6 +690,7 @@ impl SecaoTipoEnsecadeira {
             let mut fatias_coluna: Vec<(usize, Fatia)> = Vec::new();
 
             if let (Some(ta), Some(m_idx)) = (&trincheira_ativa, idx_tr)
+                && dentro_dos_pes
                 && x_mid > ta.x_esq
                 && x_mid < ta.x_dir
                 && let Some((g_a, g_b)) = ta.avaliar_no_subintervalo(rochas, a, b, x_mid)
@@ -1038,12 +1036,15 @@ impl SecaoTipoEnsecadeira {
         Ok((x_dir, z_crista))
     }
 
+    /// Resolve a trincheira recortada à pegada `[x_pe_m, x_pe_j]`: a parede que não encontra
+    /// `zl` até o pé termina numa face vertical no pé (`x = lim`).
     fn resolver_trincheira(
         &self,
         tr: &TrincheiraEnsecadeira,
-        terreno: &Curva,
         rochas: &[Curva],
         segs_zl: &[SegmentoLinear],
+        x_pe_m: f64,
+        x_pe_j: f64,
         avisos: &mut Vec<AvisoEnsecadeira>,
     ) -> Result<Option<TrincheiraAtiva>, ErroNaSecao> {
         let x_f_esq = tr.x_fundo_esq();
@@ -1119,7 +1120,7 @@ impl SecaoTipoEnsecadeira {
             if z_r_esq >= z_zl_esq - tol::COMPRIMENTO {
                 x_f_esq
             } else {
-                let lim = -self.faixa_busca;
+                let lim = (-self.faixa_busca).max(x_pe_m);
                 let mut achou = None;
                 for seg in segs_zl.iter().rev() {
                     if seg.x0 >= x_f_esq {
@@ -1151,16 +1152,8 @@ impl SecaoTipoEnsecadeira {
                         break;
                     }
                 }
-                match achou {
-                    Some(x) => x,
-                    None if terreno.inicio() > lim + tol::COMPRIMENTO => {
-                        return Err(no_lado(
-                            Lado::Esquerdo,
-                            ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
-                        ));
-                    }
-                    None => return Err(no_lado(Lado::Esquerdo, ErroCivil::TaludeNaoFecha)),
-                }
+                // Sem encontro até o pé: a parede termina numa face vertical no pé.
+                achou.unwrap_or(lim)
             }
         };
 
@@ -1175,7 +1168,7 @@ impl SecaoTipoEnsecadeira {
             if z_r_dir >= z_zl_dir - tol::COMPRIMENTO {
                 x_f_dir
             } else {
-                let lim = self.faixa_busca;
+                let lim = self.faixa_busca.min(x_pe_j);
                 let mut achou = None;
                 for seg in segs_zl {
                     if seg.x1 <= x_f_dir {
@@ -1207,16 +1200,8 @@ impl SecaoTipoEnsecadeira {
                         break;
                     }
                 }
-                match achou {
-                    Some(x) => x,
-                    None if terreno.fim() < lim - tol::COMPRIMENTO => {
-                        return Err(no_lado(
-                            Lado::Direito,
-                            ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
-                        ));
-                    }
-                    None => return Err(no_lado(Lado::Direito, ErroCivil::TaludeNaoFecha)),
-                }
+                // Sem encontro até o pé: a parede termina numa face vertical no pé.
+                achou.unwrap_or(lim)
             }
         };
 

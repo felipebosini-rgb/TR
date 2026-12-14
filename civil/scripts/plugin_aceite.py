@@ -62,6 +62,11 @@ TITULO_EXPORTAR = "TRSul: exportar LandXML"
 TITULO_IMPORTAR = "TRSul: importar LandXML"
 ESCOLHA_TOPO = ["terreno=TOPOGRAFIA", "rocha=Rocha", "eixo_perfil=Eixo Desvio / Greide"]
 
+# Células TOTAL do ``trsul-civil volumes`` sobre ``sintetico.txt``, por índice (corte total,
+# solo, rocha e revestimento), como texto do CSV. Conferidas à mão na revisão de 10/12/2026
+# (linha TOTAL de ``trsul-civil volumes crates/civil_cli/tests/dados/sintetico.txt``).
+TOTAIS_SINTETICO = {12: "18298,769", 13: "12682,684", 14: "5616,085", 16: "335,441"}
+
 ATALHOS_ESPERADOS = [
     ("CREATECORRIDOR", "TRS_CANALDESVIO"),
     ("CREATEASSEMBLY", "TRS_SECAOTIPO"),
@@ -353,6 +358,20 @@ def a1(base: Base, tmp: Path, ctx: dict) -> str:
     )
 
 
+def exporta(base: Base, caminho: Path) -> list[str]:
+    """Exporta o projeto do desenho pelo ``TRS_PROJETO`` (ação 1), como no ``plugin_paineis.py``."""
+    antes = historico(base)
+    abre_comando(base, "TRS_PROJETO")
+    acao_dialogo(base, "acao=1")
+    acao_dialogo(base, f"exportar={caminho}")
+    acao_dialogo(base, "submit")
+    time.sleep(1)
+    textos = novas(antes, historico(base))
+    if janela_aberta(base):
+        acao_dialogo(base, "cancel")
+    return textos
+
+
 def executar_fluxo(
     base: Base,
     tmp: Path,
@@ -418,7 +437,13 @@ def executar_fluxo(
     # 5. TRS_VOLUMES e conferência com oráculo trsul-civil volumes
     textos, _ = roda(base, "TRS_VOLUMES", tempos)
     info_vol = exige(textos, "TRS_VOLUMES: ")
-    csv_oraculo = cli_volumes(cli, projeto)
+    # Oráculo sobre o projeto DO DESENHO (como o q2 do plugin_paineis.py), não sobre o arquivo de
+    # entrada: uma mudança feita no desenho pelo TRS_IMPORTARLANDXML aparece aqui.
+    desenho = pasta / "projeto-do-desenho.txt"
+    exige(exporta(base, desenho), "Projeto exportado para")
+    if not desenho.is_file():
+        raise Falha(f"o projeto do desenho não foi exportado para {desenho}")
+    csv_oraculo = cli_volumes(cli, desenho)
     total = linha_total(csv_oraculo)
     esperado_info = f"corte total {total[12]} m³ e aterro {total[15]} m³"
     if esperado_info not in info_vol:
@@ -469,6 +494,11 @@ def a2(base: Base, tmp: Path, ctx: dict) -> str:
     tempos, total = executar_fluxo(
         base, tmp, ctx["cli"], SINT_XML, SINT_TXT, "a2", ESCOLHA_TOPO
     )
+    for indice, esperado in TOTAIS_SINTETICO.items():
+        if total[indice] != esperado:
+            raise Falha(
+                f"TOTAL[{indice}] do sintético: esperado «{esperado}», obtido «{total[indice]}»"
+            )
     resumo = "; ".join(f"{c} {s:.2f}s" for c, s in tempos)
     return f"corte total {total[12]} m³, solo {total[13]}, rocha {total[14]}, rev {total[16]}; {resumo}"
 
