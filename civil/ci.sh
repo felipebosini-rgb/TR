@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# CI local da extensão civil (nuvem da thread; depois executor Oracle). Release Windows em .github/workflows/civil-release.yml.
+# CI local da extensão civil (nuvem da thread; depois executor Oracle). Fluxos no GitHub: .github/workflows/civil-ci.yml (esta CI) e .github/workflows/civil-release.yml (release Windows).
 set -euo pipefail
 cd "$(dirname "$0")"
 JOBS="${CIVIL_JOBS:-3}"
 BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
-# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B) difere da base fixada (D6)
-if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'; then
+# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B e .github/workflows/civil-ci.yml) difere da base fixada (D6)
+if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'; then
   echo "ERRO: arquivos fora de civil/ mudaram"
-  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'
+  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'
   exit 1
 fi
-if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml')" ]; then
+if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml')" ]; then
   echo "ERRO: arquivos novos fora de civil/"
-  git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml'
+  git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'
   exit 1
 fi
 cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')

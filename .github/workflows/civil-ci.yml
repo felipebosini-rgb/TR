@@ -1,0 +1,40 @@
+# CI da extensão civil: roda civil/ci.sh. Sem OCS_BIN, então os roteiros de carga no CAD ficam fora do Actions.
+name: TRSul civil CI
+
+on:
+  pull_request:
+    paths: ['civil/**', '.github/workflows/civil-ci.yml', '.github/workflows/civil-release.yml']
+  push:
+    branches: [main]
+    paths: ['civil/**', '.github/workflows/civil-ci.yml', '.github/workflows/civil-release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: civil-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI civil (ci.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Rodar civil/ci.sh
+        env:
+          CIVIL_JOBS: 2
+        run: bash civil/ci.sh
