@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 36 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 6, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 3, BIM 4, Armaduras 4; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 38 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 4; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 36 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 38 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -371,6 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
+  - A lista completa (11 grupos, 38 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -392,6 +393,11 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.
+- Roteiro da cava: `scripts/plugin_cava.py` (C1 a C9, no CAD de verdade). Entra no `ci.sh` com `OCS_BIN`, depois de
+  `plugin_acessos.py`, com `--cli`. Sai 0 só com C1 a C9 `PASSA`. Não usa comandos `TRS_SONDA_*`: roda com o plugin
+  sem `--features sondas`. Rodar à mão: `xvfb-run -a python3 -I scripts/plugin_cava.py --bin <OpenCADStudio>
+  --lib <libtrsul_civil_plugin.so> --cli <trsul-civil> [--tempo 60]`. Confere a conta da cava de um semicírculo
+  com cordas digitadas pela CLI (`trsul-civil cava`) e o retângulo 30 x 10 pela mesma CLI.
 - Os comandos são exercitados pela automação da base (`--serve`), em tarefa de CI
   separada, porque precisam do binário da base.
 
@@ -555,12 +561,12 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - **Escolha da barragem**: com barragens no desenho, `TRS_BARRAGEM` abre antes a lista (`TRSul: barragens do desenho`) com as existentes e `(nova barragem)`; a escolha segue para o interno `TRS_BARRAGEM_ABRIR`, que abre a janela com os dados da barragem escolhida (ou com `Barragem N+1` vazia, para nova). Sem barragem, a janela abre direto. Renomear barragem não é suportado: `TRS_BARRAGEM_EXECUTAR` recusa nome diferente do salvo na barragem editada e recusa nova barragem com nome de uma existente (nada é gravado).
 - **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
 - **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.
-## TRS_CAVA, TRS_CAVASECAO, TRS_CAVAVOLUMES e TRS_CAVATERRENOFINAL (Partes D1, D2 e D3)
+## TRS_CAVA, TRS_CAVASECAO, TRS_CAVAVOLUMES e TRS_CAVATERRENOFINAL (Partes D1 a D4)
 - `TRS_CAVA` (D2): janela própria da cava. Com superfície de terreno no desenho (sem contar as que
   as próprias cavas geram), a janela abre direto se não há cava, ou pede a escolha entre as cavas
   existentes e «(nova cava)». Polilinhas fechadas selecionadas antes do comando viram patamares
   pré-selecionados (cota = elevação da polilinha). Depois do OK, os patamares sem contorno (ou todos,
-  com a caixa «escolher de novo os contornos») pedem o clique da polilinha fechada, na ordem da tabela.
+  com a caixa «escolher de novo os contornos») pedem o clique da polilinha fechada, na ordem da tabela. A cota de cada patamar é a da tabela (na pré-seleção, vem da elevação da polilinha). O clique só troca o contorno; a elevação da polilinha clicada não muda a cota. Para trocar a polilinha de um patamar já gravado, marque «Escolher de novo os contornos».
 - Internos: `TRS_CAVA_ABRIR`, `TRS_CAVA_CONTORNOS` e `TRS_CAVA_EXECUTAR` (não são do usuário; sem
   pedido guardado mandam «comando interno — use TRS_CAVA…»).
 - Registros: uma cava por XRecord `CAVA_NN` (`CAVA_01`..`CAVA_99`, dicionário `TRSUL_CIVIL`, texto do
@@ -617,6 +623,9 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   TRS_CAVAVOLUMES de novo» e não fazem nada (nenhuma superfície, nenhum CSV, o painel igual). Dois desenhos
   não salvos têm caminho igual (vazio): aí só o nome da cava os separa, e é a conferência que vale. Um
   desenho calculado sem caminho que depois é salvo também recusa: basta rodar `TRS_CAVAVOLUMES` de novo.
+  Com dois desenhos não salvos que têm a mesma cava (mesmo nome no mesmo registro, por exemplo duas «Cava 1» em
+  `CAVA_01`), o painel não distingue os desenhos e os botões agem no desenho atual. Salve o desenho antes, ou
+  rode `TRS_CAVAVOLUMES` de novo ao trocar de desenho.
 - `TRS_CAVATERRENOFINAL` (D3): cria a superfície «<nome> - terreno final» (a escavação colada no terreno, a
   mesma conta do `TRS_EXPORTARLANDXML`), por `LANDXMLIMPORT`. Rodar de novo refaz a superfície (não duplica).
   Feito num grupo de desfazer «TRSul: terreno final da cava». Mensagem: «TRS_CAVATERRENOFINAL: superfície
@@ -650,7 +659,7 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   `TRS_CAVATERRENOFINAL` tira a superfície nova e devolve a superfície anterior, com o mesmo handle, se havia uma;
   um desfazer do `TRS_CAVA` que apagou o terreno final dela devolve essa superfície, com o mesmo handle;
   `TRS_CAVASECAO` tira os cortes novos e devolve os antigos.
-- Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
+- Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os quatro botões (`TRS_BTN_CAVA`, `TRS_BTN_CAVASECAO`, `TRS_BTN_CAVAVOLUMES` e `TRS_BTN_CAVATERRENOFINAL`), comandos pelas constantes `cava::COMANDO_CAVA`, `cava::COMANDO_SECAO`, `cava::COMANDO_VOLUMES` e `cava_volumes::COMANDO_TERRENO`, e ícones SVG em `icones/`. Sem atalho do Civil 3D para a cava ainda (`trsul.pgp` não mudou).
 ## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
 - **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
 - **Campos numéricos**: as janelas do BIM usam campos de texto (a base troca um `Number` ilegível pelo padrão, sem aviso). Aceitam vírgula ou ponto decimal (`0,25` ou `0.25`). Texto vazio, ou número com mais de uma vírgula ou com vírgula e ponto (`1.234,5`), é recusado.

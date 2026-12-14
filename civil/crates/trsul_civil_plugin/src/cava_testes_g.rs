@@ -16,6 +16,7 @@ use crate::cava_volumes::{
     executar_volumes_escolhida, exportar_csv_cava, limpar_painel_atual, painel_atual,
     recalcular_volumes, terreno_do_painel,
 };
+use crate::projeto::{gravar_registro, texto_do_registro};
 use crate::projeto_dwg::DICIONARIO;
 use crate::teste_host::FakeHost;
 
@@ -223,6 +224,49 @@ pub(crate) fn p2_painel_de_outro_desenho_recusa_os_tres_botoes_e_nada_muda() {
     recalcular_volumes(&mut h);
     assert_eq!(h.erros.len(), erros + 3, "{:?}", h.erros);
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+pub(crate) fn i1f_renomear_sem_terreno_final_nao_avisa() {
+    let _t = trava();
+    limpar_painel_atual();
+    let mut h = FakeHost::default();
+    cava_a_pela_pre_selecao(&mut h);
+    h.infos.clear();
+    // Renomear a «Cava 1» sem terreno final nenhum (nem antigo nem novo): nada de aviso de terreno final.
+    grava_pela_janela(&mut h, Some("CAVA_01"), "Cava X", linha_gravada(), &[]);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(superficies_com_nome(&h.doc, "Cava X - escavação").len(), 1);
+    assert!(
+        !h.infos.iter().any(|i| i.contains("terreno final")),
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+pub(crate) fn i1g_cava_sem_nome_no_registro_nao_recusa_os_botoes() {
+    let _t = trava();
+    limpar_painel_atual();
+    let mut h = FakeHost::default();
+    cava_a_pela_pre_selecao(&mut h);
+    // Registro sem a chave `nome` (como uma cava da CLI ou um registro antigo gravado por texto).
+    let texto = texto_do_registro(&h, "CAVA_01").unwrap().unwrap();
+    let sem_nome: String = texto
+        .lines()
+        .filter(|l| !l.starts_with("nome ="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(sem_nome, texto);
+    gravar_registro(&mut h, "CAVA_01", &sem_nome).unwrap();
+    // Com uma cava só, `TRS_CAVAVOLUMES` calcula direto; o painel guarda o registro como nome.
+    despachar_volumes(&mut h);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(painel_atual().map(|p| p.nome), Some("CAVA_01".to_owned()));
+    // O «Recalcular» do painel não recusa: a conferência usa o mesmo nome do registro.
+    recalcular_volumes(&mut h);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(painel_atual().map(|p| p.nome), Some("CAVA_01".to_owned()));
 }
 
 #[test]

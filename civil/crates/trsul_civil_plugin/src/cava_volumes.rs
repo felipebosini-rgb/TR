@@ -62,7 +62,8 @@ static PAINEL_ATUAL: Mutex<Option<CavaDoPainel>> = Mutex::new(None);
 pub(crate) struct CavaDoPainel {
     /// Registro `CAVA_NN` (ou `CAVA`).
     pub(crate) registro: String,
-    /// Nome da cava, para as mensagens e o nome do CSV.
+    /// Nome da cava: aparece nas mensagens e no nome do CSV e é conferido pela trava do painel
+    /// (`painel_de_outro_desenho`).
     pub(crate) nome: String,
     /// CSV de volumes calculado.
     pub(crate) csv: String,

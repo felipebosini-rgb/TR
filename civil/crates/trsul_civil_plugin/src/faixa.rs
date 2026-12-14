@@ -14,6 +14,8 @@ use crate::barragem_secoes;
 use crate::barragem_volumes;
 use crate::bim;
 use crate::bim_prancha;
+use crate::cava;
+use crate::cava_volumes;
 use crate::ensecadeira;
 use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
@@ -265,23 +267,30 @@ const GRUPOS: &[GrupoDef] = &[
             BotaoDef {
                 id: "TRS_BTN_CAVA",
                 rotulo: "Cava",
-                comando: "TRS_CAVA",
+                comando: cava::COMANDO_CAVA,
                 grande: true,
                 icone: include_bytes!("../icones/cava.svg"),
             },
             BotaoDef {
                 id: "TRS_BTN_CAVASECAO",
-                rotulo: "Seções",
-                comando: "TRS_CAVASECAO",
+                rotulo: "Seções cava",
+                comando: cava::COMANDO_SECAO,
                 grande: false,
                 icone: include_bytes!("../icones/cava_secao.svg"),
             },
             BotaoDef {
                 id: "TRS_BTN_CAVAVOLUMES",
-                rotulo: "Volumes",
-                comando: "TRS_CAVAVOLUMES",
+                rotulo: "Volumes cava",
+                comando: cava::COMANDO_VOLUMES,
                 grande: false,
                 icone: include_bytes!("../icones/cava_volumes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CAVATERRENOFINAL",
+                rotulo: "Terreno final",
+                comando: cava_volumes::COMANDO_TERRENO,
+                grande: false,
+                icone: include_bytes!("../icones/criar_superficie.svg"),
             },
         ],
     },
@@ -449,8 +458,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 3, 4, 4]);
-        assert_eq!(contagens.iter().sum::<usize>(), 37);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 4]);
+        assert_eq!(contagens.iter().sum::<usize>(), 38);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -531,9 +540,10 @@ mod tests {
             (
                 "Cava",
                 &[
-                    ("Cava", "TRS_CAVA"),
-                    ("Seções", "TRS_CAVASECAO"),
-                    ("Volumes", "TRS_CAVAVOLUMES"),
+                    ("Cava", cava::COMANDO_CAVA),
+                    ("Seções cava", cava::COMANDO_SECAO),
+                    ("Volumes cava", cava::COMANDO_VOLUMES),
+                    ("Terreno final", cava_volumes::COMANDO_TERRENO),
                 ],
             ),
             (
