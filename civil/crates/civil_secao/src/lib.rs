@@ -38,8 +38,8 @@ pub use cava::{
     RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
 };
 pub use corpo_ensecadeira::{
-    CorpoZona, CorposEnsecadeira, MalhaFechada, TipoCorpo, corpos_por_zona, malha_fechada,
-    volume_malha,
+    CorpoZona, CorposEnsecadeira, CurvaFechada, MalhaFechada, TipoCorpo, corpos_por_zona,
+    corpos_por_zona_limitado, curvas_fechadas, malha_fechada, volume_malha,
 };
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
 pub use corredor_barragem_aterro::{

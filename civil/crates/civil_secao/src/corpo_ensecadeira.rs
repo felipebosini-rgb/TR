@@ -94,6 +94,23 @@ pub struct CorposEnsecadeira {
     pub avisos: Vec<String>,
 }
 
+/// Curva fechada de um material: intervalo entre duas seções em que o raio do eixo não é maior
+/// que a meia largura da zona, de modo que o corpo pode se atravessar. Cada item é um intervalo
+/// e um material; não há fusão de intervalos no motor.
+#[derive(Debug, Clone)]
+pub struct CurvaFechada {
+    /// Nome do material.
+    pub material: String,
+    /// Estaca da seção inicial do intervalo, em m.
+    pub estaca_inicial: f64,
+    /// Estaca da seção final do intervalo, em m.
+    pub estaca_final: f64,
+    /// Raio do eixo no intervalo (`distância entre os pontos do eixo / ângulo`), em m.
+    pub raio: f64,
+    /// Maior `|a|` dos vértices do material nas duas seções, em m.
+    pub meia_largura: f64,
+}
+
 /// Seção reduzida ao necessário para montar os corpos.
 #[derive(Debug, Clone)]
 pub(crate) struct Fatia {
@@ -171,7 +188,30 @@ impl Quadro {
 /// também vira aviso. Falha ao montar um corpo tira só aquele corpo, com aviso. O volume
 /// oficial é o do motor de volume, não o desta malha.
 pub fn corpos_por_zona(corredor: &CorredorEnsecadeira) -> CorposEnsecadeira {
-    let fatias: Vec<Fatia> = corredor
+    corpos_por_zona_limitado(corredor, usize::MAX)
+}
+
+/// Igual a [`corpos_por_zona`], mas cada corpo `Ligado` é partido em segmentos que cabem em
+/// `max_vertices` vértices (regra de partição da cadeia de anéis, ver `segmentos`). Segmento
+/// que não sai vira aviso e só ele cai. Corpo `Bloco` nunca é partido. Com `usize::MAX`, o
+/// resultado é o de [`corpos_por_zona`].
+pub fn corpos_por_zona_limitado(
+    corredor: &CorredorEnsecadeira,
+    max_vertices: usize,
+) -> CorposEnsecadeira {
+    corpos_de_fatias_limitado(&fatias_do_corredor(corredor), max_vertices)
+}
+
+/// Curvas fechadas do corredor: intervalos entre duas seções válidas consecutivas em que o raio
+/// do eixo é menor ou igual à meia largura do material (ver [`CurvaFechada`]). Reta, ou curva
+/// de raio maior que a zona, não entra.
+pub fn curvas_fechadas(corredor: &CorredorEnsecadeira) -> Vec<CurvaFechada> {
+    curvas_de_fatias(&fatias_do_corredor(corredor))
+}
+
+/// Seções do corredor reduzidas ao necessário para montar os corpos e as curvas.
+fn fatias_do_corredor(corredor: &CorredorEnsecadeira) -> Vec<Fatia> {
+    corredor
         .secoes()
         .iter()
         .map(|s| Fatia {
@@ -184,8 +224,7 @@ pub fn corpos_por_zona(corredor: &CorredorEnsecadeira) -> CorposEnsecadeira {
                 s.secao.poligonos().to_vec()
             },
         })
-        .collect();
-    corpos_de_fatias(&fatias)
+        .collect()
 }
 
 /// Indica se a malha é fechada: cada aresta orientada aparece 1 vez, e a oposta também 1 vez.
@@ -229,17 +268,19 @@ pub fn volume_malha(m: &MalhaFechada) -> f64 {
         / 6.0
 }
 
-/// Núcleo da montagem, sobre seções já reduzidas. Também usado pelos testes do próprio módulo.
+/// Montagem sem limite, sobre seções já reduzidas: é o caso `usize::MAX` de
+/// [`corpos_de_fatias_limitado`], usado pelos testes do próprio módulo.
+#[cfg(test)]
 pub(crate) fn corpos_de_fatias(fatias: &[Fatia]) -> CorposEnsecadeira {
-    let mut validas: Vec<&Fatia> = Vec::new();
-    for f in fatias {
-        let nova = validas
-            .last()
-            .is_none_or(|u| f.estaca - u.estaca > tol::COMPRIMENTO);
-        if nova {
-            validas.push(f);
-        }
-    }
+    corpos_de_fatias_limitado(fatias, usize::MAX)
+}
+
+/// Núcleo da montagem com limite de vértices por corpo `Ligado` (ver [`corpos_por_zona_limitado`]).
+pub(crate) fn corpos_de_fatias_limitado(
+    fatias: &[Fatia],
+    max_vertices: usize,
+) -> CorposEnsecadeira {
+    let validas = validas(fatias);
 
     let mut materiais: Vec<String> = Vec::new();
     for f in &validas {
@@ -257,11 +298,87 @@ pub(crate) fn corpos_de_fatias(fatias: &[Fatia]) -> CorposEnsecadeira {
             .iter()
             .map(|f| estacao(f, material, &mut avisos))
             .collect();
-        let (c, a) = corpos_do_material(material, &est);
+        let (c, a) = corpos_do_material(material, &est, max_vertices);
         corpos.extend(c);
         avisos.extend(a);
     }
     CorposEnsecadeira { corpos, avisos }
+}
+
+/// Seções válidas: a estaca que está a até `tol::COMPRIMENTO` da anterior é ignorada.
+fn validas(fatias: &[Fatia]) -> Vec<&Fatia> {
+    let mut validas: Vec<&Fatia> = Vec::new();
+    for f in fatias {
+        let nova = validas
+            .last()
+            .is_none_or(|u| f.estaca - u.estaca > tol::COMPRIMENTO);
+        if nova {
+            validas.push(f);
+        }
+    }
+    validas
+}
+
+/// Núcleo das curvas fechadas, sobre seções já reduzidas (ver [`curvas_fechadas`]).
+///
+/// Para cada par de seções válidas consecutivas e cada material presente nas duas, o giro do
+/// eixo `delta` é o valor absoluto da diferença dos azimutes em `(−π, π]`; se `delta > 1e-9`, o
+/// raio é a distância entre os pontos do eixo dividida por `delta`. Entra o item se
+/// `raio <= meia_largura`.
+pub(crate) fn curvas_de_fatias(fatias: &[Fatia]) -> Vec<CurvaFechada> {
+    let validas = validas(fatias);
+    let mut saida = Vec::new();
+    for par in validas.windows(2) {
+        let [a, b] = par else {
+            continue;
+        };
+        let delta = ((b.azimute - a.azimute + PI).rem_euclid(TAU) - PI).abs();
+        if delta <= tol::ANGULO {
+            continue;
+        }
+        let raio = a.ponto.distancia(b.ponto) / delta;
+        let mut nomes: Vec<&str> = Vec::new();
+        for pm in &a.poligonos {
+            if !nomes.contains(&pm.material.as_str()) {
+                nomes.push(pm.material.as_str());
+            }
+        }
+        for nome in nomes {
+            let polis_a = poligonos_do_material(&a.poligonos, nome);
+            let polis_b = poligonos_do_material(&b.poligonos, nome);
+            if polis_a.is_empty() || polis_b.is_empty() {
+                continue;
+            }
+            let meia_largura = polis_a
+                .iter()
+                .chain(polis_b.iter())
+                .flat_map(|p| p.iter())
+                .map(|v| v.x.abs())
+                .fold(0.0_f64, f64::max);
+            if raio <= meia_largura {
+                saida.push(CurvaFechada {
+                    material: nome.to_string(),
+                    estaca_inicial: a.estaca,
+                    estaca_final: b.estaca,
+                    raio,
+                    meia_largura,
+                });
+            }
+        }
+    }
+    saida
+}
+
+/// Polígonos de um material numa seção (todos os `PoligonosMaterial` com esse nome).
+fn poligonos_do_material<'a>(
+    poligonos: &'a [PoligonosMaterial],
+    nome: &str,
+) -> Vec<&'a Vec<Ponto2>> {
+    poligonos
+        .iter()
+        .filter(|pm| pm.material == nome)
+        .flat_map(|pm| pm.poligonos.iter())
+        .collect()
 }
 
 /// Seção de um material: polígonos limpos (com avisos), canônicos e ordenados pelo `a` do
@@ -314,7 +431,11 @@ fn limpar(p: &[Ponto2], avisos: &mut Vec<String>, rotulo: &str) -> Option<Vec<Po
 
 /// Corpos de um material: intervalos ligados viram lofts; o resto, meias fatias e blocos. Cada
 /// corpo que falha vira aviso e só ele cai.
-fn corpos_do_material(material: &str, est: &[Estacao]) -> (Vec<CorpoZona>, Vec<String>) {
+fn corpos_do_material(
+    material: &str,
+    est: &[Estacao],
+    max_vertices: usize,
+) -> (Vec<CorpoZona>, Vec<String>) {
     let liga = ligacoes(est);
     let mut corpos = Vec::new();
     let mut avisos = Vec::new();
@@ -324,9 +445,11 @@ fn corpos_do_material(material: &str, est: &[Estacao]) -> (Vec<CorpoZona>, Vec<S
             let atras_liga = k > 0 && ligado(&liga, k - 1, p);
             let frente_liga = ligado(&liga, k, p);
             if !atras_liga && frente_liga {
-                match corpo_ligado(material, est, &liga, k, p) {
-                    Ok(c) => corpos.push(c),
-                    Err(m) => avisos.push(format!("{rotulo}: corpo não gerado ({m})")),
+                for resultado in corpo_ligado(material, est, &liga, k, p, max_vertices) {
+                    match resultado {
+                        Ok(c) => corpos.push(c),
+                        Err(m) => avisos.push(format!("{rotulo}: corpo não gerado ({m})")),
+                    }
                 }
             }
             let anterior = if !atras_liga && k > 0 {
@@ -382,24 +505,73 @@ fn ligado(liga: &[Vec<bool>], k: usize, p: usize) -> bool {
     liga.get(k).and_then(|v| v.get(p)).copied().unwrap_or(false)
 }
 
-/// Loft de um trecho contínuo de pares ligados, a partir da estaca `k` do polígono `p`.
+/// Lofts de um trecho contínuo de pares ligados, a partir da estaca `k` do polígono `p`. O trecho
+/// é partido em segmentos (ver [`segmentos`]); cada segmento vira um corpo ou um erro, e só o
+/// segmento que falha cai.
 fn corpo_ligado(
     material: &str,
     est: &[Estacao],
     liga: &[Vec<bool>],
     k: usize,
     p: usize,
-) -> Result<CorpoZona, Falha> {
+    max_vertices: usize,
+) -> Vec<Result<CorpoZona, Falha>> {
     let mut fim = k;
     while ligado(liga, fim, p) {
         fim += 1;
     }
+    let Some(trecho) = est.get(k..=fim) else {
+        return vec![Err(MOTIVO_INTERNO)];
+    };
     let mut aneis: Vec<(Quadro, &[Ponto2])> = Vec::new();
-    for e in est.get(k..=fim).ok_or(MOTIVO_INTERNO)? {
-        let poli = e.polis.get(p).ok_or(MOTIVO_INTERNO)?;
+    for e in trecho {
+        let Some(poli) = e.polis.get(p) else {
+            return vec![Err(MOTIVO_INTERNO)];
+        };
         aneis.push((e.quadro, poli.as_slice()));
     }
-    montar(material, TipoCorpo::Ligado, &aneis)
+    let custos: Vec<usize> = aneis.iter().map(|(_, poli)| poli.len()).collect();
+    segmentos(&custos, max_vertices)
+        .into_iter()
+        .map(|(i, j)| match aneis.get(i..=j) {
+            Some(seg) => montar(material, TipoCorpo::Ligado, seg),
+            None => Err(MOTIVO_INTERNO),
+        })
+        .collect()
+}
+
+/// Cortes guloso de uma cadeia de anéis (regra 1.2). Cada segmento `(i, j)` vai do anel `i` ao
+/// anel `j`, e o último anel de um segmento é o primeiro do seguinte. `custos[r]` é o nº de
+/// vértices do anel `r`. Começa em `i` e sempre aceita o 2º anel, mesmo que não caiba; estende
+/// enquanto o segmento com o anel seguinte couber ([`cabe`]). Com `max_vertices = usize::MAX`
+/// sai um segmento só, de ponta a ponta.
+fn segmentos(custos: &[usize], max_vertices: usize) -> Vec<(usize, usize)> {
+    let n = custos.len();
+    let mut cortes = Vec::new();
+    let mut ini = 0;
+    while ini + 1 < n {
+        let mut fim = ini + 1;
+        while fim + 1 < n && cabe(custos, ini, fim + 1, max_vertices) {
+            fim += 1;
+        }
+        cortes.push((ini, fim));
+        ini = fim;
+    }
+    cortes
+}
+
+/// Um segmento `i..=j` cabe se `Σ custo(i..=j) + custo(i) + custo(j) <= max_vertices`. As duas
+/// parcelas finais reservam os vértices extras das tampas (no máximo `custo − 2` por tampa).
+/// Soma saturada, para não estourar com `usize::MAX`.
+fn cabe(custos: &[usize], i: usize, j: usize, max_vertices: usize) -> bool {
+    let (Some(trecho), Some(&ci), Some(&cj)) = (custos.get(i..=j), custos.get(i), custos.get(j))
+    else {
+        return false;
+    };
+    let soma = trecho
+        .iter()
+        .fold(0usize, |acumulado, &c| acumulado.saturating_add(c));
+    soma.saturating_add(ci).saturating_add(cj) <= max_vertices
 }
 
 /// Corpo de anéis em sequência: tampa na primeira, faixas entre anéis consecutivos, tampa na
@@ -2508,5 +2680,303 @@ mod testes {
             }
         }
         n
+    }
+
+    /// Série de `n` estacas de 1 m (0 a n−1), com o mesmo polígono do material "casca" em todas.
+    fn serie_1m(n: usize, poli: &[Ponto2]) -> Vec<Fatia> {
+        let estacas: Vec<f64> = (0..n).map(|k| k as f64).collect();
+        let seq: Vec<Vec<Vec<Ponto2>>> = estacas.iter().map(|_| vec![poli.to_vec()]).collect();
+        fatias(&estacas, seq)
+    }
+
+    /// Seção `k` de um arco de raio `r`, com passo de `passo` m ao longo do arco e azimute
+    /// tangente (o eixo gira no sentido anti-horário).
+    fn fatia_arco(k: usize, r: f64, passo: f64, polis: Vec<Vec<Ponto2>>) -> Fatia {
+        let phi = k as f64 * passo / r;
+        fatia_em(
+            k as f64 * passo,
+            (r * phi.cos(), r * phi.sin()),
+            (-phi).rem_euclid(TAU),
+            polis,
+        )
+    }
+
+    /// Sequência da C4 (zona que divide em duas e volta), usada nos testes de partição.
+    fn sequencia_c4() -> Vec<Fatia> {
+        let t = trapezio(10.0, 4.0, 3.0, 0.0);
+        let ta = trapezio(4.0, 2.0, 3.0, -4.0);
+        let tb = trapezio(4.0, 2.0, 3.0, 4.0);
+        let seq = vec![
+            vec![t.clone()],
+            vec![t.clone()],
+            vec![t.clone()],
+            vec![ta, tb],
+            vec![t.clone()],
+            vec![t],
+        ];
+        fatias(&E, seq)
+    }
+
+    /// Blocos de um conjunto: estacas e volume de cada um, na ordem em que saem.
+    fn blocos(corpos: &[CorpoZona]) -> Vec<(f64, f64, f64)> {
+        corpos
+            .iter()
+            .filter(|c| c.tipo == TipoCorpo::Bloco)
+            .map(|c| (c.estaca_inicial, c.estaca_final, volume_malha(&c.malha)))
+            .collect()
+    }
+
+    #[test]
+    fn p1_particao_conta_vertices_emenda_e_volume() {
+        let fat = serie_1m(101, &trapezio(12.0, 4.0, 6.0, 0.0));
+        let c = corpos_de_fatias_limitado(&fat, 40).corpos;
+        // 14 segmentos de 8 anéis (7 m) e o último de 3 anéis (98 a 100): 15 corpos.
+        assert_eq!(c.len(), 15);
+        assert_eq!(conta(&c, TipoCorpo::Ligado), 15);
+        for (k, corpo) in c.iter().enumerate().take(14) {
+            assert!((corpo.estaca_inicial - 7.0 * k as f64).abs() <= 1e-9);
+            assert!((corpo.estaca_final - 7.0 * (k + 1) as f64).abs() <= 1e-9);
+            assert_eq!(corpo.malha.vertices.len(), 32);
+        }
+        let ultimo = c.last().expect("há corpos");
+        assert!((ultimo.estaca_inicial - 98.0).abs() <= 1e-9);
+        assert!((ultimo.estaca_final - 100.0).abs() <= 1e-9);
+        assert_eq!(ultimo.malha.vertices.len(), 12);
+        // Nenhum corpo passa de 40 vértices.
+        assert!(c.iter().all(|x| x.malha.vertices.len() <= 40));
+        // Volume: a soma dos segmentos é o do corpo único (48 m² × 100 m).
+        let unico = corpos_de_fatias(&fat).corpos;
+        assert_eq!(unico.len(), 1);
+        assert!((soma(&c) - 4800.0).abs() <= 1e-6, "soma = {}", soma(&c));
+        assert!((soma(&c) - soma(&unico)).abs() <= 1e-6);
+        // Emenda: a estaca final de um segmento é a inicial do seguinte; todos fechados.
+        assert!(c.windows(2).all(|w| matches!(
+            w,
+            [x, y] if (x.estaca_final - y.estaca_inicial).abs() <= 1e-9
+        )));
+        assert!(fechadas(&c));
+    }
+
+    #[test]
+    fn p2_sem_limite_da_o_mesmo_resultado_que_a_montagem_antiga() {
+        // Valores fixos, medidos na montagem sem limite (`usize::MAX`) antes desta rodada: o
+        // resultado não pode mudar. Caso c4 (zona que divide em duas e volta).
+        let c4 = corpos_de_fatias_limitado(&sequencia_c4(), usize::MAX);
+        assert!(c4.avisos.is_empty(), "{:?}", c4.avisos);
+        let esperado_c4: [(TipoCorpo, f64, f64, usize, usize, f64); 6] = [
+            (TipoCorpo::Ligado, 0.0, 40.0, 12, 20, 840.0),
+            (TipoCorpo::Bloco, 40.0, 50.0, 8, 12, 210.0),
+            (TipoCorpo::Bloco, 50.0, 70.0, 12, 20, 180.0),
+            (TipoCorpo::Bloco, 50.0, 70.0, 12, 20, 180.0),
+            (TipoCorpo::Ligado, 80.0, 100.0, 8, 12, 420.0),
+            (TipoCorpo::Bloco, 70.0, 80.0, 8, 12, 210.0),
+        ];
+        confere_resumo(&c4.corpos, &esperado_c4);
+
+        // Caso P1: trapézio de 101 estacas (0 a 100), sem limite: um corpo só.
+        let p1 =
+            corpos_de_fatias_limitado(&serie_1m(101, &trapezio(12.0, 4.0, 6.0, 0.0)), usize::MAX);
+        assert!(p1.avisos.is_empty(), "{:?}", p1.avisos);
+        let esperado_p1: [(TipoCorpo, f64, f64, usize, usize, f64); 1] =
+            [(TipoCorpo::Ligado, 0.0, 100.0, 404, 804, 4800.0)];
+        confere_resumo(&p1.corpos, &esperado_p1);
+    }
+
+    /// Compara, corpo a corpo, o tipo, as estacas, nº de vértices, nº de triângulos e volume com
+    /// os valores fixos (volume com tolerância relativa de 1e-9).
+    fn confere_resumo(
+        medidos: &[CorpoZona],
+        esperados: &[(TipoCorpo, f64, f64, usize, usize, f64)],
+    ) {
+        assert_eq!(medidos.len(), esperados.len(), "nº de corpos");
+        for (x, e) in medidos.iter().zip(esperados) {
+            assert_eq!(x.tipo, e.0);
+            assert!(
+                (x.estaca_inicial - e.1).abs() <= 1e-9,
+                "{}",
+                x.estaca_inicial
+            );
+            assert!((x.estaca_final - e.2).abs() <= 1e-9, "{}", x.estaca_final);
+            assert_eq!(x.malha.vertices.len(), e.3, "vértices");
+            assert_eq!(x.malha.triangulos.len(), e.4, "triângulos");
+            perto(volume_malha(&x.malha), e.5, "volume");
+        }
+    }
+
+    #[test]
+    fn p3_limite_menor_que_dois_aneis_da_um_corpo_de_dois_aneis_cada() {
+        let fat = serie_1m(11, &trapezio(12.0, 4.0, 6.0, 0.0));
+        let c = corpos_de_fatias_limitado(&fat, 4).corpos;
+        assert_eq!(c.len(), 10);
+        assert_eq!(conta(&c, TipoCorpo::Ligado), 10);
+        assert!(c.iter().all(|x| x.malha.vertices.len() == 8));
+        assert!(
+            c.iter()
+                .all(|x| (x.estaca_final - x.estaca_inicial - 1.0).abs() <= 1e-9)
+        );
+        assert!(fechadas(&c));
+    }
+
+    #[test]
+    fn p4_bloco_nao_parte_com_limite() {
+        let sem = corpos_de_fatias(&sequencia_c4()).corpos;
+        let com = corpos_de_fatias_limitado(&sequencia_c4(), 4).corpos;
+        let (b_sem, b_com) = (blocos(&sem), blocos(&com));
+        assert_eq!(b_sem.len(), 4);
+        assert_eq!(b_sem.len(), b_com.len());
+        for (x, y) in b_sem.iter().zip(&b_com) {
+            assert!((x.0 - y.0).abs() <= 1e-9 && (x.1 - y.1).abs() <= 1e-9);
+            assert!((x.2 - y.2).abs() <= 1e-9);
+        }
+        // O limite só mexe nos Ligados: o trecho 0 a 40 m (3 anéis, a cada 20 m) vira 2 corpos e o
+        // trecho 80 a 100 m (2 anéis) continua 1 corpo. Sem limite são 2 Ligados.
+        assert_eq!(conta(&com, TipoCorpo::Ligado), 3);
+        assert_eq!(conta(&sem, TipoCorpo::Ligado), 2);
+        assert!(fechadas(&com));
+    }
+
+    #[test]
+    fn p6_anel_de_custo_variavel_corta_pela_soma_dos_vertices() {
+        assert_eq!(
+            segmentos(&[4, 4, 6, 6, 4], 22),
+            vec![(0, 1), (1, 2), (2, 3), (3, 4)]
+        );
+        assert_eq!(segmentos(&[1, 2, 3], usize::MAX), vec![(0, 2)]);
+        // O 2º anel entra mesmo sem caber: 6 + 6 + 6 + 6 > 10, e o segmento sai (0, 1).
+        assert_eq!(segmentos(&[6, 6], 10), vec![(0, 1)]);
+
+        let quad = trapezio(12.0, 4.0, 6.0, 0.0);
+        let hexa = vec![
+            Ponto2::novo(-6.0, 0.0),
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(6.0, 0.0),
+            Ponto2::novo(2.0, 6.0),
+            Ponto2::novo(0.0, 6.0),
+            Ponto2::novo(-2.0, 6.0),
+        ];
+        let seq = vec![
+            vec![quad.clone()],
+            vec![quad.clone()],
+            vec![hexa.clone()],
+            vec![hexa],
+            vec![quad],
+        ];
+        let fat = fatias(&[0.0, 1.0, 2.0, 3.0, 4.0], seq);
+        let saida = corpos_de_fatias_limitado(&fat, 22);
+        assert!(saida.avisos.is_empty(), "{:?}", saida.avisos);
+        let faixas: Vec<(f64, f64)> = saida
+            .corpos
+            .iter()
+            .map(|c| (c.estaca_inicial, c.estaca_final))
+            .collect();
+        assert_eq!(faixas, vec![(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)]);
+        assert!(saida.corpos.iter().all(|c| c.tipo == TipoCorpo::Ligado));
+        assert!(fechadas(&saida.corpos));
+    }
+
+    #[test]
+    fn c1_reta_nao_tem_curva() {
+        let t = trapezio(12.0, 4.0, 6.0, 0.0);
+        let fat: Vec<Fatia> = (0..5)
+            .map(|k| fatia_em(k as f64, (0.0, k as f64), 0.0, vec![t.clone()]))
+            .collect();
+        assert!(curvas_de_fatias(&fat).is_empty());
+    }
+
+    #[test]
+    fn c2_arco_r10_duas_curvas_com_raio_da_corda() {
+        let t = trapezio(24.0, 4.0, 6.0, 0.0); // |a| máximo 12
+        let fat: Vec<Fatia> = (0..3)
+            .map(|k| fatia_arco(k, 10.0, 5.0, vec![t.clone()]))
+            .collect();
+        let c = curvas_de_fatias(&fat);
+        assert_eq!(c.len(), 2, "{c:?}");
+        // Corda 2·10·sen(0,25) = 4,9481 m, giro de 0,5 rad: raio = 9,896 m.
+        let raio = 2.0 * 10.0 * 0.25_f64.sin() / 0.5;
+        for item in &c {
+            assert_eq!(item.material, "casca");
+            assert!(item.raio >= 9.85 && item.raio <= 9.95, "{item:?}");
+            assert!((item.raio - raio).abs() <= 1e-9, "{item:?}");
+            assert!((item.meia_largura - 12.0).abs() <= 1e-9, "{item:?}");
+        }
+        assert!((c[0].estaca_inicial - 0.0).abs() <= 1e-9);
+        assert!((c[0].estaca_final - 5.0).abs() <= 1e-9);
+        assert!((c[1].estaca_inicial - 5.0).abs() <= 1e-9);
+        assert!((c[1].estaca_final - 10.0).abs() <= 1e-9);
+    }
+
+    #[test]
+    fn c2b_meia_largura_vem_das_duas_secoes() {
+        // A 1ª seção tem |a| máximo 8; a 2ª, 12. A meia largura do intervalo é 12.
+        let fat = vec![
+            fatia_arco(0, 10.0, 5.0, vec![trapezio(16.0, 4.0, 6.0, 0.0)]),
+            fatia_arco(1, 10.0, 5.0, vec![trapezio(24.0, 4.0, 6.0, 0.0)]),
+        ];
+        let c = curvas_de_fatias(&fat);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!((c[0].meia_largura - 12.0).abs() <= 1e-9, "{:?}", c[0]);
+    }
+
+    #[test]
+    fn c3_arco_r200_nao_tem_curva() {
+        let t = trapezio(24.0, 4.0, 6.0, 0.0);
+        let fat: Vec<Fatia> = (0..3)
+            .map(|k| fatia_arco(k, 200.0, 5.0, vec![t.clone()]))
+            .collect();
+        assert!(curvas_de_fatias(&fat).is_empty());
+    }
+
+    #[test]
+    fn c4_normaliza_o_giro_ao_cruzar_o_norte() {
+        // 359° e 1°: giro de 2°, raio ≈ 143 m > 12 m. Sem normalizar, o giro seria 358°.
+        let t = trapezio(24.0, 4.0, 6.0, 0.0);
+        let fat = vec![
+            fatia_em(0.0, (0.0, 0.0), 359f64.to_radians(), vec![t.clone()]),
+            fatia_em(5.0, (0.0, 5.0), 1f64.to_radians(), vec![t]),
+        ];
+        assert!(curvas_de_fatias(&fat).is_empty());
+    }
+
+    #[test]
+    fn c5_material_so_numa_secao_nao_gera_curva() {
+        let t = trapezio(24.0, 4.0, 6.0, 0.0);
+        let mut primeira = fatia_arco(0, 10.0, 5.0, vec![t.clone()]);
+        primeira.poligonos.push(PoligonosMaterial {
+            material: "X".to_string(),
+            poligonos: vec![t.clone()],
+        });
+        let fat = vec![primeira, fatia_arco(1, 10.0, 5.0, vec![t])];
+        let c = curvas_de_fatias(&fat);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(c[0].material, "casca");
+    }
+
+    #[test]
+    fn c6_estaca_repetida_com_azimute_diferente_nao_gera_curva_falsa() {
+        // Duas seções na mesma estaca (a 1e-5 m, abaixo de tol::COMPRIMENTO) com azimutes
+        // diferentes, antes e depois de um vértice do eixo. Sem o filtro, o par (estaca 0, estaca
+        // repetida) tem d = 0 e daria um raio 0 falso; o par válido (0 a 5) não gira.
+        let t = trapezio(24.0, 4.0, 6.0, 0.0);
+        let fat = vec![
+            fatia_em(0.0, (0.0, 0.0), 0.0, vec![t.clone()]),
+            fatia_em(1e-5, (0.0, 0.0), 0.5, vec![t.clone()]),
+            fatia_em(5.0, (0.0, 5.0), 0.0, vec![t]),
+        ];
+        assert!(curvas_de_fatias(&fat).is_empty());
+    }
+
+    #[test]
+    fn c7_raio_igual_a_meia_largura_entra_na_fronteira() {
+        // Giro de 0,5 rad (exato em ponto flutuante) sobre 6 m: raio = 6 / 0,5 = 12, igual à meia
+        // largura (|a| = 12 nas duas seções). A fronteira entra: é `<=`.
+        let t = trapezio(24.0, 4.0, 6.0, 0.0);
+        let fat = vec![
+            fatia_em(0.0, (0.0, 0.0), 0.0, vec![t.clone()]),
+            fatia_em(6.0, (0.0, 6.0), 0.5, vec![t]),
+        ];
+        let c = curvas_de_fatias(&fat);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert!((c[0].raio - 12.0).abs() <= 1e-9, "{:?}", c[0]);
+        assert!((c[0].meia_largura - 12.0).abs() <= 1e-9, "{:?}", c[0]);
     }
 }

@@ -13,7 +13,7 @@ use civil_base::{Estaca, Origem, Ponto2, Ponto3};
 use civil_secao::{
     CorpoZona, CorposEnsecadeira, CorredorEnsecadeira, CristaEnsecadeira, MalhaFechada,
     ParametrosEnsecadeira, SecaoTipoEnsecadeira, TipoCorpo, TrincheiraEnsecadeira, ZonaEnsecadeira,
-    corpos_por_zona, malha_fechada, volume_malha,
+    corpos_por_zona, corpos_por_zona_limitado, malha_fechada, volume_malha,
 };
 use civil_superficie::Tin;
 
@@ -800,4 +800,248 @@ fn real_r2c_curva_fechada_passo_6_fecha_e_nao_se_cruza() {
     );
     verifica(&corpos, 18665.5868029743, "R2c");
     sem_autointersecao(&corpos);
+}
+
+/// Corredores reais de R1, R2 e R4 (as mesmas montagens dos casos acima), para o corpus do limite.
+fn corredores_do_corpus() -> Vec<(&'static str, CorredorEnsecadeira)> {
+    let (terreno, rocha) = terreno_ondulado();
+    let reto = eixo_reta((0.0, -100.0), (0.0, 200.0));
+    let tipo = tipo_completo(10.0, true, 0.5, true);
+    let est = estacas(&passo_de(0.0, 300.0, 10.0));
+    let r1 = CorredorEnsecadeira::calcular(
+        &reto,
+        None::<&PerfilProjeto>,
+        &terreno,
+        Some(&rocha),
+        &tipo,
+        &est,
+    )
+    .unwrap();
+
+    let (r, t) = (60.0, 1.2_f64);
+    let est2 = estacas(&passo_de(0.0, 2.0 * r * t, 4.0));
+    let r2 = CorredorEnsecadeira::calcular(
+        &eixo_em_s(r, t),
+        None::<&PerfilProjeto>,
+        &terreno,
+        Some(&rocha),
+        &tipo,
+        &est2,
+    )
+    .unwrap();
+
+    let orig = origem();
+    let morro =
+        |x: f64, y: f64| 9.5 * (-(y - 60.0).powi(2) / 400.0).exp() * (-(x * x) / 2000.0).exp();
+    let terreno_morro = tin_grade(orig, -400.0, -400.0, 400.0, 400.0, 160, &morro);
+    let tipo4 = tipo_completo(10.0, true, 0.0, false);
+    let est4 = estacas(&passo_de(0.0, 200.0, 5.0));
+    let r4 = CorredorEnsecadeira::calcular(
+        &reto,
+        None::<&PerfilProjeto>,
+        &terreno_morro,
+        None,
+        &tipo4,
+        &est4,
+    )
+    .unwrap();
+
+    vec![("R1", r1), ("R2", r2), ("R4", r4)]
+}
+
+/// Σ volume por material dos corpos (ordem de aparição dos materiais).
+fn volume_por_material(corpos: &[CorpoZona]) -> Vec<(String, f64)> {
+    let mut somas: Vec<(String, f64)> = Vec::new();
+    for c in corpos {
+        let v = volume_malha(&c.malha);
+        match somas.iter_mut().find(|(m, _)| *m == c.material) {
+            Some((_, acumulado)) => *acumulado += v,
+            None => somas.push((c.material.clone(), v)),
+        }
+    }
+    somas
+}
+
+/// Valores fixos de um corpo: material, tipo, estaca inicial e final, nº de vértices, nº de
+/// triângulos e volume.
+type Fixo = (&'static str, TipoCorpo, f64, f64, usize, usize, f64);
+
+/// P2 com valores fixos, nos casos R1 e R2 do corpus: `usize::MAX` (a montagem sem limite, que
+/// `corpos_por_zona` usa) dá exatamente as contagens, vértices, triângulos e volumes medidos nesta
+/// rodada. Não compara a função com ela mesma.
+#[test]
+fn p2_sem_limite_r1_e_r2_valores_fixos() {
+    let casos = corredores_do_corpus();
+    let r1: Vec<Fixo> = vec![
+        (
+            "nucleo",
+            TipoCorpo::Ligado,
+            0.0,
+            300.0,
+            789,
+            1574,
+            34484.19324708742,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            0.0,
+            300.0,
+            646,
+            1288,
+            28386.316982629407,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            0.0,
+            300.0,
+            582,
+            1160,
+            19927.214945026277,
+        ),
+    ];
+    let r2: Vec<Fixo> = vec![
+        (
+            "nucleo",
+            TipoCorpo::Ligado,
+            0.0,
+            144.0,
+            1093,
+            2182,
+            15569.785760602887,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            0.0,
+            144.0,
+            902,
+            1800,
+            11187.125945204163,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            0.0,
+            60.0,
+            371,
+            738,
+            3766.8154620584496,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Bloco,
+            60.0,
+            62.0,
+            56,
+            108,
+            122.39520362473736,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Bloco,
+            62.0,
+            66.0,
+            78,
+            152,
+            266.2912064749075,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            68.0,
+            76.0,
+            75,
+            146,
+            517.2416997394679,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Bloco,
+            66.0,
+            68.0,
+            56,
+            108,
+            144.0184005445232,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Bloco,
+            76.0,
+            78.0,
+            50,
+            96,
+            113.56037449402378,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Ligado,
+            80.0,
+            144.0,
+            402,
+            800,
+            3580.9004838918445,
+        ),
+        (
+            "enrocamento",
+            TipoCorpo::Bloco,
+            78.0,
+            80.0,
+            56,
+            108,
+            115.11218029334832,
+        ),
+    ];
+    for (rotulo, esperado) in [("R1", r1), ("R2", r2)] {
+        let (_, c) = casos
+            .iter()
+            .find(|(r, _)| *r == rotulo)
+            .expect("caso do corpus");
+        let medidos = corpos_por_zona_limitado(c, usize::MAX).corpos;
+        assert_eq!(medidos.len(), esperado.len(), "{rotulo}: nº de corpos");
+        for (x, e) in medidos.iter().zip(&esperado) {
+            assert_eq!(x.material, e.0, "{rotulo}");
+            assert_eq!(x.tipo, e.1, "{rotulo}");
+            assert!((x.estaca_inicial - e.2).abs() <= 1e-9, "{rotulo}");
+            assert!((x.estaca_final - e.3).abs() <= 1e-9, "{rotulo}");
+            assert_eq!(x.malha.vertices.len(), e.4, "{rotulo}: vértices");
+            assert_eq!(x.malha.triangulos.len(), e.5, "{rotulo}: triângulos");
+            let v = volume_malha(&x.malha);
+            assert!(
+                (v - e.6).abs() <= 1e-9 * e.6.abs(),
+                "{rotulo}: volume {v:.12}"
+            );
+        }
+    }
+}
+
+/// P5 no corpus real: com limite de 200 vértices, o volume de cada material fica igual (1e-9
+/// relativo), todo corpo fecha e há pelo menos tantos corpos quanto sem limite.
+#[test]
+fn p5_corpus_real_com_limite_200_preserva_volume_e_fecha() {
+    for (rotulo, c) in corredores_do_corpus() {
+        let sem = corpos_por_zona(&c);
+        let com = corpos_por_zona_limitado(&c, 200);
+        assert!(
+            com.corpos.iter().all(|x| malha_fechada(&x.malha)),
+            "{rotulo}: há malha aberta"
+        );
+        assert!(
+            com.corpos.len() >= sem.corpos.len(),
+            "{rotulo}: {} < {}",
+            com.corpos.len(),
+            sem.corpos.len()
+        );
+        let vol_sem = volume_por_material(&sem.corpos);
+        let vol_com = volume_por_material(&com.corpos);
+        assert_eq!(vol_sem.len(), vol_com.len(), "{rotulo}");
+        for ((m1, v1), (m2, v2)) in vol_sem.iter().zip(&vol_com) {
+            assert_eq!(m1, m2, "{rotulo}");
+            assert!(
+                (v1 - v2).abs() <= 1e-9 * v1.abs(),
+                "{rotulo} {m1}: sem limite = {v1:.12}, com limite = {v2:.12}"
+            );
+        }
+    }
 }

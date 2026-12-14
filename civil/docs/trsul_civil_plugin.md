@@ -481,6 +481,30 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
 - `TRS_ENSECADEIRAVOLUMES_CSV` grava `<desenho>-ensecadeira-<slug>-volumes.csv` com BOM UTF-8 ao
   lado do DWG; se o desenho ainda não foi salvo, avisa para salvar antes de exportar.
 
+### `TRS_ENSECADEIRA3D`
+- Módulo `ensecadeira_3d`. Abre sempre a janela (escolha da ensecadeira e a caixa «Converter em
+  sólido (CONVTOSOLID)», desmarcada). Sem ensecadeira no projeto: o mesmo erro do
+  `TRS_ENSECADEIRASECOES`, e nada abre.
+- O que faz: um corpo 3D por zona (material) em `PolyfaceMesh`, na camada
+  `TRS-ENSECADEIRA-3D-<MATERIAL>` (ex.: `TRS-ENSECADEIRA-3D-NUCLEO`). Com a caixa, cada malha passa
+  por `CONVTOSOLID`, e o sólido herda a camada e o XDATA.
+- Carimbo `TRSUL_CIVIL` (8 valores): `ENSECADEIRA_CORPO3D`, `1`, nome da ensecadeira, estaca inicial,
+  material, tipo (`LIGADO` ou `BLOCO`), estaca final e volume da malha (3 casas). A limpeza apaga só
+  as entidades com essa classe e esse nome (malha ou sólido); planta, seções, canal e outras
+  ensecadeiras ficam.
+- Limites: `LIMITE_MALHA = 30 000` vértices por corpo sem converter; `LIMITE_SOLIDO = 4 000` com a
+  caixa (a base leva ~27 s para 12 mil vértices no `CONVTOSOLID`). Corpo acima de 32 764 vértices,
+  com malha aberta ou com índice fora dos vértices não é desenhado: vira aviso com material e estacas.
+- Conversão: `ORCAMENTO_CONVERSAO_S = 200`. O tempo conta do início do comando (cálculo incluído),
+  não do início da conversão; passado esse tempo, as malhas restantes ficam em malha, com um aviso
+  com a contagem. Se o cálculo já levou mais de 200 s, nenhuma malha é convertida. Falha de uma conversão (erro do
+  `CONVTOSOLID` ou do host) deixa só aquela malha, com aviso com material, estacas e o texto do erro.
+- Um grupo de desfazer (`TRSul: ensecadeira 3D`): um `undo` desfaz limpeza, desenho e conversão.
+- Recalcular a planta (`TRS_ENSECADEIRA`) NÃO refaz o 3D: rode `TRS_ENSECADEIRA3D` de novo.
+- Mensagem final: total «N corpos (S sólidos, M malhas)», uma linha por material com volume, os
+  avisos (motor, corredor, curva fechada por material, conversão) e «Volume oficial:
+  TRS_ENSECADEIRAVOLUMES.».
+
 ## Acessos de obra (`TRS_ACESSO`, `TRS_ACESSOSECOES`, `TRS_ACESSOVOLUMES`)
 
 - Armazenamento: cada acesso é gravado em XRecord próprio (`ACESSO_01` a `ACESSO_99`) no dicionário
