@@ -252,6 +252,10 @@ Compara duas superfícies TIN de arquivos LandXML (lidas pelo leitor tolerante):
   `veredito`.
 - Erros claros (código 1): superfície não encontrada (lista as existentes no arquivo), superfícies sem
   sobreposição em planta, `--passo <= 0` ou não finito, `--volume-referencia <= 0` ou não finito.
+- Teto da grade: a grade tem no máximo 4.000.000 de pontos (`MAX_PONTOS_GRADE`) sobre a caixa comum
+  das duas superfícies. Com o passo padrão de 1 m, isso dá cerca de 2 km × 2 km; acima disso o comando
+  para com "grade muito fina … aumente `--passo`". Os volumes e a área comum não dependem do passo
+  (são exatos); só as estatísticas da grade (máxima, mínima, média, rms e o ponto) dependem dele.
 - Exemplo de uso:
   ```
   trsul-civil comparar C2-canal.xml "Eixo - TRSul terreno final" C2-paste.xml "TOPOGRAFIA_PASTE" --passo 1 --volume-referencia 200000
@@ -314,7 +318,9 @@ Para o terreno final e a exportação, o plugin usa também:
   apagados ao fim (guarda `Drop` em `tests/comum/mod.rs`).
 - `sumario.rs` e `corredor_volume.rs` (a semissoma sobre corredores reais; ver `civil_volume.md`).
 - `comparar.rs`: casos C1 (iguais), C2 (degrau), C3 (sobreposição parcial), C4 (cunha),
-  C5 (veredito `dentro`/`fora` e fronteira exata `0,1%`) e C6 (erros de nome, sem sobreposição e `--passo 0`).
+  C5 (veredito `dentro`/`fora` e fronteira exata `0,1%`), C6 (erros de nome, sem sobreposição e `--passo 0`),
+  C7 (B abaixo de A: os dois volumes, a porcentagem com as duas parcelas, o ponto de maior diferença
+  negativa e o veredito `fora`) e C8 (A e B em arquivos diferentes, com origens diferentes, e a saída CSV).
 
 **Regerar os arquivos de `tests/dados/`** (só quando a mudança for intencional, e depois de conferir
 o resultado à mão): `CIVIL_CLI_REGERAR=1 cargo test -p civil_cli -j 3 -- --test-threads=1`. Sem a
