@@ -4,6 +4,12 @@
 Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a biblioteca do plugin
 embarcada e roda os casos N1 a N7 num ``tempfile.TemporaryDirectory``.
 
+O LANDXMLIMPORT traz só superfícies e pontos (não traz eixo nem perfil). Por isso N1, N2 e N5 criam
+o eixo e o perfil nativos do desenho com CREATEALIGNMENT e CREATEPROFILE (sequência das sondas
+``sonda_n1_prisma.py`` e ``sonda_n2_sintetico.py``) antes de chamar TRS_USARDESENHO, que recusa
+o desenho sem eixo. Os nomes são os do desenho: superfícies ``TOPOGRAFIA`` e ``Rocha``, eixo
+``Alignment 1``, perfil ``Profile 1``.
+
 Uso (diretório atual = ``civil/``)::
 
     python3 -I scripts/plugin_nativo.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so> \
@@ -55,8 +61,8 @@ SECAO_PRISMA = {
     "geral.faixa_busca": "50",
     "esq.talude_solo": "1",
     "dir.talude_solo": "1",
-    "esq.talude_rocha": "0,25",
-    "dir.talude_rocha": "0,25",
+    "esq.talude_rocha": "0,5",
+    "dir.talude_rocha": "0,5",
     "esq.talude_aterro": "2",
     "dir.talude_aterro": "2",
 }
@@ -284,6 +290,104 @@ def roda(base: Base, comando: str, ctx: dict) -> tuple[list[str], float]:
     return textos, decorrido
 
 
+def envia(base: Base, rotulo: str, corpo: dict, doc: int | None) -> dict:
+    """Envia ``corpo`` com envelope, ``client_id`` e ``document_id`` (como as sondas)."""
+    req = {**corpo, "client_id": CLIENTE}
+    if doc is not None:
+        req["document_id"] = doc
+    return base.pede(rotulo, req, envelope=True)
+
+
+def entrada(base: Base, doc: int | None, rotulo: str, corpo: dict) -> None:
+    """Um passo ``input`` de comando: sem ``ok`` é falha, com a resposta."""
+    resposta = envia(base, rotulo, corpo, doc)
+    if resposta.get("ok") is not True:
+        raise Falha(f"{rotulo} não aceito: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+
+
+def cria_polilinha(base: Base, vertices: list[list[float]]) -> str:
+    """Cria uma polilinha aberta com ``entities_create``; devolve o handle (``result.handles[0]``)."""
+    doc = doc_id(base)
+    corpo = {"op": "entities_create",
+             "entities": [{"type": "LwPolyline", "vertices": vertices, "closed": False}]}
+    resposta = envia(base, "entities_create (polilinha)", corpo, doc)
+    handles = procura_chave(resposta, "handles")
+    if resposta.get("ok") is not True or not isinstance(handles, list) or not handles:
+        raise Falha(f"polilinha não criada: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return handles[0]
+
+
+def eixos_no_desenho(base: Base, doc: int | None) -> list:
+    """Handles das entidades ``AECC_ALIGNMENT`` do desenho (legado ``query``)."""
+    resposta = envia(base, "query (eixos)", {"op": "query"}, doc)
+    entidades = procura_chave(resposta, "entities")
+    if not isinstance(entidades, list):
+        raise Falha(f"query sem lista de entidades: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e.get("handle") for e in entidades if isinstance(e, dict) and e.get("class") == "AECC_ALIGNMENT"]
+
+
+def perfis_no_desenho(base: Base, doc: int | None) -> list:
+    """Handles das entidades ``AECC_PROFILE`` do desenho (legado ``query``)."""
+    resposta = envia(base, "query (perfis)", {"op": "query"}, doc)
+    entidades = procura_chave(resposta, "entities")
+    if not isinstance(entidades, list):
+        raise Falha(f"query sem lista de entidades: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e.get("handle") for e in entidades if isinstance(e, dict) and e.get("class") == "AECC_PROFILE"]
+
+
+def cria_eixo(base: Base, vertices: list[list[float]], raio: float | None = None) -> str:
+    """Cria a polilinha e, com CREATEALIGNMENT, o eixo sobre ela; devolve o handle do eixo novo.
+
+    Com ``raio`` a polilinha vira eixo com curva de raio ``raio`` (token ``R`` e o valor).
+    """
+    doc = doc_id(base)
+    antes = eixos_no_desenho(base, doc)
+    poli = cria_polilinha(base, vertices)
+    abre_comando(base, "CREATEALIGNMENT")
+    resposta = envia(base, "select (polilinha)", {"op": "select", "handles": [poli]}, doc)
+    if resposta.get("ok") is not True:
+        raise Falha(f"select da polilinha sem ok: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    entrada(base, doc, "input selection (eixo)", {"op": "input", "kind": "selection"})
+    entrada(base, doc, "input enter (fecha a seleção)", {"op": "input", "kind": "enter"})
+    if raio is not None:
+        entrada(base, doc, "input token R", {"op": "input", "kind": "token", "text": "R"})
+        entrada(base, doc, "input text raio", {"op": "input", "kind": "text", "text": f"{raio:g}"})
+    entrada(base, doc, "input enter (cria o eixo)", {"op": "input", "kind": "enter"})
+    novos = [h for h in eixos_no_desenho(base, doc) if h not in antes]
+    if len(novos) != 1:
+        raise Falha(f"CREATEALIGNMENT deveria criar 1 eixo novo; criou {len(novos)}")
+    return novos[0]
+
+
+def cria_perfil(base: Base, eixo_handle: str, pvis: list[tuple[float, float]]) -> str:
+    """CREATEPROFILE sobre o eixo: PVIs como (estaca, cota), depois enter, enter (curva 0), enter (cria).
+
+    Devolve as linhas novas do history separadas por " | ".
+    """
+    doc = doc_id(base)
+    antes = historico(base)
+    perfis_antes = perfis_no_desenho(base, doc)
+    abre_comando(base, "CREATEPROFILE")
+    envia(base, "select (eixo)", {"op": "select", "handles": [eixo_handle]}, doc)
+    entrada(base, doc, "input selection (eixo)", {"op": "input", "kind": "selection"})
+    entrada(base, doc, "input enter (fecha a seleção)", {"op": "input", "kind": "enter"})
+    for estaca, cota in pvis:
+        entrada(base, doc, f"input point PVI {estaca:g}",
+                {"op": "input", "kind": "point", "point": [estaca, cota, 0]})
+    entrada(base, doc, "input enter (fim dos PVIs)", {"op": "input", "kind": "enter"})
+    entrada(base, doc, "input enter (curva 0)", {"op": "input", "kind": "enter"})
+    entrada(base, doc, "input enter (cria o perfil)", {"op": "input", "kind": "enter"})
+    time.sleep(1.0)
+    textos = novas(antes, historico(base))
+    if not textos:
+        raise Falha("CREATEPROFILE não escreveu no history")
+    perfis_depois = perfis_no_desenho(base, doc)
+    if len(perfis_depois) - len(perfis_antes) != 1:
+        raise Falha(f"CREATEPROFILE deveria criar 1 perfil; AECC_PROFILE foi de "
+                    f"{len(perfis_antes)} para {len(perfis_depois)}")
+    return " | ".join(textos)
+
+
 def usar_desenho(
     base: Base,
     terreno: str,
@@ -298,7 +402,7 @@ def usar_desenho(
     acao(base, f"terreno={terreno}")
     acao(base, f"rocha={rocha if rocha else '(sem rocha)'}")
     acao(base, f"eixo={eixo}")
-    acao(base, f"perfil={eixo} / {perfil}")
+    acao(base, f"perfil={perfil}")
     acao(base, "submit")
     time.sleep(1.0)
     return novas(antes, historico(base))
@@ -355,8 +459,11 @@ def n1_prisma_nativo(base: Base, ctx: dict) -> str:
     dwg = ctx["tmp"] / "n1_prisma.dwg"
     salva(base, dwg)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{PRISMA_XML}"'})
+    time.sleep(2.0)
+    eixo = cria_eixo(base, [[500000, 7000000], [500000, 7000100]])
+    cria_perfil(base, eixo, [(0, 4), (100, 3)])
     preencher_secao_tipo(base, SECAO_PRISMA)
-    usar_desenho(base, "Terreno", "Rocha", "Eixo", "Greide")
+    usar_desenho(base, "TOPOGRAFIA", "Rocha", "Alignment 1", "Profile 1")
     textos, dt = roda(base, "TRS_VOLUMES", ctx)
     exige(textos, "TRS_VOLUMES: ")
     totais = ler_totais_csv(dwg.with_name("n1_prisma-volumes.csv"))
@@ -371,8 +478,12 @@ def n2_exemplo_nativo(base: Base, ctx: dict) -> str:
     dwg = ctx["tmp"] / "n2_sintetico.dwg"
     salva(base, dwg)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{SINT_XML}"'})
+    time.sleep(2.0)
+    eixo = cria_eixo(base, [[500000, 7000000], [500000, 7000114.641016], [500081.961524, 7000161.961524]],
+                     raio=60)
+    cria_perfil(base, eixo, [(0, 15), (100, 14.8), (202.8319, 14.4)])
     preencher_secao_tipo(base, SECAO_EXEMPLO)
-    usar_desenho(base, "TOPOGRAFIA", "Rocha", "Eixo Desvio", "Greide")
+    usar_desenho(base, "TOPOGRAFIA", "Rocha", "Alignment 1", "Profile 1")
     textos, dt = roda(base, "TRS_VOLUMES", ctx)
     exige(textos, "TRS_VOLUMES: ")
     totais = ler_totais_csv(dwg.with_name("n2_sintetico-volumes.csv"))
@@ -389,15 +500,40 @@ def n2_exemplo_nativo(base: Base, ctx: dict) -> str:
     return f"sintetico nativo ({dt:.2f} s): {totais}"
 
 
+def espera_gravados(base: Base, antes: list[str], prazo: float) -> list[str]:
+    """Espera (até ``prazo`` s) a linha «gravados» no history, nova em relação a ``antes``."""
+    inicio = time.monotonic()
+    while True:
+        recentes = novas(antes, historico(base))
+        if any("gravados" in t for t in recentes):
+            return recentes
+        if time.monotonic() - inicio >= prazo:
+            return recentes
+        time.sleep(0.25)
+
+
 def n3_comandos(base: Base, ctx: dict) -> str:
     for cmd in ("TRS_CANALDESVIO", "TRS_SECOES"):
         textos, _ = roda(base, cmd, ctx)
         exige(textos, f"{cmd}: ")
+        com_erro = [t for t in textos if "✕" in t]
+        if com_erro:
+            raise Falha(f"{cmd} deu erro: {com_erro}")
     abre_comando(base, "TRS_HIDRAULICA")
     if not espera_titulo(base, TITULO_HIDRAULICA, PRAZO_JANELA2):
         raise Falha("janela de hidráulica não abriu")
+    acao(base, "canal.vazao=40")
+    acao(base, "canal.n=0,018")
+    antes = historico(base)
     acao(base, "submit")
+    espera_gravados(base, antes, PRAZO_CALCULO_S)
     time.sleep(1.0)
+    recentes = novas(antes, historico(base))
+    erros = [t for t in recentes if "✕" in t or "hidráulica não calculada" in t]
+    if erros:
+        raise Falha(f"o TRS_HIDRAULICA não calculou: {erros}")
+    exige(recentes, "gravados")
+    exige(recentes, "TRS_HIDRAULICA: ")
     xml_out = ctx["tmp"] / "n3_exportado.xml"
     abre_comando(base, "TRS_EXPORTARLANDXML")
     if not espera_titulo(base, TITULO_EXPORTAR, PRAZO_JANELA2):
@@ -420,7 +556,10 @@ def n4_objeto_sumido(base: Base, ctx: dict) -> str:
 def n5_usar_desenho_grava_sem_caixa(base: Base, ctx: dict) -> str:
     novo(base)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{PRISMA_XML}"'})
-    textos = usar_desenho(base, "Terreno", None, "Eixo", "Greide")
+    time.sleep(2.0)
+    eixo = cria_eixo(base, [[500000, 7000000], [500000, 7000100]])
+    cria_perfil(base, eixo, [(0, 4), (100, 3)])
+    textos = usar_desenho(base, "TOPOGRAFIA", None, "Alignment 1", "Profile 1")
     exige(textos, "TRS_USARDESENHO: fonte = desenho gravada")
     return "grava sem caixa D5"
 

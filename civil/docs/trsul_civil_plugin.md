@@ -106,8 +106,9 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   tabulador passa; um `\r` solto também é recusado).
 - Caminhos relativos (LandXML) valem a partir da pasta do DWG, não da pasta do `projeto.txt`. A
   importação avisa quando o caminho é relativo.
-- Desenho com objetos `AECC_*` do Civil 3D e sem projeto TRSul: a importação é recusada. O DWG
-  original do Civil 3D não é gravado; a mensagem pede um desenho novo. Limite conhecido: a checagem
+- Desenho com objetos `AECC_*` do Civil 3D e sem projeto TRSul: a importação segue, com aviso
+  («desenho com objetos do Civil 3D (AECC); projeto TRSul será gravado em TRSUL_CIVIL sem alterar os
+  objetos AECC»). Os objetos AECC não são alterados. Limite conhecido: a checagem
   lê a cópia do documento (`host.document()`); se a base não conseguir entregá-la, a checagem não vê
   os AECC. Trocar por `query_entities` paginado quando a leitura de TIN (4B) o adotar.
 - Importar com projeto já presente atualiza o XRecord (`update_xrecord`); sem projeto, cria
@@ -146,7 +147,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   `TRS_PROJETO_EXECUTAR` roda depois desse prazo, nada é feito e a resposta é "o pedido de
   TRS_PROJETO venceu; rode TRS_PROJETO de novo".
 - `TRS_PROJETO_EXECUTAR` é interno: digitado sem pedido, responde "é interno; use TRS_PROJETO".
-- Mensagens de erro começam por `TRS_PROJETO: ` (projeto inválido, sem projeto no desenho, AECC,
+- Mensagens de erro começam por `TRS_PROJETO: ` (projeto inválido, sem projeto no desenho,
   arquivo que não é UTF-8); as duas do comando interno ("é interno" e "venceu") não têm o
   prefixo. Avisos do `projeto.txt` saem com o prefixo `aviso:`.
 - Importar valida o texto com `civil_cli::projeto::Projeto::ler` antes de gravar; se falha, nada é
@@ -163,7 +164,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   num fio com pulso e abre a janela de escolha (título "TRSul: superfícies e eixo do LandXML"), com
   superfície do terreno, superfície do topo da rocha (ou "(sem rocha)") e o par eixo/perfil;
   `TRS_IMPORTARLANDXML_EXECUTAR` grava e desenha. Leitura longa pulsa o progresso (regra do 4.0).
-- Ordem (D3): a recusa AECC sem projeto TRSul vem antes de qualquer janela. Depois, o projeto e o
+- Ordem (D3): o aviso AECC (sem projeto TRSul) vem antes de qualquer janela; a janela de importar abre
+  depois dele, sem recusa. Depois, o projeto e o
   eixo/perfil são gravados num só grupo de desfazer; só então roda `LANDXMLIMPORT`.
 - O `LANDXMLIMPORT` é chamado por `run_command` com a linha `LANDXMLIMPORT "<caminho>"` (a base respeita
   aspas; caminho com aspas é recusado já na 1ª janela, antes de gravar). Se o `LANDXMLIMPORT` pede
@@ -180,8 +182,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   gravado) e os avisos saem como `aviso: ...`.
 - Desfazer: o 1º desfaz o `LANDXMLIMPORT` (superfícies); o 2º desfaz o projeto, o registro `LANDXML`,
   eixo e perfil.
-- Mensagens de erro começam por `TRS_IMPORTARLANDXML: ` (arquivo sem UTF-8, sumário, objetos AECC,
-  falha do `LANDXMLIMPORT`); os internos respondem "é interno; use TRS_IMPORTARLANDXML" ou, com o
+- Mensagens de erro começam por `TRS_IMPORTARLANDXML: ` (arquivo sem UTF-8, sumário,
+  falha do `LANDXMLIMPORT`); o aviso de objetos AECC também começa por esse prefixo, mas é aviso, não erro: o comando segue e abre a janela; os internos respondem "é interno; use TRS_IMPORTARLANDXML" ou, com o
   pedido vencido, "o pedido de TRS_IMPORTARLANDXML venceu; rode TRS_IMPORTARLANDXML de novo", sem
   prefixo.
 - Roteiro de integração: `scripts/plugin_landxml.py` (casos L1 a L13, com L10b), rodado pelo `ci.sh`
@@ -207,7 +209,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Alignment` (`alignment_pieces_with_curvature()` e `alignment_start_station()`): converte segmentos `Line` e `Curve` (sinal de curvatura negativo = horário) para `ElementoPlanta` e recusa `Spiral` ou outro elemento não suportado (`"o eixo «X» tem um elemento que o TRSul não calcula (espiral)"`).
   - `Profile` (`profile_pvis()` e `profile_alignment()`): associa o perfil ao eixo pelo handle e converte PVIs (`point.x` = estaca, `point.y` = cota, `curve_length` = comprimento da parábola simétrica).
 - `TRS_USARDESENHO` (etapas: `TRS_USARDESENHO` → `TRS_USARDESENHO_EXECUTAR`): lista superfícies TIN, eixos e perfis nativos do desenho na janela `"TRSul: usar objetos do desenho"`, grava `fonte = desenho`, `superficie.terreno`, `superficie.rocha`, `eixo` e `perfil` no grupo de desfazer `"TRSul: usar desenho"`, sem desenhar entidades.
-- **Regra D5**: a janela inclui a caixa obrigatória `"Este desenho é uma cópia de trabalho do TRSul (não é o DWG original do Civil 3D)"`. Sem marcá-la, `TRS_USARDESENHO` recusa gravar o projeto (e avisa especialmente se houver objetos `AECC_*` sem projeto TRSul).
+- **Regra D5**: a caixa `"Este desenho é uma cópia de trabalho do TRSul (não é o DWG original do Civil 3D)"` saiu da janela; `TRS_USARDESENHO` grava o projeto sem ela (e avisa especialmente se houver objetos `AECC_*` sem projeto TRSul).
 - `projeto_para_calcular` devolve a fonte (`LandXml` ou `Desenho(DadosNativosBrutos)`); quando `fonte = desenho`, lê os objetos nativos na chamada do comando e executa conversão e cálculo dentro do fio com pulso. `TRS_CANALDESVIO`, `TRS_SECOES`, `TRS_VOLUMES`, `TRS_HIDRAULICA` e `TRS_EXPORTARLANDXML` usam a fonte devolvida mantendo o caminho `fonte = landxml` inalterado.
 - Roteiro de integração: `scripts/plugin_nativo.py` (casos N1 a N7), rodado pelo `ci.sh` quando `OCS_BIN` está definido.
 
@@ -359,7 +361,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - A tabela da adução não é editável pela automação `--serve` (o roteiro só confere ida e volta).
 
 ## Aba "Usina" e atalhos (passo 4E)
-- `faixa.rs` declara a aba `Usina` (id `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
+- `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
 - 5 grupos, 14 botões (3 + 4 + 3 + 2 + 2), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto

@@ -317,11 +317,10 @@ def c7(base: Base, tmp: Path) -> str:
     time.sleep(2)
     textos = importa(base, EXEMPLO)
     motivo = exige(textos, "objetos do Civil 3D (AECC)")
+    exige(textos, TRECHO_IMPORTADO)
     saida = tmp / "c7.txt"
-    exige(exporta(base, saida), TRECHO_SEM_PROJETO)
-    if saida.exists():
-        raise Falha("a recusa AECC gravou o projeto no desenho")
-    return motivo
+    exige(exporta(base, saida), TRECHO_EXPORTADO)
+    return f"{motivo}; {confere_bytes(saida)}"
 
 
 def c8(base: Base, tmp: Path) -> str:
@@ -350,7 +349,7 @@ CASOS: list[tuple[str, str, Callable[[Base, Path], str]]] = [
     ("C4", "mostrar o projeto do desenho", c4),
     ("C5", "importar inválido e exportar sem projeto", c5),
     ("C6", "importar, desfazer, exportar sem projeto", c6),
-    ("C7", "desenho com AECC: importação recusada", c7),
+    ("C7", "desenho com AECC: importação com aviso", c7),
     ("C8", "TRS_PROJETO_EXECUTAR sem pedido", c8),
     ("C9", "caminho com espaço: importar e exportar", c9),
 ]
