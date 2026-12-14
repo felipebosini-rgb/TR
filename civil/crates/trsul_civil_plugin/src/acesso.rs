@@ -19,7 +19,7 @@ use crate::desenho_canal::CONTEXTO_ACESSO;
 use crate::importar_landxml::{Guarda, guardar, tirar};
 use crate::leitura_nativa::listar_objetos_nativos;
 use crate::painel::{PAINEL_ACESSO_VOLUMES, marcar_falha};
-use crate::projeto::{gravar_registro, tem_registro, texto_do_registro, vencido};
+use crate::projeto::{tem_registro, texto_do_registro, vencido};
 use crate::projeto_texto::{CABECALHO, definir, valor};
 use crate::secoes;
 use crate::usar_desenho::{OpcoesDesenho, opcoes_do_desenho};
@@ -119,23 +119,10 @@ pub(crate) fn proximo_registro(host: &dyn HostApi) -> Result<String, String> {
     Err("limite de 99 acessos atingido neste desenho".to_owned())
 }
 
-/// Sanitiza o nome do acesso para o sufixo do arquivo CSV (`<desenho>-acesso-<nome>-volumes.csv`).
+/// Sufixo do CSV de volumes do acesso, com o mesmo slug das ensecadeiras e barragens:
+/// `<desenho>-acesso-<slug>-volumes.csv` (ex.: "Acesso A" → `acesso-acesso_a-volumes`).
 fn sufixo_csv_acesso(nome: &str) -> String {
-    let limpo: String = nome
-        .trim()
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
-            c if c.is_control() => '-',
-            c => c,
-        })
-        .collect();
-    let limpo = limpo.trim();
-    if limpo.is_empty() {
-        "acesso-volumes".to_owned()
-    } else {
-        format!("acesso-{limpo}-volumes")
-    }
+    format!("acesso-{}-volumes", crate::ensecadeira::slug_do_nome(nome))
 }
 
 fn texto_campo(valores: &HashMap<String, DialogValue>, id: &str) -> String {
@@ -271,9 +258,11 @@ pub(crate) fn montar_texto_acesso(escolha: &EscolhaAcesso) -> Result<String, Str
     Ok(texto)
 }
 
-/// Verifica se outro `ACESSO_NN` diferente de `atual` já usa `nome`.
+/// Verifica se outro `ACESSO_NN` diferente de `atual` já usa `nome`, ou um nome que grava o mesmo
+/// arquivo de volumes (mesmo slug: "A/B" e "A-B" não podem coexistir).
 fn nome_duplicado(host: &dyn HostApi, atual: Option<&str>, nome: &str) -> Result<(), String> {
     let alvo = nome.trim();
+    let slug_alvo = crate::ensecadeira::slug_do_nome(alvo);
     for (reg, existente) in listar_acessos(host) {
         if atual.is_some_and(|a| a == reg) {
             continue;
@@ -281,6 +270,11 @@ fn nome_duplicado(host: &dyn HostApi, atual: Option<&str>, nome: &str) -> Result
         if existente.trim().eq_ignore_ascii_case(alvo) {
             return Err(format!(
                 "já existe um acesso chamado «{existente}» ({reg}); escolha outro nome"
+            ));
+        }
+        if crate::ensecadeira::slug_do_nome(existente.trim()) == slug_alvo {
+            return Err(format!(
+                "já existe um acesso chamado «{existente}» ({reg}) que grava o mesmo arquivo; escolha outro nome"
             ));
         }
     }
@@ -754,14 +748,7 @@ pub(crate) fn executar_com_escolha(host: &mut dyn HostApi, escolha: EscolhaAcess
         },
     };
 
-    host.begin_undo_group(ROTULO_DESFAZER);
-    if let Err(motivo) = gravar_registro(host, &registro, &texto) {
-        host.end_undo_group();
-        host.push_error(&format!("{COMANDO}: {motivo}"));
-        return;
-    }
-    host.end_undo_group();
-
+    // Um grupo de desfazer por rodada: a gravação do registro e o desenho saem juntos no `canal`.
     canal::executar_em(
         host,
         COMANDO,
@@ -769,6 +756,7 @@ pub(crate) fn executar_com_escolha(host: &mut dyn HostApi, escolha: EscolhaAcess
         &registro,
         Some(&registro),
         &CONTEXTO_ACESSO,
+        Some(texto.as_str()),
     );
 }
 
@@ -1010,6 +998,89 @@ mod testes {
         saida
     }
 
+    /// Handles das seções (camada `TRS-ACESSO-SECOES`) de um registro: separa as seções da planta.
+    fn handles_de_secoes(host: &FakeHost, registro: &str) -> Vec<Handle> {
+        let mut saida: Vec<Handle> = host
+            .doc
+            .entities()
+            .filter(|e| e.common().layer == "TRS-ACESSO-SECOES")
+            .map(|e| e.common().handle)
+            .filter(|h| {
+                host.read_record(*h, crate::canal_escrita::APP_XDATA)
+                    .is_some_and(|r| {
+                        r.values.last() == Some(&XDataValue::String(registro.to_owned()))
+                    })
+            })
+            .collect();
+        saida.sort();
+        saida
+    }
+
+    /// Handles de toda entidade cuja classe (primeiro valor do XDATA `TRSUL_CIVIL`) começa com
+    /// `prefixo`: `ACESSO_` ou `CANAL_`.
+    fn handles_com_prefixo(host: &FakeHost, prefixo: &str) -> Vec<Handle> {
+        let mut saida: Vec<Handle> = host
+            .doc
+            .entities()
+            .map(|e| e.common().handle)
+            .filter(|h| {
+                host.read_record(*h, crate::canal_escrita::APP_XDATA)
+                    .and_then(|r| r.values.first())
+                    .is_some_and(|v| matches!(v, XDataValue::String(s) if s.starts_with(prefixo)))
+            })
+            .collect();
+        saida.sort();
+        saida
+    }
+
+    /// Trava: `PENDENTE_SECOES` é um static, e os testes rodam em paralelo.
+    static TRAVA_PENDENTES: Mutex<()> = Mutex::new(());
+
+    /// Roda `TRS_ACESSOSECOES` para o registro escolhido (sem janela: pelo pedido pendente).
+    fn desenha_secoes(h: &mut FakeHost, registro: &str, nome: &str) {
+        let _trava = TRAVA_PENDENTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guardar(
+            &PENDENTE_SECOES,
+            Ok(PedidoAlvo {
+                registro: registro.to_owned(),
+                nome: nome.to_owned(),
+            }),
+        );
+        executar_secoes(h);
+        assert!(h.erros.is_empty(), "secoes de {nome}: {:?}", h.erros);
+    }
+
+    /// Confere que a rodada tem exatamente um par `begin:`/`end` e que `registro` foi gravado
+    /// dentro dele (criado ou atualizado).
+    fn confere_um_grupo_com_gravacao(eventos: &[String], registro: &str) {
+        let inicios: Vec<usize> = eventos
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.starts_with("begin:"))
+            .map(|(i, _)| i)
+            .collect();
+        let fins: Vec<usize> = eventos
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.as_str() == "end")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(inicios.len(), 1, "grupos de desfazer: {eventos:?}");
+        assert_eq!(fins.len(), 1, "fechamentos: {eventos:?}");
+        let (ini, fim) = (inicios[0], fins[0]);
+        assert!(ini < fim, "{eventos:?}");
+        let criado = format!("create_xrecord:{registro}");
+        let atualizado = format!("update_xrecord:{registro}");
+        assert!(
+            eventos[ini..fim]
+                .iter()
+                .any(|e| *e == criado || *e == atualizado),
+            "{registro} não foi gravado dentro do grupo: {eventos:?}"
+        );
+    }
+
     #[test]
     fn t8_dois_acessos_no_mesmo_desenho_preserva_b_e_gera_dois_csvs() {
         let dir = std::env::temp_dir().join(format!("trsul-t8-{}", std::process::id()));
@@ -1051,17 +1122,20 @@ mod testes {
         assert_ne!(handles_a_depois, handles_a_antes);
 
         // 3. Seções dos dois acessos coexistem.
-        guardar(
-            &PENDENTE_SECOES,
-            Ok(PedidoAlvo {
-                registro: "ACESSO_01".to_owned(),
-                nome: "Acesso A".to_owned(),
-            }),
-        );
-        executar_secoes(&mut h);
-        assert!(h.erros.is_empty(), "secoes A: {:?}", h.erros);
+        desenha_secoes(&mut h, "ACESSO_01", "Acesso A");
         let handles_b_apos_sec_a = handles_do_registro(&h, "ACESSO_02");
         assert_eq!(handles_b_apos_sec_a, handles_b_antes);
+
+        // 3b (I1): seções de B, depois um redesenho das seções de A: as de B não mudam.
+        desenha_secoes(&mut h, "ACESSO_02", "Acesso B");
+        let secoes_b_antes = handles_de_secoes(&h, "ACESSO_02");
+        assert!(
+            !secoes_b_antes.is_empty(),
+            "B sem seções na camada de seções"
+        );
+        desenha_secoes(&mut h, "ACESSO_01", "Acesso A");
+        assert_eq!(handles_de_secoes(&h, "ACESSO_02"), secoes_b_antes);
+        assert!(!handles_de_secoes(&h, "ACESSO_01").is_empty());
 
         // 4. Volumes de A (T1: 1800,000 aterro) e B (T2: 1600,000 corte solo).
         for (reg, nome) in [("ACESSO_01", "Acesso A"), ("ACESSO_02", "Acesso B")] {
@@ -1076,8 +1150,8 @@ mod testes {
             assert!(h.erros.is_empty(), "volumes {nome}: {:?}", h.erros);
         }
 
-        let csv_a = std::fs::read_to_string(dir.join("obra-acesso-Acesso A-volumes.csv")).unwrap();
-        let csv_b = std::fs::read_to_string(dir.join("obra-acesso-Acesso B-volumes.csv")).unwrap();
+        let csv_a = std::fs::read_to_string(dir.join("obra-acesso-acesso_a-volumes.csv")).unwrap();
+        let csv_b = std::fs::read_to_string(dir.join("obra-acesso-acesso_b-volumes.csv")).unwrap();
         assert!(
             csv_a.contains(";1800,000"),
             "csv_a:
@@ -1117,6 +1191,164 @@ mod testes {
             h.erros
         );
         assert_eq!(listar_acessos(&h).len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nome_com_mesmo_slug_e_recusado() {
+        let dir = std::env::temp_dir().join(format!("trsul-slug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = host_com_nativos_t1_t2(&dir);
+
+        executar_com_escolha(&mut h, escolha_padrao("A/B", "GreideA"));
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        executar_com_escolha(&mut h, escolha_padrao("A-B", "GreideB"));
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e.contains("grava o mesmo arquivo") && e.contains("«A/B»")),
+            "{:?}",
+            h.erros
+        );
+        assert_eq!(listar_acessos(&h).len(), 1);
+        assert_eq!(sufixo_csv_acesso("Acesso A"), "acesso-acesso_a-volumes");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn um_grupo_de_desfazer_por_rodada_de_acesso() {
+        let dir = std::env::temp_dir().join(format!("trsul-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = host_com_nativos_t1_t2(&dir);
+
+        // Acesso novo: um par begin/end, com o ACESSO_01 gravado dentro.
+        h.eventos.clear();
+        executar_com_escolha(&mut h, escolha_padrao("Acesso A", "GreideA"));
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        confere_um_grupo_com_gravacao(&h.eventos, "ACESSO_01");
+
+        // Edição: mesma coisa, com a gravação como update.
+        h.eventos.clear();
+        let mut edicao = escolha_padrao("Acesso A", "GreideA");
+        edicao.registro = Some("ACESSO_01".to_owned());
+        edicao.largura_plataforma = "5".to_owned();
+        executar_com_escolha(&mut h, edicao);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        confere_um_grupo_com_gravacao(&h.eventos, "ACESSO_01");
+
+        // Cálculo que falha (perfil inexistente no desenho): um par, e o registro gravado mesmo assim.
+        h.eventos.clear();
+        h.sujo = false;
+        executar_com_escolha(&mut h, escolha_padrao("Acesso C", "PerfilInexistente"));
+        assert_eq!(h.erros.len(), 1, "{:?}", h.erros);
+        assert!(h.sujo, "o registro foi gravado: o desenho mudou");
+        confere_um_grupo_com_gravacao(&h.eventos, "ACESSO_02");
+        assert_eq!(listar_acessos(&h).len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falha_ao_gravar_o_registro_nao_desenha_e_fecha_o_grupo() {
+        let dir = std::env::temp_dir().join(format!("trsul-grava-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = host_com_nativos_t1_t2(&dir);
+        h.falha_create = true;
+        let entidades_antes = h.doc.entities().count();
+
+        h.eventos.clear();
+        executar_com_escolha(&mut h, escolha_padrao("Acesso A", "GreideA"));
+        assert!(
+            h.erros.iter().any(|e| e.contains("falha simulada")),
+            "{:?}",
+            h.erros
+        );
+        assert_eq!(
+            h.doc.entities().count(),
+            entidades_antes,
+            "desenhou sem gravar o registro"
+        );
+        assert!(!h.sujo, "nada foi gravado");
+        assert_eq!(
+            h.eventos.iter().filter(|e| e.starts_with("begin:")).count(),
+            1
+        );
+        assert_eq!(h.eventos.last().map(String::as_str), Some("end"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recusa_do_desenho_depois_da_gravacao_deixa_o_desenho_sujo() {
+        let dir = std::env::temp_dir().join(format!("trsul-recusa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = host_com_nativos_t1_t2(&dir);
+        h.recusa_entidades = true;
+
+        executar_com_escolha(&mut h, escolha_padrao("Acesso A", "GreideA"));
+        assert!(
+            h.erros.iter().any(|e| e.contains("o desenho não aceitou")),
+            "{:?}",
+            h.erros
+        );
+        assert_eq!(
+            listar_acessos(&h).len(),
+            1,
+            "o registro foi gravado antes do desenho"
+        );
+        assert!(h.sujo, "o registro mudou: o desenho ficou sujo");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canal_e_acesso_no_mesmo_desenho_nao_se_apagam() {
+        let dir = std::env::temp_dir().join(format!("trsul-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = host_com_nativos_t1_t2(&dir);
+
+        // Projeto de canal lendo os mesmos objetos nativos do desenho (fonte = desenho, sem tipo).
+        let canal_texto = "fonte = desenho\nsuperficie.terreno = Terreno\neixo = Eixo\n\
+                           perfil = GreideB\nestacas.intervalo = 20\nsecao.largura_fundo = 4\n\
+                           secao.talude_solo = 1\nsecao.talude_aterro = 2\n";
+        crate::projeto::gravar_texto(&mut h, canal_texto).unwrap();
+        canal::executar(&mut h);
+        assert!(h.erros.is_empty(), "canal: {:?}", h.erros);
+        crate::secoes::executar(&mut h);
+        assert!(h.erros.is_empty(), "seções do canal: {:?}", h.erros);
+
+        executar_com_escolha(&mut h, escolha_padrao("Acesso A", "GreideA"));
+        assert!(h.erros.is_empty(), "acesso: {:?}", h.erros);
+        desenha_secoes(&mut h, "ACESSO_01", "Acesso A");
+
+        let acesso_antes = handles_com_prefixo(&h, "ACESSO_");
+        let canal_antes = handles_com_prefixo(&h, "CANAL_");
+        assert!(!acesso_antes.is_empty(), "acesso sem entidades");
+        assert!(!canal_antes.is_empty(), "canal sem entidades");
+
+        // (a) Redesenha o canal e as seções dele: as entidades do acesso ficam.
+        canal::executar(&mut h);
+        assert!(h.erros.is_empty(), "canal de novo: {:?}", h.erros);
+        crate::secoes::executar(&mut h);
+        assert!(h.erros.is_empty(), "seções do canal de novo: {:?}", h.erros);
+        assert_eq!(handles_com_prefixo(&h, "ACESSO_"), acesso_antes);
+
+        // (b) Redesenha o acesso e as seções dele: as entidades do canal ficam.
+        let canal_agora = handles_com_prefixo(&h, "CANAL_");
+        let mut re_a = escolha_padrao("Acesso A", "GreideA");
+        re_a.registro = Some("ACESSO_01".to_owned());
+        executar_com_escolha(&mut h, re_a);
+        assert!(h.erros.is_empty(), "acesso de novo: {:?}", h.erros);
+        desenha_secoes(&mut h, "ACESSO_01", "Acesso A");
+        assert_eq!(handles_com_prefixo(&h, "CANAL_"), canal_agora);
+        assert_ne!(canal_agora, canal_antes, "o canal não foi redesenhado");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

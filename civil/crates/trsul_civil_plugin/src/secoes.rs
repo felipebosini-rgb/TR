@@ -84,6 +84,7 @@ pub(crate) fn executar_em(
         rotulo,
         &classes,
         marca_registro,
+        None,
         &pecas,
         &camadas,
         projeto.comprimento_estaca,

@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use civil_cli::formato::ler_numero;
 use civil_cli::projeto::{Projeto, RAIO_MINIMO_PADRAO, RAMPA_MAXIMA_PADRAO, TipoProjeto};
@@ -318,4 +318,180 @@ fn projeto_chaves_acesso_padroes_e_validacao() {
     // Tipo inválido é erro
     let tipo_err = format!("{base}\ntipo = ponte\n");
     assert!(Projeto::ler(&tipo_err, pasta).is_err());
+}
+
+/// Superfície plana (cota 0) cobrindo 0..200 em X e -50..50 em Y, como no t7.
+const SUPERFICIE_PLANA: &str = r#"  <Surfaces>
+    <Surface name="TOPOGRAFIA">
+      <Definition surfType="TIN">
+        <Pnts>
+          <P id="1">-100 -100 0</P>
+          <P id="2">300 -100 0</P>
+          <P id="3">300 300 0</P>
+          <P id="4">-100 300 0</P>
+        </Pnts>
+        <Faces>
+          <F>1 2 3</F>
+          <F>1 3 4</F>
+        </Faces>
+      </Definition>
+    </Surface>
+  </Surfaces>"#;
+
+/// LandXML com a superfície plana e o alinhamento dado.
+fn landxml_com(alinhamento: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <LandXML xmlns=\"http://www.landxml.org/schema/LandXML-1.2\" version=\"1.2\">\n\
+         <Units><Metric areaUnit=\"squareMeter\" linearUnit=\"meter\" volumeUnit=\"cubicMeter\" temperatureUnit=\"celsius\" pressureUnit=\"milliBars\" angularUnit=\"decimal degrees\"/></Units>\n\
+         {SUPERFICIE_PLANA}\n\
+         <Alignments>\n{alinhamento}\n</Alignments>\n\
+         </LandXML>\n"
+    )
+}
+
+/// Eixo reta de 200 m (estacas 0 a 200), perfil com PVIs (0;0), (100;12), (200;0): 12,0% nos dois trechos.
+fn alinhamento_reta_200() -> String {
+    "<Alignment name=\"Eixo\" length=\"200\" staStart=\"0\">\n\
+     <CoordGeom><Line length=\"200\" dir=\"0\"><Start>0 0</Start><End>200 0</End></Line></CoordGeom>\n\
+     <Profile><ProfAlign name=\"Greide\"><PVI>0 0</PVI><PVI>100 12</PVI><PVI>200 0</PVI></ProfAlign></Profile>\n\
+     </Alignment>"
+        .to_owned()
+}
+
+/// Arco de raio 25 m (centro a 25 m do início, 90°) seguido de reta de 100 m; perfil plano.
+fn alinhamento_arco_25() -> String {
+    "<Alignment name=\"Eixo\" length=\"139.26990816987241\" staStart=\"0\">\n\
+     <CoordGeom>\n\
+     <Curve rot=\"ccw\" radius=\"25\" length=\"39.26990816987241\"><Start>0 0</Start><Center>25 0</Center><End>25 25</End></Curve>\n\
+     <Line length=\"100\" dir=\"0\"><Start>25 25</Start><End>125 25</End></Line>\n\
+     </CoordGeom>\n\
+     <Profile><ProfAlign name=\"Greide\"><PVI>0 0</PVI><PVI>139.26990816987241 0</PVI></ProfAlign></Profile>\n\
+     </Alignment>"
+        .to_owned()
+}
+
+/// Mesmo eixo do t7: arco de raio 20 m no início e reta; perfil subindo e descendo 15,0%.
+fn alinhamento_do_t7() -> String {
+    "<Alignment name=\"Eixo\" length=\"200\" staStart=\"0\">\n\
+     <CoordGeom>\n\
+     <Curve rot=\"ccw\" radius=\"20\" length=\"31.41592653589793\"><Start>0 0</Start><Center>20 0</Center><End>20 20</End></Curve>\n\
+     <Line length=\"100\" dir=\"0\"><Start>20 20</Start><End>120 20</End></Line>\n\
+     </CoordGeom>\n\
+     <Profile><ProfAlign name=\"Greide\"><PVI>0 0</PVI><PVI>31.41592653589793 4.71238898</PVI><PVI>131.41592653589793 -10.28761102</PVI></ProfAlign></Profile>\n\
+     </Alignment>"
+        .to_owned()
+}
+
+/// Grava o LandXML numa pasta temporária própria do teste; devolve (pasta, caminho do XML).
+fn pasta_e_xml(nome: &str, xml: &str) -> (PathBuf, PathBuf) {
+    let pasta = std::env::temp_dir().join(format!("trsul-{nome}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&pasta);
+    std::fs::create_dir_all(&pasta).unwrap();
+    let arquivo = pasta.join("eixo.xml");
+    std::fs::write(&arquivo, xml).unwrap();
+    (pasta, arquivo)
+}
+
+/// Texto de projeto de acesso sobre o XML dado, com `extra` no fim.
+fn texto_de_acesso(xml: &Path, extra: &str) -> String {
+    format!(
+        "tipo = acesso\n\
+         nome = Acesso I7\n\
+         landxml = {}\n\
+         superficie.terreno = TOPOGRAFIA\n\
+         estacas.intervalo = 20\n\
+         secao.largura_fundo = 6\n\
+         secao.talude_solo = 1\n\
+         secao.talude_aterro = 1,5\n\
+         {extra}",
+        xml.display()
+    )
+}
+
+fn avisos_de(texto: &str, pasta: &Path) -> Vec<String> {
+    let p = Projeto::ler(texto, pasta).unwrap();
+    volumes_do_projeto(&p).unwrap().avisos
+}
+
+#[test]
+fn rampa_exatamente_na_maxima_nao_avisa() {
+    // 12,0% nos dois trechos com rampa máxima de 12: o limite é permitido (R1).
+    let (pasta, xml) = pasta_e_xml("r1", &landxml_com(&alinhamento_reta_200()));
+    let avisos = avisos_de(&texto_de_acesso(&xml, "acesso.rampa_maxima = 12\n"), &pasta);
+    assert!(
+        !avisos.iter().any(|a| a.contains("acima da máxima")),
+        "{avisos:?}"
+    );
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn raio_exatamente_no_minimo_nao_avisa() {
+    // Arco de raio 25 com raio mínimo 25: o limite é permitido (R2).
+    let (pasta, xml) = pasta_e_xml("r2", &landxml_com(&alinhamento_arco_25()));
+    let avisos = avisos_de(&texto_de_acesso(&xml, "acesso.raio_minimo = 25\n"), &pasta);
+    assert!(
+        !avisos.iter().any(|a| a.contains("abaixo do mínimo")),
+        "{avisos:?}"
+    );
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn t1_sem_aviso_de_rampa_nem_de_raio() {
+    // T1 é reta e plana: nenhum aviso de rampa nem de raio (R8).
+    let p = ler_acesso("aterro.txt", "");
+    let avisos = volumes_do_projeto(&p).unwrap().avisos;
+    assert!(
+        !avisos
+            .iter()
+            .any(|a| a.contains("acima da máxima") || a.contains("abaixo do mínimo")),
+        "{avisos:?}"
+    );
+}
+
+#[test]
+fn canal_com_rampa_de_15_por_cento_nao_avisa() {
+    // Mesmo eixo do t7 (rampa de 15%, raio 20), mas sem `tipo = acesso`: canal não recebe os avisos (R7).
+    let (pasta, xml) = pasta_e_xml("r7", &landxml_com(&alinhamento_do_t7()));
+    let texto = format!(
+        "nome = Canal I7\n\
+         landxml = {}\n\
+         superficie.terreno = TOPOGRAFIA\n\
+         estacas.intervalo = 20\n\
+         secao.largura_fundo = 6\n\
+         secao.talude_solo = 1\n\
+         secao.talude_aterro = 1,5\n",
+        xml.display()
+    );
+    let avisos = avisos_de(&texto, &pasta);
+    assert!(
+        !avisos
+            .iter()
+            .any(|a| a.contains("acima da máxima") || a.contains("abaixo do mínimo")),
+        "{avisos:?}"
+    );
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn t7_um_aviso_por_trecho() {
+    // Dois trechos de 15,0% (um aviso cada) e uma curva de raio 20 (um aviso).
+    let (pasta, xml) = pasta_e_xml("t7-conta", &landxml_com(&alinhamento_do_t7()));
+    let avisos = avisos_de(
+        &texto_de_acesso(&xml, "acesso.rampa_maxima = 12\nacesso.raio_minimo = 25\n"),
+        &pasta,
+    );
+    let rampas = avisos
+        .iter()
+        .filter(|a| a.contains("acima da máxima"))
+        .count();
+    let raios = avisos
+        .iter()
+        .filter(|a| a.contains("abaixo do mínimo"))
+        .count();
+    assert_eq!(rampas, 2, "{avisos:?}");
+    assert_eq!(raios, 1, "{avisos:?}");
+    let _ = std::fs::remove_dir_all(&pasta);
 }

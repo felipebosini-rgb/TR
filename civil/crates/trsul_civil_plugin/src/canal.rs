@@ -12,7 +12,8 @@ use crate::canal_escrita::{Camada, desenhar_em};
 use crate::desenho_canal::{
     CONTEXTO_CANAL, ContextoDesenho, Peca, pecas_da_planta_em, pecas_do_terreno_final,
 };
-use crate::projeto_calculo::{entrada_da_fonte, projeto_do_registro};
+use crate::projeto::gravar_registro;
+use crate::projeto_calculo::{entrada_da_fonte, projeto_de_texto, projeto_do_registro};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
@@ -29,10 +30,14 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         crate::projeto_dwg::NOME,
         None,
         &CONTEXTO_CANAL,
+        None,
     );
 }
 
-/// Versão parametrizada para canal ou acesso.
+/// Versão parametrizada para canal ou acesso. Com `texto_novo`, lê o projeto desse texto (o que o
+/// usuário acabou de digitar) em vez do XRecord, e grava o registro dentro do grupo de desfazer do
+/// desenho: uma rodada, um grupo. Se o cálculo não sair, o texto é gravado sozinho num grupo
+/// próprio, para o usuário não perder o que digitou.
 pub(crate) fn executar_em(
     host: &mut dyn HostApi,
     comando: &str,
@@ -40,10 +45,16 @@ pub(crate) fn executar_em(
     registro: &str,
     marca_registro: Option<&str>,
     ctx: &ContextoDesenho,
+    texto_novo: Option<&str>,
 ) {
-    let (projeto, fonte, avisos_do_projeto) = match projeto_do_registro(host, registro) {
+    let lido = match texto_novo {
+        Some(texto) => projeto_de_texto(host, texto),
+        None => projeto_do_registro(host, registro),
+    };
+    let (projeto, fonte, avisos_do_projeto) = match lido {
         Ok(lido) => lido,
         Err(motivo) => {
+            guardar_sem_calculo(host, comando, rotulo, registro, texto_novo);
             host.push_error(&format!("{comando}: {motivo}"));
             return;
         }
@@ -75,11 +86,13 @@ pub(crate) fn executar_em(
     });
     let (corredor, pecas, avisos_das_pecas) = match calculado {
         None => {
+            guardar_sem_calculo(host, comando, rotulo, registro, texto_novo);
             avisos(host, &avisos_do_projeto);
             host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
             return;
         }
         Some(Err(erro)) => {
+            guardar_sem_calculo(host, comando, rotulo, registro, texto_novo);
             avisos(host, &avisos_do_projeto);
             avisos(host, &erro.avisos);
             host.push_error(&format!("{comando}: {}", erro.mensagem));
@@ -101,6 +114,7 @@ pub(crate) fn executar_em(
         rotulo,
         &classes,
         marca_registro,
+        texto_novo.map(|texto| (registro, texto)),
         &pecas,
         &camadas,
         projeto.comprimento_estaca,
@@ -157,6 +171,29 @@ pub(crate) fn executar_em(
 pub(crate) fn avisos(host: &mut dyn HostApi, lista: &[String]) {
     for aviso in lista {
         host.push_info(&format!("aviso: {aviso}"));
+    }
+}
+
+/// Grava `texto_novo` sozinho, num grupo de desfazer próprio, quando o cálculo não sai. Sem
+/// `texto_novo` (canal), não faz nada. Falha de gravação vai para `push_error`.
+fn guardar_sem_calculo(
+    host: &mut dyn HostApi,
+    comando: &str,
+    rotulo: &str,
+    registro: &str,
+    texto_novo: Option<&str>,
+) {
+    let Some(texto) = texto_novo else {
+        return;
+    };
+    host.begin_undo_group(rotulo);
+    let gravado = gravar_registro(host, registro, texto);
+    host.end_undo_group();
+    match gravado {
+        Ok(_) => host.set_dirty(),
+        Err(motivo) => host.push_error(&format!(
+            "{comando}: não foi possível gravar o registro {registro}: {motivo}"
+        )),
     }
 }
 
