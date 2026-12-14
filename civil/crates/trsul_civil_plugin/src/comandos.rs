@@ -156,6 +156,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         ensecadeira::despachar(host);
         return true;
     }
+    if cmd.eq_ignore_ascii_case(ensecadeira::COMANDO_ABRIR) {
+        ensecadeira::abrir(host);
+        return true;
+    }
     if cmd.eq_ignore_ascii_case(ensecadeira::COMANDO_EXECUTAR) {
         ensecadeira::executar(host);
         return true;
@@ -210,6 +214,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(barragem::COMANDO) {
         barragem::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barragem::COMANDO_ABRIR) {
+        barragem::abrir(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(barragem::COMANDO_EXECUTAR) {

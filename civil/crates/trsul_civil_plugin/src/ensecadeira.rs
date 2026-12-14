@@ -40,6 +40,8 @@ use crate::pulso::com_pulso;
 pub(crate) const COMANDO: &str = "TRS_ENSECADEIRA";
 /// Comando interno que grava o projeto, calcula o corredor e desenha a planta.
 pub(crate) const COMANDO_EXECUTAR: &str = "TRS_ENSECADEIRA_EXECUTAR";
+/// Comando interno: abre a janela de parâmetros da ensecadeira escolhida na lista (ou nova).
+pub(crate) const COMANDO_ABRIR: &str = "TRS_ENSECADEIRA_ABRIR";
 
 /// Rótulo do grupo de desfazer único (gravação + limpeza + desenho).
 const ROTULO_DESFAZER: &str = "TRSul: ensecadeira";
@@ -98,8 +100,12 @@ pub(crate) struct DadosEnsecadeira {
     pub(crate) zonas: Vec<Vec<String>>,
 }
 
-/// Pedido guardado pela janela, aguardando `TRS_ENSECADEIRA_EXECUTAR`.
-static PENDENTE_ENSECADEIRA: Guarda<DadosEnsecadeira> = Mutex::new(None);
+/// Pedido guardado pela janela, aguardando `TRS_ENSECADEIRA_EXECUTAR`: id da ensecadeira
+/// editada (`None` = nova) e os campos digitados.
+static PENDENTE_ENSECADEIRA: Guarda<(Option<String>, DadosEnsecadeira)> = Mutex::new(None);
+/// Ensecadeira escolhida na lista de `TRS_ENSECADEIRA` (`None` = nova), até `..._ABRIR`.
+static PENDENTE_ABRIR_ENSECADEIRA: Guarda<Option<String>> = Mutex::new(None);
+const OPCAO_NOVA: &str = "(nova ensecadeira)";
 
 fn lido<'a>(d: &'a DadosEnsecadeira, id: &str) -> &'a str {
     d.campos.get(id).map_or("", |v| v.trim())
@@ -223,6 +229,31 @@ fn celulas_da_zona(texto: &str) -> Vec<String> {
 ///
 /// Quando `alvo` é `None`, usa a primeira ensecadeira existente no projeto (se houver).
 pub(crate) fn padroes(texto: &str, alvo: Option<&str>) -> DadosEnsecadeira {
+    let ids = ids_de_ensecadeiras(texto);
+    let escolhido = match alvo {
+        Some(a) => ids.iter().find(|id| {
+            let n =
+                valor(texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| (*id).clone());
+            *id == a || n == a
+        }),
+        None => ids.first(),
+    };
+    campos_de(texto, escolhido.map(String::as_str))
+}
+
+/// Janela de ensecadeira nova: campos vazios, com as superfícies e o eixo globais do projeto e o
+/// nome sugerido `Ensecadeira N+1` (N = ensecadeiras que já existem).
+pub(crate) fn padroes_nova(texto: &str) -> DadosEnsecadeira {
+    let n = ids_de_ensecadeiras(texto).len();
+    let mut dados = campos_de(texto, None);
+    dados
+        .campos
+        .insert("nome".to_owned(), format!("Ensecadeira {}", n + 1));
+    dados
+}
+
+/// Corpo comum de `padroes` e `padroes_nova`: `escolhido` é o `<id>` já resolvido (ou `None`).
+fn campos_de(texto: &str, escolhido: Option<&str>) -> DadosEnsecadeira {
     let mut campos: BTreeMap<String, String> = CAMPOS
         .iter()
         .map(|(id, _)| ((*id).to_owned(), String::new()))
@@ -234,20 +265,10 @@ pub(crate) fn padroes(texto: &str, alvo: Option<&str>) -> DadosEnsecadeira {
         campos.insert("rocha".to_owned(), r);
     }
 
-    let ids = ids_de_ensecadeiras(texto);
-    let escolhido = match alvo {
-        Some(a) => ids.iter().find(|id| {
-            let n =
-                valor(texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| (*id).clone());
-            *id == a || n == a
-        }),
-        None => ids.first(),
-    };
-
     let mut zonas = Vec::new();
     if let Some(id) = escolhido {
         let nome_salvo =
-            valor(texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| id.clone());
+            valor(texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| id.to_owned());
         campos.insert("nome".to_owned(), nome_salvo);
         for campo in [
             "eixo",
@@ -478,6 +499,45 @@ pub(crate) fn mudancas(
 }
 
 /// Aplica os dados da janela ao texto do projeto e devolve `(id, novo_texto)`.
+/// Confere se a janela pode gravar no alvo escolhido. Editar (`Some(id)`) tem de manter o nome
+/// salvo: renomear não é suportado. Criar (`None`) não pode repetir o nome de uma ensecadeira que
+/// já existe, senão ela seria sobrescrita.
+pub(crate) fn conferir_alvo(
+    texto: &str,
+    alvo: Option<&str>,
+    nome_digitado: &str,
+) -> Result<(), String> {
+    let nome = nome_digitado.trim();
+    if nome.is_empty() {
+        // `aplicar` recusa o nome vazio com a mensagem própria.
+        return Ok(());
+    }
+    match alvo {
+        Some(id) => {
+            let salvo =
+                valor(texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| id.to_owned());
+            if nome == salvo {
+                Ok(())
+            } else {
+                Err(format!(
+                    "renomear ensecadeira ainda não é suportado: mantenha o nome «{salvo}». Para \
+                     criar outra, rode {COMANDO} e escolha «{OPCAO_NOVA}»"
+                ))
+            }
+        }
+        None => {
+            let id = id_para_nome(texto, nome);
+            if ids_de_ensecadeiras(texto).contains(&id) {
+                Err(format!(
+                    "já existe a ensecadeira «{nome}»; para editá-la, rode {COMANDO} e escolha-a na lista"
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 pub(crate) fn aplicar(d: &DadosEnsecadeira, texto_atual: &str) -> Result<(String, String), String> {
     let (id, mudancas) = mudancas(d, texto_atual)?;
     let pares: Vec<(&str, Option<&str>)> = mudancas
@@ -545,6 +605,8 @@ fn grupo(id: &str, titulo: &str, controles: Vec<DialogControl>) -> DialogRow {
 pub(crate) struct JanelaEnsecadeira {
     /// Valores iniciais da janela.
     pub(crate) dados: DadosEnsecadeira,
+    /// Id da ensecadeira que a janela edita; `None` = ensecadeira nova.
+    pub(crate) alvo: Option<String>,
 }
 
 impl JanelaEnsecadeira {
@@ -620,7 +682,11 @@ impl InteractiveCommand for JanelaEnsecadeira {
     fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
         match resposta {
             DialogResponse::Submitted(mapa) => {
-                guardar(&PENDENTE_ENSECADEIRA, dados_da_resposta(&mapa));
+                let alvo = self.alvo.clone();
+                guardar(
+                    &PENDENTE_ENSECADEIRA,
+                    dados_da_resposta(&mapa).map(|d| (alvo, d)),
+                );
                 CommandStep::Dispatch(COMANDO_EXECUTAR.into())
             }
             DialogResponse::Cancelled => CommandStep::Cancel,
@@ -777,7 +843,8 @@ fn gravar_e_desenhar_no_grupo(
     Ok(criadas.len())
 }
 
-/// Comando `TRS_ENSECADEIRA`: recusa AECC, lê o projeto e abre a janela pré-preenchida.
+/// Comando `TRS_ENSECADEIRA`: recusa AECC, lê o projeto. Sem ensecadeira no desenho, abre a janela
+/// direta; com ensecadeiras, abre a lista para escolher qual editar ou criar uma nova.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
     avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
@@ -787,12 +854,70 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
             return;
         }
     };
-    host.start_interactive(Box::new(JanelaEnsecadeira {
-        dados: padroes(&texto, None),
-    }));
+    let ids = ids_de_ensecadeiras(&texto);
+    if ids.is_empty() {
+        host.start_interactive(Box::new(JanelaEnsecadeira {
+            dados: padroes(&texto, None),
+            alvo: None,
+        }));
+        return;
+    }
+    let opcoes: Vec<(String, String)> = ids
+        .iter()
+        .map(|id| {
+            let nome =
+                valor(&texto, &format!("ensecadeira.{id}.nome")).unwrap_or_else(|| id.clone());
+            (id.clone(), nome)
+        })
+        .collect();
+    host.start_interactive(Box::new(JanelaEscolherEnsecadeira { opcoes }));
 }
 
-/// Comando interno `TRS_ENSECADEIRA_EXECUTAR`: consome o pedido guardado e chama [`executar_com`].
+/// Comando interno `TRS_ENSECADEIRA_ABRIR`: abre a janela da ensecadeira escolhida na lista
+/// (`padroes`) ou de uma nova (`padroes_nova`).
+pub(crate) fn abrir(host: &mut dyn HostApi) {
+    let pendente = match tirar(&PENDENTE_ABRIR_ENSECADEIRA) {
+        Ok(p) => p,
+        Err(()) => {
+            host.push_error(&format!(
+                "{COMANDO}: estado interno envenenado; repita o comando"
+            ));
+            return;
+        }
+    };
+    let alvo = match pendente {
+        None => {
+            host.push_error(&format!("{COMANDO_ABRIR} é interno; use {COMANDO}"));
+            return;
+        }
+        Some((inicio, _)) if vencido(inicio, Instant::now()) => {
+            host.push_error(&format!(
+                "{COMANDO}: a escolha venceu; rode {COMANDO} de novo"
+            ));
+            return;
+        }
+        Some((_, Err(motivo))) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+        Some((_, Ok(alvo))) => alvo,
+    };
+    let texto = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    let dados = match &alvo {
+        Some(id) => padroes(&texto, Some(id)),
+        None => padroes_nova(&texto),
+    };
+    host.start_interactive(Box::new(JanelaEnsecadeira { dados, alvo }));
+}
+
+/// Comando interno `TRS_ENSECADEIRA_EXECUTAR`: consome o pedido guardado, confere o alvo e chama
+/// [`executar_com`].
 pub(crate) fn executar(host: &mut dyn HostApi) {
     let pendente = match tirar(&PENDENTE_ENSECADEIRA) {
         Ok(p) => p,
@@ -803,7 +928,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             return;
         }
     };
-    let dados = match pendente {
+    let (alvo, dados) = match pendente {
         None => {
             host.push_error(&format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
             return;
@@ -818,9 +943,74 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
         }
-        Some((_, Ok(dados))) => dados,
+        Some((_, Ok(par))) => par,
     };
+    let texto = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    if let Err(motivo) = conferir_alvo(&texto, alvo.as_deref(), lido(&dados, "nome")) {
+        host.push_error(&format!("{COMANDO}: {motivo}"));
+        return;
+    }
     executar_com(host, dados);
+}
+
+/// Janela 1 de `TRS_ENSECADEIRA` quando já há ensecadeiras no desenho: escolher qual editar ou
+/// criar uma nova. A escolha segue para `TRS_ENSECADEIRA_ABRIR`.
+#[derive(Debug)]
+struct JanelaEscolherEnsecadeira {
+    /// `(id, nome)` de cada ensecadeira, na ordem do texto do projeto.
+    opcoes: Vec<(String, String)>,
+}
+
+impl JanelaEscolherEnsecadeira {
+    fn def(&self) -> DialogDef {
+        let mut lista: Vec<String> = self.opcoes.iter().map(|(_, nome)| nome.clone()).collect();
+        lista.push(OPCAO_NOVA.to_owned());
+        DialogDef::new("TRSul: ensecadeiras do desenho")
+            .with_row(DialogRow::single(DialogControl::InfoText {
+                text: "Escolha uma ensecadeira para editar ou crie uma nova.".into(),
+                align_h: None,
+            }))
+            .with_row(DialogRow::single(DialogControl::Choice {
+                id: "ensecadeira".into(),
+                label: "Ensecadeira".into(),
+                options: lista,
+                default_index: 0,
+            }))
+    }
+}
+
+impl InteractiveCommand for JanelaEscolherEnsecadeira {
+    fn prompt(&self) -> String {
+        COMANDO.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(self.def())
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        let DialogResponse::Submitted(valores) = resposta else {
+            return CommandStep::Cancel;
+        };
+        let idx = match valores.get("ensecadeira") {
+            Some(DialogValue::Choice { index, .. }) => *index,
+            _ => 0,
+        };
+        // Índice depois da última ensecadeira é a opção «(nova ensecadeira)»: sem alvo.
+        let alvo = self.opcoes.get(idx).map(|(id, _)| id.clone());
+        guardar(&PENDENTE_ABRIR_ENSECADEIRA, Ok(alvo));
+        CommandStep::Dispatch(COMANDO_ABRIR.into())
+    }
 }
 
 /// Valida, calcula a planta da ensecadeira em fio separado com pulso e grava/desenha em um único
@@ -942,6 +1132,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
+    use crate::comandos;
     use crate::desenho_ensecadeira::{CLASSE_CRISTA, CLASSE_ESTACA, CLASSE_PE, CLASSE_ROTULO};
     use crate::teste_host::{FakeHost, host_com_projeto, marcar};
     use ocs_plugin_api::host::document::entities::{
@@ -1098,6 +1289,7 @@ mod testes {
 
     #[test]
     fn interno_sem_pedido_responde_e_nao_altera_desenho() {
+        let _g = trava();
         let mut h = FakeHost::default();
         executar(&mut h);
         assert_eq!(
@@ -1515,5 +1707,393 @@ ensecadeira.montante.material_casca = enrocamento
             "{:?}",
             h.infos
         );
+    }
+
+    // ---- Escolha da ensecadeira (TRS_ENSECADEIRA -> lista -> TRS_ENSECADEIRA_ABRIR) ----
+
+    /// Os testes da escolha usam os `static` pendentes: um de cada vez.
+    static TRAVA_ESTADO: Mutex<()> = Mutex::new(());
+
+    fn trava() -> std::sync::MutexGuard<'static, ()> {
+        TRAVA_ESTADO.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Projeto com duas ensecadeiras: Montante (cota 10) e Jusante (cota 12).
+    fn texto_com_m_e_j() -> String {
+        let (_, t1) = aplicar(&dados_basicos("Ensecadeira Montante", "10"), "").unwrap();
+        let (_, t2) = aplicar(&dados_basicos("Ensecadeira Jusante", "12"), &t1).unwrap();
+        t2
+    }
+
+    fn host_com(texto: &str) -> FakeHost {
+        let mut host = FakeHost::default();
+        gravar_texto(&mut host, texto).unwrap();
+        host
+    }
+
+    fn dialogo_da_janela(host: &FakeHost) -> DialogDef {
+        host.janela_aberta.as_ref().unwrap().modal_dialog().unwrap()
+    }
+
+    fn responde(host: &mut FakeHost, mapa: HashMap<String, DialogValue>) -> CommandStep {
+        host.janela_aberta
+            .as_mut()
+            .unwrap()
+            .on_dialog_response(DialogResponse::Submitted(mapa))
+    }
+
+    fn padrao_texto(def: &DialogDef, campo: &str) -> Option<String> {
+        fn busca(controles: &[DialogControl], campo: &str) -> Option<String> {
+            controles.iter().find_map(|c| match c {
+                DialogControl::Text { id, default, .. } if id.as_str() == campo => {
+                    Some(default.clone())
+                }
+                DialogControl::Fields {
+                    controls: filhos, ..
+                } => busca(filhos, campo),
+                _ => None,
+            })
+        }
+        def.rows
+            .iter()
+            .find_map(|linha| busca(&linha.controls, campo))
+    }
+
+    fn zonas_da_janela(def: &DialogDef) -> Vec<Vec<String>> {
+        def.rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Table { rows, .. } => Some(rows.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Resposta "padrão" da janela: cada `Text` com o padrão, grupos `Fields` aninhados e a tabela.
+    fn resposta_da_janela(def: &DialogDef) -> HashMap<String, DialogValue> {
+        fn preenche(controles: &[DialogControl], saida: &mut HashMap<String, DialogValue>) {
+            for c in controles {
+                match c {
+                    DialogControl::Text { id, default, .. } => {
+                        saida.insert(id.clone(), DialogValue::Text(default.clone()));
+                    }
+                    DialogControl::Fields { id, controls, .. } => {
+                        let mut interno = HashMap::new();
+                        preenche(controls, &mut interno);
+                        saida.insert(id.clone(), DialogValue::Fields(interno));
+                    }
+                    DialogControl::Table { id, rows, .. } => {
+                        saida.insert(id.clone(), DialogValue::Table(rows.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut mapa = HashMap::new();
+        for linha in &def.rows {
+            preenche(&linha.controls, &mut mapa);
+        }
+        mapa
+    }
+
+    /// Troca o texto de um campo que está dentro de um grupo `Fields` da resposta.
+    fn troca_campo(mapa: &mut HashMap<String, DialogValue>, campo: &str, novo: &str) {
+        for valor_grupo in mapa.values_mut() {
+            if let DialogValue::Fields(interno) = valor_grupo
+                && interno.contains_key(campo)
+            {
+                interno.insert(campo.to_owned(), DialogValue::Text(novo.to_owned()));
+            }
+        }
+    }
+
+    /// `TRS_ENSECADEIRA` com ensecadeiras, escolhe o índice da lista e roda `..._ABRIR`.
+    fn escolhe_na_lista(host: &mut FakeHost, indice: usize) {
+        despachar(host);
+        let mut mapa = HashMap::new();
+        mapa.insert(
+            "ensecadeira".to_owned(),
+            DialogValue::Choice {
+                index: indice,
+                text: String::new(),
+            },
+        );
+        assert!(matches!(
+            responde(host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_ABRIR
+        ));
+        abrir(host);
+    }
+
+    #[test]
+    fn e_escolha_abre_segunda() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_m_e_j());
+        despachar(&mut host);
+        let opcoes = dialogo_da_janela(&host)
+            .rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Choice { options, .. } => Some(options.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            opcoes,
+            vec![
+                "Ensecadeira Montante",
+                "Ensecadeira Jusante",
+                "(nova ensecadeira)"
+            ]
+        );
+
+        escolhe_na_lista(&mut host, 1);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(
+            padrao_texto(&def, "nome").as_deref(),
+            Some("Ensecadeira Jusante")
+        );
+        assert_eq!(padrao_texto(&def, "cota_crista").as_deref(), Some("12"));
+
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_ENSECADEIRA).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo.as_deref(), Some("ensecadeira_jusante"));
+    }
+
+    #[test]
+    fn e_editar_segunda_preserva_primeira() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_m_e_j());
+        escolhe_na_lista(&mut host, 1);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "cota_crista", "13");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+
+        let texto = texto_do_desenho(&host).unwrap().unwrap_or_default();
+        assert_eq!(
+            valor(&texto, "ensecadeira.ensecadeira_jusante.cota_crista").as_deref(),
+            Some("13")
+        );
+        assert_eq!(
+            valor(&texto, "ensecadeira.ensecadeira_montante.cota_crista").as_deref(),
+            Some("10")
+        );
+        assert_eq!(
+            valor(&texto, "ensecadeira.ensecadeira_montante.talude_montante").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            valor(&texto, "ensecadeira.ensecadeira_montante.material_casca").as_deref(),
+            Some("enrocamento")
+        );
+    }
+
+    #[test]
+    fn e_nova() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_m_e_j());
+        escolhe_na_lista(&mut host, 2);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(padrao_texto(&def, "nome").as_deref(), Some("Ensecadeira 3"));
+        assert_eq!(padrao_texto(&def, "cota_crista").as_deref(), Some(""));
+        assert!(zonas_da_janela(&def).is_empty());
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_ENSECADEIRA).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo, None);
+    }
+
+    #[test]
+    fn e_nova_com_nome_existente() {
+        let _g = trava();
+        let texto = texto_com_m_e_j();
+        let mut host = host_com(&texto);
+        escolhe_na_lista(&mut host, 2);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "nome", "Ensecadeira Montante");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("já existe a ensecadeira «Ensecadeira Montante»")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
+    }
+
+    #[test]
+    fn e_renomear_nao_grava() {
+        let _g = trava();
+        let texto = texto_com_m_e_j();
+        for novo in ["Ensecadeira Montante", "X"] {
+            let mut host = host_com(&texto);
+            escolhe_na_lista(&mut host, 1);
+            let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+            troca_campo(&mut mapa, "nome", novo);
+            assert!(matches!(
+                responde(&mut host, mapa),
+                CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+            ));
+            executar(&mut host);
+            assert!(
+                host.erros.iter().any(|e| {
+                    e.contains("renomear ensecadeira ainda não é suportado")
+                        && e.contains("mantenha o nome «Ensecadeira Jusante»")
+                        && e.contains("escolha «(nova ensecadeira)»")
+                }),
+                "{novo}: {:?}",
+                host.erros
+            );
+            assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
+        }
+    }
+
+    #[test]
+    fn e_sem_ensecadeira_abre_janela_direta() {
+        let _g = trava();
+        let mut host = FakeHost::default();
+        despachar(&mut host);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(def.title, "TRSul: ensecadeira");
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_ENSECADEIRA).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo, None);
+    }
+
+    #[test]
+    fn e_pendente_vencido() {
+        let _g = trava();
+        let antigo = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap();
+        *PENDENTE_ABRIR_ENSECADEIRA.lock().unwrap() = Some((antigo, Ok(None)));
+        let mut host = FakeHost::default();
+        abrir(&mut host);
+        assert!(
+            host.erros.iter().any(|e| e.contains("a escolha venceu")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.janelas, 0);
+    }
+
+    #[test]
+    fn e_abrir_sem_pedido_e_interno() {
+        let _g = trava();
+        let _ = tirar(&PENDENTE_ABRIR_ENSECADEIRA);
+        let mut host = FakeHost::default();
+        assert!(comandos::despachar(&mut host, COMANDO_ABRIR));
+        assert!(
+            host.erros.iter().any(|e| e.contains("é interno")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.janelas, 0);
+    }
+
+    /// Opções da lista de escolha (o `Choice` da janela).
+    fn opcoes_da_lista(def: &DialogDef) -> Vec<String> {
+        def.rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Choice { options, .. } => Some(options.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn e_uma_ensecadeira_abre_lista() {
+        let _g = trava();
+        let (_, texto) = aplicar(&dados_basicos("Ensecadeira Montante", "10"), "").unwrap();
+        let mut host = host_com(&texto);
+        despachar(&mut host);
+        assert_eq!(
+            opcoes_da_lista(&dialogo_da_janela(&host)),
+            vec!["Ensecadeira Montante", "(nova ensecadeira)"]
+        );
+        escolhe_na_lista(&mut host, 0);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "cota_crista", "11");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let texto = texto_do_desenho(&host).unwrap().unwrap_or_default();
+        assert_eq!(
+            valor(&texto, "ensecadeira.ensecadeira_montante.cota_crista").as_deref(),
+            Some("11")
+        );
+    }
+
+    #[test]
+    fn e_cancelar_lista() {
+        let _g = trava();
+        let _ = tirar(&PENDENTE_ABRIR_ENSECADEIRA);
+        let mut host = host_com(&texto_com_m_e_j());
+        despachar(&mut host);
+        let resposta = host
+            .janela_aberta
+            .as_mut()
+            .unwrap()
+            .on_dialog_response(DialogResponse::Cancelled);
+        assert!(matches!(resposta, CommandStep::Cancel));
+        assert!(matches!(tirar(&PENDENTE_ABRIR_ENSECADEIRA), Ok(None)));
+    }
+
+    #[test]
+    fn e_editar_nome_vazio() {
+        let _g = trava();
+        let texto = texto_com_m_e_j();
+        let mut host = host_com(&texto);
+        escolhe_na_lista(&mut host, 1);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "nome", "");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("preencha «Nome da ensecadeira»")),
+            "{:?}",
+            host.erros
+        );
+        assert!(
+            host.erros.iter().all(|e| !e.contains("renomear")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
     }
 }

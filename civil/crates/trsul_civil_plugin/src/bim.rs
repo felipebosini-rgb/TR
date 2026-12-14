@@ -11,7 +11,7 @@
 //! - XRecord `"TRS_BIM_PROJETO"` no dicionário `"TRSUL_CIVIL"` com a definição completa do
 //!   `ProjetoBim`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -279,6 +279,23 @@ pub(crate) fn criar_elemento(
     elemento.validar().map_err(|e| e.to_string())?;
     let quantitativo = elemento.quantitativo().map_err(|e| e.to_string())?;
 
+    // Recriar um id que já tem cópias não pode escolher uma delas: recusa antes de mexer no
+    // desenho ou no XRecord.
+    let existentes = handles_bim_por_id(host, elemento.id()).len();
+    if existentes > 1 {
+        return Err(mensagem_ids_repetidos(&[(
+            elemento.id().to_owned(),
+            existentes,
+        )]));
+    }
+    // Sólido que sobrou dentro de bloco (ARRAY associativo, BLOCK, INSERT): recriar o id o apagaria.
+    if ids_bim_em_bloco(host)
+        .iter()
+        .any(|id| id.as_str() == elemento.id())
+    {
+        return Err(mensagem_ids_em_bloco(&[elemento.id().to_owned()]));
+    }
+
     host.add_layer(LayerConfig {
         name: CAMADA_BIM.to_owned(),
         ..Default::default()
@@ -519,11 +536,79 @@ fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
         .collect()
 }
 
+/// Ids de peça BIM que aparecem em mais de um sólido do desenho (cópia com COPY ou MIRROR leva o
+/// carimbo XDATA junto). Em ordem de id; só os com contagem maior que 1.
+fn ids_bim_repetidos(host: &dyn HostApi) -> Vec<(String, usize)> {
+    let mut contagem: BTreeMap<String, usize> = BTreeMap::new();
+    for e in host.document().entities() {
+        if let Some(id) = id_do_carimbo_bim(host, e.common().handle) {
+            *contagem.entry(id).or_insert(0) += 1;
+        }
+    }
+    contagem.into_iter().filter(|(_, n)| *n > 1).collect()
+}
+
+/// Ids de peça BIM com sólido dentro de bloco (ARRAY associativo, BLOCK ou INSERT: a base leva o
+/// carimbo junto e põe o sólido num bloco). Em ordem de id, sem repetição.
+fn ids_bim_em_bloco(host: &dyn HostApi) -> Vec<String> {
+    let doc = host.document();
+    let blocos: Vec<Handle> = doc
+        .block_records
+        .iter()
+        .filter(|br| !br.is_model_space() && !br.is_paper_space())
+        .map(|br| br.handle)
+        .collect();
+    let ids: BTreeSet<String> = doc
+        .entities()
+        .filter(|e| blocos.contains(&e.common().owner_handle))
+        .filter_map(|e| id_do_carimbo_bim(host, e.common().handle))
+        .collect();
+    ids.into_iter().collect()
+}
+
+/// Mensagem de erro para ids de peça BIM repetidos no desenho.
+pub(crate) fn mensagem_ids_repetidos(repetidos: &[(String, usize)]) -> String {
+    let lista: Vec<String> = repetidos
+        .iter()
+        .map(|(id, n)| format!("`{id}` ({n} sólidos)"))
+        .collect();
+    format!(
+        "o desenho tem cópias de peças BIM: {}. Uma cópia feita com COPY ou MIRROR não vira peça \
+         BIM: apague as cópias ou crie a peça com o comando do elemento (TRS_PILAR, TRS_VIGA, \
+         TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO) usando outro id",
+        lista.join(", ")
+    )
+}
+
+/// Mensagem de erro para ids de peça BIM dentro de bloco.
+pub(crate) fn mensagem_ids_em_bloco(ids: &[String]) -> String {
+    let lista: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+    format!(
+        "o desenho tem peças BIM dentro de bloco: {}. ARRAY associativo, BLOCK ou INSERT não viram \
+         peça BIM: exploda o arranjo ou bloco e rode PURGE (a definição do bloco fica no desenho \
+         depois do EXPLODE ou do ERASE), apague as cópias ou crie a peça com o comando do elemento \
+         usando outro id",
+        lista.join(", ")
+    )
+}
+
 // --------------------------------------------------------------------------
 // Quantitativos (TRS_BIMQUANTITATIVOS) e Exportação IFC (TRS_EXPORTARIFC)
 // --------------------------------------------------------------------------
 
 pub(crate) fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, String> {
+    // Sólido de peça BIM dentro de bloco (ARRAY associativo, BLOCK, INSERT): a base o põe num
+    // bloco anônimo e o id ficaria contado uma vez, sem aviso. Recusa antes da contagem.
+    let em_bloco = ids_bim_em_bloco(host);
+    if !em_bloco.is_empty() {
+        return Err(mensagem_ids_em_bloco(&em_bloco));
+    }
+    // Cópia de sólido BIM: quantitativo, IFC e prancha recusam o desenho em vez de contar o id
+    // uma vez só (o CSV e o IFC ficariam errados sem aviso).
+    let repetidos = ids_bim_repetidos(host);
+    if !repetidos.is_empty() {
+        return Err(mensagem_ids_repetidos(&repetidos));
+    }
     let mut projeto = ler_projeto_xrecord(host)?.ok_or_else(|| {
         "nenhum projeto BIM encontrado no desenho (use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
          TRS_SAPATA, TRS_MURO ou TRS_BUEIRO)"
@@ -1380,18 +1465,18 @@ fn campo_texto(id: &str, rotulo: &str, padrao: &str) -> DialogControl {
     }
 }
 
+/// Campo numérico das janelas do BIM. Usa `Text` (não `Number`): a base converte `Number` com
+/// `parse::<f64>()` e, se falhar (ex.: "0,25"), devolve o padrão sem aviso. O padrão sai com
+/// vírgula decimal, como o usuário digita; `ler_num_mapa` aceita vírgula e ponto.
 fn campo_numero(id: &str, rotulo: &str, padrao: f64, unidade: Option<&str>) -> DialogControl {
     let label = match unidade {
         Some(u) => format!("{rotulo} ({u})"),
         None => rotulo.to_owned(),
     };
-    DialogControl::Number {
+    DialogControl::Text {
         id: id.to_owned(),
         label,
-        default: padrao,
-        min: None,
-        max: None,
-        step: Some(0.1),
+        default: format!("{padrao}").replace('.', ","),
     }
 }
 
@@ -1429,13 +1514,23 @@ fn ler_texto_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<Strin
 fn ler_num_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<f64, String> {
     match valor_da_resposta(mapa, id) {
         Some(DialogValue::Number(v)) if v.is_finite() => Ok(*v),
-        Some(DialogValue::Text(s)) => s
-            .trim()
-            .replace(',', ".")
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("número inválido em `{id}`")),
+        Some(DialogValue::Text(s)) => {
+            let texto = s.trim();
+            if texto.is_empty() {
+                return Err(format!("informe um número em `{id}`"));
+            }
+            // Não adivinha milhar: "1.234,5" e "1,2,3" são recusados.
+            let virgulas = texto.matches(',').count();
+            if virgulas > 1 || (virgulas == 1 && texto.contains('.')) {
+                return Err(format!("número inválido em `{id}`"));
+            }
+            texto
+                .replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("número inválido em `{id}`"))
+        }
         _ => Err(format!("valor ausente ou inválido em `{id}`")),
     }
 }
@@ -1914,6 +2009,16 @@ mod testes {
     use super::*;
     use crate::comandos;
     use crate::teste_host::FakeHost;
+    use ocs_plugin_api::host::document::entities::Insert;
+    use ocs_plugin_api::host::document::tables::BlockRecord;
+
+    /// Trava dos testes que usam o pedido de IFC (`PENDENTE_IFC`), que é um estado global: sem ela,
+    /// dois testes em paralelo se tiram o pedido um do outro.
+    static TRAVA_IFC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn trava_ifc() -> std::sync::MutexGuard<'static, ()> {
+        TRAVA_IFC.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     struct PastaTemp(PathBuf);
 
@@ -2606,5 +2711,319 @@ mod testes {
         assert!(host.infos[0].contains("criado"), "{}", host.infos[0]);
         assert!(host.infos[1].contains("substituído"), "{}", host.infos[1]);
         assert_eq!(host.doc.entities().count(), 1);
+    }
+
+    fn texto_de(valor: &str) -> DialogValue {
+        DialogValue::Text(valor.to_owned())
+    }
+
+    #[test]
+    fn a_virgula_texto() {
+        let m = mapa_submissao(&[("x", texto_de("0,25"))]);
+        assert_eq!(ler_num_mapa(&m, "x"), Ok(0.25));
+    }
+
+    #[test]
+    fn a_ponto_texto() {
+        let m = mapa_submissao(&[("x", texto_de(" 0.45 "))]);
+        assert_eq!(ler_num_mapa(&m, "x"), Ok(0.45));
+    }
+
+    #[test]
+    fn a_vazio() {
+        let m = mapa_submissao(&[("x", texto_de(""))]);
+        let erro = ler_num_mapa(&m, "x").err().unwrap_or_default();
+        assert!(erro.contains("informe um número"), "{erro}");
+    }
+
+    #[test]
+    fn a_milhar() {
+        for ruim in ["1.234,5", "1,2,3"] {
+            let m = mapa_submissao(&[("x", texto_de(ruim))]);
+            let erro = ler_num_mapa(&m, "x").err().unwrap_or_default();
+            assert!(erro.contains("número inválido"), "{ruim}: {erro}");
+        }
+    }
+
+    fn tem_number(controles: &[DialogControl]) -> bool {
+        controles.iter().any(|c| match c {
+            DialogControl::Number { .. } => true,
+            DialogControl::Fields { controls, .. } => tem_number(controls),
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn a_sem_number() {
+        for def in [
+            dialog_pilar("P1"),
+            dialog_viga("V1"),
+            dialog_laje("L1"),
+            dialog_sapata("S1"),
+            dialog_muro("M1"),
+            dialog_bueiro("B1"),
+        ] {
+            let achou = def.rows.iter().any(|linha| tem_number(&linha.controls));
+            assert!(
+                !achou,
+                "janela {} ainda tem DialogControl::Number",
+                def.title
+            );
+        }
+    }
+
+    #[test]
+    fn a_padrao_com_virgula() {
+        let def = dialog_pilar("P1");
+        assert_eq!(padrao_do_texto(&def, "largura").as_deref(), Some("0,3"));
+        assert_eq!(padrao_do_texto(&def, "altura").as_deref(), Some("3"));
+        assert_eq!(padrao_do_texto(&def, "fck_mpa").as_deref(), Some("30"));
+        assert_eq!(padrao_do_texto(&def, "x").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn a_pilar_virgula() {
+        let mut mapa = resposta_padrao(&dialog_pilar("P5"));
+        if let Some(DialogValue::Fields(g3)) = mapa.get_mut("g3") {
+            g3.insert("largura".to_owned(), texto_de("0,25"));
+        }
+        let elemento = parse_pilar(&mapa).unwrap();
+        let volume = elemento.quantitativo().unwrap().volume_m3;
+        assert!((volume - 0.25 * 0.40 * 3.00).abs() < 1e-12, "{volume}");
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        criar_elemento(&mut host, elemento).unwrap();
+        assert_eq!(host.doc.entities().count(), 1);
+    }
+
+    fn pilar_40_50(id: &str, x: f64) -> ElementoBim {
+        ElementoBim::PilarRetangular {
+            id: id.into(),
+            pavimento: "Térreo".into(),
+            base: [x, 0.0, 0.0],
+            largura: 0.40,
+            profundidade: 0.50,
+            altura: 3.00,
+            rotacao_rad: 0.0,
+            material: MaterialConcreto::padrao(),
+        }
+    }
+
+    /// Desenho com P1 e P2, e uma cópia de P1 feita como o COPY da base (o carimbo vai junto).
+    /// Devolve o host e o handle da cópia.
+    fn desenho_com_copia() -> (FakeHost, Handle) {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        let h1 = criar_elemento(&mut host, pilar_40_50("P1", 0.0)).unwrap();
+        criar_elemento(&mut host, pilar_40_50("P2", 5.0)).unwrap();
+        let mut copia = host.doc.get_entity(h1).unwrap().clone();
+        let reg = host.read_record(h1, APP_XDATA_BIM).unwrap().clone();
+        copia.common_mut().extended_data.add_record(reg);
+        let hc = host.add_entity(copia);
+        assert!(!hc.is_null());
+        (host, hc)
+    }
+
+    #[test]
+    fn c_copia_quantitativo() {
+        let pasta = PastaTemp::nova("c-copia-quantitativo");
+        let (mut host, _) = desenho_com_copia();
+        host.caminho = Some(pasta.0.join("obra.dwg"));
+        let erro = rodar_quantitativos(&mut host).err().unwrap_or_default();
+        assert!(erro.contains("`P1` (2 sólidos)"), "{erro}");
+        assert!(host.paineis.is_empty());
+        assert!(host.infos.iter().all(|i| !i.contains("Quantitativos")));
+        let csv_gravados: Vec<PathBuf> = std::fs::read_dir(&pasta.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().contains("bim-quantitativos"))
+            .collect();
+        assert!(csv_gravados.is_empty(), "{csv_gravados:?}");
+    }
+
+    #[test]
+    fn c_copia_ifc() {
+        let _g = trava_ifc();
+        let pasta = PastaTemp::nova("c-copia-ifc");
+        let ifc_path = pasta.0.join("copia.ifc");
+        let (mut host, _) = desenho_com_copia();
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3)));
+        executar_exportar_ifc(&mut host);
+        assert!(
+            host.erros.iter().any(|e| e.contains("`P1` (2 sólidos)")),
+            "{:?}",
+            host.erros
+        );
+        assert!(!ifc_path.exists());
+    }
+
+    #[test]
+    fn c_copia_recriar() {
+        let (mut host, _) = desenho_com_copia();
+        let xrecords_antes = host.xrecords.clone();
+        let erro = criar_elemento(&mut host, pilar_40_50("P1", 0.0))
+            .err()
+            .unwrap_or_default();
+        assert!(erro.contains("`P1` (2 sólidos)"), "{erro}");
+        assert_eq!(host.doc.entities().count(), 3);
+        assert_eq!(host.xrecords, xrecords_antes);
+    }
+
+    #[test]
+    fn c_apagar_copia_volta() {
+        let (mut host, hc) = desenho_com_copia();
+        assert!(host.remove_entity(hc));
+        let resumo = rodar_quantitativos(&mut host).unwrap();
+        assert_eq!(resumo.total_elementos, 2);
+        assert!(
+            (resumo.volume_total_m3 - 1.200).abs() < 1e-9,
+            "{}",
+            resumo.volume_total_m3
+        );
+    }
+
+    #[test]
+    fn c_mensagem() {
+        let texto = mensagem_ids_repetidos(&[("P1".to_owned(), 2), ("V3".to_owned(), 3)]);
+        assert_eq!(
+            texto,
+            "o desenho tem cópias de peças BIM: `P1` (2 sólidos), `V3` (3 sólidos). Uma cópia \
+             feita com COPY ou MIRROR não vira peça BIM: apague as cópias ou crie a peça com o \
+             comando do elemento (TRS_PILAR, TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou \
+             TRS_BUEIRO) usando outro id"
+        );
+    }
+
+    /// Desenho com P1 e P2, e o que o ARRAY associativo da base faz com P1 (ou BLOCK/INSERT): um
+    /// clone de P1 (com o carimbo) num bloco `nome_bloco`, o original de P1 apagado e, se
+    /// `com_inserts`, quatro INSERTs do bloco.
+    fn desenho_com_bloco(nome_bloco: &str, com_inserts: bool) -> FakeHost {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        let h1 = criar_elemento(&mut host, pilar_40_50("P1", 0.0)).unwrap();
+        criar_elemento(&mut host, pilar_40_50("P2", 5.0)).unwrap();
+        let mut bloco = BlockRecord::new(nome_bloco);
+        bloco.handle = host.doc.allocate_handle();
+        let dono = bloco.handle;
+        host.doc.block_records.add(bloco).unwrap();
+        let mut clone = host.doc.get_entity(h1).unwrap().clone();
+        let reg = host.read_record(h1, APP_XDATA_BIM).unwrap().clone();
+        clone.common_mut().extended_data.add_record(reg);
+        clone.common_mut().handle = Handle::NULL;
+        clone.common_mut().owner_handle = dono;
+        assert!(!host.add_entity(clone).is_null());
+        assert!(host.remove_entity(h1));
+        if com_inserts {
+            for x in [0.0, 10.0, 20.0, 30.0] {
+                let insert = Insert::new(nome_bloco, Vector3::new(x, 0.0, 0.0));
+                assert!(!host.add_entity(EntityType::Insert(insert)).is_null());
+            }
+        }
+        host
+    }
+
+    fn desenho_com_array_associativo() -> FakeHost {
+        desenho_com_bloco("*U9", true)
+    }
+
+    #[test]
+    fn c_array_associativo_quantitativo() {
+        let mut host = desenho_com_array_associativo();
+        let erro = rodar_quantitativos(&mut host).err().unwrap_or_default();
+        assert!(erro.contains("`P1`"), "{erro}");
+        assert!(erro.contains("dentro de bloco"), "{erro}");
+        assert!(host.paineis.is_empty());
+        assert!(host.infos.iter().all(|i| !i.contains("Quantitativos")));
+    }
+
+    #[test]
+    fn c_array_associativo_ifc() {
+        let _g = trava_ifc();
+        let pasta = PastaTemp::nova("c-array-ifc");
+        let ifc_path = pasta.0.join("array.ifc");
+        let mut host = desenho_com_array_associativo();
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3)));
+        executar_exportar_ifc(&mut host);
+        assert!(
+            host.erros.iter().any(|e| e.contains("dentro de bloco")),
+            "{:?}",
+            host.erros
+        );
+        assert!(!ifc_path.exists());
+    }
+
+    #[test]
+    fn c_array_associativo_recriar() {
+        let mut host = desenho_com_array_associativo();
+        let xrecords_antes = host.xrecords.clone();
+        let entidades_antes = host.doc.entities().count();
+        let erro = criar_elemento(&mut host, pilar_40_50("P1", 0.0))
+            .err()
+            .unwrap_or_default();
+        assert!(erro.contains("dentro de bloco"), "{erro}");
+        // O sólido de P1 dentro do bloco continua no desenho, e nada foi apagado nem gravado.
+        assert_eq!(handles_bim_por_id(&host, "P1").len(), 1);
+        assert_eq!(host.doc.entities().count(), entidades_antes);
+        assert_eq!(host.xrecords, xrecords_antes);
+    }
+
+    #[test]
+    fn c_mensagem_bloco() {
+        let texto = mensagem_ids_em_bloco(&["P1".to_owned(), "V3".to_owned()]);
+        assert_eq!(
+            texto,
+            "o desenho tem peças BIM dentro de bloco: `P1`, `V3`. ARRAY associativo, BLOCK ou \
+             INSERT não viram peça BIM: exploda o arranjo ou bloco e rode PURGE (a definição do \
+             bloco fica no desenho depois do EXPLODE ou do ERASE), apague as cópias ou crie a peça \
+             com o comando do elemento usando outro id"
+        );
+    }
+
+    #[test]
+    fn c_bloco_nomeado_quantitativo() {
+        let mut host = desenho_com_bloco("PILARES", true);
+        let erro = rodar_quantitativos(&mut host).err().unwrap_or_default();
+        assert!(erro.contains("`P1`"), "{erro}");
+        assert!(erro.contains("dentro de bloco"), "{erro}");
+    }
+
+    #[test]
+    fn c_peca_no_paper_space_nao_e_recusada() {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        let h1 = criar_elemento(&mut host, pilar_40_50("P1", 0.0)).unwrap();
+        criar_elemento(&mut host, pilar_40_50("P2", 5.0)).unwrap();
+        let dono = host
+            .doc
+            .block_records
+            .iter()
+            .find(|b| b.is_paper_space())
+            .map(|b| b.handle)
+            .unwrap();
+        let mut clone = host.doc.get_entity(h1).unwrap().clone();
+        let reg = host.read_record(h1, APP_XDATA_BIM).unwrap().clone();
+        clone.common_mut().extended_data.add_record(reg);
+        clone.common_mut().handle = Handle::NULL;
+        clone.common_mut().owner_handle = dono;
+        assert!(!host.add_entity(clone).is_null());
+        assert!(host.remove_entity(h1));
+        let resumo = rodar_quantitativos(&mut host).unwrap();
+        assert_eq!(resumo.total_elementos, 2);
+    }
+
+    #[test]
+    fn c_bloco_sem_insert_recusa() {
+        let mut host = desenho_com_bloco("*U9", false);
+        let erro = rodar_quantitativos(&mut host).err().unwrap_or_default();
+        assert!(erro.contains("dentro de bloco"), "{erro}");
     }
 }
