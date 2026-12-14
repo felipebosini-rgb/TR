@@ -33,6 +33,9 @@ pub(crate) struct FakeHost {
     pub(crate) comandos: Vec<CommandRequest>,
     /// Resposta de `run_command`; `None` é "concluído, sem erro".
     pub(crate) resposta_comando: Option<Result<CommandOutcome, String>>,
+    /// Arquivo que `run_command` grava (`%PDF-1.4`) antes de responder, como o `-PUBLISH`.
+    /// `None` = o comando não grava nada.
+    pub(crate) arquivo_do_comando: Option<PathBuf>,
     /// `create_xrecord` falha.
     pub(crate) falha_create: bool,
     /// `write_record` devolve `false` (o carimbo não grava).
@@ -320,6 +323,9 @@ impl HostApi for FakeHost {
     fn run_command(&mut self, request: CommandRequest) -> Result<CommandOutcome, String> {
         self.eventos.push("run_command".to_owned());
         self.comandos.push(request);
+        if let Some(arquivo) = &self.arquivo_do_comando {
+            std::fs::write(arquivo, b"%PDF-1.4\n").map_err(|e| e.to_string())?;
+        }
         self.resposta_comando
             .clone()
             .unwrap_or_else(|| Ok(CommandOutcome::default()))
