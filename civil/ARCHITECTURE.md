@@ -33,7 +33,8 @@ civil_base ◄── civil_superficie ◄──┐
     ▲   ▲── civil_alinhamento ◄── civil_secao ◄── civil_volume
     │   ▲── civil_hidraulica (usa a seção só pela trait SecaoMolhada)
     │   ▲── civil_landxml (lê para superficie e alinhamento)
-    ├────── civil_cli (binário trsul-civil; depende de todas as de cálculo, sem ocs_*)
+    ├────── civil_xlsx (escritor de .xlsx à mão; só flate2; sem outras crates do workspace)
+    ├────── civil_cli (binário trsul-civil; depende de todas as de cálculo e de civil_xlsx, sem ocs_*)
     └────── trsul_civil_plugin (cdylib; depende de todas, de civil_cli (lib) e de ocs_plugin_api)
 ```
 
@@ -46,10 +47,12 @@ civil_base ◄── civil_superficie ◄──┐
 | `civil_volume` | semissoma por estaca e volume entre superfícies, por material | base, secao, superficie |
 | `civil_hidraulica` | Manning, profundidade normal, perda de carga por trecho e localizada | base |
 | `civil_landxml` | leitura e escrita de LandXML (gabarito, importação, volta ao Civil 3D) | base, superficie, alinhamento, `roxmltree` |
-| `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `superficies`, `hidraulica`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV | todas as de cálculo (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`) |
-| `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `civil_cli` (lib), `ocs_plugin_api` |
+| `civil_xlsx` | escritor mínimo de `.xlsx` (zip + XML escritos à mão, sem leitor); crédito ao BIMCraft no topo do `lib.rs` | `flate2` (fecho em `docs/civil_xlsx.md`) |
+| `civil_cli` | programa de linha de comando `trsul-civil` (`sumario`, `volumes`, `superficies`, `hidraulica`, `ferros`): lê `projeto.txt` e LandXML, chama o motor e escreve CSV e `.xlsx` | todas as de cálculo e `civil_xlsx` (`roxmltree` e `memchr` só por transitiva, via `civil_landxml`; `flate2` e fecho via `civil_xlsx`) |
+| `trsul_civil_plugin` | comandos, faixa, painéis, leitura e escrita no desenho | todas, `civil_cli` (lib), `civil_xlsx`, `ocs_plugin_api` |
 
-As sete primeiras (as "de cálculo") não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
+As crates "de cálculo" (as onze de `_CALCULO` em `scripts/regras.py`: `civil_base` a `civil_bim`,
+`aco_catalogo`, `aco_lista` e `civil_xlsx`) não têm janela, GPU, UI, codec nem `ocs_plugin_api`; testam com
 `cargo test`. Sem ciclo. O plugin não faz conta: converte, chama o motor e grava.
 A `civil_cli` é crate de aplicação: tem `lib.rs` com toda a lógica (testável, sem `print_*`) e um
 `main.rs` fino, o único arquivo que escreve na saída padrão e na de erro. Pode depender de todas as

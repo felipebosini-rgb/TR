@@ -24,6 +24,7 @@ use civil_bim::{
     ElementoBim, MalhaBim, MaterialConcreto, ProjetoBim, QuantitativoElemento, ResumoProjetoBim,
     VersaoIfc, exportar_ifc_com_armaduras, gerar_malha, resumir_projeto,
 };
+use civil_xlsx::{Aba, Celula, Formato};
 use ocs_plugin_api::dialog::{
     DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue, PanelDef,
 };
@@ -35,7 +36,7 @@ use ocs_plugin_api::host::{
 };
 
 use crate::bim_prancha::CLASSE_BIM_PRANCHA;
-use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, nome_do_desenho};
+use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, gravar_xlsx_ao_lado, nome_do_desenho};
 use crate::painel::{marcar_falha, mostrar};
 use crate::projeto::vencido;
 use crate::projeto_dwg::DICIONARIO;
@@ -627,9 +628,19 @@ pub(crate) fn rodar_quantitativos(host: &mut dyn HostApi) -> Result<ResumoProjet
     let resumo = resumir_projeto(&projeto.elementos).map_err(|e| e.to_string())?;
     let csv = gerar_csv_quantitativos(&resumo);
     let (situacao_csv, aviso_csv) = gravar_ao_lado(host, "bim-quantitativos", &csv);
-    let situacao = match aviso_csv {
-        Some(aviso) => format!("{} — {situacao_csv} ({aviso})", nome_do_desenho(host)),
-        None => format!("{} — {situacao_csv}", nome_do_desenho(host)),
+    let (situacao_xlsx, aviso_xlsx) = gravar_xlsx_quantitativos(host, &resumo);
+    let avisos: Vec<String> = aviso_csv.into_iter().chain(aviso_xlsx).collect();
+    let situacao = if avisos.is_empty() {
+        format!(
+            "{} — {situacao_csv}; {situacao_xlsx}",
+            nome_do_desenho(host)
+        )
+    } else {
+        format!(
+            "{} — {situacao_csv}; {situacao_xlsx} ({})",
+            nome_do_desenho(host),
+            avisos.join("; ")
+        )
     };
     let painel = montar_painel_bim(&projeto, &resumo, &situacao);
     mostrar(host, painel)?;
@@ -684,6 +695,105 @@ pub(crate) fn gerar_csv_quantitativos(resumo: &ResumoProjetoBim) -> String {
         resumo.peso_total_ton
     );
     s
+}
+
+/// Abas da planilha dos quantitativos: `Elementos` (uma linha por elemento e um TOTAL) e
+/// `Pavimentos` (uma linha por pavimento e um TOTAL).
+fn abas_quantitativos(resumo: &ResumoProjetoBim) -> Vec<Aba> {
+    let texto = |t: &str| Celula::Texto(t.to_owned());
+    let titulo = |t: &str| Celula::Titulo(t.to_owned());
+    let cabecalho = |nomes: &[&str]| -> Vec<Celula> { nomes.iter().map(|n| titulo(n)).collect() };
+
+    let mut elementos = vec![cabecalho(&[
+        "Id",
+        "Tipo",
+        "Pavimento",
+        "Volume (m³)",
+        "Fôrma (m²)",
+        "Peso (kN)",
+        "Peso (t)",
+    ])];
+    for q in &resumo.elementos {
+        elementos.push(vec![
+            texto(&q.id),
+            texto(q.tipo.rotulo()),
+            texto(&q.pavimento),
+            Celula::Numero(q.volume_m3, Formato::Casas3),
+            Celula::Numero(q.area_forma_m2, Formato::Casas3),
+            Celula::Numero(q.peso_kn, Formato::Casas2),
+            Celula::Numero(q.peso_ton, Formato::Casas3),
+        ]);
+    }
+    elementos.push(vec![
+        titulo("TOTAL"),
+        Celula::Vazia,
+        Celula::Vazia,
+        Celula::Numero(resumo.volume_total_m3, Formato::Casas3),
+        Celula::Numero(resumo.area_forma_total_m2, Formato::Casas3),
+        Celula::Numero(resumo.peso_total_kn, Formato::Casas2),
+        Celula::Numero(resumo.peso_total_ton, Formato::Casas3),
+    ]);
+
+    let mut pavimentos = vec![cabecalho(&[
+        "Pavimento",
+        "Quantidade",
+        "Volume (m³)",
+        "Fôrma (m²)",
+        "Peso (kN)",
+        "Peso (t)",
+    ])];
+    for (pav, tot) in &resumo.por_pavimento {
+        pavimentos.push(vec![
+            texto(pav),
+            Celula::Numero(tot.quantidade as f64, Formato::Geral),
+            Celula::Numero(tot.volume_m3, Formato::Casas3),
+            Celula::Numero(tot.area_forma_m2, Formato::Casas3),
+            Celula::Numero(tot.peso_kn, Formato::Casas2),
+            Celula::Numero(tot.peso_ton, Formato::Casas3),
+        ]);
+    }
+    pavimentos.push(vec![
+        titulo("TOTAL"),
+        Celula::Numero(resumo.total_elementos as f64, Formato::Geral),
+        Celula::Numero(resumo.volume_total_m3, Formato::Casas3),
+        Celula::Numero(resumo.area_forma_total_m2, Formato::Casas3),
+        Celula::Numero(resumo.peso_total_kn, Formato::Casas2),
+        Celula::Numero(resumo.peso_total_ton, Formato::Casas3),
+    ]);
+
+    vec![
+        Aba {
+            nome: "Elementos".to_owned(),
+            larguras: vec![10.0, 18.0, 14.0, 12.0, 12.0, 12.0, 12.0],
+            linhas: elementos,
+        },
+        Aba {
+            nome: "Pavimentos".to_owned(),
+            larguras: vec![14.0, 12.0, 12.0, 12.0, 12.0, 12.0],
+            linhas: pavimentos,
+        },
+    ]
+}
+
+/// Planilha `.xlsx` dos quantitativos (duas abas, ver [`abas_quantitativos`]). Valores sem
+/// arredondar; o formato só muda a exibição; nenhuma fórmula.
+pub(crate) fn gerar_xlsx_quantitativos(resumo: &ResumoProjetoBim) -> Result<Vec<u8>, String> {
+    civil_xlsx::pasta(&abas_quantitativos(resumo)).map_err(|e| e.to_string())
+}
+
+/// Grava o `.xlsx` dos quantitativos ao lado do desenho. Erro ao montar ou gravar não derruba o
+/// comando: vira aviso, e a situação diz que não foi gravado.
+fn gravar_xlsx_quantitativos(
+    host: &dyn HostApi,
+    resumo: &ResumoProjetoBim,
+) -> (String, Option<String>) {
+    match gerar_xlsx_quantitativos(resumo) {
+        Ok(bytes) => gravar_xlsx_ao_lado(host, "bim-quantitativos", &bytes),
+        Err(motivo) => (
+            "XLSX não gravado".to_owned(),
+            Some(format!("não foi possível montar o XLSX: {motivo}")),
+        ),
+    }
 }
 
 fn limpar_csv(texto: &str) -> String {
@@ -2339,6 +2449,226 @@ mod testes {
         assert!(csv.contains(&format!(
             "TOTAL;-;-;-;3;{vol_esperado:.4};{forma_esperada:.4};{peso_esperado:.3};"
         )));
+    }
+
+    #[test]
+    fn q1_gerar_xlsx_quantitativos_duas_abas_com_total_somado() {
+        let elementos = vec![
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.40,
+                profundidade: 0.50,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+            ElementoBim::VigaRetangular {
+                id: "V1".into(),
+                pavimento: "Térreo".into(),
+                inicio: [0.0, 0.0, 3.0],
+                fim: [5.0, 0.0, 3.0],
+                largura: 0.20,
+                altura: 0.50,
+                material: MaterialConcreto::padrao(),
+            },
+            ElementoBim::LajeMacica {
+                id: "L1".into(),
+                pavimento: "Superior".into(),
+                contorno_xy: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]],
+                cota_topo: 3.20,
+                espessura: 0.15,
+                material: MaterialConcreto::padrao(),
+            },
+        ];
+        let resumo = resumir_projeto(&elementos).unwrap();
+        let abas = abas_quantitativos(&resumo);
+        let nomes: Vec<&str> = abas.iter().map(|a| a.nome.as_str()).collect();
+        assert_eq!(nomes, ["Elementos", "Pavimentos"]);
+        let linhas = &abas[0].linhas;
+        assert_eq!(linhas.len(), 5, "cabeçalho, 3 elementos e TOTAL");
+        assert!(matches!(&linhas[1][0], Celula::Texto(t) if t == "P1"));
+        assert!(matches!(&linhas[4][0], Celula::Titulo(t) if t == "TOTAL"));
+        let soma: f64 = resumo.elementos.iter().map(|q| q.volume_m3).sum();
+        assert!(
+            matches!(&linhas[4][3], Celula::Numero(v, Formato::Casas3) if (v - soma).abs() < 1e-9),
+            "{:?}",
+            linhas[4][3]
+        );
+        assert_eq!(
+            abas[1].linhas.len(),
+            4,
+            "cabeçalho, 2 pavimentos (Térreo, Superior) e TOTAL"
+        );
+        assert_eq!(
+            abas[0].larguras,
+            vec![10.0, 18.0, 14.0, 12.0, 12.0, 12.0, 12.0]
+        );
+        assert_eq!(abas[1].larguras, vec![14.0, 12.0, 12.0, 12.0, 12.0, 12.0]);
+        assert!(matches!(&linhas[1][3], Celula::Numero(_, Formato::Casas3)));
+        assert!(matches!(&linhas[1][5], Celula::Numero(_, Formato::Casas2)));
+        assert!(matches!(
+            &abas[1].linhas[3][1],
+            Celula::Numero(v, Formato::Geral) if (v - 3.0).abs() < 1e-9
+        ));
+        assert!(matches!(&abas[1].linhas[3][0], Celula::Titulo(t) if t == "TOTAL"));
+        assert!(matches!(
+            &abas[1].linhas[1][4],
+            Celula::Numero(_, Formato::Casas2)
+        ));
+        // Cada célula numérica (linhas de elementos e de pavimentos, e os dois TOTAL) é o campo
+        // do resumo, sem arredondar (tolerância 1e-12), no formato da coluna.
+        let num = |c: &Celula, esperado: f64, formato: Formato| matches!(c, Celula::Numero(v, f) if (v - esperado).abs() < 1e-12 && *f == formato);
+        for (i, q) in resumo.elementos.iter().enumerate() {
+            let l = &abas[0].linhas[i + 1];
+            assert!(
+                num(&l[3], q.volume_m3, Formato::Casas3),
+                "volume {i}: {:?}",
+                l[3]
+            );
+            assert!(
+                num(&l[4], q.area_forma_m2, Formato::Casas3),
+                "fôrma {i}: {:?}",
+                l[4]
+            );
+            assert!(num(&l[5], q.peso_kn, Formato::Casas2), "kN {i}: {:?}", l[5]);
+            assert!(num(&l[6], q.peso_ton, Formato::Casas3), "t {i}: {:?}", l[6]);
+        }
+        let total = &abas[0].linhas[linhas.len() - 1];
+        assert!(
+            num(&total[3], resumo.volume_total_m3, Formato::Casas3),
+            "{:?}",
+            total[3]
+        );
+        assert!(
+            num(&total[4], resumo.area_forma_total_m2, Formato::Casas3),
+            "{:?}",
+            total[4]
+        );
+        assert!(
+            num(&total[5], resumo.peso_total_kn, Formato::Casas2),
+            "{:?}",
+            total[5]
+        );
+        assert!(
+            num(&total[6], resumo.peso_total_ton, Formato::Casas3),
+            "{:?}",
+            total[6]
+        );
+        for (i, (_, tot)) in resumo.por_pavimento.iter().enumerate() {
+            let l = &abas[1].linhas[i + 1];
+            assert!(
+                matches!(&l[1], Celula::Numero(v, Formato::Geral) if (v - tot.quantidade as f64).abs() < 1e-12),
+                "quantidade {i}: {:?}",
+                l[1]
+            );
+            assert!(
+                num(&l[2], tot.volume_m3, Formato::Casas3),
+                "volume pav {i}: {:?}",
+                l[2]
+            );
+            assert!(
+                num(&l[3], tot.area_forma_m2, Formato::Casas3),
+                "fôrma pav {i}: {:?}",
+                l[3]
+            );
+            assert!(
+                num(&l[4], tot.peso_kn, Formato::Casas2),
+                "kN pav {i}: {:?}",
+                l[4]
+            );
+            assert!(
+                num(&l[5], tot.peso_ton, Formato::Casas3),
+                "t pav {i}: {:?}",
+                l[5]
+            );
+        }
+        let total_pav = &abas[1].linhas[abas[1].linhas.len() - 1];
+        assert!(
+            matches!(&total_pav[1], Celula::Numero(v, Formato::Geral) if (v - resumo.total_elementos as f64).abs() < 1e-12),
+            "{:?}",
+            total_pav[1]
+        );
+        assert!(num(&total_pav[2], resumo.volume_total_m3, Formato::Casas3));
+        assert!(num(
+            &total_pav[3],
+            resumo.area_forma_total_m2,
+            Formato::Casas3
+        ));
+        assert!(num(&total_pav[4], resumo.peso_total_kn, Formato::Casas2));
+        assert!(num(&total_pav[5], resumo.peso_total_ton, Formato::Casas3));
+        let bytes = gerar_xlsx_quantitativos(&resumo).unwrap();
+        assert!(bytes.starts_with(b"PK"));
+        // Os nomes das partes ficam sem compressão no zip: as duas abas aparecem nele.
+        assert!(bytes.windows(24).any(|w| w == b"xl/worksheets/sheet2.xml"));
+    }
+
+    #[test]
+    fn q2_quantitativos_com_valor_nao_finito_nao_grava_o_xlsx() {
+        let elementos = vec![ElementoBim::PilarRetangular {
+            id: "P1".into(),
+            pavimento: "Térreo".into(),
+            base: [0.0, 0.0, 0.0],
+            largura: 0.40,
+            profundidade: 0.50,
+            altura: 3.00,
+            rotacao_rad: 0.0,
+            material: MaterialConcreto::padrao(),
+        }];
+        let mut resumo = resumir_projeto(&elementos).unwrap();
+        resumo.volume_total_m3 = f64::NAN;
+        assert!(gerar_xlsx_quantitativos(&resumo).is_err());
+        let host = FakeHost::default();
+        let (situacao, aviso) = gravar_xlsx_quantitativos(&host, &resumo);
+        assert_eq!(situacao, "XLSX não gravado");
+        assert!(aviso.unwrap().contains("não foi possível montar o XLSX"));
+    }
+
+    #[test]
+    fn q3_erro_do_xlsx_diz_o_motivo_da_celula() {
+        let elementos = vec![ElementoBim::LajeMacica {
+            id: "L1".into(),
+            pavimento: "Superior".into(),
+            contorno_xy: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]],
+            cota_topo: 3.20,
+            espessura: 0.15,
+            material: MaterialConcreto::padrao(),
+        }];
+        let mut resumo = resumir_projeto(&elementos).unwrap();
+        resumo.peso_total_kn = f64::INFINITY;
+        let erro = gerar_xlsx_quantitativos(&resumo).unwrap_err();
+        assert!(
+            erro.contains("não é finito") && erro.contains("Elementos"),
+            "{erro}"
+        );
+    }
+
+    #[test]
+    fn q4_xlsx_que_nao_grava_deixa_o_csv_e_avisa_no_painel() {
+        let pasta = PastaTemp::nova("q4");
+        let mut host = FakeHost {
+            caminho: Some(pasta.0.join("obra.dwg")),
+            ..FakeHost::default()
+        };
+        criar_elemento(&mut host, pilar_de_teste("P1")).unwrap();
+        // Um diretório com o nome do .xlsx faz a gravação falhar; o CSV tem de sair mesmo assim.
+        std::fs::create_dir(pasta.0.join("obra-bim-quantitativos.xlsx")).unwrap();
+        assert!(comandos::despachar(&mut host, COMANDO_QUANTITATIVOS));
+        assert!(pasta.0.join("obra-bim-quantitativos.csv").is_file());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let situacao = host
+            .paineis
+            .iter()
+            .flat_map(|p| p.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Label { id, text, .. } if id == "situacao" => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(situacao.contains("CSV: "), "{situacao}");
+        assert!(situacao.contains("XLSX não gravado"), "{situacao}");
+        assert!(situacao.contains("não foi possível gravar"), "{situacao}");
     }
 
     #[test]

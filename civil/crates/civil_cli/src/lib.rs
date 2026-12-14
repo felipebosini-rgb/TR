@@ -16,7 +16,8 @@
 //! - `trsul-civil cava ARQUIVO.cava [--saida-csv CSV] [--saida-xml XML] [--terreno-final XML] [--passo-conferencia 2.0]`:
 //!   cálculo de cava por contorno, volumes e conferência por fatias;
 //! - `trsul-civil bim --entrada PROJETO.json --ifc SAIDA.ifc`: quantitativos BIM e IFC;
-//! - `trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]`: lista de ferros de armaduras;
+//! - `trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV] [--xlsx XLSX]`: lista de ferros de
+//!   armaduras (CSV; com `--xlsx`, também a planilha `.xlsx`);
 //! - `trsul-civil ajuda`.
 //!
 //! O plugin `trsul_civil_plugin` usa esta lib pelas funções `volumes_do_projeto`,
@@ -36,7 +37,7 @@ mod cmd_comparar;
 mod cmd_corredor;
 mod cmd_ensecadeira;
 mod cmd_exportar;
-mod cmd_ferros;
+pub mod cmd_ferros;
 mod cmd_hidraulica;
 mod cmd_sumario;
 mod cmd_superficies;
@@ -113,7 +114,7 @@ uso:
                                       cava por contorno, volumes, conferência por fatias,
                                       --saida-csv, --saida-xml, --terreno-final, --passo-conferencia
   trsul-civil bim --entrada J --ifc I quantitativos BIM e exportação IFC4/IFC2X3
-  trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV]
+  trsul-civil ferros ARQUIVO.ifc [--perda 10] [--saida CSV] [--xlsx XLSX]
                                       lista de ferros a partir de IFC de armaduras
   trsul-civil ajuda                   mostra este texto (também -h e --help)
 

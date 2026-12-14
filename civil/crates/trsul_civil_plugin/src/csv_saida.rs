@@ -11,15 +11,36 @@ use ocs_plugin_api::host::HostApi;
 /// BOM UTF-8, gravado antes do conteúdo.
 const BOM: &str = "\u{feff}";
 
-/// `<pasta>/<nome do desenho sem extensão>-<sufixo>.csv`. `None` sem nome de arquivo ou sem pasta
-/// (caminho relativo sem pasta).
-pub(crate) fn caminho_csv(dwg: &Path, sufixo: &str) -> Option<PathBuf> {
+/// `<pasta>/<nome do desenho sem extensão>-<sufixo>.<extensao>`. `None` sem nome de arquivo ou sem
+/// pasta (caminho relativo sem pasta).
+pub(crate) fn caminho_ao_lado(dwg: &Path, sufixo: &str, extensao: &str) -> Option<PathBuf> {
     let pasta = dwg.parent().filter(|p| !p.as_os_str().is_empty())?;
     let nome_base = dwg.file_stem()?;
     let mut nome = OsString::new();
     nome.push(nome_base);
-    nome.push(format!("-{sufixo}.csv"));
+    nome.push(format!("-{sufixo}.{extensao}"));
     Some(pasta.join(nome))
+}
+
+/// `<pasta>/<nome do desenho sem extensão>-<sufixo>.csv`. `None` sem nome de arquivo ou sem pasta
+/// (caminho relativo sem pasta).
+pub(crate) fn caminho_csv(dwg: &Path, sufixo: &str) -> Option<PathBuf> {
+    caminho_ao_lado(dwg, sufixo, "csv")
+}
+
+/// `<pasta>/<nome do desenho>-<sufixo>.xlsx`; mesmas regras de [`caminho_csv`].
+fn caminho_xlsx(dwg: &Path, sufixo: &str) -> Option<PathBuf> {
+    caminho_ao_lado(dwg, sufixo, "xlsx")
+}
+
+/// Grava `bytes` no caminho, sobrescrevendo o arquivo.
+pub(crate) fn gravar_bytes(caminho: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(caminho, bytes).map_err(|e| {
+        format!(
+            "não foi possível gravar «{}»: {e} (o arquivo está aberto em outro programa?)",
+            caminho.display()
+        )
+    })
 }
 
 /// Grava o BOM e o conteúdo, sobrescrevendo o arquivo.
@@ -27,12 +48,7 @@ pub(crate) fn gravar_csv(caminho: &Path, conteudo: &str) -> Result<(), String> {
     let mut bytes = Vec::with_capacity(BOM.len() + conteudo.len());
     bytes.extend_from_slice(BOM.as_bytes());
     bytes.extend_from_slice(conteudo.as_bytes());
-    std::fs::write(caminho, bytes).map_err(|e| {
-        format!(
-            "não foi possível gravar «{}»: {e} (o arquivo está aberto em outro programa?)",
-            caminho.display()
-        )
-    })
+    gravar_bytes(caminho, &bytes)
 }
 
 /// Caminho do arquivo do desenho na aba atual, se ele já foi salvo.
@@ -47,32 +63,61 @@ pub(crate) fn nome_do_desenho(host: &dyn HostApi) -> String {
         .unwrap_or_else(|| "desenho não salvo".to_owned())
 }
 
-/// Grava `conteudo` ao lado do desenho com o sufixo dado. Devolve o texto para a situação e um
-/// aviso opcional (o motivo de não ter gravado).
+/// Grava com `gravar` no caminho que `caminho_de` monta a partir do desenho e do sufixo. Devolve o
+/// texto para a situação (`<rotulo>: <caminho>` ou `<rotulo> não gravado`) e um aviso opcional
+/// (o motivo).
+fn gravar_ao_lado_com(
+    host: &dyn HostApi,
+    sufixo: &str,
+    caminho_de: fn(&Path, &str) -> Option<PathBuf>,
+    rotulo: &str,
+    gravar: impl FnOnce(&Path) -> Result<(), String>,
+) -> (String, Option<String>) {
+    let Some(dwg) = caminho_do_desenho(host) else {
+        return (
+            format!("{rotulo} não gravado"),
+            Some(format!(
+                "o desenho ainda não foi salvo; o {rotulo} não foi gravado (salve o desenho e rode de novo)"
+            )),
+        );
+    };
+    let Some(caminho) = caminho_de(&dwg, sufixo) else {
+        return (
+            format!("{rotulo} não gravado"),
+            Some(format!(
+                "não foi possível montar o nome do {rotulo} a partir de «{}»; o {rotulo} não foi gravado",
+                dwg.display()
+            )),
+        );
+    };
+    match gravar(&caminho) {
+        Err(motivo) => (format!("{rotulo} não gravado"), Some(motivo)),
+        Ok(()) => (format!("{rotulo}: {}", caminho.display()), None),
+    }
+}
+
+/// Grava `conteudo` (CSV, com BOM) ao lado do desenho com o sufixo dado. Devolve o texto para a
+/// situação e um aviso opcional (o motivo de não ter gravado).
 pub(crate) fn gravar_ao_lado(
     host: &dyn HostApi,
     sufixo: &str,
     conteudo: &str,
 ) -> (String, Option<String>) {
-    let Some(dwg) = caminho_do_desenho(host) else {
-        return (
-            "CSV não gravado".to_owned(),
-            Some("o desenho ainda não foi salvo; o CSV não foi gravado (salve o desenho e rode de novo)".to_owned()),
-        );
-    };
-    let Some(caminho) = caminho_csv(&dwg, sufixo) else {
-        return (
-            "CSV não gravado".to_owned(),
-            Some(format!(
-                "não foi possível montar o nome do CSV a partir de «{}»; o CSV não foi gravado",
-                dwg.display()
-            )),
-        );
-    };
-    match gravar_csv(&caminho, conteudo) {
-        Err(motivo) => ("CSV não gravado".to_owned(), Some(motivo)),
-        Ok(()) => (format!("CSV: {}", caminho.display()), None),
-    }
+    gravar_ao_lado_com(host, sufixo, caminho_csv, "CSV", |c| {
+        gravar_csv(c, conteudo)
+    })
+}
+
+/// Grava a planilha `bytes` (`.xlsx`, sem BOM) ao lado do desenho com o sufixo dado. Mesmo
+/// comportamento de [`gravar_ao_lado`]: situação e aviso opcional.
+pub(crate) fn gravar_xlsx_ao_lado(
+    host: &dyn HostApi,
+    sufixo: &str,
+    bytes: &[u8],
+) -> (String, Option<String>) {
+    gravar_ao_lado_com(host, sufixo, caminho_xlsx, "XLSX", |c| {
+        gravar_bytes(c, bytes)
+    })
 }
 
 #[cfg(test)]
@@ -157,5 +202,49 @@ mod testes {
         assert_eq!(situacao, format!("CSV: {}", esperado.display()));
         assert!(esperado.is_file());
         assert_eq!(nome_do_desenho(&h), "teste 4d.dwg");
+    }
+
+    #[test]
+    fn c6_caminho_do_xlsx_ao_lado() {
+        assert_eq!(
+            caminho_ao_lado(Path::new("/a/b/canal C2.dwg"), "ferros", "xlsx"),
+            Some(PathBuf::from("/a/b/canal C2-ferros.xlsx"))
+        );
+        assert_eq!(caminho_ao_lado(Path::new("/"), "ferros", "xlsx"), None);
+    }
+
+    #[test]
+    fn c7_grava_xlsx_com_os_bytes_exatos() {
+        let pasta = Pasta::nova("c7");
+        let h = FakeHost {
+            caminho: Some(pasta.0.join("teste 4d.dwg")),
+            ..FakeHost::default()
+        };
+        let bytes = [0x50u8, 0x4B, 0x00, 0xFF, 0x0A];
+        let (situacao, aviso) = gravar_xlsx_ao_lado(&h, "ferros", &bytes);
+        assert!(aviso.is_none());
+        let esperado = pasta.0.join("teste 4d-ferros.xlsx");
+        assert_eq!(situacao, format!("XLSX: {}", esperado.display()));
+        assert_eq!(std::fs::read(&esperado).unwrap(), bytes);
+    }
+
+    #[test]
+    fn c9_xlsx_que_nao_grava_da_aviso_com_o_motivo() {
+        let pasta = Pasta::nova("c9");
+        let h = FakeHost {
+            caminho: Some(pasta.0.join("nao-existe").join("x.dwg")),
+            ..FakeHost::default()
+        };
+        let (situacao, aviso) = gravar_xlsx_ao_lado(&h, "ferros", &[1, 2]);
+        assert_eq!(situacao, "XLSX não gravado");
+        assert!(aviso.unwrap().contains("não foi possível gravar"));
+    }
+
+    #[test]
+    fn c8_xlsx_com_desenho_nao_salvo_nao_grava() {
+        let h = FakeHost::default();
+        let (situacao, aviso) = gravar_xlsx_ao_lado(&h, "ferros", &[1, 2]);
+        assert_eq!(situacao, "XLSX não gravado");
+        assert!(aviso.unwrap().contains("ainda não foi salvo"));
     }
 }

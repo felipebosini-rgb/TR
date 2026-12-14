@@ -1,0 +1,14 @@
+[package]
+name = "civil_xlsx"
+description = "Escritor mínimo de planilhas .xlsx (zip + XML escritos à mão); só flate2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1.1.11"

@@ -27,6 +27,11 @@ python3 -I scripts/regras.py literais
 python3 -I scripts/regras.py lock
 python3 -I empacotamento/teste_empacotamento.py
 cargo clippy -p trsul_civil_plugin --features sondas --all-targets --locked -j "$JOBS" -- -D warnings
+AMOSTRAS_XLSX="$(mktemp -d)"
+trap 'rm -rf "$AMOSTRAS_XLSX"' EXIT
+TRSUL_XLSX_AMOSTRAS="$AMOSTRAS_XLSX" cargo test -p trsul_civil_plugin --locked -j "$JOBS" --lib amostras_xlsx_para_conferencia
+python3 -I scripts/conferir_xlsx.py --autoteste
+python3 -I scripts/conferir_xlsx.py "$AMOSTRAS_XLSX"
 if [ -n "${OCS_BIN:-}" ]; then
   cargo build -p trsul_civil_plugin --locked -j "$JOBS"
   python3 -I scripts/plugin_carga.py --bin "$OCS_BIN" --lib "${CARGO_TARGET_DIR:-target}/debug/libtrsul_civil_plugin.so"

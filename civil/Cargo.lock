@@ -186,6 +186,7 @@ dependencies = [
  "civil_secao",
  "civil_superficie",
  "civil_volume",
+ "civil_xlsx",
 ]
 
 [[package]]
@@ -228,6 +229,13 @@ dependencies = [
  "civil_base",
  "civil_secao",
  "civil_superficie",
+]
+
+[[package]]
+name = "civil_xlsx"
+version = "0.1.0"
+dependencies = [
+ "flate2",
 ]
 
 [[package]]
@@ -1103,6 +1111,7 @@ dependencies = [
  "civil_landxml",
  "civil_secao",
  "civil_superficie",
+ "civil_xlsx",
  "ocs_plugin_api",
 ]
 

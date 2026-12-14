@@ -16,6 +16,7 @@ sondas = []
 
 [dependencies]
 civil_cli = { path = "../civil_cli" }
+civil_xlsx = { path = "../civil_xlsx" }
 civil_base = { path = "../civil_base" }
 civil_alinhamento = { path = "../civil_alinhamento" }
 civil_secao = { path = "../civil_secao" }

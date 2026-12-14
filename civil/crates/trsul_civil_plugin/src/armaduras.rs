@@ -1005,10 +1005,32 @@ pub(crate) fn executar_lista_em(host: &mut dyn HostApi, origem: [f64; 2]) {
     if let Some(aviso) = aviso_csv {
         host.push_info(&format!("aviso: {aviso}"));
     }
+    let situacao_xlsx = gravar_xlsx_da_lista(host, &lista, PERDA_PADRAO);
     host.push_info(&format!(
-        "{COMANDO_LISTA}: quadro com {} posições na camada {CAMADA_QUADRO}; {situacao_csv}",
+        "{COMANDO_LISTA}: quadro com {} posições na camada {CAMADA_QUADRO}; {situacao_csv}; {situacao_xlsx}",
         lista.posicoes.len()
     ));
+}
+
+/// Grava a lista de ferros em `<desenho>-ferros.xlsx`, ao lado do desenho. Erro ao montar ou gravar
+/// vira aviso e o comando segue (o quadro e o CSV já saíram). Devolve a situação para a mensagem.
+fn gravar_xlsx_da_lista(
+    host: &mut dyn HostApi,
+    lista: &ListaDeFerros,
+    perda_fracao: f64,
+) -> String {
+    let bytes = match civil_cli::cmd_ferros::xlsx_da_lista(lista, perda_fracao) {
+        Ok(b) => b,
+        Err(erro) => {
+            host.push_info(&format!("aviso: {}", erro.mensagem));
+            return "XLSX não gravado".to_owned();
+        }
+    };
+    let (situacao, aviso) = csv_saida::gravar_xlsx_ao_lado(host, "ferros", &bytes);
+    if let Some(aviso) = aviso {
+        host.push_info(&format!("aviso: {aviso}"));
+    }
+    situacao
 }
 
 // --------------------------------------------------------------------------
@@ -1466,6 +1488,153 @@ END-ISO-10303-21;
             pos_apos.y
         );
 
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Amostras para a conferência independente do `.xlsx` (`civil/scripts/conferir_xlsx.py`), no CI.
+    /// Com `TRSUL_XLSX_AMOSTRAS` a pasta é usada e fica; sem ela, uma temporária é apagada no fim.
+    #[test]
+    fn amostras_xlsx_para_conferencia() {
+        let (pasta, apagar) = match std::env::var_os("TRSUL_XLSX_AMOSTRAS") {
+            Some(p) => (PathBuf::from(p), false),
+            None => (pasta_teste("amostras-xlsx"), true),
+        };
+        std::fs::create_dir_all(&pasta).unwrap();
+
+        // Lista de ferros: uma posição do IFC e duas avulsas, então o comando da lista.
+        let mut host = FakeHost {
+            caminho: Some(pasta.join("amostra.dwg")),
+            ..FakeHost::default()
+        };
+        let ifc_path = pasta.join("amostra-entrada.ifc");
+        std::fs::write(&ifc_path, ifc_exemplo_simples()).unwrap();
+        executar_ifc_com_caminho(&mut host, &ifc_path);
+        for nova in [
+            NovaAvulsa {
+                aco: Aco::CA50,
+                bitola: Bitola::D10,
+                quantidade: 10,
+                c_unt_cm: 500,
+                formato: "11".to_owned(),
+                parametros_cm: vec![('A', 40), ('B', 145)],
+            },
+            NovaAvulsa {
+                aco: Aco::CA50,
+                bitola: Bitola::D12_5,
+                quantidade: 3,
+                c_unt_cm: 235,
+                formato: "11".to_owned(),
+                parametros_cm: vec![('A', 40), ('B', 145)],
+            },
+        ] {
+            executar_avulsa(&mut host, nova).unwrap();
+        }
+        executar_lista(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(pasta.join("amostra-ferros.csv").is_file());
+        assert!(pasta.join("amostra-ferros.xlsx").is_file());
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.contains("; XLSX: ") && m.contains("amostra-ferros.xlsx")),
+            "{:?}",
+            host.infos
+        );
+
+        // Quantitativos BIM: os três elementos do b4, com "Térreo & <cobertura>" no P1 (escape).
+        let mut host = FakeHost {
+            caminho: Some(pasta.join("obra.dwg")),
+            ..FakeHost::default()
+        };
+        let p1 = civil_bim::ElementoBim::PilarRetangular {
+            id: "P1".into(),
+            pavimento: "Térreo & <cobertura>".into(),
+            base: [0.0, 0.0, 0.0],
+            largura: 0.40,
+            profundidade: 0.50,
+            altura: 3.00,
+            rotacao_rad: 0.0,
+            material: civil_bim::MaterialConcreto::padrao(),
+        };
+        let v1 = civil_bim::ElementoBim::VigaRetangular {
+            id: "V1".into(),
+            pavimento: "Térreo".into(),
+            inicio: [0.0, 0.0, 3.0],
+            fim: [5.0, 0.0, 3.0],
+            largura: 0.20,
+            altura: 0.50,
+            material: civil_bim::MaterialConcreto::padrao(),
+        };
+        let l1 = civil_bim::ElementoBim::LajeMacica {
+            id: "L1".into(),
+            pavimento: "Superior".into(),
+            contorno_xy: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]],
+            cota_topo: 3.20,
+            espessura: 0.15,
+            material: civil_bim::MaterialConcreto::padrao(),
+        };
+        for elemento in [p1, v1, l1] {
+            crate::bim::criar_elemento(&mut host, elemento).unwrap();
+        }
+        assert!(crate::comandos::despachar(
+            &mut host,
+            crate::bim::COMANDO_QUANTITATIVOS
+        ));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(pasta.join("obra-bim-quantitativos.csv").is_file());
+        assert!(pasta.join("obra-bim-quantitativos.xlsx").is_file());
+        assert!(
+            format!("{:?}", host.paineis).contains("; XLSX: "),
+            "{:?}",
+            host.paineis
+        );
+
+        if apagar {
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    #[test]
+    fn lista_xlsx_com_erro_vira_aviso_e_o_comando_segue() {
+        let mut host = FakeHost::default();
+        let situacao = gravar_xlsx_da_lista(&mut host, &ListaDeFerros::default(), f64::NAN);
+        assert_eq!(situacao, "XLSX não gravado");
+        assert!(
+            host.infos.iter().any(|m| m.starts_with("aviso: ")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn lista_xlsx_que_nao_grava_deixa_o_csv_e_avisa() {
+        let pasta = pasta_teste("xlsx-nao-grava");
+        let mut host = FakeHost {
+            caminho: Some(pasta.join("prancha.dwg")),
+            ..FakeHost::default()
+        };
+        executar_avulsa(
+            &mut host,
+            avulsa_de_teste("11", vec![('A', 40), ('B', 145)]),
+        )
+        .unwrap();
+        // Um diretório com o nome do .xlsx faz a gravação falhar; o CSV e o quadro saem mesmo assim.
+        std::fs::create_dir(pasta.join("prancha-ferros.xlsx")).unwrap();
+        executar_lista(&mut host);
+        assert!(pasta.join("prancha-ferros.csv").is_file());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.starts_with("aviso: ") && m.contains("não foi possível gravar")),
+            "{:?}",
+            host.infos
+        );
+        assert!(
+            host.infos.iter().any(|m| m.contains("; XLSX não gravado")),
+            "{:?}",
+            host.infos
+        );
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
