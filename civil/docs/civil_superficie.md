@@ -104,6 +104,28 @@ envoltória inferior (`min z`) de uma sopa de triângulos em coordenadas globais
   `0,010 s` em `--release` (`0,096 s` em depuração), abaixo do limite de `5 s`.
 - Testes: `tests/envoltoria.rs` (E1 a E12).
 
+## Borda externa (`bordas_externas`)
+`bordas_externas(tin) -> Option<Vec<Vec<Ponto3>>>` devolve os laços fechados da borda externa da malha,
+em coordenada local da `Tin`: é onde a superfície encontra o terreno (a linha de encontro da cava).
+- Aresta dirigida de cada triângulo (a `Tin` já entrega os triângulos em sentido anti-horário). Aresta
+  de borda é a que não tem a inversa. Vértice identificado pelos bits de `x` e `y`, como na envoltória.
+- Cada laço começa no vértice de menor `(x, y)`; os laços saem ordenados pelo primeiro ponto. Laço de
+  área em planta `≤ tol::AREA` é descartado: é o resto de uma junção em T interna (três arestas
+  colineares).
+- Sentido dos laços: o laço externo sai anti-horário (área com sinal positiva). Cada furo sai como laço
+  próprio, horário (área com sinal negativa). Um anel de 3 x 3 com furo 1 x 1 dá dois laços: o externo,
+  de área 9, começando em (0,0), e o furo, de área −1, começando em (1,1); vale também com origem UTM.
+- `None` se algum vértice tem mais de uma aresta de borda saindo (junção em T encostada na borda). Quem
+  chama não desenha a linha. Dois triângulos que se tocam só num vértice também dão `None`: esse vértice
+  tem duas saídas de borda. A chave é feita dos bits de `x` e `y`, então `0,0` e `-0,0` no mesmo ponto são
+  vértices distintos e também dão `None`. Quem usa a borda (a D2, com dois patamares cujas cavas encostam
+  num ponto) fica sem a linha de encontro ali.
+- Uma `Tin` construída por `de_triangulos` nunca fica vazia (ela recusa), então o caso de malha vazia não
+  existe pela API.
+- Testes: `tests/borda.rs` (B3, B4, ordem dos laços, T11: anel com furo, origem UTM, gravata e ±0,0). B1 e
+  B2 (borda de uma cava) estão em `civil_cli/tests/cava_esquema2.rs`, porque dependem de `calcular_cava`
+  (`civil_secao`).
+
 ## O que só quem mexe aqui precisa saber
 - No MVP, a triangulação própria é a segunda prioridade. O caso do canal de desvio
   recebe a TIN pronta. Primeiro vem ler triângulos e responder `cota`.

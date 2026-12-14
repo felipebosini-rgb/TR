@@ -15,6 +15,7 @@
 
 mod barragem_aterro;
 mod cava;
+mod contorno;
 mod corpo_ensecadeira;
 mod corredor;
 mod corredor_barragem_aterro;
@@ -37,6 +38,7 @@ pub use cava::{
     AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,
     RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
 };
+pub use contorno::{VerticePolilinha, cordas_da_polilinha};
 pub use corpo_ensecadeira::{
     CorpoZona, CorposEnsecadeira, CurvaFechada, MalhaFechada, TipoCorpo, corpos_por_zona,
     corpos_por_zona_limitado, curvas_fechadas, malha_fechada, volume_malha,

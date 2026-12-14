@@ -1,7 +1,7 @@
 //! Comando `cava`: calcula cava por contorno, volumes (solo/rocha/acima do terreno/regularização),
 //! conferência independente por fatias paralelas, colagem no terreno e exportação CSV/LandXML.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,11 +39,31 @@ pub enum FonteSuperficieCava {
         /// Cota em metros.
         cota: f64,
     },
+    /// Superfície TIN nativa do desenho, pelo nome. Só se resolve dentro do CAD (`TRS_CAVA`).
+    Desenho {
+        /// Nome da superfície no desenho.
+        nome: String,
+    },
+}
+
+/// Corte gravado com a cava (esquema 2): nome, linha de origem no desenho e vértices.
+#[derive(Debug, Clone)]
+pub struct CorteDaCava {
+    /// Nome do corte, único dentro da cava.
+    pub nome: String,
+    /// Handle da linha de origem no desenho (hexadecimal maiúsculo), se houver.
+    pub linha: Option<String>,
+    /// Vértices em `(E, N)`, dois ou mais.
+    pub vertices: Vec<Ponto2>,
 }
 
 /// Definição completa de uma cava lida de arquivo `.cava` ou XRecord.
 #[derive(Debug, Clone)]
 pub struct CavaDefinicao {
+    /// Esquema do texto lido: `1` (sem a chave `esquema`) ou `2`.
+    pub esquema: u8,
+    /// Nome da cava (esquema 2); ausente no esquema 1.
+    pub nome: Option<String>,
     /// Fonte da superfície do terreno natural.
     pub terreno: FonteSuperficieCava,
     /// Fonte opcional da superfície do topo da rocha.
@@ -52,6 +72,10 @@ pub struct CavaDefinicao {
     pub parametros: ParametrosCava,
     /// Patamares fechados da cava (vértices em `(E, N)` no sistema do terreno).
     pub patamares: Vec<Patamar>,
+    /// Handle da polilinha de cada patamar (mesma ordem de `patamares`), se houver.
+    pub polilinhas: Vec<Option<String>>,
+    /// Cortes gravados com a cava (esquema 2).
+    pub cortes: Vec<CorteDaCava>,
     /// Avisos emitidos durante a leitura.
     pub avisos: Vec<String>,
 }
@@ -97,8 +121,19 @@ struct PatamarRascunho {
     nome: Option<String>,
     cota: Option<f64>,
     regularizacao: Option<f64>,
+    polilinha: Option<String>,
     vertices: Vec<Ponto2>,
 }
+
+#[derive(Default)]
+struct CorteRascunho {
+    nome: Option<String>,
+    linha: Option<String>,
+    vertices: Vec<Ponto2>,
+}
+
+/// Mensagem do erro de `fonte = desenho` fora do CAD (a CLI só lê arquivo).
+const ERRO_DESENHO_FORA_DO_CAD: &str = "`fonte = desenho` só vale dentro do CAD (TRS_CAVA)";
 
 fn normalizar(texto: &str) -> String {
     texto
@@ -119,6 +154,81 @@ fn resolver_caminho(pasta: &Path, valor: &str) -> PathBuf {
 fn ler_num_linha(linha: usize, chave: &str, valor: &str) -> Result<f64, ErroCli> {
     ler_numero(valor)
         .ok_or_else(|| ErroCli::dados(format!("linha {linha}: `{chave}` inválido: «{valor}»")))
+}
+
+/// Índice (1-based, sem zero à esquerda) de `patamar.N.*` ou `corte.N.*`.
+fn indice_de(linha: usize, num_str: &str, entidade: &str) -> Result<usize, ErroCli> {
+    if num_str.starts_with('0') && num_str != "0" {
+        return Err(ErroCli::dados(format!(
+            "linha {linha}: índice de {entidade} não pode ter zero à esquerda: `{num_str}`"
+        )));
+    }
+    let n: usize = num_str.parse().map_err(|_| {
+        ErroCli::dados(format!(
+            "linha {linha}: índice de {entidade} inválido: `{num_str}`"
+        ))
+    })?;
+    if n == 0 {
+        return Err(ErroCli::dados(format!(
+            "linha {linha}: índice de {entidade} começa em 1"
+        )));
+    }
+    Ok(n)
+}
+
+/// Handle do desenho: 1 a 16 dígitos hexadecimais, gravado em maiúsculas.
+fn ler_handle(linha: usize, chave: &str, valor: &str) -> Result<String, ErroCli> {
+    let t = valor.trim();
+    let valido = (1..=16).contains(&t.len()) && t.chars().all(|c| c.is_ascii_hexdigit());
+    if !valido {
+        return Err(ErroCli::dados(format!(
+            "linha {linha}: `{chave}` deve ser um handle hexadecimal de 1 a 16 dígitos: «{valor}»"
+        )));
+    }
+    Ok(t.to_ascii_uppercase())
+}
+
+/// Regras de combinação da chave `fonte` (esquema 2). Erro cita a linha da chave ofensora
+/// ou, se faltar uma chave exigida, a linha da própria `fonte`.
+fn validar_fonte(fonte: &str, simples: &BTreeMap<String, (usize, String)>) -> Result<(), ErroCli> {
+    let linha_fonte = simples.get("fonte").map_or(0, |(l, _)| *l);
+    let (exige, proibe): (Vec<&str>, Vec<&str>) = match fonte {
+        "desenho" => (
+            vec!["superficie.terreno"],
+            vec!["landxml", "terreno.cota", "rocha.cota"],
+        ),
+        "plano" => (
+            vec!["terreno.cota"],
+            vec!["landxml", "superficie.terreno", "superficie.rocha"],
+        ),
+        _ => (vec!["landxml", "superficie.terreno"], vec!["terreno.cota"]),
+    };
+    for chave in exige {
+        if !simples.contains_key(chave) {
+            return Err(ErroCli::dados(format!(
+                "linha {linha_fonte}: `fonte = {fonte}` exige `{chave}`"
+            )));
+        }
+    }
+    for chave in proibe {
+        if let Some((linha, _)) = simples.get(chave) {
+            return Err(ErroCli::dados(format!(
+                "linha {linha}: `fonte = {fonte}` proíbe `{chave}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Número como o texto da cava: vírgula decimal e a representação mais curta que volta ao
+/// mesmo `f64`.
+fn numero_do_texto(valor: f64) -> String {
+    format!("{valor}").replace('.', ",")
+}
+
+/// Vértice `(E, N)` como `N; E`, o formato de `patamar.N.vertice` e `corte.N.vertice`.
+fn vertice_do_texto(p: Ponto2) -> String {
+    format!("{}; {}", numero_do_texto(p.y), numero_do_texto(p.x))
 }
 
 fn parsear_vertice(linha: usize, chave: &str, valor: &str) -> Result<Ponto2, ErroCli> {
@@ -158,6 +268,9 @@ impl CavaDefinicao {
         let normal = normalizar(texto);
         let mut simples: BTreeMap<String, (usize, String)> = BTreeMap::new();
         let mut patamares_map: BTreeMap<usize, PatamarRascunho> = BTreeMap::new();
+        let mut cortes_map: BTreeMap<usize, CorteRascunho> = BTreeMap::new();
+        // chaves que só valem com `esquema = 2`, cada uma com a sua linha
+        let mut exige_esquema2: Vec<(usize, String)> = Vec::new();
 
         for (idx, bruta) in normal.lines().enumerate() {
             let num_linha = idx + 1;
@@ -184,21 +297,7 @@ impl CavaDefinicao {
                         "linha {num_linha}: chave de patamar inválida: `{chave}`"
                     )));
                 };
-                if num_str.starts_with('0') && num_str != "0" {
-                    return Err(ErroCli::dados(format!(
-                        "linha {num_linha}: índice de patamar não pode ter zero à esquerda: `{num_str}`"
-                    )));
-                }
-                let n: usize = num_str.parse().map_err(|_| {
-                    ErroCli::dados(format!(
-                        "linha {num_linha}: índice de patamar inválido: `{num_str}`"
-                    ))
-                })?;
-                if n == 0 {
-                    return Err(ErroCli::dados(format!(
-                        "linha {num_linha}: índice de patamar começa em 1"
-                    )));
-                }
+                let n = indice_de(num_linha, num_str, "patamar")?;
                 let entry = patamares_map.entry(n).or_default();
                 match campo {
                     "nome" => {
@@ -225,6 +324,15 @@ impl CavaDefinicao {
                         }
                         entry.regularizacao = Some(ler_num_linha(num_linha, chave, valor)?);
                     }
+                    "polilinha" => {
+                        if entry.polilinha.is_some() {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: chave repetida `{chave}`"
+                            )));
+                        }
+                        entry.polilinha = Some(ler_handle(num_linha, chave, valor)?);
+                        exige_esquema2.push((num_linha, chave.to_owned()));
+                    }
                     "vertice" => {
                         entry
                             .vertices
@@ -233,6 +341,43 @@ impl CavaDefinicao {
                     _ => {
                         return Err(ErroCli::dados(format!(
                             "linha {num_linha}: campo desconhecido em patamar: `{chave}`"
+                        )));
+                    }
+                }
+            } else if let Some(resto) = chave.strip_prefix("corte.") {
+                let Some((num_str, campo)) = resto.split_once('.') else {
+                    return Err(ErroCli::dados(format!(
+                        "linha {num_linha}: chave de corte inválida: `{chave}`"
+                    )));
+                };
+                let n = indice_de(num_linha, num_str, "corte")?;
+                exige_esquema2.push((num_linha, chave.to_owned()));
+                let entry = cortes_map.entry(n).or_default();
+                match campo {
+                    "nome" => {
+                        if entry.nome.is_some() {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: chave repetida `{chave}`"
+                            )));
+                        }
+                        entry.nome = Some(valor.to_owned());
+                    }
+                    "linha" => {
+                        if entry.linha.is_some() {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: chave repetida `{chave}`"
+                            )));
+                        }
+                        entry.linha = Some(ler_handle(num_linha, chave, valor)?);
+                    }
+                    "vertice" => {
+                        entry
+                            .vertices
+                            .push(parsear_vertice(num_linha, chave, valor)?);
+                    }
+                    _ => {
+                        return Err(ErroCli::dados(format!(
+                            "linha {num_linha}: campo desconhecido em corte: `{chave}`"
                         )));
                     }
                 }
@@ -261,6 +406,27 @@ impl CavaDefinicao {
                         }
                         simples.insert(chave.to_owned(), (num_linha, valor.to_owned()));
                     }
+                    "esquema" | "nome" | "fonte" => {
+                        if simples.contains_key(chave) {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: chave repetida `{chave}`"
+                            )));
+                        }
+                        if chave == "esquema" && valor != "1" && valor != "2" {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: `esquema` aceita só `1` ou `2`: «{valor}»"
+                            )));
+                        }
+                        if chave == "fonte" && !matches!(valor, "landxml" | "plano" | "desenho") {
+                            return Err(ErroCli::dados(format!(
+                                "linha {num_linha}: `fonte` aceita `landxml`, `plano` ou `desenho`: «{valor}»"
+                            )));
+                        }
+                        if chave != "esquema" {
+                            exige_esquema2.push((num_linha, chave.to_owned()));
+                        }
+                        simples.insert(chave.to_owned(), (num_linha, valor.to_owned()));
+                    }
                     _ => {
                         return Err(ErroCli::dados(format!(
                             "linha {num_linha}: chave desconhecida `{chave}`"
@@ -282,6 +448,20 @@ impl CavaDefinicao {
                 )));
             }
         }
+        for (esperado, &encontrado) in (1..=cortes_map.len()).zip(cortes_map.keys()) {
+            if esperado != encontrado {
+                return Err(ErroCli::dados(format!(
+                    "cortes fora de ordem ou com lacuna: esperado `corte.{esperado}`, encontrado `corte.{encontrado}`"
+                )));
+            }
+        }
+
+        let esquema_2 = simples.get("esquema").is_some_and(|(_, v)| v == "2");
+        if !esquema_2 && let Some((linha, chave)) = exige_esquema2.iter().min() {
+            return Err(ErroCli::dados(format!(
+                "linha {linha}: `{chave}` exige `esquema = 2`"
+            )));
+        }
 
         let landxml = simples
             .get("landxml")
@@ -290,57 +470,74 @@ impl CavaDefinicao {
         let sup_rocha = simples.get("superficie.rocha");
         let ter_cota = simples.get("terreno.cota");
         let roc_cota = simples.get("rocha.cota");
+        let fonte = simples.get("fonte").map(|(_, v)| v.as_str());
+        if let Some(f) = fonte {
+            validar_fonte(f, &simples)?;
+        }
 
-        let terreno = match (landxml.as_ref(), sup_terreno, ter_cota) {
-            (Some(arq), Some((_, nome)), None) => FonteSuperficieCava::LandXml {
-                arquivo: arq.clone(),
-                nome: nome.clone(),
-            },
-            (None, None, Some((ln, v))) => FonteSuperficieCava::Plano {
-                cota: ler_num_linha(*ln, "terreno.cota", v)?,
-            },
-            (Some(_), None, None) => {
+        let terreno = if fonte == Some("desenho") {
+            let Some((_, nome)) = sup_terreno else {
                 return Err(ErroCli::dados(
-                    "faltou `superficie.terreno` para o `landxml` informado",
+                    "`fonte = desenho` exige `superficie.terreno`",
                 ));
-            }
-            (None, Some(_), None) => {
-                return Err(ErroCli::dados(
-                    "faltou `landxml` para a `superficie.terreno` informada",
-                ));
-            }
-            (None, None, None) => {
-                return Err(ErroCli::dados(
-                    "informe `terreno.cota` ou `landxml` + `superficie.terreno`",
-                ));
-            }
-            _ => {
-                return Err(ErroCli::dados(
-                    "não misture `terreno.cota` com `landxml`/`superficie.terreno`",
-                ));
+            };
+            FonteSuperficieCava::Desenho { nome: nome.clone() }
+        } else {
+            match (landxml.as_ref(), sup_terreno, ter_cota) {
+                (Some(arq), Some((_, nome)), None) => FonteSuperficieCava::LandXml {
+                    arquivo: arq.clone(),
+                    nome: nome.clone(),
+                },
+                (None, None, Some((ln, v))) => FonteSuperficieCava::Plano {
+                    cota: ler_num_linha(*ln, "terreno.cota", v)?,
+                },
+                (Some(_), None, None) => {
+                    return Err(ErroCli::dados(
+                        "faltou `superficie.terreno` para o `landxml` informado",
+                    ));
+                }
+                (None, Some(_), None) => {
+                    return Err(ErroCli::dados(
+                        "faltou `landxml` para a `superficie.terreno` informada",
+                    ));
+                }
+                (None, None, None) => {
+                    return Err(ErroCli::dados(
+                        "informe `terreno.cota` ou `landxml` + `superficie.terreno`",
+                    ));
+                }
+                _ => {
+                    return Err(ErroCli::dados(
+                        "não misture `terreno.cota` com `landxml`/`superficie.terreno`",
+                    ));
+                }
             }
         };
 
-        let rocha = match (landxml.as_ref(), sup_rocha, roc_cota) {
-            (Some(arq), Some((_, nome)), None) => Some(FonteSuperficieCava::LandXml {
-                arquivo: arq.clone(),
-                nome: nome.clone(),
-            }),
-            (None, None, Some((ln, v))) => Some(FonteSuperficieCava::Plano {
-                cota: ler_num_linha(*ln, "rocha.cota", v)?,
-            }),
-            (Some(_), None, Some((ln, v))) => Some(FonteSuperficieCava::Plano {
-                cota: ler_num_linha(*ln, "rocha.cota", v)?,
-            }),
-            (None, Some(_), _) => {
-                return Err(ErroCli::dados("`superficie.rocha` exige `landxml`"));
+        let rocha = if fonte == Some("desenho") {
+            sup_rocha.map(|(_, nome)| FonteSuperficieCava::Desenho { nome: nome.clone() })
+        } else {
+            match (landxml.as_ref(), sup_rocha, roc_cota) {
+                (Some(arq), Some((_, nome)), None) => Some(FonteSuperficieCava::LandXml {
+                    arquivo: arq.clone(),
+                    nome: nome.clone(),
+                }),
+                (None, None, Some((ln, v))) => Some(FonteSuperficieCava::Plano {
+                    cota: ler_num_linha(*ln, "rocha.cota", v)?,
+                }),
+                (Some(_), None, Some((ln, v))) => Some(FonteSuperficieCava::Plano {
+                    cota: ler_num_linha(*ln, "rocha.cota", v)?,
+                }),
+                (None, Some(_), _) => {
+                    return Err(ErroCli::dados("`superficie.rocha` exige `landxml`"));
+                }
+                (_, Some(_), Some(_)) => {
+                    return Err(ErroCli::dados(
+                        "não misture `rocha.cota` com `superficie.rocha`",
+                    ));
+                }
+                (_, None, None) => None,
             }
-            (_, Some(_), Some(_)) => {
-                return Err(ErroCli::dados(
-                    "não misture `rocha.cota` com `superficie.rocha`",
-                ));
-            }
-            (_, None, None) => None,
         };
 
         let opt_num = |chave: &str| -> Result<Option<f64>, ErroCli> {
@@ -410,6 +607,7 @@ impl CavaDefinicao {
         };
 
         let mut patamares = Vec::with_capacity(patamares_map.len());
+        let mut polilinhas = Vec::with_capacity(patamares_map.len());
         let mut nomes_vistos: BTreeMap<String, usize> = BTreeMap::new();
         for (idx, r) in patamares_map {
             let cota = r.cota.ok_or_else(|| {
@@ -432,16 +630,427 @@ impl CavaDefinicao {
             }
             nomes_vistos.insert(nome.clone(), idx);
             let reg = r.regularizacao.unwrap_or(0.0);
+            polilinhas.push(r.polilinha);
             patamares.push(Patamar::novo(nome, r.vertices, cota).com_regularizacao(reg));
         }
 
+        let mut cortes = Vec::with_capacity(cortes_map.len());
+        let mut nomes_cortes: BTreeMap<String, usize> = BTreeMap::new();
+        for (idx, c) in cortes_map {
+            let nome = match c.nome {
+                Some(n) => n.trim().to_owned(),
+                None => {
+                    return Err(ErroCli::dados(format!(
+                        "corte {idx}: faltou `corte.{idx}.nome`"
+                    )));
+                }
+            };
+            if let Some(&outro) = nomes_cortes.get(&nome) {
+                return Err(ErroCli::dados(format!(
+                    "nome de corte repetido: «{nome}» (corte.{outro} e corte.{idx})"
+                )));
+            }
+            nomes_cortes.insert(nome.clone(), idx);
+            if c.vertices.len() < 2 {
+                return Err(ErroCli::dados(format!(
+                    "corte {idx}: são necessários pelo menos 2 vértices (`corte.{idx}.vertice`)"
+                )));
+            }
+            cortes.push(CorteDaCava {
+                nome,
+                linha: c.linha,
+                vertices: c.vertices,
+            });
+        }
+
         Ok(Self {
+            esquema: if esquema_2 { 2 } else { 1 },
+            nome: simples.get("nome").map(|(_, v)| v.clone()),
             terreno,
             rocha,
             parametros,
             patamares,
+            polilinhas,
+            cortes,
             avisos: Vec::new(),
         })
+    }
+
+    /// Texto canônico da definição, sempre no esquema 2 (seção 4 do plano). Números com vírgula
+    /// decimal e a representação mais curta que volta ao mesmo `f64`; o caminho do LandXML sai
+    /// como está na definição.
+    ///
+    /// Antes de escrever, recusa (erro de dados, com o campo na mensagem) o que o leitor não
+    /// aceita ou não devolve igual: mistura de fontes; nomes vazios, com quebra de linha ou com
+    /// espaço nas pontas (inclusive o nome da superfície do LandXML); caminho do LandXML vazio,
+    /// com quebra de linha, com espaço nas pontas ou não UTF-8; handles que não são 1 a 16 dígitos
+    /// hexadecimais maiúsculos; handles de polilinha em número diferente do de patamares; cortes
+    /// com menos de 2 vértices ou nome repetido; número não finito; cava sem patamar; e taludes
+    /// com tipo ou material diferentes dos que `ler` monta (`talude.solo` corte em solo,
+    /// `talude.rocha` corte em rocha, `talude.aterro` aterro em solo).
+    ///
+    /// Se devolve `Ok(texto)`, `ler(texto)` dá a definição de volta campo a campo, com os números
+    /// bit a bit. A única diferença é o `esquema`, que sai sempre 2 (regravar um CAVA antigo passa
+    /// a esquema 2). O caminho do LandXML volta igual quando é absoluto (ver `civil_cli.md`).
+    pub fn escrever(&self) -> Result<String, ErroCli> {
+        self.validar_escrita()?;
+        let mut s = String::from("esquema = 2\n");
+        if let Some(nome) = &self.nome {
+            s.push_str(&format!("nome = {nome}\n"));
+        }
+        let fonte = match &self.terreno {
+            FonteSuperficieCava::Desenho { .. } => "desenho",
+            FonteSuperficieCava::LandXml { .. } => "landxml",
+            FonteSuperficieCava::Plano { .. } => "plano",
+        };
+        s.push_str(&format!("fonte = {fonte}\n"));
+
+        let mut superficies = String::new();
+        let arquivo_terreno = linhas_da_superficie(&self.terreno, "terreno", &mut superficies);
+        let arquivo_rocha = match &self.rocha {
+            Some(r) => linhas_da_superficie(r, "rocha", &mut superficies),
+            None => None,
+        };
+        if let Some(arq) = arquivo_terreno.or(arquivo_rocha) {
+            s.push_str(&format!("landxml = {}\n", arq.display()));
+        }
+        s.push_str(&superficies);
+
+        let p = &self.parametros;
+        let t = &p.talude;
+        s.push_str(&format!(
+            "talude.solo = {}\n",
+            numero_do_texto(t.talude_solo.h_por_v())
+        ));
+        s.push_str(&format!(
+            "talude.rocha = {}\n",
+            numero_do_texto(t.talude_rocha.h_por_v())
+        ));
+        s.push_str(&format!(
+            "talude.aterro = {}\n",
+            numero_do_texto(t.talude_aterro.h_por_v())
+        ));
+        s.push_str(&format!(
+            "berma.solo.altura = {}\n",
+            numero_do_texto(t.bermas_solo.altura)
+        ));
+        s.push_str(&format!(
+            "berma.solo.largura = {}\n",
+            numero_do_texto(t.bermas_solo.largura)
+        ));
+        s.push_str(&format!(
+            "berma.rocha.altura = {}\n",
+            numero_do_texto(t.bermas_rocha.altura)
+        ));
+        s.push_str(&format!(
+            "berma.rocha.largura = {}\n",
+            numero_do_texto(t.bermas_rocha.largura)
+        ));
+        s.push_str(&format!(
+            "largura_transicao = {}\n",
+            numero_do_texto(t.largura_transicao)
+        ));
+        s.push_str(&format!("passo = {}\n", numero_do_texto(p.passo)));
+        s.push_str(&format!("flecha = {}\n", numero_do_texto(p.flecha)));
+        s.push_str(&format!(
+            "faixa_busca = {}\n",
+            numero_do_texto(p.faixa_busca)
+        ));
+
+        s.push('\n');
+        for (i, pat) in self.patamares.iter().enumerate() {
+            let n = i + 1;
+            s.push_str(&format!("patamar.{n}.nome = {}\n", pat.nome));
+            s.push_str(&format!(
+                "patamar.{n}.cota = {}\n",
+                numero_do_texto(pat.cota)
+            ));
+            s.push_str(&format!(
+                "patamar.{n}.regularizacao = {}\n",
+                numero_do_texto(pat.regularizacao)
+            ));
+            if let Some(Some(h)) = self.polilinhas.get(i) {
+                s.push_str(&format!("patamar.{n}.polilinha = {h}\n"));
+            }
+            for v in &pat.contorno {
+                s.push_str(&format!("patamar.{n}.vertice = {}\n", vertice_do_texto(*v)));
+            }
+        }
+
+        s.push('\n');
+        for (i, c) in self.cortes.iter().enumerate() {
+            let n = i + 1;
+            s.push_str(&format!("corte.{n}.nome = {}\n", c.nome));
+            if let Some(h) = &c.linha {
+                s.push_str(&format!("corte.{n}.linha = {h}\n"));
+            }
+            for v in &c.vertices {
+                s.push_str(&format!("corte.{n}.vertice = {}\n", vertice_do_texto(*v)));
+            }
+        }
+        Ok(s)
+    }
+
+    /// As recusas de `escrever`, na ordem do texto. Cada mensagem diz o campo ofensor.
+    fn validar_escrita(&self) -> Result<(), ErroCli> {
+        if let Some(nome) = &self.nome {
+            validar_nome("`nome` da cava", nome)?;
+        }
+        validar_mistura_de_fontes(&self.terreno, self.rocha.as_ref())?;
+        validar_fonte_da_escrita("terreno", &self.terreno)?;
+        if let Some(r) = &self.rocha {
+            validar_fonte_da_escrita("rocha", r)?;
+        }
+
+        let p = &self.parametros;
+        let t = &p.talude;
+        finito("passo", p.passo)?;
+        finito("flecha", p.flecha)?;
+        finito("faixa_busca", p.faixa_busca)?;
+        finito("largura_transicao", t.largura_transicao)?;
+        finito("talude.solo", t.talude_solo.h_por_v())?;
+        finito("talude.rocha", t.talude_rocha.h_por_v())?;
+        finito("talude.aterro", t.talude_aterro.h_por_v())?;
+        finito("berma.solo.altura", t.bermas_solo.altura)?;
+        finito("berma.solo.largura", t.bermas_solo.largura)?;
+        finito("berma.rocha.altura", t.bermas_rocha.altura)?;
+        finito("berma.rocha.largura", t.bermas_rocha.largura)?;
+        if (t.bermas_solo.altura > 0.0) != (t.bermas_solo.largura > 0.0) {
+            return Err(ErroCli::dados(
+                "`berma.solo.altura` e `berma.solo.largura` devem ser informadas juntas",
+            ));
+        }
+        if (t.bermas_rocha.altura > 0.0) != (t.bermas_rocha.largura > 0.0) {
+            return Err(ErroCli::dados(
+                "`berma.rocha.altura` e `berma.rocha.largura` devem ser informadas juntas",
+            ));
+        }
+        validar_tipo_do_talude(
+            "talude.solo",
+            &t.talude_solo,
+            TipoTalude::Corte,
+            Material::Solo,
+        )?;
+        validar_tipo_do_talude(
+            "talude.rocha",
+            &t.talude_rocha,
+            TipoTalude::Corte,
+            Material::Rocha,
+        )?;
+        validar_tipo_do_talude(
+            "talude.aterro",
+            &t.talude_aterro,
+            TipoTalude::Aterro,
+            Material::Solo,
+        )?;
+
+        if self.patamares.is_empty() {
+            return Err(ErroCli::dados("a cava não tem nenhum patamar"));
+        }
+        if self.polilinhas.len() != self.patamares.len() {
+            return Err(ErroCli::dados(format!(
+                "há {} handle(s) de polilinha para {} patamar(es): um por patamar",
+                self.polilinhas.len(),
+                self.patamares.len()
+            )));
+        }
+        let mut nomes_patamar: BTreeSet<&str> = BTreeSet::new();
+        for (i, pat) in self.patamares.iter().enumerate() {
+            let n = i + 1;
+            validar_nome(&format!("`patamar.{n}.nome`"), &pat.nome)?;
+            if !nomes_patamar.insert(pat.nome.as_str()) {
+                return Err(ErroCli::dados(format!(
+                    "nome de patamar repetido: «{}»",
+                    pat.nome
+                )));
+            }
+            finito(&format!("patamar.{n}.cota"), pat.cota)?;
+            finito(&format!("patamar.{n}.regularizacao"), pat.regularizacao)?;
+            if pat.contorno.len() < 3 {
+                return Err(ErroCli::dados(format!(
+                    "patamar {n}: são necessários pelo menos 3 vértices (`patamar.{n}.vertice`)"
+                )));
+            }
+            for v in &pat.contorno {
+                finito_ponto(&format!("patamar.{n}.vertice"), *v)?;
+            }
+            if let Some(Some(h)) = self.polilinhas.get(i) {
+                validar_handle(&format!("`patamar.{n}.polilinha`"), h)?;
+            }
+        }
+
+        let mut nomes_corte: BTreeSet<&str> = BTreeSet::new();
+        for (i, c) in self.cortes.iter().enumerate() {
+            let n = i + 1;
+            validar_nome(&format!("`corte.{n}.nome`"), &c.nome)?;
+            if !nomes_corte.insert(c.nome.as_str()) {
+                return Err(ErroCli::dados(format!(
+                    "nome de corte repetido: «{}»",
+                    c.nome
+                )));
+            }
+            if c.vertices.len() < 2 {
+                return Err(ErroCli::dados(format!(
+                    "corte {n}: são necessários pelo menos 2 vértices (`corte.{n}.vertice`)"
+                )));
+            }
+            for v in &c.vertices {
+                finito_ponto(&format!("corte.{n}.vertice"), *v)?;
+            }
+            if let Some(h) = &c.linha {
+                validar_handle(&format!("`corte.{n}.linha`"), h)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Nome que o texto guarda inteiro: não vazio, sem quebra de linha e sem espaço nas pontas
+/// (o leitor corta a linha e o valor nas pontas).
+fn validar_nome(campo: &str, nome: &str) -> Result<(), ErroCli> {
+    if nome.is_empty() {
+        return Err(ErroCli::dados(format!("{campo} não pode ser vazio")));
+    }
+    if nome.contains(['\n', '\r']) {
+        return Err(ErroCli::dados(format!(
+            "{campo} não pode ter quebra de linha: «{}»",
+            nome.escape_debug()
+        )));
+    }
+    if nome.trim() != nome {
+        return Err(ErroCli::dados(format!(
+            "{campo} não pode ter espaço no começo ou no fim: «{nome}»"
+        )));
+    }
+    Ok(())
+}
+
+/// Handle de polilinha ou de linha: 1 a 16 dígitos hexadecimais, em maiúsculas.
+fn validar_handle(campo: &str, h: &str) -> Result<(), ErroCli> {
+    let valido = (1..=16).contains(&h.len())
+        && h.chars()
+            .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c));
+    if valido {
+        Ok(())
+    } else {
+        Err(ErroCli::dados(format!(
+            "{campo} deve ser um handle hexadecimal de 1 a 16 dígitos, em maiúsculas: «{h}»"
+        )))
+    }
+}
+
+fn finito(campo: &str, valor: f64) -> Result<(), ErroCli> {
+    if valor.is_finite() {
+        Ok(())
+    } else {
+        Err(ErroCli::dados(format!(
+            "`{campo}` não é um número finito: «{valor}»"
+        )))
+    }
+}
+
+fn finito_ponto(campo: &str, p: Ponto2) -> Result<(), ErroCli> {
+    finito(campo, p.x)?;
+    finito(campo, p.y)
+}
+
+/// O texto guarda só a razão H:V de cada talude: `ler` monta tipo e material fixos (`talude.solo`
+/// corte em solo, `talude.rocha` corte em rocha, `talude.aterro` aterro em solo). Talude com outro
+/// tipo ou material volta diferente na leitura, então é recusado.
+fn validar_tipo_do_talude(
+    campo: &str,
+    talude: &Talude,
+    tipo: TipoTalude,
+    material: Material,
+) -> Result<(), ErroCli> {
+    if talude.tipo() == tipo && talude.material() == material {
+        return Ok(());
+    }
+    let esperado = match (tipo, material) {
+        (TipoTalude::Corte, Material::Solo) => "corte em solo",
+        (TipoTalude::Corte, Material::Rocha) => "corte em rocha",
+        (TipoTalude::Aterro, Material::Solo) => "aterro em solo",
+        _ => "o tipo e o material que `ler` monta",
+    };
+    Err(ErroCli::dados(format!(
+        "`{campo}` deve ser {esperado}: o texto guarda só a razão H:V, e `ler` monta esse talude assim"
+    )))
+}
+
+/// Combinações de fonte que o leitor não aceita ou não devolve iguais (ver `validar_fonte`).
+fn validar_mistura_de_fontes(
+    terreno: &FonteSuperficieCava,
+    rocha: Option<&FonteSuperficieCava>,
+) -> Result<(), ErroCli> {
+    use FonteSuperficieCava as F;
+    let erro = |m: String| Err(ErroCli::dados(m));
+    match (terreno, rocha) {
+        (F::Desenho { .. }, Some(F::Plano { .. })) => erro(
+            "`fonte = desenho` proíbe `rocha.cota`: a rocha por cota não combina com o terreno do desenho".to_owned(),
+        ),
+        (F::Desenho { .. }, Some(F::LandXml { .. })) => erro(
+            "`fonte = desenho` proíbe `landxml`: a rocha de LandXML não combina com o terreno do desenho".to_owned(),
+        ),
+        (F::Plano { .. }, Some(F::Desenho { .. })) => erro(
+            "`fonte = plano` proíbe `superficie.rocha`: a rocha do desenho não combina com o terreno por cota".to_owned(),
+        ),
+        (F::Plano { .. }, Some(F::LandXml { .. })) => erro(
+            "`fonte = plano` proíbe `landxml`: a rocha de LandXML não combina com o terreno por cota".to_owned(),
+        ),
+        (F::LandXml { .. }, Some(F::Desenho { .. })) => erro(
+            "`superficie.rocha` do desenho não combina com o terreno de LandXML: a leitura não a devolve igual".to_owned(),
+        ),
+        (F::LandXml { arquivo: a, .. }, Some(F::LandXml { arquivo: b, .. })) if a != b => erro(
+            format!(
+                "terreno e rocha em LandXML diferentes («{}» e «{}»): a definição guarda um só `landxml`",
+                a.display(),
+                b.display()
+            ),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Nomes, caminhos e cotas de uma fonte, do jeito que o texto guarda.
+fn validar_fonte_da_escrita(papel: &str, fonte: &FonteSuperficieCava) -> Result<(), ErroCli> {
+    match fonte {
+        FonteSuperficieCava::Desenho { nome } => {
+            validar_nome(&format!("o nome de `superficie.{papel}`"), nome)
+        }
+        FonteSuperficieCava::LandXml { arquivo, nome } => {
+            validar_nome(&format!("o nome de `superficie.{papel}`"), nome)?;
+            let Some(texto) = arquivo.to_str() else {
+                return Err(ErroCli::dados(format!(
+                    "o caminho do LandXML não é texto UTF-8: «{}»",
+                    arquivo.display()
+                )));
+            };
+            validar_nome("o caminho do LandXML", texto)
+        }
+        FonteSuperficieCava::Plano { cota } => finito(&format!("{papel}.cota"), *cota),
+    }
+}
+
+/// Escreve as linhas de uma superfície (`superficie.<papel>` ou `<papel>.cota`) e devolve o
+/// caminho do LandXML, se houver.
+fn linhas_da_superficie<'a>(
+    fonte: &'a FonteSuperficieCava,
+    papel: &str,
+    linhas: &mut String,
+) -> Option<&'a Path> {
+    match fonte {
+        FonteSuperficieCava::Desenho { nome } => {
+            linhas.push_str(&format!("superficie.{papel} = {nome}\n"));
+            None
+        }
+        FonteSuperficieCava::LandXml { arquivo, nome } => {
+            linhas.push_str(&format!("superficie.{papel} = {nome}\n"));
+            Some(arquivo.as_path())
+        }
+        FonteSuperficieCava::Plano { cota } => {
+            linhas.push_str(&format!("{papel}.cota = {}\n", numero_do_texto(*cota)));
+            None
+        }
     }
 }
 
@@ -518,12 +1127,18 @@ fn carregar_superficies(def: &CavaDefinicao) -> Result<(Tin, Option<Tin>), ErroC
     let terreno = match &def.terreno {
         FonteSuperficieCava::LandXml { arquivo, nome } => ler_xml(arquivo, nome, "terreno")?,
         FonteSuperficieCava::Plano { cota } => tin_plano(limites, *cota)?,
+        FonteSuperficieCava::Desenho { .. } => {
+            return Err(ErroCli::dados(ERRO_DESENHO_FORA_DO_CAD));
+        }
     };
     let rocha = match &def.rocha {
         Some(FonteSuperficieCava::LandXml { arquivo, nome }) => {
             Some(ler_xml(arquivo, nome, "rocha")?)
         }
         Some(FonteSuperficieCava::Plano { cota }) => Some(tin_plano(limites, *cota)?),
+        Some(FonteSuperficieCava::Desenho { .. }) => {
+            return Err(ErroCli::dados(ERRO_DESENHO_FORA_DO_CAD));
+        }
         None => None,
     };
     Ok((terreno, rocha))
@@ -806,11 +1421,26 @@ fn formatar_aviso_volume_cava(a: &AvisoVolumeCava) -> String {
 }
 
 /// Executa o cálculo completo da cava, volumes e conferência por fatias a partir de [`CavaDefinicao`].
+///
+/// Lê as superfícies de arquivo (LandXML ou plano). Com `fonte = desenho`, devolve o erro de
+/// dados de `ERRO_DESENHO_FORA_DO_CAD`: quem tem as superfícies do CAD chama
+/// [`calcular_cava_com_superficies`].
 pub fn calcular_cava_definicao(
     def: &CavaDefinicao,
     passo_conferencia: f64,
 ) -> Result<ResultadoCava, ErroCli> {
     let (terreno, rocha) = carregar_superficies(def)?;
+    calcular_cava_com_superficies(def, terreno, rocha, passo_conferencia)
+}
+
+/// O cálculo da cava com as superfícies já prontas (terreno e rocha, em `Tin`), para quem as
+/// obtém de outra fonte, como as superfícies nativas do desenho.
+pub fn calcular_cava_com_superficies(
+    def: &CavaDefinicao,
+    terreno: Tin,
+    rocha: Option<Tin>,
+    passo_conferencia: f64,
+) -> Result<ResultadoCava, ErroCli> {
     let origem = terreno.origem();
     let patamares_locais: Vec<Patamar> = def
         .patamares
@@ -886,6 +1516,94 @@ pub fn terreno_final_da_cava(
 ) -> Result<(Tin, AvisosColagem), ErroCli> {
     colar(terreno, cava.escavacao())
         .map_err(|e| ErroCli::dados(format!("colagem da cava no terreno: {e}")))
+}
+
+/// Corte de uma polilinha (em `(E, N)`) pelas superfícies da cava.
+#[derive(Debug, Clone)]
+pub struct CorteCalculado {
+    /// Comprimento do corte (soma dos trechos que entraram), em metros.
+    pub comprimento: f64,
+    /// Perfis do terreno: `x` é a distância ao longo do corte e `y` a cota.
+    pub terreno: Vec<Polilinha2>,
+    /// Perfis da rocha (vazio sem superfície de rocha).
+    pub rocha: Vec<Polilinha2>,
+    /// Perfis da superfície de escavação.
+    pub escavacao: Vec<Polilinha2>,
+    /// Área de corte entre o terreno e a escavação ao longo do corte, em m².
+    pub area_corte: f64,
+}
+
+/// Corta uma superfície por um trecho de `a` a `b` (globais) e soma `deslocamento` ao `x` dos
+/// perfis, para que `x` seja a distância ao longo do corte inteiro.
+fn cortar_superficie(
+    tin: &Tin,
+    a: Ponto2,
+    b: Ponto2,
+    deslocamento: f64,
+) -> Result<Vec<Polilinha2>, ErroCli> {
+    let origem = tin.origem();
+    let perfis = tin
+        .cortar(origem.para_local2(a), origem.para_local2(b))
+        .map_err(|e| ErroCli::dados(format!("corte: {e}")))?;
+    Ok(perfis
+        .into_iter()
+        .map(|linha| {
+            linha
+                .into_iter()
+                .map(|p| Ponto2::novo(p.x + deslocamento, p.y))
+                .collect()
+        })
+        .collect())
+}
+
+/// Corta a cava por uma polilinha em planta (`vertices` em `(E, N)`, dois ou mais). Cada trecho
+/// corta o terreno, a rocha e a escavação; os perfis de trechos diferentes não se emendam. Um
+/// trecho de até `tol::COMPRIMENTO` (inclusive) é pulado; sem trecho que sobre, é erro de dados.
+pub fn cortar_cava(res: &ResultadoCava, vertices: &[Ponto2]) -> Result<CorteCalculado, ErroCli> {
+    if vertices.len() < 2 {
+        return Err(ErroCli::dados(
+            "corte: são necessários pelo menos 2 vértices",
+        ));
+    }
+    let mut comprimento = 0.0;
+    let mut trechos_usados = 0usize;
+    let mut terreno: Vec<Polilinha2> = Vec::new();
+    let mut rocha: Vec<Polilinha2> = Vec::new();
+    let mut escavacao: Vec<Polilinha2> = Vec::new();
+    let mut area_corte = 0.0;
+    for par in vertices.windows(2) {
+        let [a, b] = *par else {
+            continue;
+        };
+        let trecho = a.distancia(b);
+        // «≤», como `Tin::cortar` (`SegmentoNulo`): um trecho de exatos `tol::COMPRIMENTO` não
+        // derruba o corte inteiro
+        if trecho <= tol::COMPRIMENTO {
+            continue;
+        }
+        let t = cortar_superficie(&res.terreno, a, b, comprimento)?;
+        let r = match res.rocha.as_ref() {
+            Some(rocha_tin) => cortar_superficie(rocha_tin, a, b, comprimento)?,
+            None => Vec::new(),
+        };
+        let e = cortar_superficie(res.cava.escavacao(), a, b, comprimento)?;
+        area_corte += area_corte_na_fatia(&t, &e);
+        terreno.extend(t);
+        rocha.extend(r);
+        escavacao.extend(e);
+        comprimento += trecho;
+        trechos_usados += 1;
+    }
+    if trechos_usados == 0 {
+        return Err(ErroCli::dados("corte sem comprimento"));
+    }
+    Ok(CorteCalculado {
+        comprimento,
+        terreno,
+        rocha,
+        escavacao,
+        area_corte,
+    })
 }
 
 /// Gera texto LandXML contendo a superfície da cava (e opcionalmente o terreno final).

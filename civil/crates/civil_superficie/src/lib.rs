@@ -31,6 +31,7 @@
 //! a essa borda; as trocas de cota acima de `tol::COMPRIMENTO` são contadas.
 #![forbid(unsafe_code)]
 
+mod borda;
 mod colagem;
 mod corte;
 mod envoltoria;
@@ -41,6 +42,7 @@ mod tin;
 
 use civil_base::{Ponto2, Ponto3, Retangulo};
 
+pub use borda::bordas_externas;
 pub use colagem::{AvisosColagem, colar};
 pub use corte::Polilinha2;
 pub use envoltoria::{AvisosEnvoltoria, envoltoria_inferior};

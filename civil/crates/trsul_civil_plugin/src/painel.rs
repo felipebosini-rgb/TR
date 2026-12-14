@@ -481,7 +481,21 @@ pub(crate) fn painel_cava(cava_csv: &str, situacao: &str) -> PanelDef {
         .with_control(DialogControl::Button {
             id: "recalcular_cava".to_owned(),
             label: "Recalcular".to_owned(),
-            action: Some("TRS_CAVAVOLUMES".to_owned()),
+            action: Some("TRS_CAVAVOLUMES_RECALCULAR".to_owned()),
+            align_h: None,
+            width: None,
+        })
+        .with_control(DialogControl::Button {
+            id: "terreno_final_cava".to_owned(),
+            label: "Terreno final".to_owned(),
+            action: Some("TRS_CAVATERRENOFINAL_PAINEL".to_owned()),
+            align_h: None,
+            width: None,
+        })
+        .with_control(DialogControl::Button {
+            id: "exportar_csv_cava".to_owned(),
+            label: "Exportar CSV".to_owned(),
+            action: Some("TRS_CAVAVOLUMES_CSV".to_owned()),
             align_h: None,
             width: None,
         })

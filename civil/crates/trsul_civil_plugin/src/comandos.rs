@@ -11,6 +11,9 @@ use crate::bim;
 use crate::bim_prancha;
 use crate::canal;
 use crate::cava;
+use crate::cava_janela;
+use crate::cava_secao;
+use crate::cava_volumes;
 use crate::ensecadeira;
 use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
@@ -57,6 +60,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     cava::COMANDO_CAVA,
     cava::COMANDO_SECAO,
     cava::COMANDO_VOLUMES,
+    cava_volumes::COMANDO_TERRENO,
     bim::COMANDO_BIM,
     bim::COMANDO_PILAR,
     bim::COMANDO_VIGA,
@@ -255,15 +259,59 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         return true;
     }
     if cmd.eq_ignore_ascii_case(cava::COMANDO_CAVA) {
-        cava::executar_cava(host);
+        cava_janela::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_janela::COMANDO_ABRIR) {
+        cava_janela::abrir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_janela::COMANDO_CONTORNOS) {
+        cava_janela::contornos(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_janela::COMANDO_EXECUTAR) {
+        cava_janela::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(cava::COMANDO_SECAO) {
-        cava::executar_secao(host);
+        cava_secao::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_secao::COMANDO_SECAO_SELECIONAR) {
+        cava_secao::selecionar_escolhida(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_secao::COMANDO_SECAO_EXECUTAR) {
+        cava_secao::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(cava::COMANDO_VOLUMES) {
-        cava::executar_volumes(host);
+        cava_volumes::despachar_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_VOLUMES_EXECUTAR) {
+        cava_volumes::executar_volumes_escolhida(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_VOLUMES_RECALCULAR) {
+        cava_volumes::recalcular_volumes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_VOLUMES_CSV) {
+        cava_volumes::exportar_csv_cava(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_TERRENO) {
+        cava_volumes::despachar_terreno(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_TERRENO_EXECUTAR) {
+        cava_volumes::executar_terreno_escolhida(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(cava_volumes::COMANDO_TERRENO_PAINEL) {
+        cava_volumes::terreno_do_painel(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(bim::COMANDO_BIM) {

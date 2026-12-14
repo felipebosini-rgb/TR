@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 
 use ocs_plugin_api::dialog::{DialogValue, PanelDef};
+use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
+use ocs_plugin_api::host::document::types::Vector3;
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
     ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, SolidOperation,
-    TableOperation, XRecordEntry,
+    TableOperation, XRecord, XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -95,6 +97,78 @@ pub(crate) struct FakeHost {
     pub(crate) desenhadas: Vec<Handle>,
     /// Seleção pedida a cada `set_selection`, na ordem (a lista inteira, não só o tamanho).
     pub(crate) selecoes_pedidas: Vec<Vec<Handle>>,
+    /// Título de cada janela aberta por `start_interactive`, na ordem (vazio se não for janela).
+    pub(crate) titulos: Vec<String>,
+    /// `LANDXMLIMPORT` cria uma TIN com o nome do `<Surface name="…">` do arquivo e responde
+    /// `completed` (a base aceita a superfície).
+    pub(crate) importa_superficie: bool,
+    /// Como `importa_superficie`, mas cria a superfície duas vezes (a base duplica o nome).
+    pub(crate) duplica_superficie: bool,
+    /// Cota mínima (z) dos pontos do LandXML que `importa_superficie` leu, por nome da superfície.
+    pub(crate) zmin_xml: BTreeMap<String, f64>,
+}
+
+/// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
+/// decodificar duas vezes (`&amp;lt;` vira `&lt;`, não `<`).
+fn desescapar_xml(texto: &str) -> String {
+    texto
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+impl FakeHost {
+    /// Caso `importa_superficie` ou `duplica_superficie`: lê o nome da superfície no LandXML da
+    /// linha `LANDXMLIMPORT "<caminho>"` e cria a TIN plana no desenho.
+    fn importa_superficies_do_landxml(&mut self, line: &str) -> Result<(), String> {
+        let caminho = line
+            .split('"')
+            .nth(1)
+            .ok_or_else(|| "linha sem caminho".to_owned())?;
+        let xml = std::fs::read_to_string(caminho).map_err(|e| e.to_string())?;
+        let nome = xml
+            .split("<Surface ")
+            .nth(1)
+            .and_then(|resto| resto.split("name=\"").nth(1))
+            .and_then(|resto| resto.split('"').next())
+            .ok_or_else(|| "o LandXML não tem superfície".to_owned())?;
+        let nome = desescapar_xml(nome);
+        // Cota mínima: o terceiro número (N E Z) de cada `<P id="…">` do arquivo.
+        let zmin = xml
+            .split("<P ")
+            .skip(1)
+            .filter_map(|trecho| trecho.split_once('>').map(|(_, resto)| resto))
+            .filter_map(|texto| texto.split("</P>").next())
+            .filter_map(|valor| {
+                valor
+                    .split_whitespace()
+                    .nth(2)
+                    .and_then(|z| z.parse::<f64>().ok())
+            })
+            .fold(f64::INFINITY, f64::min);
+        self.zmin_xml.insert(nome.clone(), zmin);
+        let vertices = [
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(10.0, 0.0, 0.0),
+            Vector3::new(10.0, 10.0, 0.0),
+            Vector3::new(0.0, 10.0, 0.0),
+        ];
+        let vezes = if self.duplica_superficie { 2 } else { 1 };
+        for _ in 0..vezes {
+            add_tin_surface_from_triangles(
+                &mut self.doc,
+                &nome,
+                &vertices,
+                &[[0, 1, 2], [0, 2, 3]],
+                &[false, false],
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 impl HostApi for FakeHost {
@@ -223,6 +297,8 @@ impl HostApi for FakeHost {
 
     fn start_interactive(&mut self, command: Box<dyn InteractiveCommand>) {
         self.janelas += 1;
+        self.titulos
+            .push(command.modal_dialog().map(|d| d.title).unwrap_or_default());
         self.janela_aberta = Some(command);
     }
 
@@ -361,15 +437,42 @@ impl HostApi for FakeHost {
         self.selecao.clone()
     }
 
+    fn delete_xrecord(&mut self, _dictionary_path: &[&str], name: &str) -> Result<XRecord, String> {
+        self.eventos.push(format!("delete_xrecord:{name}"));
+        let entradas = self
+            .xrecords
+            .remove(name)
+            .ok_or_else(|| format!("XRecord «{name}» não existe"))?;
+        let mut registro = XRecord::new();
+        registro.name = name.to_owned();
+        registro.entries = entradas;
+        Ok(registro)
+    }
+
     fn run_command(&mut self, request: CommandRequest) -> Result<CommandOutcome, String> {
         self.eventos.push("run_command".to_owned());
         self.sequencia.push("run_command".to_owned());
+        let linha_landxml = match &request {
+            CommandRequest::Run { line } if line.starts_with("LANDXMLIMPORT") => Some(line.clone()),
+            _ => None,
+        };
         self.comandos.push(request);
         if let Some(arquivo) = &self.arquivo_do_comando {
             std::fs::write(arquivo, b"%PDF-1.4\n").map_err(|e| e.to_string())?;
         }
         if let Some(proxima) = self.fila_comando.pop_front() {
             return proxima;
+        }
+        if let Some(line) = linha_landxml {
+            if self.importa_superficie || self.duplica_superficie {
+                self.importa_superficies_do_landxml(&line)?;
+            }
+            if self.resposta_comando.is_none() {
+                return Ok(CommandOutcome {
+                    status: "completed".to_owned(),
+                    ..CommandOutcome::default()
+                });
+            }
         }
         self.resposta_comando
             .clone()
@@ -423,7 +526,6 @@ pub(crate) const PLANO_XML: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/d
 
 /// Põe no desenho uma linha com o carimbo `classe` (como o comando deixaria), e devolve o handle.
 pub(crate) fn marcar(host: &mut FakeHost, classe: &str) -> Handle {
-    use ocs_plugin_api::host::document::types::Vector3;
     use ocs_plugin_api::host::{XDataValue, document::entities::Line};
     let linha = Line::from_points(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0));
     let handle = host.add_entity(EntityType::Line(linha));
