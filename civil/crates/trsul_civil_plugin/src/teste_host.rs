@@ -80,6 +80,8 @@ pub(crate) struct FakeHost {
     pub(crate) caminho: Option<PathBuf>,
     /// Janelas abertas por `start_interactive`, na conta.
     pub(crate) janelas: usize,
+    /// Última janela aberta por `start_interactive` (para inspecionar o diálogo e responder).
+    pub(crate) janela_aberta: Option<Box<dyn InteractiveCommand>>,
 }
 
 impl HostApi for FakeHost {
@@ -201,8 +203,9 @@ impl HostApi for FakeHost {
         self.erros.push(msg.to_owned());
     }
 
-    fn start_interactive(&mut self, _command: Box<dyn InteractiveCommand>) {
+    fn start_interactive(&mut self, command: Box<dyn InteractiveCommand>) {
         self.janelas += 1;
+        self.janela_aberta = Some(command);
     }
 
     fn plugin_state_any(&self, _plugin_id: &str) -> Option<&(dyn Any + Send + Sync)> {

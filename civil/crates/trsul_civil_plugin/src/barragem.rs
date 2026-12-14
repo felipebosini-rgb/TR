@@ -35,8 +35,11 @@ use crate::pulso::com_pulso;
 pub(crate) const COMANDO: &str = "TRS_BARRAGEM";
 /// Comando interno que grava o projeto, calcula o corredor e desenha a planta.
 pub(crate) const COMANDO_EXECUTAR: &str = "TRS_BARRAGEM_EXECUTAR";
+/// Comando interno: abre a janela de parâmetros da barragem escolhida na lista (ou nova).
+pub(crate) const COMANDO_ABRIR: &str = "TRS_BARRAGEM_ABRIR";
 
 const ROTULO_DESFAZER: &str = "TRSul: barragem";
+const OPCAO_NOVA: &str = "(nova barragem)";
 const ID_ZONAS: &str = "barragem.zonas";
 const LOTE: usize = 5000;
 
@@ -94,7 +97,10 @@ pub(crate) struct DadosBarragem {
     pub(crate) zonas: Vec<Vec<String>>,
 }
 
-static PENDENTE_BARRAGEM: Guarda<DadosBarragem> = Mutex::new(None);
+/// Pedido da janela: id da barragem editada (`None` = nova) e os campos digitados.
+static PENDENTE_BARRAGEM: Guarda<(Option<String>, DadosBarragem)> = Mutex::new(None);
+/// Barragem escolhida na lista de `TRS_BARRAGEM` (`None` = nova), até `TRS_BARRAGEM_ABRIR`.
+static PENDENTE_ABRIR_BARRAGEM: Guarda<Option<String>> = Mutex::new(None);
 
 fn lido<'a>(d: &'a DadosBarragem, id: &str) -> &'a str {
     d.campos.get(id).map_or("", |v| v.trim())
@@ -163,9 +169,25 @@ pub(crate) fn nomes_no_texto(texto: &str) -> Vec<String> {
         .collect()
 }
 
+/// Pré-preenche a janela com a barragem `alvo_id` (ou a primeira, se `None`).
 pub(crate) fn padroes(texto: &str, alvo_id: Option<&str>) -> DadosBarragem {
     let ids = ids_de_barragens(texto);
     let id_opt = alvo_id.or_else(|| ids.first().map(String::as_str));
+    campos_de(texto, id_opt)
+}
+
+/// Janela de barragem nova: campos vazios, com as superfícies e o eixo globais do projeto e o
+/// nome sugerido `Barragem N+1` (N = barragens que já existem).
+pub(crate) fn padroes_nova(texto: &str) -> DadosBarragem {
+    let n = ids_de_barragens(texto).len();
+    let mut dados = campos_de(texto, None);
+    dados
+        .campos
+        .insert("nome".to_owned(), format!("Barragem {}", n + 1));
+    dados
+}
+
+fn campos_de(texto: &str, id_opt: Option<&str>) -> DadosBarragem {
     let mut campos = BTreeMap::new();
     for (campo, _) in CAMPOS {
         let v = match campo {
@@ -210,6 +232,45 @@ pub(crate) fn padroes(texto: &str, alvo_id: Option<&str>) -> DadosBarragem {
     }
 
     DadosBarragem { campos, zonas }
+}
+
+/// Confere se a janela pode gravar no alvo escolhido. Editar (`Some(id)`) tem de manter o nome
+/// salvo: renomear não é suportado. Criar (`None`) não pode repetir o nome de uma barragem que
+/// já existe, senão ela seria sobrescrita.
+pub(crate) fn conferir_alvo(
+    texto: &str,
+    alvo: Option<&str>,
+    nome_digitado: &str,
+) -> Result<(), String> {
+    let nome = nome_digitado.trim();
+    if nome.is_empty() {
+        // `aplicar` recusa o nome vazio com a mensagem própria.
+        return Ok(());
+    }
+    match alvo {
+        Some(id) => {
+            let salvo =
+                valor(texto, &format!("barragem.{id}.nome")).unwrap_or_else(|| id.to_owned());
+            if nome == salvo {
+                Ok(())
+            } else {
+                Err(format!(
+                    "renomear barragem ainda não é suportado: mantenha o nome «{salvo}». Para \
+                     criar outra, rode {COMANDO} e escolha «{OPCAO_NOVA}»"
+                ))
+            }
+        }
+        None => {
+            let id = id_para_nome(texto, nome);
+            if ids_de_barragens(texto).contains(&id) {
+                Err(format!(
+                    "já existe a barragem «{nome}»; para editá-la, rode {COMANDO} e escolha-a na lista"
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
 }
 
 pub(crate) fn aplicar(d: &DadosBarragem, base: &str) -> Result<(String, String), String> {
@@ -417,6 +478,8 @@ fn grupo(id: &str, titulo: &str, controles: Vec<DialogControl>) -> DialogRow {
 #[derive(Debug)]
 struct JanelaBarragem {
     dados: DadosBarragem,
+    /// Id da barragem que a janela edita; `None` = barragem nova.
+    alvo: Option<String>,
 }
 
 impl JanelaBarragem {
@@ -508,11 +571,69 @@ impl InteractiveCommand for JanelaBarragem {
                     Some(DialogValue::Table(linhas)) => linhas.clone(),
                     _ => Vec::new(),
                 };
-                guardar(&PENDENTE_BARRAGEM, Ok(DadosBarragem { campos, zonas }));
+                let alvo = self.alvo.clone();
+                guardar(
+                    &PENDENTE_BARRAGEM,
+                    Ok((alvo, DadosBarragem { campos, zonas })),
+                );
                 CommandStep::Dispatch(COMANDO_EXECUTAR.into())
             }
             DialogResponse::Cancelled => CommandStep::Cancel,
         }
+    }
+}
+
+/// Janela 1 de `TRS_BARRAGEM` quando já há barragens no desenho: escolher qual editar ou criar
+/// uma nova. A escolha segue para `TRS_BARRAGEM_ABRIR`.
+#[derive(Debug)]
+struct JanelaEscolherBarragem {
+    /// `(id, nome)` de cada barragem, na ordem do texto do projeto.
+    opcoes: Vec<(String, String)>,
+}
+
+impl JanelaEscolherBarragem {
+    fn def(&self) -> DialogDef {
+        let mut lista: Vec<String> = self.opcoes.iter().map(|(_, nome)| nome.clone()).collect();
+        lista.push(OPCAO_NOVA.to_owned());
+        DialogDef::new("TRSul: barragens do desenho")
+            .with_row(DialogRow::single(DialogControl::InfoText {
+                text: "Escolha uma barragem para editar ou crie uma nova.".into(),
+                align_h: None,
+            }))
+            .with_row(DialogRow::single(DialogControl::Choice {
+                id: "barragem".into(),
+                label: "Barragem".into(),
+                options: lista,
+                default_index: 0,
+            }))
+    }
+}
+
+impl InteractiveCommand for JanelaEscolherBarragem {
+    fn prompt(&self) -> String {
+        COMANDO.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(self.def())
+    }
+
+    fn on_dialog_response(&mut self, resposta: DialogResponse) -> CommandStep {
+        let DialogResponse::Submitted(valores) = resposta else {
+            return CommandStep::Cancel;
+        };
+        let idx = match valores.get("barragem") {
+            Some(DialogValue::Choice { index, .. }) => *index,
+            _ => 0,
+        };
+        // Índice depois da última barragem é a opção «(nova barragem)»: sem alvo.
+        let alvo = self.opcoes.get(idx).map(|(id, _)| id.clone());
+        guardar(&PENDENTE_ABRIR_BARRAGEM, Ok(alvo));
+        CommandStep::Dispatch(COMANDO_ABRIR.into())
     }
 }
 
@@ -659,7 +780,8 @@ fn gravar_e_desenhar_no_grupo(
     Ok(criadas.len())
 }
 
-/// Comando `TRS_BARRAGEM`.
+/// Comando `TRS_BARRAGEM`: sem barragem no desenho, abre a janela direta; com barragens, abre a
+/// lista para escolher qual editar ou criar uma nova.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
     avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
@@ -669,9 +791,59 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
             return;
         }
     };
-    host.start_interactive(Box::new(JanelaBarragem {
-        dados: padroes(&texto, None),
-    }));
+    let ids = ids_de_barragens(&texto);
+    if ids.is_empty() {
+        host.start_interactive(Box::new(JanelaBarragem {
+            dados: padroes(&texto, None),
+            alvo: None,
+        }));
+        return;
+    }
+    let opcoes: Vec<(String, String)> = ids.into_iter().zip(nomes_no_texto(&texto)).collect();
+    host.start_interactive(Box::new(JanelaEscolherBarragem { opcoes }));
+}
+
+/// Comando interno `TRS_BARRAGEM_ABRIR`: abre a janela de parâmetros da barragem escolhida na
+/// lista (`padroes`) ou de uma barragem nova (`padroes_nova`).
+pub(crate) fn abrir(host: &mut dyn HostApi) {
+    let pendente = match tirar(&PENDENTE_ABRIR_BARRAGEM) {
+        Ok(p) => p,
+        Err(()) => {
+            host.push_error(&format!(
+                "{COMANDO}: estado interno envenenado; repita o comando"
+            ));
+            return;
+        }
+    };
+    let alvo = match pendente {
+        None => {
+            host.push_error(&format!("{COMANDO_ABRIR} é interno; use {COMANDO}"));
+            return;
+        }
+        Some((inicio, _)) if vencido(inicio, Instant::now()) => {
+            host.push_error(&format!(
+                "{COMANDO}: a escolha venceu; rode {COMANDO} de novo"
+            ));
+            return;
+        }
+        Some((_, Err(motivo))) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+        Some((_, Ok(alvo))) => alvo,
+    };
+    let texto = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    let dados = match &alvo {
+        Some(id) => padroes(&texto, Some(id)),
+        None => padroes_nova(&texto),
+    };
+    host.start_interactive(Box::new(JanelaBarragem { dados, alvo }));
 }
 
 /// Comando interno `TRS_BARRAGEM_EXECUTAR`.
@@ -685,7 +857,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             return;
         }
     };
-    let dados = match pendente {
+    let (alvo, dados) = match pendente {
         None => {
             host.push_error(&format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
             return;
@@ -700,8 +872,19 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
         }
-        Some((_, Ok(dados))) => dados,
+        Some((_, Ok(par))) => par,
     };
+    let texto = match texto_do_desenho(host) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    if let Err(motivo) = conferir_alvo(&texto, alvo.as_deref(), lido(&dados, "nome")) {
+        host.push_error(&format!("{COMANDO}: {motivo}"));
+        return;
+    }
     executar_com(host, dados);
 }
 
@@ -825,7 +1008,8 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosBarragem) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
-    use crate::teste_host::host_com_projeto;
+    use crate::comandos;
+    use crate::teste_host::{FakeHost, host_com_projeto};
 
     fn dados_exemplo(nome: &str) -> DadosBarragem {
         let mut campos = BTreeMap::new();
@@ -1131,5 +1315,400 @@ mod testes {
             Ok(_) => panic!("a superfície própria NAO_EXISTE deveria ser usada e falhar"),
             Err(motivo) => assert!(motivo.contains("NAO_EXISTE"), "{motivo}"),
         }
+    }
+
+    // ---- Escolha da barragem (TRS_BARRAGEM -> lista -> TRS_BARRAGEM_ABRIR) ----
+
+    /// Os testes da escolha usam os `static` pendentes: um de cada vez.
+    static TRAVA_ESTADO: Mutex<()> = Mutex::new(());
+
+    fn trava() -> std::sync::MutexGuard<'static, ()> {
+        TRAVA_ESTADO.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn dados_de(nome: &str, cota: &str, talude: &str, casca: &str) -> DadosBarragem {
+        let mut campos = BTreeMap::new();
+        campos.insert("nome".to_owned(), nome.to_owned());
+        campos.insert("terreno".to_owned(), "TERRENO".to_owned());
+        campos.insert("cota_crista".to_owned(), cota.to_owned());
+        campos.insert("largura_crista".to_owned(), "6".to_owned());
+        campos.insert("talude_montante".to_owned(), talude.to_owned());
+        campos.insert("talude_jusante".to_owned(), "1,5".to_owned());
+        campos.insert("material_casca".to_owned(), casca.to_owned());
+        DadosBarragem {
+            campos,
+            zonas: Vec::new(),
+        }
+    }
+
+    /// Projeto com duas barragens: A (cota 15, talude 2, enrocamento) e B (cota 20, talude 3, argila).
+    fn texto_com_a_e_b() -> String {
+        let (_, t1) = aplicar(&dados_de("Barragem A", "15", "2", "enrocamento"), "").unwrap();
+        let (_, t2) = aplicar(&dados_de("Barragem B", "20", "3", "argila"), &t1).unwrap();
+        t2
+    }
+
+    fn host_com(texto: &str) -> FakeHost {
+        let mut host = FakeHost::default();
+        gravar_texto(&mut host, texto).unwrap();
+        host
+    }
+
+    fn dialogo_da_janela(host: &FakeHost) -> DialogDef {
+        host.janela_aberta.as_ref().unwrap().modal_dialog().unwrap()
+    }
+
+    fn responde(host: &mut FakeHost, mapa: HashMap<String, DialogValue>) -> CommandStep {
+        host.janela_aberta
+            .as_mut()
+            .unwrap()
+            .on_dialog_response(DialogResponse::Submitted(mapa))
+    }
+
+    /// Padrão de um campo `Text` da janela, procurando dentro dos grupos `Fields`.
+    fn padrao_texto(def: &DialogDef, campo: &str) -> Option<String> {
+        fn busca(controles: &[DialogControl], campo: &str) -> Option<String> {
+            controles.iter().find_map(|c| match c {
+                DialogControl::Text { id, default, .. } if id.as_str() == campo => {
+                    Some(default.clone())
+                }
+                DialogControl::Fields {
+                    controls: filhos, ..
+                } => busca(filhos, campo),
+                _ => None,
+            })
+        }
+        def.rows
+            .iter()
+            .find_map(|linha| busca(&linha.controls, campo))
+    }
+
+    fn zonas_da_janela(def: &DialogDef) -> Vec<Vec<String>> {
+        def.rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Table { rows, .. } => Some(rows.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Resposta "padrão" da janela: cada `Text` com o padrão, grupos `Fields` aninhados e a tabela.
+    fn resposta_da_janela(def: &DialogDef) -> HashMap<String, DialogValue> {
+        fn preenche(controles: &[DialogControl], saida: &mut HashMap<String, DialogValue>) {
+            for c in controles {
+                match c {
+                    DialogControl::Text { id, default, .. } => {
+                        saida.insert(id.clone(), DialogValue::Text(default.clone()));
+                    }
+                    DialogControl::Fields { id, controls, .. } => {
+                        let mut interno = HashMap::new();
+                        preenche(controls, &mut interno);
+                        saida.insert(id.clone(), DialogValue::Fields(interno));
+                    }
+                    DialogControl::Table { id, rows, .. } => {
+                        saida.insert(id.clone(), DialogValue::Table(rows.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut mapa = HashMap::new();
+        for linha in &def.rows {
+            preenche(&linha.controls, &mut mapa);
+        }
+        mapa
+    }
+
+    /// Troca o texto de um campo que está dentro de um grupo `Fields` da resposta.
+    fn troca_campo(mapa: &mut HashMap<String, DialogValue>, campo: &str, novo: &str) {
+        for valor_grupo in mapa.values_mut() {
+            if let DialogValue::Fields(interno) = valor_grupo
+                && interno.contains_key(campo)
+            {
+                interno.insert(campo.to_owned(), DialogValue::Text(novo.to_owned()));
+            }
+        }
+    }
+
+    /// `TRS_BARRAGEM` com barragens, escolhe o índice da lista e roda `TRS_BARRAGEM_ABRIR`.
+    fn escolhe_na_lista(host: &mut FakeHost, indice: usize) {
+        despachar(host);
+        let mut mapa = HashMap::new();
+        mapa.insert(
+            "barragem".to_owned(),
+            DialogValue::Choice {
+                index: indice,
+                text: String::new(),
+            },
+        );
+        assert!(matches!(
+            responde(host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_ABRIR
+        ));
+        abrir(host);
+    }
+
+    #[test]
+    fn b_escolha_abre_segunda() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_a_e_b());
+        despachar(&mut host);
+        let opcoes = dialogo_da_janela(&host)
+            .rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Choice { options, .. } => Some(options.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert_eq!(opcoes, vec!["Barragem A", "Barragem B", "(nova barragem)"]);
+
+        escolhe_na_lista(&mut host, 1);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(padrao_texto(&def, "nome").as_deref(), Some("Barragem B"));
+        assert_eq!(padrao_texto(&def, "cota_crista").as_deref(), Some("20"));
+
+        // A resposta da janela leva o id da barragem escolhida até o pendente.
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_BARRAGEM).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo.as_deref(), Some("barragem_b"));
+    }
+
+    #[test]
+    fn b_editar_segunda_preserva_primeira() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_a_e_b());
+        escolhe_na_lista(&mut host, 1);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "cota_crista", "21");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+
+        let texto = texto_do_desenho(&host).unwrap().unwrap_or_default();
+        assert_eq!(
+            valor(&texto, "barragem.barragem_b.cota_crista").as_deref(),
+            Some("21")
+        );
+        assert_eq!(
+            valor(&texto, "barragem.barragem_a.cota_crista").as_deref(),
+            Some("15")
+        );
+        assert_eq!(
+            valor(&texto, "barragem.barragem_a.talude_montante").as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            valor(&texto, "barragem.barragem_a.material_casca").as_deref(),
+            Some("enrocamento")
+        );
+    }
+
+    #[test]
+    fn b_nova() {
+        let _g = trava();
+        let mut host = host_com(&texto_com_a_e_b());
+        escolhe_na_lista(&mut host, 2);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(padrao_texto(&def, "nome").as_deref(), Some("Barragem 3"));
+        assert_eq!(padrao_texto(&def, "cota_crista").as_deref(), Some(""));
+        assert!(zonas_da_janela(&def).is_empty());
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_BARRAGEM).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo, None);
+    }
+
+    #[test]
+    fn b_nova_com_nome_existente() {
+        let _g = trava();
+        let texto = texto_com_a_e_b();
+        let mut host = host_com(&texto);
+        escolhe_na_lista(&mut host, 2);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "nome", "Barragem A");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("já existe a barragem «Barragem A»")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
+    }
+
+    #[test]
+    fn b_renomear_nao_grava() {
+        let _g = trava();
+        let texto = texto_com_a_e_b();
+        for novo in ["Barragem A", "X"] {
+            let mut host = host_com(&texto);
+            escolhe_na_lista(&mut host, 1);
+            let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+            troca_campo(&mut mapa, "nome", novo);
+            assert!(matches!(
+                responde(&mut host, mapa),
+                CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+            ));
+            executar(&mut host);
+            assert!(
+                host.erros.iter().any(|e| {
+                    e.contains("renomear barragem ainda não é suportado")
+                        && e.contains("mantenha o nome «Barragem B»")
+                        && e.contains("escolha «(nova barragem)»")
+                }),
+                "{novo}: {:?}",
+                host.erros
+            );
+            assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
+        }
+    }
+
+    #[test]
+    fn b_sem_barragem_abre_janela_direta() {
+        let _g = trava();
+        let mut host = FakeHost::default();
+        despachar(&mut host);
+        let def = dialogo_da_janela(&host);
+        assert_eq!(def.title, "TRSul: barragem de aterro");
+        assert!(matches!(
+            responde(&mut host, resposta_da_janela(&def)),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        let Some((_, Ok((alvo, _)))) = tirar(&PENDENTE_BARRAGEM).unwrap() else {
+            panic!("sem pedido pendente");
+        };
+        assert_eq!(alvo, None);
+    }
+
+    #[test]
+    fn b_pendente_vencido() {
+        let _g = trava();
+        let antigo = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .unwrap();
+        *PENDENTE_ABRIR_BARRAGEM.lock().unwrap() = Some((antigo, Ok(None)));
+        let mut host = FakeHost::default();
+        abrir(&mut host);
+        assert!(
+            host.erros.iter().any(|e| e.contains("a escolha venceu")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.janelas, 0);
+    }
+
+    #[test]
+    fn b_abrir_sem_pedido_e_interno() {
+        let _g = trava();
+        let _ = tirar(&PENDENTE_ABRIR_BARRAGEM);
+        let mut host = FakeHost::default();
+        assert!(comandos::despachar(&mut host, COMANDO_ABRIR));
+        assert!(
+            host.erros.iter().any(|e| e.contains("é interno")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.janelas, 0);
+    }
+
+    /// Opções da lista de escolha (o `Choice` da janela).
+    fn opcoes_da_lista(def: &DialogDef) -> Vec<String> {
+        def.rows
+            .iter()
+            .flat_map(|linha| linha.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Choice { options, .. } => Some(options.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn b_uma_barragem_abre_lista() {
+        let _g = trava();
+        let (_, texto) = aplicar(&dados_de("Barragem A", "15", "2", "enrocamento"), "").unwrap();
+        let mut host = host_com(&texto);
+        despachar(&mut host);
+        assert_eq!(
+            opcoes_da_lista(&dialogo_da_janela(&host)),
+            vec!["Barragem A", "(nova barragem)"]
+        );
+        escolhe_na_lista(&mut host, 0);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "cota_crista", "16");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let texto = texto_do_desenho(&host).unwrap().unwrap_or_default();
+        assert_eq!(
+            valor(&texto, "barragem.barragem_a.cota_crista").as_deref(),
+            Some("16")
+        );
+    }
+
+    #[test]
+    fn b_cancelar_lista() {
+        let _g = trava();
+        let _ = tirar(&PENDENTE_ABRIR_BARRAGEM);
+        let mut host = host_com(&texto_com_a_e_b());
+        despachar(&mut host);
+        let resposta = host
+            .janela_aberta
+            .as_mut()
+            .unwrap()
+            .on_dialog_response(DialogResponse::Cancelled);
+        assert!(matches!(resposta, CommandStep::Cancel));
+        assert!(matches!(tirar(&PENDENTE_ABRIR_BARRAGEM), Ok(None)));
+    }
+
+    #[test]
+    fn b_editar_nome_vazio() {
+        let _g = trava();
+        let texto = texto_com_a_e_b();
+        let mut host = host_com(&texto);
+        escolhe_na_lista(&mut host, 1);
+        let mut mapa = resposta_da_janela(&dialogo_da_janela(&host));
+        troca_campo(&mut mapa, "nome", "");
+        assert!(matches!(
+            responde(&mut host, mapa),
+            CommandStep::Dispatch(ref c) if c == COMANDO_EXECUTAR
+        ));
+        executar(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("informe o nome da barragem")),
+            "{:?}",
+            host.erros
+        );
+        assert!(
+            host.erros.iter().all(|e| !e.contains("renomear")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(texto_do_desenho(&host).unwrap().unwrap_or_default(), texto);
     }
 }

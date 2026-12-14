@@ -448,6 +448,11 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
   `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada
   `TRS-ENSECADEIRA` dentro de um único grupo de desfazer (`TRSul: ensecadeira`). Seções vazias em
   ombreira quebram as polilinhas longitudinais em trechos contínuos.
+- Escolha da ensecadeira: com ensecadeiras no desenho, `TRS_ENSECADEIRA` abre antes a lista
+  (`TRSul: ensecadeiras do desenho`) com as existentes e `(nova ensecadeira)`; a escolha segue para o
+  interno `TRS_ENSECADEIRA_ABRIR`. Sem ensecadeira, a janela abre direto.
+- Renomear ensecadeira não é suportado: `TRS_ENSECADEIRA_EXECUTAR` recusa nome diferente do salvo na
+  ensecadeira editada e recusa nova ensecadeira com nome de uma existente (nada é gravado).
 
 ### `TRS_ENSECADEIRASECOES`
 - Se o projeto tem apenas uma ensecadeira, executa diretamente; se tem mais de uma, abre janela de
@@ -523,6 +528,7 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 
 ### `TRS_BARRAGEM`, `TRS_BARRAGEMSECOES` e `TRS_BARRAGEMVOLUMES`
 - **`TRS_BARRAGEM`**: recusa DWG AECC sem projeto TRSul, abre janela interativa pré-preenchida e despacha `TRS_BARRAGEM_EXECUTAR` (com `VALIDADE_PEDIDO`). A janela não altera `superficie.terreno` nem `superficie.rocha` do projeto (só grava `barragem.<id>.terreno/rocha`); a exceção é o projeto novo, sem `superficie.terreno`, em que o terreno digitado vira a global. Grava `barragem.<id>.*` no XRecord `PROJETO`, calcula o corredor em fio separado com `com_pulso` e desenha a planta na camada `TRS-BARRAGEM` num grupo de desfazer (`TRSul: barragem`).
+- **Escolha da barragem**: com barragens no desenho, `TRS_BARRAGEM` abre antes a lista (`TRSul: barragens do desenho`) com as existentes e `(nova barragem)`; a escolha segue para o interno `TRS_BARRAGEM_ABRIR`, que abre a janela com os dados da barragem escolhida (ou com `Barragem N+1` vazia, para nova). Sem barragem, a janela abre direto. Renomear barragem não é suportado: `TRS_BARRAGEM_EXECUTAR` recusa nome diferente do salvo na barragem editada e recusa nova barragem com nome de uma existente (nada é gravado).
 - **`TRS_BARRAGEMSECOES`**: escolhe a barragem (direto se houver 1, diálogo de escolha caso contrário), recalcula em fio separado com `com_pulso` e desenha as seções em grade 1:1 na camada `TRS-BARRAGEM-SECOES` (limite `MAX_SECOES = 2000`, grupo de desfazer `TRSul: seções da barragem`).
 - **`TRS_BARRAGEMVOLUMES` e `TRS_BARRAGEMVOLUMES_CSV`**: somente leitura do desenho (sem grupo de desfazer, sem `set_dirty`, sem recusa AECC). Calcula volumes por semissoma via `civil_cli::barragem_do_projeto`, exibe o painel `br.trsul.civil.volumes_barragem` (largura `600.0`, tabelas travadas com `Enabled(false)` e limite `MAX_LINHAS_PAINEL = 500`, botões **Exportar CSV** e **Recalcular**) e exporta `<desenho>-barragem-<slug>-volumes.csv` com BOM UTF-8.
 ## TRS_CAVA, TRS_CAVASECAO e TRS_CAVAVOLUMES (Parte D)
@@ -537,6 +543,9 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - Aba `"Usina"` (`faixa.rs`): grupo `"Cava"` com os três botões e ícones SVG em `icones/`.
 ## Comandos BIM (Etapa 5.4–5.6, `bim.rs`)
 - **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
+- **Campos numéricos**: as janelas do BIM usam campos de texto (a base troca um `Number` ilegível pelo padrão, sem aviso). Aceitam vírgula ou ponto decimal (`0,25` ou `0.25`). Texto vazio, ou número com mais de uma vírgula ou com vírgula e ponto (`1.234,5`), é recusado.
+- **Cópia de peça BIM**: COPY ou MIRROR levam o carimbo XDATA `TRSBIM` junto, e o id passa a aparecer em mais de um sólido. `TRS_BIMQUANTITATIVOS`, `TRS_EXPORTARIFC` e `TRS_BIMPRANCHA` recusam o desenho e listam os ids repetidos (ex.: `` `P1` (2 sólidos) ``), e criar a peça com um id repetido também é recusado. Apague as cópias ou crie a peça com outro id.
+- **Peça BIM dentro de bloco**: ARRAY associativo, BLOCK ou INSERT põem o sólido carimbado dentro de um bloco (anônimo no ARRAY, nomeado no BLOCK) (o original some do espaço do modelo). Esses comandos recusam o desenho com a lista dos ids (ex.: `` `P1` ``), e `TRS_PILAR` e os demais recusam criar a peça com esse id. Exploda o arranjo ou bloco e rode PURGE (a definição do bloco fica no desenho depois do EXPLODE ou do ERASE), apague as cópias ou crie a peça com outro id.
 - Cada comando abre janela modal (`DialogDef`), constrói `civil_bim::ElementoBim`, materializa a geometria 3D na camada `TRSul-BIM`:
   - `HostApi::solid_operation(SolidOperation::Create { primitive: SolidPrimitive::Box | Cylinder, .. })` para pilares retangulares sem rotação, pilares circulares e vigas retangulares horizontais ortogonais;
   - `EntityType::PolyfaceMesh` (a partir de `civil_bim::gerar_malha`) para geometrias rotacionadas, inclinadas ou compostas (sapata tronco-piramidal, muro trapezoidal, laje poligonal, bueiro multicelular, viga T).
