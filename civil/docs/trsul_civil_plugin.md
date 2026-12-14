@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 5 grupos (`Terreno`, `Eixo e perfil`, `Desvio`, `Resultados`, `Projeto`) e 15 botões (4+4+3+2+2, incluindo "Usar desenho" no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 36 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 6, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 3, BIM 4, Armaduras 4; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 5 grupos, 14 botões (3 + 4 + 3 + 2 + 2), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 36 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -482,11 +482,16 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
   `TRSUL_CIVIL`, com o mesmo esquema 1 do `PROJETO` (`tipo = acesso`, `fonte = desenho`, `nome` único).
 - Camadas: `TRS-ACESSO` (planta: plataforma, pés, cristas, bermas e estacas), `TRS-ACESSO-SECOES`
   (seções transversais 1:1) e `TRS-ACESSO-ESCAVACAO` (malha 3D, criada desligada).
-- Classes XDATA: `ACESSO_PE`, `ACESSO_CRISTA`, `ACESSO_BERMA`, `ACESSO_ESTACA`, `ACESSO_ROTULO`,
-  `ACESSO_ESCAVACAO`, `ACESSO_SECAO_TERRENO`, `ACESSO_SECAO_ROCHA`, `ACESSO_SECAO_PROJETO`,
-  `ACESSO_SECAO_REVESTIMENTO`, `ACESSO_SECAO_GRADE`, `ACESSO_SECAO_TEXTO`, `ACESSO_SECAO_HACHURA`.
-  Toda entidade de acesso grava o nome do seu registro (`ACESSO_NN`) no fim do registro XDATA
-  `TRSUL_CIVIL`, garantindo que redesenhar um acesso preserve todos os demais no mesmo desenho.
+- Classes XDATA (lista exata de `CONTEXTO_ACESSO`, `desenho_canal.rs`): `ACESSO_PE`, `ACESSO_CRISTA`,
+  `ACESSO_BERMA`, `ACESSO_ESTACA`, `ACESSO_ESCAVACAO`, `ACESSO_TERRENO_FINAL`, `ACESSO_SECAO_TERRENO`,
+  `ACESSO_SECAO_ROCHA`, `ACESSO_SECAO_FACE`, `ACESSO_SECAO_ESCAVACAO`, `ACESSO_SECAO_REVESTIMENTO`,
+  `ACESSO_SECAO_EIXO`, `ACESSO_SECAO_QUADRO`, `ACESSO_SECAO_GRADE`, `ACESSO_SECAO_TITULO`,
+  `ACESSO_SECAO_AREAS`. Toda entidade de acesso grava o nome do seu registro (`ACESSO_NN`) no fim do
+  registro XDATA `TRSUL_CIVIL`, garantindo que redesenhar um acesso preserve todos os demais no mesmo
+  desenho, e o canal (`CANAL_*`) não apaga entidades de acesso nem o contrário.
+- Um grupo de desfazer por rodada de `TRS_ACESSO`: a gravação do `ACESSO_NN` e o desenho saem no mesmo
+  grupo (um UNDO desfaz os dois). Se o cálculo não sair, o texto digitado é gravado sozinho num grupo
+  próprio, para não perder a janela.
 - Comandos:
   - `TRS_ACESSO` (internos `TRS_ACESSO_ABRIR` e `TRS_ACESSO_EXECUTAR`): cadastra um novo acesso ou
     edita um existente a partir de superfície TIN, rocha opcional, eixo e perfil nativos do desenho;
@@ -494,7 +499,9 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
   - `TRS_ACESSOSECOES` (interno `TRS_ACESSOSECOES_EXECUTAR`): desenha as seções transversais do
     acesso escolhido em `TRS-ACESSO-SECOES` (pergunta qual acesso quando há mais de um).
   - `TRS_ACESSOVOLUMES` (interno `TRS_ACESSOVOLUMES_EXECUTAR`): exibe os volumes no painel
-    `br.trsul.civil.acesso` e grava `<desenho>-acesso-<nome>-volumes.csv` ao lado do DWG.
+    `br.trsul.civil.acesso` e grava `<desenho>-acesso-<slug>-volumes.csv` ao lado do DWG. O slug é o
+    mesmo das ensecadeiras e barragens (`slug_do_nome`): "Acesso A" vira `acesso_a`. Dois nomes que
+    dão o mesmo slug ("A/B" e "A-B") não podem coexistir, porque gravariam o mesmo arquivo.
 - Faixa de opções: grupo `"Acessos"` na aba `"Usina"` com os botões `TRS_ACESSO`, `TRS_ACESSOSECOES`
   e `TRS_ACESSOVOLUMES`.
 - Roteiro de integração: `scripts/plugin_acessos.py`, chamado pelo `ci.sh` quando `OCS_BIN` está definido.

@@ -157,6 +157,7 @@ pub(crate) fn desenhar(
         rotulo,
         classes,
         None,
+        None,
         pecas,
         camadas,
         comprimento,
@@ -166,12 +167,16 @@ pub(crate) fn desenhar(
 }
 
 /// Versão parametrizada de [`desenhar`] com filtro de registro no XDATA e classes de faces.
+///
+/// `antes`: `(registro, texto)` gravado no XRecord dentro do mesmo grupo de desfazer, antes do
+/// desenho (um UNDO desfaz a gravação e o desenho juntos). Se a gravação falhar, nada é desenhado.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn desenhar_em(
     host: &mut dyn HostApi,
     rotulo: &str,
     classes: &[&str],
     marca_registro: Option<&str>,
+    antes: Option<(&str, &str)>,
     pecas: &[Peca],
     camadas: &[Camada],
     comprimento: f64,
@@ -180,6 +185,13 @@ pub(crate) fn desenhar_em(
 ) -> Result<Desenhado, String> {
     host.begin_undo_group(rotulo);
     let mut mudou = false;
+    if let Some((registro, texto)) = antes {
+        if let Err(motivo) = crate::projeto::gravar_registro(host, registro, texto) {
+            host.end_undo_group();
+            return Err(motivo);
+        }
+        mudou = true;
+    }
     let resultado = desenhar_no_grupo(
         host,
         classes,
