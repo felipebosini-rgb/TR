@@ -4,14 +4,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use aco_catalogo::{Aco, Bitola, excede_comprimento_padrao};
 
-use crate::{ErroLista, ListaDeFerros, PosicaoLista};
+use crate::{ErroLista, ListaDeFerros, PosicaoLista, normalizar_formato};
 
+/// Chave do grupo de posição: aço, bitola, formato e comprimento. As cotas não entram na chave
+/// (um mesmo formato com cota em ruído de ponto flutuante continua sendo uma posição só).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ChaveGrupo {
     aco: Aco,
     bitola: Bitola,
     formato: String,
-    parametros: Vec<(char, i32)>,
     c_unt_cm: u32,
 }
 
@@ -105,7 +106,8 @@ fn parse_num(val: &str) -> Option<f64> {
                     break;
                 }
             }
-            if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            // Ponto decimal com ou sem dígitos depois (STEP aceita `1.E-2` e `400.`).
+            if bytes.get(i) == Some(&b'.') {
                 i += 1;
                 while let Some(&c) = bytes.get(i) {
                     if c.is_ascii_digit() {
@@ -261,7 +263,10 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         let rep_id = a.get(6).and_then(|s| parse_ref(s)).unwrap_or(0);
         let qty = contar_barras(&entities, rep_id);
 
-        let diam_raw = a.get(9).and_then(|s| parse_num(s)).unwrap_or(0.0);
+        let diam_raw = a
+            .get(9)
+            .and_then(|s| parse_num(s))
+            .ok_or(ErroLista::BarraSemDiametro(rid))?;
         let diam_mm = diam_raw * fator_para_cm * 10.0;
         let bitola = Bitola::de_mm(diam_mm)?;
 
@@ -273,8 +278,14 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
             return Err(ErroLista::ComprimentoInvalido);
         };
 
-        let obj_type = a.get(4).map_or("", |s| s.trim_matches('\''));
-        let aco = Aco::de_texto_ifc(obj_type);
+        // SteelGrade (argumento 8) tem prioridade; sem ele, usa o ObjectType (argumento 4).
+        let steel_grade = a.get(8).map_or("$", |s| s.trim()).trim_matches('\'');
+        let texto_aco = if steel_grade.is_empty() || steel_grade == "$" {
+            a.get(4).map_or("", |s| s.trim().trim_matches('\''))
+        } else {
+            steel_grade
+        };
+        let aco = Aco::de_texto_ifc(texto_aco);
 
         if !bitola.dentro_nbr7480() && bitolas_avisadas.insert(bitola) {
             avisos.push(format!(
@@ -303,13 +314,13 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
                                 let k = pra.first().map_or("", |s| s.trim_matches('\''));
                                 let v = pra.get(2).map_or("", |s| s.trim());
                                 if k == "ISOCD3766ShapeCode" {
-                                    shape_code = v.to_owned();
+                                    shape_code = normalizar_formato(v);
                                 } else if k.starts_with("ISOCD3766ShapeParameter_")
                                     && let Some(letra) = k.chars().last()
                                 {
                                     let pv = parse_num(v).unwrap_or(0.0);
                                     let val_cm = (pv * fator_para_cm).round() as i32;
-                                    shape_params.push((letra, val_cm));
+                                    shape_params.push((letra.to_ascii_uppercase(), val_cm));
                                 }
                             }
                         }
@@ -319,11 +330,12 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         }
         shape_params.sort_unstable();
 
+        // Os ids STEP são percorridos em ordem crescente: as cotas da primeira barra do grupo
+        // (menor id) ficam; as seguintes só somam a quantidade.
         let chave = ChaveGrupo {
             aco,
             bitola,
             formato: shape_code.clone(),
-            parametros: shape_params.clone(),
             c_unt_cm: len_cm_int,
         };
         if let Some(g) = grupos.get_mut(&chave) {

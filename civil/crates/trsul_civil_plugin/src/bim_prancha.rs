@@ -157,7 +157,7 @@ fn montar_entidades_quadro(
         "Pavimento".to_owned(),
         "Volume m3".to_owned(),
         "Forma m2".to_owned(),
-        "Aco kg".to_owned(),
+        "Aco kg (sem perda)".to_owned(),
         "Taxa kg/m3".to_owned(),
     ]);
     for item in &resumo.por_elemento {
@@ -279,8 +279,8 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
     });
 
     host.begin_undo_group("TRSul BIM Prancha");
-    let res = (|| -> Result<usize, String> {
-        let _ = limpar_prancha_anterior(host)?;
+    let res = (|| -> Result<(usize, usize, Vec<Handle>), String> {
+        let apagadas = limpar_prancha_anterior(host)?;
 
         let mut entidades = Vec::new();
         let mut max_x_global = 0.0_f64;
@@ -288,8 +288,10 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
 
         for (idx, el) in projeto.elementos.iter().enumerate() {
             let (min_x, min_y, max_x, max_y, dz) = envolvente_xy(el)?;
-            let dx = (max_x - min_x).max(0.20);
-            let dy = (max_y - min_y).max(0.20);
+            // Retângulo desenhado com no mínimo 0,20 m; a cota mostra a dimensão real da caixa.
+            let (larg_real, prof_real) = (max_x - min_x, max_y - min_y);
+            let dx = larg_real.max(0.20);
+            let dy = prof_real.max(0.20);
             if idx == 0 {
                 max_x_global = min_x + dx;
                 max_y_global = min_y + dy;
@@ -297,6 +299,19 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
                 max_x_global = max_x_global.max(min_x + dx);
                 max_y_global = max_y_global.max(min_y + dy);
             }
+            // Pilar girado: a caixa envolvente não é a seção; a cota usa largura x profundidade.
+            let texto_cota = match el {
+                ElementoBim::PilarRetangular {
+                    largura,
+                    profundidade,
+                    rotacao_rad,
+                    ..
+                } if rotacao_rad.abs() > tol::ANGULO => format!(
+                    "{largura:.2}x{profundidade:.2}m (h={dz:.2}m) girado {:.0}°",
+                    rotacao_rad.to_degrees()
+                ),
+                _ => format!("{larg_real:.2}x{prof_real:.2}m (h={dz:.2}m)"),
+            };
 
             // Contorno esquemático em planta + cota inferior + rótulo
             entidades.push(criar_retangulo(
@@ -319,7 +334,7 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
                 min_x,
                 y_cota - 0.32,
                 0.22,
-                &format!("{:.2}x{:.2}m (h={:.2}m)", dx, dy, dz),
+                &texto_cota,
             ));
             entidades.push(criar_texto(
                 CAMADA_BIM_PRANCHA,
@@ -339,16 +354,27 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
         ));
 
         let total = entidades.len();
-        host.add_entities(entidades);
-        Ok(total)
+        let criadas = host.add_entities(entidades);
+        Ok((apagadas, total, criadas))
     })();
     host.end_undo_group();
 
     match res {
-        Ok(total) => host.push_info(&format!(
-            "{COMANDO_BIM_PRANCHA}: prancha gerada na camada {CAMADA_BIM_PRANCHA} ({total} entidades, {:.2} m³ concreto, {:.2} kg aço, taxa {:.2} kg/m³)",
-            resumo.volume_total_m3, resumo.peso_aco_total_kg, resumo.taxa_media_kg_m3
-        )),
+        Ok((apagadas, total, criadas)) => {
+            if apagadas > 0 || criadas.iter().any(|h| !h.is_null()) {
+                host.set_dirty();
+            }
+            if criadas.len() != total || criadas.iter().any(|h| h.is_null()) {
+                host.push_error(&format!(
+                    "{COMANDO_BIM_PRANCHA}: o desenho recusou entidades da prancha"
+                ));
+                return;
+            }
+            host.push_info(&format!(
+                "{COMANDO_BIM_PRANCHA}: prancha gerada na camada {CAMADA_BIM_PRANCHA} ({total} entidades, {:.2} m³ concreto, {:.2} kg aço, taxa {:.2} kg/m³)",
+                resumo.volume_total_m3, resumo.peso_aco_total_kg, resumo.taxa_media_kg_m3
+            ));
+        }
         Err(erro) => host.push_error(&format!("{COMANDO_BIM_PRANCHA}: {erro}")),
     }
 }
@@ -453,6 +479,7 @@ mod testes {
         assert!(textos.iter().any(|t| t == "QUADRO RESUMO BIM + ACO"));
         assert!(textos.iter().any(|t| t == "Taxa kg/m3"));
         assert!(textos.iter().any(|t| t == "TOTAL"));
+        assert!(textos.iter().any(|t| t == "Aco kg (sem perda)"));
 
         // Reexecução deve ser idempotente (não duplicar entidades na camada TRS-BIM-PRANCHA)
         assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
@@ -510,5 +537,100 @@ mod testes {
         assert_eq!(lista.posicoes.len(), 1);
         assert_eq!(lista.posicoes[0].quantidade, 8);
         assert_eq!(lista.posicoes[0].c_unt_cm, 300);
+    }
+    fn textos_da_prancha(host: &FakeHost) -> Vec<String> {
+        host.doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_BIM_PRANCHA)
+            .filter_map(|e| match e {
+                EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pilar(id: &str, base_x: f64, rotacao_rad: f64) -> ElementoBim {
+        ElementoBim::PilarRetangular {
+            id: id.into(),
+            pavimento: "Térreo".into(),
+            base: [base_x, 0.0, 0.0],
+            largura: 0.40,
+            profundidade: 0.50,
+            altura: 3.00,
+            rotacao_rad,
+            material: MaterialConcreto::padrao(),
+        }
+    }
+
+    #[test]
+    fn bimprancha_marca_desenho_modificado() {
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar("P1", 0.0, 0.0)).expect("criar pilar");
+        host.sujo = false;
+
+        assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
+        assert!(
+            host.sujo,
+            "a prancha criou entidades: o desenho fica modificado"
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn bimprancha_avisa_quando_o_desenho_recusa_entidades() {
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar("P1", 0.0, 0.0)).expect("criar pilar");
+        host.recusa_entidades = true;
+
+        assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e == "TRS_BIMPRANCHA: o desenho recusou entidades da prancha"),
+            "{:?}",
+            host.erros
+        );
+    }
+
+    #[test]
+    fn bimprancha_cota_de_muro_de_15_cm_nao_vira_20_cm() {
+        let mut host = FakeHost::default();
+        criar_elemento(
+            &mut host,
+            ElementoBim::MuroArrimo {
+                id: "M1".into(),
+                pavimento: "Térreo".into(),
+                inicio: [0.0, 0.0, 0.0],
+                fim: [0.0, 3.0, 0.0],
+                espessura_base: 0.10,
+                espessura_topo: 0.08,
+                altura: 1.00,
+                largura_sapata: 0.15,
+                espessura_sapata: 0.20,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("criar muro");
+
+        assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
+        let textos = textos_da_prancha(&host);
+        assert!(textos.iter().any(|t| t.starts_with("0.15x")), "{textos:?}");
+        assert!(!textos.iter().any(|t| t.starts_with("0.20x")), "{textos:?}");
+    }
+
+    #[test]
+    fn bimprancha_pilar_girado_mostra_secao_e_angulo() {
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar("P2", 5.0, std::f64::consts::FRAC_PI_6))
+            .expect("criar pilar girado");
+
+        assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
+        let textos = textos_da_prancha(&host);
+        assert!(
+            textos
+                .iter()
+                .any(|t| t == "0.40x0.50m (h=3.00m) girado 30°"),
+            "{textos:?}"
+        );
     }
 }

@@ -8,7 +8,7 @@
 pub mod chamadas;
 mod ifc;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
@@ -41,6 +41,8 @@ pub enum ErroLista {
     PerdaInvalida,
     /// Posição solicitada não existe na lista.
     PosicaoNaoEncontrada(u32),
+    /// Barra do IFC sem diâmetro nominal legível (id STEP da barra).
+    BarraSemDiametro(u64),
 }
 
 impl From<ErroCatalogo> for ErroLista {
@@ -70,11 +72,66 @@ impl fmt::Display for ErroLista {
             Self::PosicaoNaoEncontrada(pos) => {
                 write!(f, "posição N{pos} não encontrada na lista")
             }
+            Self::BarraSemDiametro(id) => write!(
+                f,
+                "barra #{id} sem diâmetro nominal no IFC (IFC4 guarda no tipo; ainda não suportado)"
+            ),
         }
     }
 }
 
 impl std::error::Error for ErroLista {}
+
+/// Normaliza o texto cru de um código de formato do IFC (ex.: `IFCLABEL('17')` vira `17`).
+///
+/// Tira espaços; desembrulha `IFCLABEL(...)`, `IFCTEXT(...)` e `IFCIDENTIFIER(...)`; tira as
+/// aspas simples das pontas; decodifica `\X\hh` (byte ISO 8859-1 em hexadecimal) e `''` para
+/// `'`. Texto não reconhecido volta apenas aparado.
+#[must_use]
+pub fn normalizar_formato(cru: &str) -> String {
+    let aparado = cru.trim();
+    let maiusculo = aparado.to_ascii_uppercase();
+    let mut texto = aparado;
+    for prefixo in ["IFCLABEL(", "IFCTEXT(", "IFCIDENTIFIER("] {
+        if maiusculo.starts_with(prefixo)
+            && aparado.ends_with(')')
+            && let Some(interno) = aparado.get(prefixo.len()..aparado.len() - 1)
+        {
+            texto = interno.trim();
+            break;
+        }
+    }
+    let sem_aspas = texto
+        .strip_prefix('\'')
+        .and_then(|t| t.strip_suffix('\''))
+        .unwrap_or(texto);
+    decodificar_iso_8859_1(&sem_aspas.replace("''", "'"))
+        .trim()
+        .to_owned()
+}
+
+/// Troca cada `\X\hh` pelo byte ISO 8859-1 de mesmo valor hexadecimal.
+fn decodificar_iso_8859_1(texto: &str) -> String {
+    let caracteres: Vec<char> = texto.chars().collect();
+    let mut saida = String::with_capacity(texto.len());
+    let mut i: usize = 0;
+    while let Some(&c) = caracteres.get(i) {
+        if c == '\\'
+            && caracteres.get(i + 1) == Some(&'X')
+            && caracteres.get(i + 2) == Some(&'\\')
+            && let Some(alto) = caracteres.get(i + 3).and_then(|h| h.to_digit(16))
+            && let Some(baixo) = caracteres.get(i + 4).and_then(|h| h.to_digit(16))
+            && let Ok(byte) = u8::try_from(alto * 16 + baixo)
+        {
+            saida.push(char::from(byte));
+            i += 5;
+            continue;
+        }
+        saida.push(c);
+        i += 1;
+    }
+    saida
+}
 
 /// Uma posição consolidada na lista de ferros (`N1..Nn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +263,94 @@ pub struct ResumoLista {
     pub total_sem_perda_kg: f64,
     /// Massa total com perda, em kg.
     pub total_com_perda_kg: f64,
+}
+
+/// Mensagens da mescla de reimportação ([`ListaDeFerros::mesclar_reimportacao`]): uma por
+/// decisão que o projetista precisa conhecer (posição que sumiu, nova, fundida, ajuste `VAR.`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelatorioMescla {
+    /// Textos para o usuário, na ordem em que as decisões foram tomadas.
+    pub mensagens: Vec<String>,
+}
+
+/// Chave de casamento de uma posição: aço, bitola, formato normalizado e comprimento.
+type ChaveCasamento = (Aco, Bitola, String, u32);
+
+/// Chave da posição antiga, usando o modelo (`*_modelo`) quando a posição foi ajustada.
+fn chave_do_modelo(p: &PosicaoLista) -> ChaveCasamento {
+    (
+        p.aco,
+        p.bitola_modelo.unwrap_or(p.bitola),
+        normalizar_formato(&p.formato),
+        p.c_unt_modelo_cm.unwrap_or(p.c_unt_cm),
+    )
+}
+
+/// Chave da posição nova, lida do IFC (sem ajustes).
+fn chave_da_nova(p: &PosicaoLista) -> ChaveCasamento {
+    (p.aco, p.bitola, normalizar_formato(&p.formato), p.c_unt_cm)
+}
+
+/// Combina a antiga (casada) com a nova: mantém os valores adotados e atualiza os `*_modelo`
+/// (regra M2/M3). Escreve em `mensagens` quando o modelo mudou sob um ajuste `VAR.`.
+fn mesclar_par(
+    antiga: &PosicaoLista,
+    nova: &PosicaoLista,
+    mensagens: &mut Vec<String>,
+) -> PosicaoLista {
+    let (quantidade, quant_modelo) = match antiga.quant_modelo {
+        Some(modelo_antigo) => {
+            if modelo_antigo != nova.quantidade {
+                mensagens.push(format!(
+                    "N{}: quantidade do modelo mudou de {modelo_antigo} para {}; mantida a adotada {} (VAR.)",
+                    antiga.pos, nova.quantidade, antiga.quantidade
+                ));
+            }
+            (antiga.quantidade, Some(nova.quantidade))
+        }
+        None => (nova.quantidade, None),
+    };
+    let (c_unt_cm, c_unt_modelo_cm) = match antiga.c_unt_modelo_cm {
+        Some(modelo_antigo) => {
+            if modelo_antigo != nova.c_unt_cm {
+                mensagens.push(format!(
+                    "N{}: comprimento do modelo mudou de {modelo_antigo} para {}; mantida a adotada {} (VAR.)",
+                    antiga.pos, nova.c_unt_cm, antiga.c_unt_cm
+                ));
+            }
+            (antiga.c_unt_cm, Some(nova.c_unt_cm))
+        }
+        None => (nova.c_unt_cm, None),
+    };
+    let (bitola, bitola_modelo) = match antiga.bitola_modelo {
+        Some(modelo_antigo) => {
+            if modelo_antigo != nova.bitola {
+                mensagens.push(format!(
+                    "N{}: bitola do modelo mudou de {} para {}; mantida a adotada {} (VAR.)",
+                    antiga.pos,
+                    modelo_antigo.texto_mm(),
+                    nova.bitola.texto_mm(),
+                    antiga.bitola.texto_mm()
+                ));
+            }
+            (antiga.bitola, Some(nova.bitola))
+        }
+        None => (nova.bitola, None),
+    };
+    PosicaoLista {
+        pos: antiga.pos,
+        aco: antiga.aco,
+        bitola,
+        quantidade,
+        c_unt_cm,
+        formato: normalizar_formato(&nova.formato),
+        parametros_cm: nova.parametros_cm.clone(),
+        avulsa: false,
+        ajustada: antiga.ajustada,
+        quant_modelo,
+        c_unt_modelo_cm,
+        bitola_modelo,
+    }
 }
 
 /// Lista consolidada de posições de armadura e seus avisos.
@@ -443,6 +588,117 @@ impl ListaDeFerros {
         );
         Ok(out)
     }
+
+    /// Mescla a lista nova (recém-lida do IFC) na lista antiga do desenho (`self`).
+    ///
+    /// Casamento por aço, bitola do modelo, formato normalizado e comprimento do modelo. Avulsas
+    /// nunca casam e ficam iguais. A posição que casa mantém o N e os ajustes `VAR.`; a nova
+    /// vai ao fim, com N acima do maior N da lista antiga; a que sumiu do modelo sai e é avisada.
+    #[must_use]
+    pub fn mesclar_reimportacao(&self, nova: ListaDeFerros) -> (ListaDeFerros, RelatorioMescla) {
+        let mut relatorio = RelatorioMescla::default();
+        if self.posicoes.is_empty() {
+            let mut nova = nova;
+            nova.posicoes.sort_by_key(|p| p.pos);
+            return (nova, relatorio);
+        }
+
+        let maior_antigo = self.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+        let mut saida: Vec<PosicaoLista> =
+            self.posicoes.iter().filter(|p| p.avulsa).cloned().collect();
+
+        // Casamento: cada posição nova pega a primeira antiga não avulsa (menor N) com a mesma chave.
+        let mut antigas: Vec<&PosicaoLista> = self.posicoes.iter().filter(|p| !p.avulsa).collect();
+        antigas.sort_by_key(|p| p.pos);
+        let mut tomadas: BTreeSet<usize> = BTreeSet::new();
+        let mut par_de_nova: Vec<Option<usize>> = Vec::with_capacity(nova.posicoes.len());
+        for n in &nova.posicoes {
+            let chave = chave_da_nova(n);
+            let achado = antigas.iter().enumerate().find_map(|(i, a)| {
+                (!tomadas.contains(&i) && chave_do_modelo(a) == chave).then_some(i)
+            });
+            if let Some(i) = achado {
+                tomadas.insert(i);
+            }
+            par_de_nova.push(achado);
+        }
+
+        // Antigas não avulsas sem par: fundidas (mesma chave de uma que casou) ou retiradas.
+        for (i, a) in antigas.iter().enumerate() {
+            if tomadas.contains(&i) {
+                continue;
+            }
+            let chave = chave_do_modelo(a);
+            let fundida_em = antigas.iter().enumerate().find_map(|(j, b)| {
+                (tomadas.contains(&j) && chave_do_modelo(b) == chave).then_some(b.pos)
+            });
+            let tinha_var = if a.ajustada {
+                " (tinha ajuste VAR.)"
+            } else {
+                ""
+            };
+            match fundida_em {
+                Some(rep) => {
+                    let perdido = if a.ajustada {
+                        " (ajuste VAR. perdido)"
+                    } else {
+                        ""
+                    };
+                    relatorio.mensagens.push(format!(
+                        "N{}: fundida em N{rep} (mesma bitola, formato e comprimento){perdido}",
+                        a.pos
+                    ));
+                }
+                None => relatorio.mensagens.push(format!(
+                    "N{}: sumiu do modelo e foi retirada da lista{tinha_var}",
+                    a.pos
+                )),
+            }
+        }
+
+        // Saída na ordem da lista nova: casadas mantêm o N; as novas recebem N acima de todos.
+        let mut proximo = maior_antigo.saturating_add(1);
+        for (k, n) in nova.posicoes.iter().enumerate() {
+            match par_de_nova
+                .get(k)
+                .copied()
+                .flatten()
+                .and_then(|i| antigas.get(i))
+            {
+                Some(antiga) => saida.push(mesclar_par(antiga, n, &mut relatorio.mensagens)),
+                None => {
+                    let pos = proximo;
+                    proximo = proximo.saturating_add(1);
+                    relatorio.mensagens.push(format!(
+                        "N{pos}: posição nova (Ø{} C={})",
+                        n.bitola.texto_mm(),
+                        n.c_unt_cm
+                    ));
+                    saida.push(PosicaoLista {
+                        pos,
+                        aco: n.aco,
+                        bitola: n.bitola,
+                        quantidade: n.quantidade,
+                        c_unt_cm: n.c_unt_cm,
+                        formato: normalizar_formato(&n.formato),
+                        parametros_cm: n.parametros_cm.clone(),
+                        avulsa: false,
+                        ajustada: false,
+                        quant_modelo: None,
+                        c_unt_modelo_cm: None,
+                        bitola_modelo: None,
+                    });
+                }
+            }
+        }
+
+        saida.sort_by_key(|p| p.pos);
+        let lista = ListaDeFerros {
+            posicoes: saida,
+            avisos: nova.avisos,
+        };
+        (lista, relatorio)
+    }
 }
 
 #[cfg(test)]
@@ -608,6 +864,358 @@ END-ISO-10303-21;
         assert_eq!(lista.posicoes[0].c_unt_cm, 500);
     }
 
+    /// Barra sintética para os testes do leitor IFC.
+    struct BarraSint<'a> {
+        id: u64,
+        obj: &'a str,
+        /// Texto cru do SteelGrade (argumento 8), já com aspas quando houver, ou `$`.
+        steel: &'a str,
+        diametro: &'a str,
+        comprimento: &'a str,
+        itens: usize,
+        /// Valor cru do ShapeCode (ex.: `IFCLABEL('16')`); `None` = sem pset ISO CD 3766.
+        forma: Option<&'a str>,
+        cotas: &'a [(char, &'a str)],
+    }
+
+    /// Monta um IFC STEP mínimo: `unidades` (IFCSIUNIT ou vazio) e uma IFCREINFORCINGBAR por
+    /// barra, com `itens` itens de representação e, se houver forma, o pset ISO CD 3766.
+    fn ifc_sintetico(unidades: &str, barras: &[BarraSint<'_>]) -> String {
+        let mut s = String::from("ISO-10303-21;\nDATA;\n");
+        s.push_str(unidades);
+        for b in barras {
+            let base = b.id * 100;
+            let itens: Vec<String> = (0..b.itens)
+                .map(|i| format!("#{}", base + 10 + i as u64))
+                .collect();
+            s.push_str(&format!(
+                "#{}=IFCREINFORCINGBAR('g',#1,'B',$,'{}',#1,#{},$,{},{},$,{},$,$);\n",
+                b.id,
+                b.obj,
+                base + 1,
+                b.steel,
+                b.diametro,
+                b.comprimento
+            ));
+            s.push_str(&format!(
+                "#{}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{}));\n",
+                base + 1,
+                base + 2
+            ));
+            s.push_str(&format!(
+                "#{}=IFCSHAPEREPRESENTATION(#1,'Body','SweptSolid',({}));\n",
+                base + 2,
+                itens.join(",")
+            ));
+            if let Some(forma) = b.forma {
+                let mut props = vec![format!("#{}", base + 20)];
+                s.push_str(&format!(
+                    "#{}=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeCode',$,{},$);\n",
+                    base + 20,
+                    forma
+                ));
+                for (k, (letra, valor)) in b.cotas.iter().enumerate() {
+                    let id = base + 21 + k as u64;
+                    props.push(format!("#{id}"));
+                    s.push_str(&format!(
+                        "#{id}=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeParameter_{letra}',$,IFCLENGTHMEASURE({valor}),$);\n"
+                    ));
+                }
+                s.push_str(&format!(
+                    "#{}=IFCPROPERTYSET('p',$,'Pset',$,({}));\n",
+                    base + 3,
+                    props.join(",")
+                ));
+                s.push_str(&format!(
+                    "#{}=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#{}),#{});\n",
+                    base + 4,
+                    b.id,
+                    base + 3
+                ));
+            }
+        }
+        s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        s
+    }
+
+    #[test]
+    fn posicao_nao_parte_por_ruido() {
+        let cotas_menor_id = [('A', "55.499999999998"), ('B', "78.28")];
+        let cotas_outra = [('A', "55.500000000015"), ('B', "78.28")];
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[
+                BarraSint {
+                    id: 2,
+                    obj: "CA-50",
+                    steel: "$",
+                    diametro: "1.0",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: Some("IFCLABEL('16')"),
+                    cotas: &cotas_menor_id,
+                },
+                BarraSint {
+                    id: 3,
+                    obj: "CA-50",
+                    steel: "$",
+                    diametro: "1.0",
+                    comprimento: "185.",
+                    itens: 23,
+                    forma: Some("IFCLABEL('16')"),
+                    cotas: &cotas_outra,
+                },
+            ],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes.len(), 1);
+        let p = &lista.posicoes[0];
+        assert_eq!(p.quantidade, 44);
+        assert_eq!(p.bitola, Bitola::D10);
+        assert_eq!(p.c_unt_cm, 185);
+        assert_eq!(p.formato, "16");
+        // A = cota da barra de menor id (55,499999999998 -> 55); B é a mesma nas duas.
+        assert_eq!(p.parametros_cm, vec![('A', 55), ('B', 78)]);
+    }
+
+    #[test]
+    fn expoente_sem_decimais_e_comprimento_com_ponto_final() {
+        // Unidade metro (sem IFCSIUNIT): diâmetro 1.E-2 m = 1 cm -> Ø10; BarLength 5. m -> 500 cm.
+        let ifc = ifc_sintetico(
+            "",
+            &[BarraSint {
+                id: 5,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "1.E-2",
+                comprimento: "5.",
+                itens: 1,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes[0].bitola, Bitola::D10);
+        assert_eq!(lista.posicoes[0].c_unt_cm, 500);
+    }
+
+    #[test]
+    fn sem_diametro_no_ifc_e_erro_com_id_da_barra() {
+        let ifc = ifc_sintetico(
+            "",
+            &[BarraSint {
+                id: 30,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "$",
+                comprimento: "500.",
+                itens: 1,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        assert_eq!(
+            ler_ifc_armaduras(&ifc),
+            Err(ErroLista::BarraSemDiametro(30))
+        );
+    }
+
+    #[test]
+    fn aco_do_leitor_usa_steelgrade_antes_do_objecttype() {
+        let caso = |obj: &str, steel: &str| {
+            let ifc = ifc_sintetico(
+                "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+                &[BarraSint {
+                    id: 7,
+                    obj,
+                    steel,
+                    diametro: "1.0",
+                    comprimento: "100.",
+                    itens: 1,
+                    forma: None,
+                    cotas: &[],
+                }],
+            );
+            ler_ifc_armaduras(&ifc).expect("ifc válido").posicoes[0].aco
+        };
+        assert_eq!(caso("Vergalhao:16 CA-50 (L=600)", "$"), Aco::CA50);
+        assert_eq!(caso("Fio CA60", "$"), Aco::CA60);
+        assert_eq!(caso("CA-50", "'CA-60'"), Aco::CA60);
+    }
+
+    #[test]
+    fn formato_normalizado_e_letras_em_maiuscula_no_leitor() {
+        // ShapeCode IFCLABEL('17') (Revit) e cotas com letras minúsculas.
+        let cotas = [('a', "50."), ('b', "100.")];
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[BarraSint {
+                id: 4,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "1.0",
+                comprimento: "150.",
+                itens: 1,
+                forma: Some("IFCLABEL('17')"),
+                cotas: &cotas,
+            }],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes[0].formato, "17");
+        assert_eq!(lista.posicoes[0].parametros_cm, vec![('A', 50), ('B', 100)]);
+    }
+
+    #[test]
+    fn aviso_para_barra_maior_que_12_m() {
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[BarraSint {
+                id: 9,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "1.0",
+                comprimento: "1250.",
+                itens: 1,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert!(
+            lista.avisos.iter().any(|a| a.contains("> 12 m")),
+            "avisos: {:?}",
+            lista.avisos
+        );
+    }
+
+    #[test]
+    fn leitor_ifc_milli_e_metre() {
+        let milli = "#10=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n";
+        let ifc_milli = ifc_sintetico(
+            milli,
+            &[BarraSint {
+                id: 11,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "12.5",
+                comprimento: "5000.",
+                itens: 1,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        let lm = ler_ifc_armaduras(&ifc_milli).expect("ifc milímetro válido");
+        assert_eq!(lm.posicoes[0].bitola, Bitola::D12_5);
+        assert_eq!(lm.posicoes[0].c_unt_cm, 500);
+
+        // Sem IFCSIUNIT: metro (padrão).
+        let ifc_metro = ifc_sintetico(
+            "",
+            &[BarraSint {
+                id: 12,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "0.0125",
+                comprimento: "5.",
+                itens: 1,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        let lmt = ler_ifc_armaduras(&ifc_metro).expect("ifc metro válido");
+        assert_eq!(lmt.posicoes[0].bitola, Bitola::D12_5);
+        assert_eq!(lmt.posicoes[0].c_unt_cm, 500);
+    }
+
+    #[test]
+    fn normalizar_formato_desembrulha_e_decodifica() {
+        assert_eq!(
+            normalizar_formato("IFCLABEL('Formato do vergalh\\X\\E3o 3')"),
+            "Formato do vergalhão 3"
+        );
+        assert_eq!(normalizar_formato("IFCLABEL('17')"), "17");
+        assert_eq!(normalizar_formato("  IFCLABEL('17')  "), "17");
+        assert_eq!(normalizar_formato("'21'"), "21");
+        assert_eq!(normalizar_formato(" 51 "), "51");
+        assert_eq!(normalizar_formato("IFCTEXT('it''s')"), "it's");
+        assert_eq!(normalizar_formato("IFCIDENTIFIER('u')"), "u");
+        assert_eq!(
+            normalizar_formato("Formato do vergalhão 3"),
+            "Formato do vergalhão 3"
+        );
+    }
+
+    #[test]
+    fn resumo_usa_a_perda_informada() {
+        // lista_exemplo: CA-50 20 m e CA-60 20 m sem perda. Com 5%: 21 m de cada.
+        let r = lista_exemplo().resumo(0.05).expect("resumo válido");
+        assert!(
+            (r.total_com_perda_m - 42.0).abs() <= 1e-9,
+            "{}",
+            r.total_com_perda_m
+        );
+        let esperado_kg = 21.0 * 0.617 + 21.0 * 0.154;
+        assert!(
+            (r.total_com_perda_kg - esperado_kg).abs() <= 1e-6,
+            "{}",
+            r.total_com_perda_kg
+        );
+    }
+
+    #[test]
+    fn avulsa_com_quantidade_ou_comprimento_zero_e_erro() {
+        let mut lista = lista_exemplo();
+        let base = NovaAvulsa {
+            aco: Aco::CA50,
+            bitola: Bitola::D8,
+            quantidade: 2,
+            c_unt_cm: 120,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 120)],
+        };
+        let sem_comprimento = NovaAvulsa {
+            c_unt_cm: 0,
+            ..base.clone()
+        };
+        assert_eq!(
+            lista.adicionar_avulsa(sem_comprimento),
+            Err(ErroLista::ComprimentoInvalido)
+        );
+        let sem_quantidade = NovaAvulsa {
+            quantidade: 0,
+            ..base
+        };
+        assert_eq!(
+            lista.adicionar_avulsa(sem_quantidade),
+            Err(ErroLista::QuantidadeInvalida)
+        );
+    }
+
+    #[test]
+    fn avulsa_ajustada_tem_observacao_combinada() {
+        let mut lista = lista_exemplo();
+        let pos = lista
+            .adicionar_avulsa(NovaAvulsa {
+                aco: Aco::CA50,
+                bitola: Bitola::D8,
+                quantidade: 2,
+                c_unt_cm: 120,
+                formato: "00".to_owned(),
+                parametros_cm: vec![('A', 120)],
+            })
+            .expect("avulsa válida");
+        lista
+            .ajustar_posicao(
+                pos,
+                AjustePosicao {
+                    quantidade: Some(3),
+                    ..AjustePosicao::default()
+                },
+            )
+            .expect("ajuste válido");
+        assert_eq!(lista.posicoes[2].observacao(), "avulsa, VAR.");
+    }
+
     #[test]
     fn gabarito_sfq_cm_super_ifc() {
         let Ok(caminho_str) = std::env::var("TR_GABARITO_SFQ_IFC") else {
@@ -619,7 +1227,7 @@ END-ISO-10303-21;
         }
         let lista = ListaDeFerros::ler_arquivo(caminho).expect("leitura do gabarito IFC");
         let resumo = lista.resumo(0.0).expect("resumo sem perda");
-        assert_eq!(lista.posicoes.len(), 68);
+        assert_eq!(lista.posicoes.len(), 67);
         assert_eq!(resumo.total_barras, 7694);
         assert!(
             (resumo.total_sem_perda_m - 31659.34).abs() <= 0.1,
@@ -645,5 +1253,363 @@ END-ISO-10303-21;
         assert!((por_bitola(Bitola::D12_5) - 11254.98).abs() <= 0.05);
         assert!((por_bitola(Bitola::D16) - 5250.00).abs() <= 0.05);
         assert!((por_bitola(Bitola::D20) - 7178.97).abs() <= 0.05);
+
+        // Ø10 C=185 forma "16": cotas 55,4999 e 55,5000 no IFC viram uma posição só (quantidade 90).
+        let d10_185: Vec<&PosicaoLista> = lista
+            .posicoes
+            .iter()
+            .filter(|p| p.bitola == Bitola::D10 && p.c_unt_cm == 185 && p.formato == "16")
+            .collect();
+        assert_eq!(d10_185.len(), 1, "Ø10 C=185 forma 16 deve ser uma posição");
+        assert_eq!(d10_185[0].quantidade, 90);
+        // A = 56: cota bruta 55,500000000015454 da barra de menor id (arredonda para cima).
+        let a_d10_185 = d10_185[0]
+            .parametros_cm
+            .iter()
+            .find(|(l, _)| *l == 'A')
+            .map(|(_, v)| *v);
+        assert_eq!(a_d10_185, Some(56));
+
+        // N96: Ø12,5 C=500 forma "16" -> U com cotas do IFC.
+        let n96: Vec<&PosicaoLista> = lista
+            .posicoes
+            .iter()
+            .filter(|p| p.bitola == Bitola::D12_5 && p.c_unt_cm == 500 && p.formato == "16")
+            .collect();
+        assert_eq!(n96.len(), 1, "N96 deve ser uma posição");
+        assert_eq!(n96[0].quantidade, 237);
+        match TipoDobra::de_posicao(n96[0]) {
+            Some(TipoDobra::U { a_cm, b_cm, c_cm }) => {
+                assert_eq!(a_cm, 56, "N96 a medido");
+                assert!((394..=395).contains(&b_cm), "N96 b = {b_cm}");
+                assert_eq!(b_cm, 394, "N96 b medido");
+                assert_eq!(c_cm, 56, "N96 c = {c_cm}");
+            }
+            outro => panic!("N96 deveria ser U, veio {outro:?}"),
+        }
+
+        // Tipos de dobra da lista inteira: Reta 16, L 22, U 18, sem detalhe 11.
+        let (mut reta, mut em_l, mut em_u, mut estribo, mut nenhum) = (0, 0, 0, 0, 0);
+        for p in &lista.posicoes {
+            match TipoDobra::de_posicao(p) {
+                Some(TipoDobra::Reta { .. }) => reta += 1,
+                Some(TipoDobra::L { .. }) => em_l += 1,
+                Some(TipoDobra::U { .. }) => em_u += 1,
+                Some(TipoDobra::EstriboFechado { .. }) => estribo += 1,
+                None => nenhum += 1,
+            }
+        }
+        assert_eq!((reta, em_l, em_u, nenhum), (16, 22, 18, 11));
+        assert_eq!(estribo, 0);
+    }
+
+    fn p_mescla(
+        pos: u32,
+        bitola: Bitola,
+        c_unt_cm: u32,
+        formato: &str,
+        quantidade: u32,
+        params: &[(char, i32)],
+    ) -> PosicaoLista {
+        PosicaoLista {
+            pos,
+            aco: Aco::CA50,
+            bitola,
+            quantidade,
+            c_unt_cm,
+            formato: formato.to_owned(),
+            parametros_cm: params.to_vec(),
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+        }
+    }
+
+    fn nova_de(posicoes: Vec<PosicaoLista>) -> ListaDeFerros {
+        ListaDeFerros {
+            posicoes,
+            avisos: Vec::new(),
+        }
+    }
+
+    /// Antiga da tabela do briefing: N1, N2 (U com cotas), N3 ajustada (VAR. quantidade) e N5 avulsa.
+    fn lista_antiga_base() -> ListaDeFerros {
+        let n3 = PosicaoLista {
+            ajustada: true,
+            quant_modelo: Some(46),
+            ..p_mescla(3, Bitola::D10, 185, "16", 40, &[('A', 56), ('B', 78)])
+        };
+        let n5 = PosicaoLista {
+            avulsa: true,
+            ..p_mescla(5, Bitola::D8, 120, "00", 4, &[('A', 120)])
+        };
+        nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 10, &[('A', 200)]),
+            p_mescla(2, Bitola::D12_5, 500, "16", 237, &[('A', 56), ('B', 394)]),
+            n3,
+            n5,
+        ])
+    }
+
+    /// Nova da tabela do briefing: N1', N2' e N3' (mesmas chaves, quantidades novas).
+    fn nova_base() -> ListaDeFerros {
+        nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)]),
+            p_mescla(2, Bitola::D12_5, 500, "16", 240, &[('A', 56), ('B', 394)]),
+            p_mescla(3, Bitola::D10, 185, "16", 50, &[('A', 56), ('B', 78)]),
+        ])
+    }
+
+    fn numeros(lista: &ListaDeFerros) -> Vec<u32> {
+        lista.posicoes.iter().map(|p| p.pos).collect()
+    }
+
+    #[test]
+    fn mescla_casa_e_mantem_n() {
+        let (m, rel) = lista_antiga_base().mesclar_reimportacao(nova_base());
+        assert_eq!(numeros(&m), vec![1, 2, 3, 5]);
+        assert_eq!(m.posicoes[0].quantidade, 12);
+        assert_eq!(m.posicoes[0].quant_modelo, None);
+        assert_eq!(m.posicoes[0].c_unt_modelo_cm, None);
+        assert_eq!(m.posicoes[0].bitola_modelo, None);
+        assert!(!m.posicoes[0].ajustada);
+        assert_eq!(m.posicoes[1].quantidade, 240);
+        assert_eq!(m.posicoes[1].c_unt_modelo_cm, None);
+        assert_eq!(m.posicoes[1].bitola_modelo, None);
+        let n3 = &m.posicoes[2];
+        assert_eq!(n3.quantidade, 40);
+        assert_eq!(n3.quant_modelo, Some(50));
+        assert!(n3.ajustada);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3: quantidade do modelo mudou de 46 para 50; mantida a adotada 40 (VAR.)"]
+        );
+        assert!(m.posicoes[3].avulsa);
+        assert_eq!(m.posicoes[3].quantidade, 4);
+        assert_eq!(m.posicoes.len(), 4);
+    }
+
+    #[test]
+    fn mescla_nova_vai_ao_fim() {
+        let mut nova = nova_base();
+        nova.posicoes
+            .push(p_mescla(4, Bitola::D16, 400, "01", 380, &[('A', 400)]));
+        let (m, rel) = lista_antiga_base().mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 2, 3, 5, 6]);
+        assert_eq!(m.posicoes[4].quantidade, 380);
+        assert!(!m.posicoes[4].avulsa);
+        assert!(
+            rel.mensagens
+                .contains(&"N6: posição nova (Ø16 C=400)".to_owned()),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn mescla_sumiu() {
+        let nova = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)]),
+            p_mescla(3, Bitola::D10, 185, "16", 50, &[('A', 56), ('B', 78)]),
+        ]);
+        let (m, rel) = lista_antiga_base().mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 3, 5]);
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N2: sumiu do modelo e foi retirada da lista",
+                "N3: quantidade do modelo mudou de 46 para 50; mantida a adotada 40 (VAR.)",
+            ]
+        );
+    }
+
+    #[test]
+    fn mescla_sumiu_ajustada_avisa_que_tinha_var() {
+        let mut antiga = lista_antiga_base();
+        antiga.posicoes[1].ajustada = true;
+        antiga.posicoes[1].c_unt_modelo_cm = Some(500);
+        antiga.posicoes[1].c_unt_cm = 510;
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)])]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert!(!numeros(&m).contains(&2));
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N2: sumiu do modelo e foi retirada da lista (tinha ajuste VAR.)",
+                "N3: sumiu do modelo e foi retirada da lista (tinha ajuste VAR.)",
+            ]
+        );
+    }
+
+    #[test]
+    fn mescla_formato_antigo() {
+        let mut antiga = lista_antiga_base();
+        antiga.posicoes[1].formato = "IFCLABEL('16')".to_owned();
+        let (m, rel) = antiga.mesclar_reimportacao(nova_base());
+        assert_eq!(numeros(&m), vec![1, 2, 3, 5]);
+        assert_eq!(m.posicoes[1].formato, "16");
+        assert_eq!(m.posicoes[1].quantidade, 240);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3: quantidade do modelo mudou de 46 para 50; mantida a adotada 40 (VAR.)"]
+        );
+    }
+
+    #[test]
+    fn mescla_fundida() {
+        let antiga = nova_de(vec![
+            p_mescla(3, Bitola::D10, 185, "16", 46, &[('A', 56), ('B', 78)]),
+            p_mescla(4, Bitola::D10, 185, "16", 44, &[('A', 56), ('B', 78)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            3,
+            Bitola::D10,
+            185,
+            "16",
+            90,
+            &[('A', 56), ('B', 78)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![3]);
+        assert_eq!(m.posicoes[0].quantidade, 90);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N4: fundida em N3 (mesma bitola, formato e comprimento)"]
+        );
+    }
+
+    #[test]
+    fn mescla_fundida_de_ajustada_diz_que_var_foi_perdido() {
+        let mut antiga = nova_de(vec![
+            p_mescla(3, Bitola::D10, 185, "16", 46, &[('A', 56), ('B', 78)]),
+            p_mescla(4, Bitola::D10, 185, "16", 44, &[('A', 56), ('B', 78)]),
+        ]);
+        antiga.posicoes[1].ajustada = true;
+        antiga.posicoes[1].quant_modelo = Some(44);
+        let nova = nova_de(vec![p_mescla(
+            3,
+            Bitola::D10,
+            185,
+            "16",
+            90,
+            &[('A', 56), ('B', 78)],
+        )]);
+        let (_, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N4: fundida em N3 (mesma bitola, formato e comprimento) (ajuste VAR. perdido)"]
+        );
+    }
+
+    #[test]
+    fn mescla_bitola_ajustada() {
+        let antiga = nova_de(vec![PosicaoLista {
+            ajustada: true,
+            bitola: Bitola::D10,
+            bitola_modelo: Some(Bitola::D12_5),
+            ..p_mescla(7, Bitola::D10, 300, "17", 20, &[('A', 50), ('B', 100)])
+        }]);
+        let nova = nova_de(vec![p_mescla(
+            7,
+            Bitola::D12_5,
+            300,
+            "17",
+            20,
+            &[('A', 50), ('B', 100)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![7]);
+        let p = &m.posicoes[0];
+        assert_eq!(p.bitola, Bitola::D10);
+        assert_eq!(p.bitola_modelo, Some(Bitola::D12_5));
+        assert!(p.ajustada);
+        assert_eq!(p.observacao(), "VAR.");
+        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_var_de_comprimento_e_bitola_mantem_adotados() {
+        // Com a chave do briefing, a posição só casa se a nova tiver o valor do modelo (185 e Ø10).
+        let antiga = nova_de(vec![PosicaoLista {
+            ajustada: true,
+            c_unt_cm: 190,
+            c_unt_modelo_cm: Some(185),
+            bitola: Bitola::D8,
+            bitola_modelo: Some(Bitola::D10),
+            ..p_mescla(3, Bitola::D8, 190, "16", 40, &[('A', 56), ('B', 78)])
+        }]);
+        let nova = nova_de(vec![p_mescla(
+            3,
+            Bitola::D10,
+            185,
+            "16",
+            40,
+            &[('A', 56), ('B', 78)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        let p = &m.posicoes[0];
+        assert_eq!(p.c_unt_cm, 190);
+        assert_eq!(p.c_unt_modelo_cm, Some(185));
+        assert_eq!(p.bitola, Bitola::D8);
+        assert_eq!(p.bitola_modelo, Some(Bitola::D10));
+        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_lista_vazia() {
+        let nova = nova_base();
+        let (m, rel) = ListaDeFerros::default().mesclar_reimportacao(nova.clone());
+        assert_eq!(m, nova);
+        assert!(rel.mensagens.is_empty());
+    }
+
+    #[test]
+    fn mescla_ordem_e_avisos() {
+        let mut antiga = lista_antiga_base();
+        antiga.avisos = vec!["aviso antigo".to_owned()];
+        let mut nova = nova_base();
+        nova.avisos = vec!["aviso novo".to_owned()];
+        let (m, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 2, 3, 5]);
+        assert_eq!(m.avisos, vec!["aviso novo".to_owned()]);
+    }
+
+    #[test]
+    fn mescla_n_retirado_nao_e_reaproveitado() {
+        // Antiga N1..N3; N3 some. A nova recebe N4, não N3.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 10, &[('A', 200)]),
+            p_mescla(2, Bitola::D12_5, 500, "00", 5, &[('A', 500)]),
+            p_mescla(3, Bitola::D8, 100, "00", 7, &[('A', 100)]),
+        ]);
+        let nova = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)]),
+            p_mescla(9, Bitola::D16, 400, "01", 380, &[('A', 400)]),
+        ]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 4]);
+        assert!(
+            rel.mensagens
+                .contains(&"N4: posição nova (Ø16 C=400)".to_owned()),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn mescla_avulsa_nunca_casa() {
+        let antiga = nova_de(vec![PosicaoLista {
+            avulsa: true,
+            ..p_mescla(2, Bitola::D10, 200, "00", 3, &[('A', 200)])
+        }]);
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)])]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![2, 3]);
+        assert!(m.posicoes[0].avulsa);
+        assert_eq!(m.posicoes[0].quantidade, 3);
+        assert_eq!(m.posicoes[1].quantidade, 12);
+        assert_eq!(rel.mensagens, vec!["N3: posição nova (Ø10 C=200)"]);
     }
 }

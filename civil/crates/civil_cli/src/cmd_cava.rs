@@ -11,8 +11,8 @@ use civil_base::{
 };
 use civil_landxml::{Carimbo, Exportacao, SuperficieExportada, escrever};
 use civil_secao::{
-    AvisoCava, Bermas, CavaCalculada, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, ParametrosLado,
-    Patamar, calcular_cava,
+    AvisoCava, Bermas, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava,
+    ParametrosLado, Patamar, calcular_cava,
 };
 use civil_superficie::{AvisosColagem, Polilinha2, Superficie, Tin, colar};
 use civil_volume::{AvisoVolumeCava, RelatorioCava, volume_da_cava};
@@ -410,6 +410,7 @@ impl CavaDefinicao {
         };
 
         let mut patamares = Vec::with_capacity(patamares_map.len());
+        let mut nomes_vistos: BTreeMap<String, usize> = BTreeMap::new();
         for (idx, r) in patamares_map {
             let cota = r.cota.ok_or_else(|| {
                 ErroCli::dados(format!("patamar {idx}: faltou `patamar.{idx}.cota`"))
@@ -419,7 +420,17 @@ impl CavaDefinicao {
                     "patamar {idx}: são necessários pelo menos 3 vértices (`patamar.{idx}.vertice`)"
                 )));
             }
-            let nome = r.nome.unwrap_or_else(|| format!("patamar {idx}"));
+            let nome = r
+                .nome
+                .unwrap_or_else(|| format!("patamar {idx}"))
+                .trim()
+                .to_owned();
+            if let Some(&outro) = nomes_vistos.get(&nome) {
+                return Err(ErroCli::dados(format!(
+                    "nome de patamar repetido: «{nome}» (patamar.{outro} e patamar.{idx})"
+                )));
+            }
+            nomes_vistos.insert(nome.clone(), idx);
             let reg = r.regularizacao.unwrap_or(0.0);
             patamares.push(Patamar::novo(nome, r.vertices, cota).com_regularizacao(reg));
         }
@@ -560,14 +571,12 @@ fn area_corte_na_fatia(trechos_t: &[Polilinha2], trechos_c: &[Polilinha2]) -> f6
         if ds <= tol::COMPRIMENTO {
             continue;
         }
+        // Intervalo sem cobertura no meio (lacuna entre trechos): não entra na área.
         let sm = 0.5 * (s0 + s1);
-        let (Some(zt_m), Some(zc_m)) = (
-            cota_na_polilinha(trechos_t, sm),
-            cota_na_polilinha(trechos_c, sm),
-        ) else {
+        if cota_na_polilinha(trechos_t, sm).is_none() || cota_na_polilinha(trechos_c, sm).is_none()
+        {
             continue;
-        };
-        let _ = (zt_m, zc_m);
+        }
         let (Some(zt0), Some(zt1), Some(zc0), Some(zc1)) = (
             cota_na_polilinha(trechos_t, s0),
             cota_na_polilinha(trechos_t, s1),
@@ -734,26 +743,45 @@ pub fn csv_da_cava(cava: &CavaCalculada, rel: &RelatorioCava, conf: &Conferencia
     s
 }
 
-fn formatar_aviso_cava(a: &AvisoCava) -> Option<String> {
+/// Nome do patamar `idx` (0-baseado) da definição; sem nome, o número do patamar.
+fn nome_patamar(def: &CavaDefinicao, idx: usize) -> String {
+    def.patamares
+        .get(idx)
+        .map_or_else(|| (idx + 1).to_string(), |p| p.nome.clone())
+}
+
+fn formatar_aviso_cava(a: &AvisoCava, def: &CavaDefinicao) -> Option<String> {
     match a {
-        AvisoCava::PatamarAcimaDoTerreno { patamar, raio } => Some(format!(
-            "patamar {} acima do terreno no raio {}: talude não montado",
-            patamar + 1,
-            raio + 1
+        AvisoCava::PatamarAcimaDoTerreno { patamar, raios } => Some(format!(
+            "patamar «{}» acima do terreno em {raios} raio(s): talude não montado",
+            nome_patamar(def, *patamar)
         )),
-        AvisoCava::RochaAcimaDoTaludeEmSolo { patamar, raio } => Some(format!(
-            "rocha acima do talude em solo no patamar {} (raio {})",
-            patamar + 1,
-            raio + 1
+        AvisoCava::RochaAcimaDoTaludeEmSolo { patamar, raios } => Some(format!(
+            "rocha acima do talude em solo no patamar «{}» em {raios} raio(s)",
+            nome_patamar(def, *patamar)
         )),
-        AvisoCava::FimDaCoberturaDaRocha { patamar, raio } => Some(format!(
-            "fim da cobertura da rocha no patamar {} (raio {})",
-            patamar + 1,
-            raio + 1
+        AvisoCava::FimDaCoberturaDaRocha { patamar, raios } => Some(format!(
+            "fim da cobertura da rocha no patamar «{}» em {raios} raio(s)",
+            nome_patamar(def, *patamar)
         )),
         AvisoCava::JuncoesRestantes { .. } => None,
         _ => Some(a.to_string()),
     }
+}
+
+/// Erro de `calcular_cava` com o nome do patamar (e o vértice ou aresta, numerados a partir de 1).
+fn erro_cava_cli(def: &CavaDefinicao, e: &ErroNaCava) -> ErroCli {
+    let Some(idx) = e.patamar else {
+        return ErroCli::dados(format!("cálculo da cava: {e}"));
+    };
+    let local = e
+        .vertice
+        .map_or_else(String::new, |k| format!(" (vértice/aresta {})", k + 1));
+    ErroCli::dados(format!(
+        "cálculo da cava: {} no patamar «{}»{local}",
+        e.erro,
+        nome_patamar(def, idx)
+    ))
 }
 
 fn formatar_aviso_volume_cava(a: &AvisoVolumeCava) -> String {
@@ -798,7 +826,7 @@ pub fn calcular_cava_definicao(
         .collect();
 
     let cava = calcular_cava(&patamares_locais, &terreno, rocha.as_ref(), &def.parametros)
-        .map_err(|e| ErroCli::dados(format!("cálculo da cava: {e}")))?;
+        .map_err(|e| erro_cava_cli(def, &e))?;
     let relatorio = volume_da_cava(&cava, &terreno, rocha.as_ref())
         .map_err(|e| ErroCli::dados(format!("volume da cava: {e}")))?;
     let conferencia = conferir_por_fatias(
@@ -818,7 +846,7 @@ pub fn calcular_cava_definicao(
 
     let mut avisos = def.avisos.clone();
     for av in cava.avisos() {
-        if let Some(txt) = formatar_aviso_cava(av) {
+        if let Some(txt) = formatar_aviso_cava(av, def) {
             avisos.push(txt);
         }
     }

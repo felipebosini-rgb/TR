@@ -9,7 +9,7 @@ use std::fmt;
 use aco_catalogo::Bitola;
 use civil_base::tol;
 
-use crate::PosicaoLista;
+use crate::{PosicaoLista, normalizar_formato};
 
 /// Erros de validação do módulo de chamadas e detalhes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -462,43 +462,52 @@ pub enum TipoDobra {
 
 impl TipoDobra {
     /// Infere o tipo de dobra a partir de uma [`PosicaoLista`].
+    ///
+    /// O formato passa por [`normalizar_formato`] e as letras das
+    /// cotas são comparadas sem diferenciar maiúsculas. Devolve `None` quando o formato não é
+    /// reconhecido ou falta cota obrigatória (A ou B): nenhuma cota é inventada.
+    ///
+    /// Códigos: `00`/`01`/`reta` (reta); `11`/`17`/`l` (L); `21`/`16`/`u` (U); `51`/`estribo`
+    /// (estribo fechado).
     #[must_use]
-    pub fn de_posicao(pos: &PosicaoLista) -> Self {
+    pub fn de_posicao(pos: &PosicaoLista) -> Option<Self> {
         let param = |letra: char| -> Option<u32> {
             pos.parametros_cm
                 .iter()
-                .find(|(l, _)| *l == letra)
+                .find(|(l, _)| l.eq_ignore_ascii_case(&letra))
                 .and_then(|(_, v)| u32::try_from(*v).ok())
                 .filter(|&v| v > 0)
         };
-        let fmt = pos.formato.trim();
+        let formato = normalizar_formato(&pos.formato);
+        let fmt = formato.as_str();
+        if fmt.is_empty() || fmt == "00" || fmt == "01" || fmt.eq_ignore_ascii_case("reta") {
+            return Some(Self::Reta {
+                a_cm: param('A').unwrap_or(pos.c_unt_cm),
+            });
+        }
+        if fmt == "11" || fmt == "17" || fmt.eq_ignore_ascii_case("l") {
+            return Some(Self::L {
+                a_cm: param('A')?,
+                b_cm: param('B')?,
+            });
+        }
+        if fmt == "21" || fmt == "16" || fmt.eq_ignore_ascii_case("u") {
+            let a = param('A')?;
+            let b = param('B')?;
+            return Some(Self::U {
+                a_cm: a,
+                b_cm: b,
+                c_cm: param('C').unwrap_or(a),
+            });
+        }
         if fmt == "51" || fmt.eq_ignore_ascii_case("estribo") {
-            let a = param('A').unwrap_or((pos.c_unt_cm / 4).max(10));
-            let b = param('B').unwrap_or((pos.c_unt_cm / 4).max(10));
-            let g = param('C').unwrap_or(7);
-            return Self::EstriboFechado {
-                a_cm: a,
-                b_cm: b,
-                gancho_cm: g,
-            };
+            return Some(Self::EstriboFechado {
+                a_cm: param('A')?,
+                b_cm: param('B')?,
+                gancho_cm: param('C').unwrap_or(0),
+            });
         }
-        if fmt == "21" || fmt.eq_ignore_ascii_case("u") {
-            let a = param('A').unwrap_or(50);
-            let b = param('B').unwrap_or(pos.c_unt_cm.saturating_sub(100).max(50));
-            let c = param('C').unwrap_or(a);
-            return Self::U {
-                a_cm: a,
-                b_cm: b,
-                c_cm: c,
-            };
-        }
-        if fmt == "11" || fmt.eq_ignore_ascii_case("l") {
-            let a = param('A').unwrap_or(50);
-            let b = param('B').unwrap_or(pos.c_unt_cm.saturating_sub(a).max(50));
-            return Self::L { a_cm: a, b_cm: b };
-        }
-        let a = param('A').unwrap_or(pos.c_unt_cm.max(1));
-        Self::Reta { a_cm: a }
+        None
     }
 }
 
@@ -834,6 +843,156 @@ mod testes {
         assert_eq!(estribo.vertices.len(), 4);
         assert_eq!(estribo.ganchos.len(), 2);
         assert_eq!(estribo.cotas.len(), 2);
+    }
+
+    fn pos_teste(formato: &str, c_unt_cm: u32, parametros: &[(char, i32)]) -> PosicaoLista {
+        PosicaoLista {
+            pos: 1,
+            aco: crate::Aco::CA50,
+            bitola: Bitola::D10,
+            quantidade: 1,
+            c_unt_cm,
+            formato: formato.to_owned(),
+            parametros_cm: parametros.to_vec(),
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+        }
+    }
+
+    #[test]
+    fn de_posicao_reconhece_formatos_e_normaliza_codigo() {
+        // Revit: IFCLABEL cru e letras minúsculas; forma 16 é U (c = a quando não há C).
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("IFCLABEL('16')", 500, &[('a', 56), ('b', 394)])),
+            Some(TipoDobra::U {
+                a_cm: 56,
+                b_cm: 394,
+                c_cm: 56
+            })
+        );
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("17", 150, &[('A', 50), ('B', 100)])),
+            Some(TipoDobra::L {
+                a_cm: 50,
+                b_cm: 100
+            })
+        );
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("51", 130, &[('A', 20), ('B', 40), ('C', 7)])),
+            Some(TipoDobra::EstriboFechado {
+                a_cm: 20,
+                b_cm: 40,
+                gancho_cm: 7
+            })
+        );
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("00", 200, &[])),
+            Some(TipoDobra::Reta { a_cm: 200 })
+        );
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("", 200, &[('A', 180)])),
+            Some(TipoDobra::Reta { a_cm: 180 })
+        );
+    }
+
+    #[test]
+    fn de_posicao_ruim_devolve_none_sem_inventar_cota() {
+        // Forma 21 (U) com só A: falta B.
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("21", 300, &[('A', 50)])),
+            None
+        );
+        // Forma 11 (L) com só A: falta B.
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("11", 150, &[('A', 50)])),
+            None
+        );
+        // Formato que não é código conhecido.
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste(
+                "Formato do vergalhão 3",
+                300,
+                &[('A', 50), ('B', 100)]
+            )),
+            None
+        );
+        // Forma 17 com cotas minúsculas: L com A e B.
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("17", 300, &[('a', 50), ('b', 100)])),
+            Some(TipoDobra::L {
+                a_cm: 50,
+                b_cm: 100
+            })
+        );
+    }
+
+    #[test]
+    fn de_posicao_u_com_c_proprio_nao_copia_a() {
+        // Forma 21 com A, B e C: a perna C vale o próprio C, não o A.
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("21", 300, &[('A', 50), ('B', 300), ('C', 30)])),
+            Some(TipoDobra::U {
+                a_cm: 50,
+                b_cm: 300,
+                c_cm: 30
+            })
+        );
+    }
+
+    #[test]
+    fn estribo_sem_cota_c_tem_gancho_zero() {
+        assert_eq!(
+            TipoDobra::de_posicao(&pos_teste("51", 130, &[('A', 20), ('B', 40)])),
+            Some(TipoDobra::EstriboFechado {
+                a_cm: 20,
+                b_cm: 40,
+                gancho_cm: 0
+            })
+        );
+    }
+
+    #[test]
+    fn detalhe_u_perna_c_e_o_ultimo_vertice() {
+        // U 50/300/30 em escala 0,01: último vértice é a ponta da perna c, em metros.
+        let det = gerar_detalhe_dobrado(
+            1,
+            Bitola::D10,
+            None,
+            400,
+            TipoDobra::U {
+                a_cm: 50,
+                b_cm: 300,
+                c_cm: 30,
+            },
+            0.01,
+        )
+        .expect("U válido");
+        let ultimo = det.vertices.last().copied().expect("vértices");
+        assert!((ultimo[0] - 3.0).abs() <= 1e-9, "x = {}", ultimo[0]);
+        assert!((ultimo[1] - 0.3).abs() <= 1e-9, "y = {}", ultimo[1]);
+    }
+
+    #[test]
+    fn corte_recorta_barra_inclinada_na_profundidade() {
+        // Plano z = 0 olhando para +Z, profundidade 1 m. Barra de z = -1 a z = 3 e x de 0 a 4:
+        // dentro de 0 <= z <= 1 vai de x = 1 (z = 0) até x = 2 (z = 1).
+        let plano = PlanoCorte::xy(0.0, 1.0).expect("plano válido");
+        let barra = Barra3D {
+            pos: 7,
+            inicio: [0.0, 0.0, -1.0],
+            fim: [4.0, 0.0, 3.0],
+            diametro_mm: 10.0,
+        };
+        let elems = plano.cortar(&[barra]);
+        assert_eq!(elems.len(), 1);
+        let ElementoCorte::Linha { inicio, fim, .. } = elems[0] else {
+            panic!("esperada linha, veio {:?}", elems[0]);
+        };
+        assert!((inicio[0] - 1.0).abs() <= 1e-9, "u0 = {}", inicio[0]);
+        assert!((fim[0] - 2.0).abs() <= 1e-9, "u1 = {}", fim[0]);
     }
 
     #[test]
