@@ -32,7 +32,7 @@ use crate::desenho_ensecadeira::{
 };
 use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
-use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_ensecadeira};
+use crate::projeto_calculo::{entrada_obra_da_ensecadeira, preparar_ensecadeira};
 use crate::projeto_texto::{definir, valor};
 use crate::pulso::com_pulso;
 
@@ -58,8 +58,8 @@ const TEXTO_JANELA: &str = "Parâmetros da ensecadeira (aterro zoneado). Informe
 pub(crate) const CAMPOS: [(&str, &str); 17] = [
     ("nome", "Nome da ensecadeira"),
     ("eixo", "Eixo (vazio = eixo do projeto)"),
-    ("terreno", "Superfície de terreno"),
-    ("rocha", "Superfície de rocha (opcional)"),
+    ("terreno", "Superfície de terreno (vazio = a do projeto)"),
+    ("rocha", "Superfície de rocha (vazio = a do projeto)"),
     ("cota_crista", "Cota fixa da crista (m)"),
     ("perfil", "Perfil longitudinal da crista (ou cota fixa)"),
     ("largura_crista", "Largura da crista (m)"),
@@ -269,6 +269,12 @@ pub(crate) fn padroes(texto: &str, alvo: Option<&str>) -> DadosEnsecadeira {
                 campos.insert(campo.to_owned(), v);
             }
         }
+        // Superfícies próprias da ensecadeira substituem as do projeto só neste campo.
+        for campo in ["terreno", "rocha"] {
+            if let Some(v) = valor(texto, &format!("ensecadeira.{id}.{campo}")) {
+                campos.insert(campo.to_owned(), v);
+            }
+        }
         for n in 1..=MAX_ZONAS_ENSECADEIRA {
             if let Some(v) = valor(texto, &format!("ensecadeira.{id}.zona.{n}")) {
                 zonas.push(celulas_da_zona(&v));
@@ -400,14 +406,32 @@ pub(crate) fn mudancas(
         (!v.is_empty()).then(|| v.to_owned())
     };
 
+    // As superfícies do projeto (`superficie.terreno`/`superficie.rocha`) não são alteradas
+    // pela janela, salvo no projeto novo, sem superfície de terreno: aí o terreno digitado
+    // vira a global, como antes.
+    let global_terreno = valor(texto_atual, "superficie.terreno");
+    let global_rocha = valor(texto_atual, "superficie.rocha");
     let mut saida: Vec<(String, Option<String>)> = Vec::new();
-    if let Some(terreno) = opcional("terreno") {
-        saida.push(("superficie.terreno".to_owned(), Some(terreno)));
+    let terreno = opcional("terreno");
+    match (&global_terreno, &terreno) {
+        (None, Some(t)) => {
+            saida.push(("superficie.terreno".to_owned(), Some(t.clone())));
+            saida.push((chave("terreno"), None));
+        }
+        _ => {
+            let proprio = match &terreno {
+                Some(t) if Some(t) != global_terreno.as_ref() => Some(t.clone()),
+                _ => None,
+            };
+            saida.push((chave("terreno"), proprio));
+        }
     }
     let rocha = opcional("rocha");
-    if rocha.is_some() || valor(texto_atual, "superficie.rocha").is_some() {
-        saida.push(("superficie.rocha".to_owned(), rocha));
-    }
+    let rocha_propria = match &rocha {
+        Some(r) if Some(r) != global_rocha.as_ref() => Some(r.clone()),
+        _ => None,
+    };
+    saida.push((chave("rocha"), rocha_propria));
 
     saida.push((chave("nome"), Some(nome.to_owned())));
     saida.push((chave("eixo"), opcional("eixo")));
@@ -855,8 +879,9 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
     let nome_perfil = preparada.nome_perfil;
     let alvo = id.clone();
     let calculado = com_pulso(host, "calculando a ensecadeira", move || {
-        let entrada = entrada_obra_da_fonte(
+        let entrada = entrada_obra_da_ensecadeira(
             &para_o_fio,
+            &alvo,
             &fonte,
             nome_eixo.as_deref(),
             nome_perfil.as_deref(),
@@ -1317,5 +1342,150 @@ mod testes {
             "{:?}",
             h.erros
         );
+    }
+
+    #[test]
+    fn janela_nao_altera_superficies_do_projeto() {
+        let mut d = dados_basicos("Montante", "10");
+        d.campos.insert("terreno".to_owned(), "OUTRO".to_owned());
+        d.campos.insert("rocha".to_owned(), "ROCHA2".to_owned());
+        let (id, texto) = aplicar(&d, EXEMPLO).unwrap();
+        conferir_rascunho(&texto).unwrap();
+        assert_eq!(
+            valor(&texto, "superficie.terreno").as_deref(),
+            Some("TOPOGRAFIA")
+        );
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+        assert_eq!(
+            valor(&texto, &format!("ensecadeira.{id}.terreno")).as_deref(),
+            Some("OUTRO")
+        );
+        assert_eq!(
+            valor(&texto, &format!("ensecadeira.{id}.rocha")).as_deref(),
+            Some("ROCHA2")
+        );
+    }
+
+    #[test]
+    fn janela_rocha_vazia_nao_apaga_rocha_do_projeto() {
+        let mut d = dados_basicos("Montante", "10");
+        d.campos
+            .insert("terreno".to_owned(), "TOPOGRAFIA".to_owned());
+        d.campos.insert("rocha".to_owned(), String::new());
+        let (id, texto) = aplicar(&d, EXEMPLO).unwrap();
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+        assert_eq!(valor(&texto, &format!("ensecadeira.{id}.rocha")), None);
+        assert_eq!(valor(&texto, &format!("ensecadeira.{id}.terreno")), None);
+    }
+
+    #[test]
+    fn janela_rocha_igual_a_do_projeto_nao_cria_chave_propria() {
+        // A rocha digitada é a mesma do projeto (caso comum: a janela vem preenchida e o usuário
+        // só confirma): não existe chave própria, e as globais ficam como estavam.
+        let mut d = dados_basicos("Montante", "10");
+        d.campos
+            .insert("terreno".to_owned(), "TOPOGRAFIA".to_owned());
+        d.campos.insert("rocha".to_owned(), "Rocha".to_owned());
+        let (id, texto) = aplicar(&d, EXEMPLO).unwrap();
+        assert_eq!(valor(&texto, &format!("ensecadeira.{id}.rocha")), None);
+        assert_eq!(valor(&texto, &format!("ensecadeira.{id}.terreno")), None);
+        assert_eq!(
+            valor(&texto, "superficie.terreno").as_deref(),
+            Some("TOPOGRAFIA")
+        );
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+    }
+
+    #[test]
+    fn janela_grava_terreno_global_em_projeto_novo() {
+        let mut d = dados_basicos("Montante", "10");
+        d.campos.insert("terreno".to_owned(), "T1".to_owned());
+        d.campos.insert("rocha".to_owned(), String::new());
+        let (id, texto) = aplicar(&d, "fonte = desenho\n").unwrap();
+        assert_eq!(valor(&texto, "superficie.terreno").as_deref(), Some("T1"));
+        assert_eq!(valor(&texto, &format!("ensecadeira.{id}.terreno")), None);
+    }
+
+    #[test]
+    fn padroes_mostram_superficie_da_ensecadeira() {
+        let mut d = dados_basicos("Montante", "10");
+        d.campos.insert("terreno".to_owned(), "OUTRO".to_owned());
+        d.campos.insert("rocha".to_owned(), "ROCHA2".to_owned());
+        let (_, t1) = aplicar(&d, EXEMPLO).unwrap();
+        let mut d2 = dados_basicos("Jusante", "8,5");
+        d2.campos
+            .insert("terreno".to_owned(), "TOPOGRAFIA".to_owned());
+        let (_, t2) = aplicar(&d2, &t1).unwrap();
+
+        let montante = padroes(&t2, Some("Montante"));
+        assert_eq!(montante.campos["terreno"], "OUTRO");
+        assert_eq!(montante.campos["rocha"], "ROCHA2");
+        let jusante = padroes(&t2, Some("Jusante"));
+        assert_eq!(jusante.campos["terreno"], "TOPOGRAFIA");
+        assert_eq!(jusante.campos["rocha"], "Rocha");
+    }
+
+    #[test]
+    fn superficie_propria_da_ensecadeira_vale_no_preparo() {
+        use ocs_plugin_api::host::document::classes::civil::create::{
+            add_alignment, add_tin_surface_from_triangles,
+        };
+        use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+        let mut h = FakeHost::default();
+        let vertices = [
+            Vector3::new(-50.0, -50.0, 10.0),
+            Vector3::new(150.0, -50.0, 10.0),
+            Vector3::new(150.0, 50.0, 10.0),
+            Vector3::new(-50.0, 50.0, 10.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "TERRENO",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        add_alignment(
+            &mut h.doc,
+            "Eixo Ensecadeira",
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap();
+        let base = "\
+fonte = desenho
+superficie.terreno = TERRENO
+estacas.intervalo = 50
+ensecadeira.montante.nome = Montante
+ensecadeira.montante.eixo = Eixo Ensecadeira
+ensecadeira.montante.cota_crista = 15
+ensecadeira.montante.largura_crista = 6
+ensecadeira.montante.talude_montante = 2
+ensecadeira.montante.talude_jusante = 1,5
+ensecadeira.montante.material_casca = enrocamento
+";
+        gravar_texto(
+            &mut h,
+            &format!("{base}ensecadeira.montante.terreno = NAO_EXISTE\n"),
+        )
+        .unwrap();
+        let erro = match preparar_ensecadeira(&h, None, Some("montante")) {
+            Err(e) => e,
+            Ok(_) => panic!("o preparo deveria usar a superfície própria e falhar"),
+        };
+        assert!(
+            erro.contains("NAO_EXISTE"),
+            "erro sem o nome da superfície: {erro}"
+        );
+
+        gravar_texto(
+            &mut h,
+            &format!("{base}ensecadeira.montante.terreno = TERRENO\n"),
+        )
+        .unwrap();
+        assert!(preparar_ensecadeira(&h, None, Some("montante")).is_ok());
     }
 }

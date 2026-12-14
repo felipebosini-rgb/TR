@@ -418,6 +418,7 @@ Os três comandos aparecem no grupo **Desvio** da aba **Usina** (`faixa.rs`): `E
     `espessura_limpeza`, `faixa_busca`;
   - trincheira opcional: `ensecadeira.<id>.trincheira.{largura_fundo, talude, afastamento, material}`;
   - zonas (`1..=8`, em ordem de prioridade): `ensecadeira.<id>.zona.<k>.{nome, material, afastamento, largura_topo, rebaixo_topo, talude_montante, talude_jusante}`.
+  - superfícies próprias `ensecadeira.<id>.terreno` e `ensecadeira.<id>.rocha` (ausentes = `superficie.terreno` e `superficie.rocha` do projeto). A janela não altera as superfícies globais do projeto, salvo no projeto novo sem `superficie.terreno`.
 - **Camadas**:
   - `TRS-ENSECADEIRA`: planta (bordas da crista, pés de montante e jusante, traços e rótulos de estaca).
   - `TRS-ENSECADEIRA-SECOES`: seções transversais em escala 1:1.

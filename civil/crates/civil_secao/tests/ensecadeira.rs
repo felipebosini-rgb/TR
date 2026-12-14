@@ -730,3 +730,418 @@ fn validacoes_adicionais_de_entrada() {
         ErroCivil::EntradaInvalida(Invalida::NaoPositivo(Grandeza::Comprimento))
     );
 }
+
+/// Perfil com terreno e rocha retas de inclinação `inc`, passando por `z_t0` e `z_r0` em x = 0.
+fn perfil_inclinado(inc: f64, z_t0: f64, z_r0: f64) -> PerfilTransversal {
+    PerfilTransversal::novo(
+        vec![p(-250.0, z_t0 - 250.0 * inc), p(250.0, z_t0 + 250.0 * inc)],
+        vec![vec![
+            p(-250.0, z_r0 - 250.0 * inc),
+            p(250.0, z_r0 + 250.0 * inc),
+        ]],
+    )
+    .unwrap()
+}
+
+#[test]
+fn trincheira_cruza_pe_jusante_recorta() {
+    let mut prm = params_base();
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: 3.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let sec = tipo.montar(&perfil_inclinado(0.4, 8.0, 3.0), 10.0).unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -35.0,
+        TOL_COMP,
+        "recorte jus. pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        3.75,
+        TOL_COMP,
+        "recorte jus. pé jusante",
+    );
+    let trincheira = 203.75 / 9.0;
+    perto(
+        sec.area_trincheira(),
+        trincheira,
+        TOL_AREA,
+        "recorte jus. trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        trincheira,
+        TOL_AREA,
+        "recorte jus. núcleo",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        63.5,
+        TOL_AREA,
+        "recorte jus. casca",
+    );
+    perto(sec.area_limpeza(), 0.0, TOL_AREA, "recorte jus. limpeza");
+    for poligono in sec.poligonos_material("nucleo") {
+        for ponto in poligono {
+            assert!(
+                ponto.x >= -35.0 - 1e-9 && ponto.x <= 3.75 + 1e-9,
+                "núcleo fora dos pés: x = {}",
+                ponto.x
+            );
+        }
+    }
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_cruza_pe_montante_recorta() {
+    let mut prm = params_base();
+    prm.talude_montante = 1.5;
+    prm.talude_jusante = 2.0;
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: -3.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let sec = tipo
+        .montar(&perfil_inclinado(-0.4, 8.0, 3.0), 10.0)
+        .unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -3.75,
+        TOL_COMP,
+        "recorte mont. pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        35.0,
+        TOL_COMP,
+        "recorte mont. pé jusante",
+    );
+    let trincheira = 203.75 / 9.0;
+    perto(
+        sec.area_trincheira(),
+        trincheira,
+        TOL_AREA,
+        "recorte mont. trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        trincheira,
+        TOL_AREA,
+        "recorte mont. núcleo",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        63.5,
+        TOL_AREA,
+        "recorte mont. casca",
+    );
+    perto(sec.area_limpeza(), 0.0, TOL_AREA, "recorte mont. limpeza");
+    for poligono in sec.poligonos_material("nucleo") {
+        for ponto in poligono {
+            assert!(
+                ponto.x >= -3.75 - 1e-9 && ponto.x <= 35.0 + 1e-9,
+                "núcleo fora dos pés: x = {}",
+                ponto.x
+            );
+        }
+    }
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn crista_deslocada_pes() {
+    let mut prm = params_base();
+    prm.afastamento_crista = 2.0;
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let sec = tipo.montar(&perfil_plano_sem_rocha(0.0), 10.0).unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -21.0,
+        TOL_COMP,
+        "crista deslocada pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        20.0,
+        TOL_COMP,
+        "crista deslocada pé jusante",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        235.0,
+        TOL_AREA,
+        "crista deslocada casca",
+    );
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_fora_dos_pes_nao_escava() {
+    // Terreno plano em 8; pé jusante em x = 6 (topo 10 - (x-3)/1,5 = 8). Trincheira em [11; 13]
+    // com parede ainda abaixo de zl além do pé: pela regra de produto, não escava nada.
+    let mut prm = params_base();
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: 12.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let perfil = PerfilTransversal::novo(
+        vec![p(-250.0, 8.0), p(250.0, 8.0)],
+        vec![vec![p(-250.0, -97.0), p(250.0, 103.0)]],
+    )
+    .unwrap();
+    let sec = tipo.montar(&perfil, 10.0).unwrap();
+
+    perto(
+        sec.pe_jusante().unwrap().x,
+        6.0,
+        TOL_COMP,
+        "fora dos pés: pé jusante",
+    );
+    perto(
+        sec.area_trincheira(),
+        0.0,
+        TOL_AREA,
+        "fora dos pés: trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        0.0,
+        TOL_AREA,
+        "fora dos pés: núcleo",
+    );
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_parede_cruza_pe_jusante() {
+    // A parede direita (não o fundo) cruza o pé jusante: não encontra zl até o pé e termina
+    // numa face vertical em x = 3,75 (recorte no pé). Conta: fundo [0; 2] × 5 = 10; parede
+    // direita cortada em 3,75 = ½·1,75·(5 + 4,825) = 8,596875; parede esquerda 125/9.
+    let mut prm = params_base();
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: 1.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let sec = tipo.montar(&perfil_inclinado(0.4, 8.0, 3.0), 10.0).unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -35.0,
+        TOL_COMP,
+        "parede jus. pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        3.75,
+        TOL_COMP,
+        "parede jus. pé jusante",
+    );
+    let trincheira = 10.0 + 8.596_875 + 125.0 / 9.0;
+    perto(
+        sec.area_trincheira(),
+        trincheira,
+        TOL_AREA,
+        "parede jus. trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        trincheira,
+        TOL_AREA,
+        "parede jus. núcleo",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        63.5,
+        TOL_AREA,
+        "parede jus. casca",
+    );
+    perto(sec.area_limpeza(), 0.0, TOL_AREA, "parede jus. limpeza");
+    for poligono in sec.poligonos_material("nucleo") {
+        for ponto in poligono {
+            assert!(
+                ponto.x >= -35.0 - 1e-9 && ponto.x <= 3.75 + 1e-9,
+                "núcleo fora dos pés: x = {}",
+                ponto.x
+            );
+        }
+    }
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_parede_cruza_pe_montante() {
+    // Espelho de `trincheira_parede_cruza_pe_jusante`: a parede esquerda termina no pé
+    // montante em x = -3,75 e a casca/núcleo têm as mesmas áreas.
+    let mut prm = params_base();
+    prm.talude_montante = 1.5;
+    prm.talude_jusante = 2.0;
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: -1.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let sec = tipo
+        .montar(&perfil_inclinado(-0.4, 8.0, 3.0), 10.0)
+        .unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -3.75,
+        TOL_COMP,
+        "parede mont. pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        35.0,
+        TOL_COMP,
+        "parede mont. pé jusante",
+    );
+    let trincheira = 10.0 + 8.596_875 + 125.0 / 9.0;
+    perto(
+        sec.area_trincheira(),
+        trincheira,
+        TOL_AREA,
+        "parede mont. trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        trincheira,
+        TOL_AREA,
+        "parede mont. núcleo",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        63.5,
+        TOL_AREA,
+        "parede mont. casca",
+    );
+    perto(sec.area_limpeza(), 0.0, TOL_AREA, "parede mont. limpeza");
+    for poligono in sec.poligonos_material("nucleo") {
+        for ponto in poligono {
+            assert!(
+                ponto.x >= -3.75 - 1e-9 && ponto.x <= 35.0 + 1e-9,
+                "núcleo fora dos pés: x = {}",
+                ponto.x
+            );
+        }
+    }
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_fora_dos_pes_montante_nao_escava() {
+    // Espelho de `trincheira_fora_dos_pes_nao_escava`: terreno plano em 8, rocha z = 3 − 0,4x.
+    // Pés em −7 e 6; trincheira em [−13; −11] fica fora da pegada e não escava nada.
+    let mut prm = params_base();
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 2.0,
+        afastamento: -12.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let perfil = PerfilTransversal::novo(
+        vec![p(-250.0, 8.0), p(250.0, 8.0)],
+        vec![vec![p(-250.0, 103.0), p(250.0, -97.0)]],
+    )
+    .unwrap();
+    let sec = tipo.montar(&perfil, 10.0).unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -7.0,
+        TOL_COMP,
+        "fora dos pés mont.: pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        6.0,
+        TOL_COMP,
+        "fora dos pés mont.: pé jusante",
+    );
+    perto(
+        sec.area_trincheira(),
+        0.0,
+        TOL_AREA,
+        "fora dos pés mont.: trincheira",
+    );
+    perto(
+        sec.area_material("nucleo"),
+        0.0,
+        TOL_AREA,
+        "fora dos pés mont.: núcleo",
+    );
+    perto(
+        sec.area_material("enrocamento"),
+        19.0,
+        TOL_AREA,
+        "fora dos pés mont.: casca",
+    );
+    conferir_poligonos(&sec);
+}
+
+#[test]
+fn trincheira_para_no_primeiro_encontro_da_parede() {
+    // A trincheira é a região ligada ao fundo: a parede para no 1º encontro com zl; bolsões além
+    // dele não contam.
+    let mut prm = params_base();
+    prm.trincheira = Some(TrincheiraEnsecadeira {
+        largura_fundo: 2.0,
+        talude: 1.0,
+        afastamento: 0.0,
+        material: "nucleo".to_string(),
+    });
+    let tipo = SecaoTipoEnsecadeira::nova(prm).unwrap();
+    let perfil = PerfilTransversal::novo(
+        vec![
+            p(-250.0, 5.0),
+            p(-8.0, 5.0),
+            p(-6.0, 0.0),
+            p(10.0, 0.0),
+            p(250.0, 0.0),
+        ],
+        vec![vec![p(-250.0, -3.0), p(250.0, -3.0)]],
+    )
+    .unwrap();
+    let sec = tipo.montar(&perfil, 10.0).unwrap();
+
+    perto(
+        sec.pe_montante().unwrap().x,
+        -13.0,
+        TOL_COMP,
+        "1º encontro: pé montante",
+    );
+    perto(
+        sec.pe_jusante().unwrap().x,
+        18.0,
+        TOL_COMP,
+        "1º encontro: pé jusante",
+    );
+    perto(
+        sec.area_trincheira(),
+        15.0,
+        TOL_AREA,
+        "1º encontro: trincheira",
+    );
+    conferir_poligonos(&sec);
+}

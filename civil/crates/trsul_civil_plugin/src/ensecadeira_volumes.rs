@@ -24,7 +24,9 @@ use crate::painel::{
     MAX_LINHAS_PAINEL, estacas_do_volume, linhas_csv, marcar_falha, mostrar, sem_repetir,
 };
 use crate::projeto::vencido;
-use crate::projeto_calculo::{entrada_obra_da_fonte, ler_projeto_do_desenho, preparar_ensecadeira};
+use crate::projeto_calculo::{
+    entrada_obra_da_ensecadeira, ler_projeto_do_desenho, preparar_ensecadeira,
+};
 use crate::pulso::com_pulso;
 
 /// Comando do usuário para calcular e exibir volumes da ensecadeira.
@@ -395,8 +397,9 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, nome: &str) {
 
     let alvo = nome_real.clone();
     let calculado = com_pulso(host, "calculando volumes da ensecadeira", move || {
-        let entrada = entrada_obra_da_fonte(
+        let entrada = entrada_obra_da_ensecadeira(
             &para_o_fio,
+            &alvo,
             &fonte,
             nome_eixo.as_deref(),
             nome_perfil.as_deref(),

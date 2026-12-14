@@ -374,6 +374,10 @@ Calcula o corredor e os volumes por semissoma de uma barragem de aterro definida
   - Zonas por polilinha (`zona_polilinha.<k>`): `nome`, `material`, `pontos` (lista `x:z|x:z|...`).
 - **CSV de saída**: cabeçalho `estaca;cota_crista_m;area_limpeza_m2;area_trincheira_m2;area_tapete_m2;area_protecao_montante_m2;area_protecao_jusante_m2;area_casca_m2;area_macico_m2;area_aterro_total_m2;borda_livre_m;vol_limpeza_m3;vol_trincheira_m3;vol_tapete_m3;vol_protecao_montante_m3;vol_protecao_jusante_m3;vol_casca_m3;vol_aterro_total_m3` e linha final `TOTAL`.
 - **Uso como biblioteca**: `barragem_do_projeto(&Projeto, Option<&str>) -> Result<Corpo, ErroCli>` e `corredor_barragem_do_projeto(&Projeto, Option<&str>) -> Result<CorredorBarragemDoProjeto, ErroCli>`.
+
+## `ensecadeira` (superfícies por ensecadeira)
+- Chaves `ensecadeira.<id>.terreno` e `ensecadeira.<id>.rocha` (texto, opcionais): superfície própria da ensecadeira; ausentes = `superficie.terreno`/`superficie.rocha` do projeto. `projeto_da_ensecadeira(&Projeto, &EnsecadeiraDoProjeto)` devolve o projeto com essas superfícies trocadas.
+
 ## `cava` (Parte C)
 Calcula a cava por contorno (`civil_secao::calcular_cava` + `civil_volume::volume_da_cava`) a
 partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):

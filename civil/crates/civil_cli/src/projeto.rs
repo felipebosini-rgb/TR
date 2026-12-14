@@ -263,6 +263,10 @@ pub struct EnsecadeiraDoProjeto {
     pub estaca_fim: Option<Estaca>,
     /// Intervalo de cálculo específico da ensecadeira, em m, se informado.
     pub intervalo: Option<f64>,
+    /// Superfície de terreno própria; `None` = a do projeto.
+    pub terreno: Option<String>,
+    /// Superfície de rocha própria; `None` = a do projeto.
+    pub rocha: Option<String>,
 }
 
 /// Berma horizontal no talude externo de uma barragem (`barragem.<id>.berma.<N>`).
@@ -674,7 +678,8 @@ impl Mapa {
                         return Err(ErroProjeto::em(
                             linha,
                             format!(
-                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a                                  {MAX_ZONAS_ENSECADEIRA})"
+                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a \
+                                {MAX_ZONAS_ENSECADEIRA})"
                             ),
                         ));
                     }
@@ -682,7 +687,8 @@ impl Mapa {
                         return Err(ErroProjeto::em(
                             linha,
                             format!(
-                                "`{chave}` fora de ordem: as zonas da ensecadeira «{id}» são                                  contíguas e em ordem, esperado `ensecadeira.{id}.zona.{}`",
+                                "`{chave}` fora de ordem: as zonas da ensecadeira «{id}» são \
+                                contíguas e em ordem, esperado `ensecadeira.{id}.zona.{}`",
                                 atual + 1
                             ),
                         ));
@@ -709,7 +715,8 @@ impl Mapa {
                         return Err(ErroProjeto::em(
                             linha,
                             format!(
-                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a                                  {MAX_ZONAS_BARRAGEM})"
+                                "`{chave}`: índice de zona fora da faixa (aceito de 1 a \
+                                {MAX_ZONAS_BARRAGEM})"
                             ),
                         ));
                     }
@@ -717,7 +724,8 @@ impl Mapa {
                         return Err(ErroProjeto::em(
                             linha,
                             format!(
-                                "`{chave}` fora de ordem: as zonas da barragem «{id}» são                                  contíguas e em ordem, esperado `barragem.{id}.zona.{}`",
+                                "`{chave}` fora de ordem: as zonas da barragem «{id}» são \
+                                contíguas e em ordem, esperado `barragem.{id}.zona.{}`",
                                 atual + 1
                             ),
                         ));
@@ -741,7 +749,8 @@ impl Mapa {
                         return Err(ErroProjeto::em(
                             linha,
                             format!(
-                                "`{chave}`: índice de zona_polilinha fora da faixa (aceito de 1                                  a {MAX_ZONAS_BARRAGEM})"
+                                "`{chave}`: índice de zona_polilinha fora da faixa (aceito de 1 \
+                                a {MAX_ZONAS_BARRAGEM})"
                             ),
                         ));
                     }
@@ -1364,6 +1373,8 @@ const SUBCHAVES_ENSECADEIRA: &[&str] = &[
     "trincheira.talude",
     "trincheira.afastamento",
     "trincheira.material",
+    "terreno",
+    "rocha",
 ];
 
 fn numero_da_zona(subchave: &str) -> Option<usize> {
@@ -1395,6 +1406,8 @@ fn subchave_ensecadeira_de_texto(subchave: &str) -> bool {
             | "trincheira.material"
             | "estacas.inicio"
             | "estacas.fim"
+            | "terreno"
+            | "rocha"
     )
 }
 
@@ -1521,6 +1534,8 @@ fn ler_ensecadeiras(
             estaca_inicio,
             estaca_fim,
             intervalo,
+            terreno: mapa.texto(&ch("terreno")).map(str::to_owned),
+            rocha: mapa.texto(&ch("rocha")).map(str::to_owned),
         });
     }
     Ok(lista)
