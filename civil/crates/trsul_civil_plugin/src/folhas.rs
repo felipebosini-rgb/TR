@@ -36,6 +36,35 @@ pub(crate) const SOBREPOSICAO_PADRAO_M: f64 = 20.0;
 pub(crate) const CARIMBO_LARGURA_MM: f64 = 180.0;
 /// Altura do carimbo padrão no canto inferior direito, em mm.
 pub(crate) const CARIMBO_ALTURA_MM: f64 = 60.0;
+/// Limite máximo de folhas de planta por rodada (e de folhas no total).
+pub(crate) const MAX_FOLHAS: usize = 200;
+/// Exageros verticais testados no perfil, do maior para o menor.
+pub(crate) const EXAGEROS_PERFIL: [f64; 4] = [10.0, 5.0, 2.0, 1.0];
+/// Folga, em metros de desenho, acima e abaixo da faixa de cotas do perfil: cobre o rótulo de
+/// estaca (3 m abaixo) e o título (2 m acima), com altura de texto.
+pub(crate) const FOLGA_PERFIL_M: f64 = 5.0;
+
+/// Maior exagero vertical que cabe no quadro do perfil: o primeiro de [`EXAGEROS_PERFIL`] tal que
+/// `faixa_cotas_m · e + 2 · folga_m <= altura_vista_m`.
+///
+/// Devolve `None` se nenhum couber, ou se algum argumento não for finito, se `faixa_cotas_m <= 0`
+/// ou se `altura_vista_m <= 0`.
+pub(crate) fn exagero_que_cabe(
+    faixa_cotas_m: f64,
+    altura_vista_m: f64,
+    folga_m: f64,
+) -> Option<f64> {
+    if !faixa_cotas_m.is_finite() || !altura_vista_m.is_finite() || !folga_m.is_finite() {
+        return None;
+    }
+    if faixa_cotas_m <= 0.0 || altura_vista_m <= 0.0 {
+        return None;
+    }
+    EXAGEROS_PERFIL
+        .iter()
+        .copied()
+        .find(|e| faixa_cotas_m * e + 2.0 * folga_m <= altura_vista_m)
+}
 
 /// Formato `"A1"` ou `"A3"` (paisagem), com medidas úteis e de viewports em mm.
 ///
@@ -84,7 +113,8 @@ pub(crate) struct TrechoFolha {
 /// trechos de comprimento `W` avançando `W - s`, com o último encostado no fim `[L - W, L]`.
 ///
 /// # Erros
-/// `L <= 0`, parâmetros não finitos/não positivos, ou `W <= sobreposicao_m`.
+/// `L <= 0`, parâmetros não finitos/não positivos, `W <= sobreposicao_m`, ou mais de
+/// [`MAX_FOLHAS`] trechos (conferido antes de alocar a lista).
 pub(crate) fn folhas_de_planta(
     comprimento_do_eixo: f64,
     escala: f64,
@@ -116,7 +146,13 @@ pub(crate) fn folhas_de_planta(
         }]);
     }
     let passo = w - sobreposicao_m;
-    let n = ((comprimento_do_eixo - sobreposicao_m) / passo).ceil() as usize;
+    let n_f = ((comprimento_do_eixo - sobreposicao_m) / passo).ceil();
+    if n_f > MAX_FOLHAS as f64 {
+        return Err(format!(
+            "o eixo pede {n_f:.0} folhas de planta (limite de {MAX_FOLHAS}); use uma escala menor ou recorte as estacas"
+        ));
+    }
+    let n = n_f as usize;
     let mut trechos = Vec::with_capacity(n);
     for i in 0..n {
         if i + 1 == n {
@@ -314,5 +350,75 @@ mod testes {
         assert_eq!(g.colunas, 2);
         assert_eq!(g.linhas, 10);
         assert_eq!(g.folhas, 1);
+    }
+
+    #[test]
+    fn e1_faixa_8_cabe_com_10() {
+        assert_eq!(exagero_que_cabe(8.0, 100.0, 5.0), Some(10.0));
+    }
+
+    #[test]
+    fn e2_faixa_9_cabe_com_10_na_borda() {
+        assert_eq!(exagero_que_cabe(9.0, 100.0, 5.0), Some(10.0));
+    }
+
+    #[test]
+    fn e3_faixa_10_cai_para_5() {
+        assert_eq!(exagero_que_cabe(10.0, 100.0, 5.0), Some(5.0));
+    }
+
+    #[test]
+    fn e4_faixa_45_cai_para_2_na_borda() {
+        assert_eq!(exagero_que_cabe(45.0, 100.0, 5.0), Some(2.0));
+    }
+
+    #[test]
+    fn e5_faixa_90_cai_para_1_na_borda() {
+        assert_eq!(exagero_que_cabe(90.0, 100.0, 5.0), Some(1.0));
+    }
+
+    #[test]
+    fn e6_faixa_91_nao_cabe() {
+        assert_eq!(exagero_que_cabe(91.0, 100.0, 5.0), None);
+    }
+
+    #[test]
+    fn e7_a3_1_1000_faixa_7_cabe_com_10() {
+        assert_eq!(exagero_que_cabe(7.0, 80.0, 5.0), Some(10.0));
+    }
+
+    #[test]
+    fn e8_entradas_invalidas_devolvem_none() {
+        assert_eq!(exagero_que_cabe(0.0, 100.0, 5.0), None);
+        assert_eq!(exagero_que_cabe(-1.0, 100.0, 5.0), None);
+        assert_eq!(exagero_que_cabe(8.0, 0.0, 5.0), None);
+        assert_eq!(exagero_que_cabe(f64::NAN, 100.0, 5.0), None);
+    }
+
+    #[test]
+    fn e9_folga_conta_duas_vezes() {
+        // 9,5 · 10 + 2 · 5 = 105 > 100; com a folga contada uma vez seria 100 e cabia.
+        assert_eq!(exagero_que_cabe(9.5, 100.0, 5.0), Some(5.0));
+    }
+
+    #[test]
+    fn e10_altura_infinita_devolve_none() {
+        // Sem a checagem de finitude, 8 · 10 + 10 <= infinito daria 10.
+        assert_eq!(exagero_que_cabe(8.0, f64::INFINITY, 5.0), None);
+    }
+
+    #[test]
+    fn l1_eixo_gigante_recusa_sem_alocar() {
+        let err = folhas_de_planta(1e9, 500.0, 801.0, 20.0).unwrap_err();
+        assert!(err.contains("limite de 200"), "{err}");
+    }
+
+    #[test]
+    fn l2_200_folhas_passam_201_recusam() {
+        // W = 801 · 500 / 1000 = 400,5; passo = 380,5. L = 20 + 200 · 380,5 = 76120 dá 200 folhas.
+        let d200 = folhas_de_planta(76120.0, 500.0, 801.0, 20.0).unwrap();
+        assert_eq!(d200.len(), 200);
+        // L = 76121 dá (76121 − 20) / 380,5 = 200,0026: 201 folhas.
+        assert!(folhas_de_planta(76121.0, 500.0, 801.0, 20.0).is_err());
     }
 }

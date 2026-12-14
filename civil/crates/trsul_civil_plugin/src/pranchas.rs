@@ -25,11 +25,12 @@ use crate::canal::avisos;
 use crate::canal_escrita::APP_XDATA;
 use crate::csv_saida::caminho_do_desenho;
 use crate::desenho_canal::{Forma, Peca, medida_celula_secao, pecas_das_secoes};
-use crate::desenho_eixo::{EXAGERO_VERTICAL, pontos_do_perfil};
+use crate::desenho_eixo::pontos_do_perfil;
 use crate::folhas::{
-    CARIMBO_ALTURA_MM, CARIMBO_LARGURA_MM, FAIXA_CARIMBO_MM, FormatoFolha, GradeSecoes,
-    INTERVALO_PLANTA_PERFIL_MM, MARGEM_ESQUERDA_MM, MARGEM_PADRAO_MM, RECUO_VIEWPORT_MM,
-    SOBREPOSICAO_PADRAO_M, TrechoFolha, folhas_de_planta, formato, grade_de_secoes,
+    CARIMBO_ALTURA_MM, CARIMBO_LARGURA_MM, FAIXA_CARIMBO_MM, FOLGA_PERFIL_M, FormatoFolha,
+    GradeSecoes, INTERVALO_PLANTA_PERFIL_MM, MARGEM_ESQUERDA_MM, MARGEM_PADRAO_MM, MAX_FOLHAS,
+    RECUO_VIEWPORT_MM, SOBREPOSICAO_PADRAO_M, TrechoFolha, exagero_que_cabe, folhas_de_planta,
+    formato, grade_de_secoes,
 };
 use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::projeto::vencido;
@@ -62,8 +63,11 @@ const CLASSES: [&str; 4] = [
     "PRANCHA_VIEWPORT",
 ];
 
-/// Limite máximo de folhas por rodada.
-pub(crate) const MAX_FOLHAS: usize = 200;
+/// Exagero vertical preferido do perfil (o primeiro de `EXAGEROS_PERFIL`).
+const EXAGERO_PERFIL_PADRAO: f64 = 10.0;
+/// Folga, em metros de desenho, entre as janelas (áreas que os viewports mostram) de dois perfis
+/// seguidos e entre a janela do último perfil e a da 1ª folha de seções. Janela = `view_height`.
+const FOLGA_ENTRE_JANELAS_M: f64 = 20.0;
 /// Lote de remoção/adição de entidades.
 const LOTE: usize = 5000;
 
@@ -767,18 +771,38 @@ pub(crate) fn desenhar_carimbo(
 struct PerfilModelo {
     centro: [f64; 2],
     entidades: Vec<EntityType>,
+    /// Exagero vertical usado (10, 5, 2 ou 1).
+    exagero: f64,
+    /// `true` quando nem com exagero 1 o quadro cabe na vista.
+    cortado: bool,
 }
 
-/// Monta o perfil longitudinal de um trecho `[estaca_ini, estaca_fim]` no espaço do modelo,
-/// na camada `TRS-PRANCHA-PERFIL`, com exagero vertical 10x.
-fn montar_perfil_folha(
+/// Medida de um perfil, antes de desenhar: faixa de cotas, exagero vertical, corte e altura do quadro
+/// no modelo, mais os dados do trecho que a montagem usa. `medir_perfil` a calcula uma vez por trecho:
+/// a 1ª passagem (faixas dos perfis) e a montagem usam a mesma medida, então não podem divergir.
+struct MedidaPerfil {
+    est_ini: Estaca,
+    est_fim: Estaca,
+    cota0: f64,
+    cota1: f64,
+    greide: Vec<(f64, f64)>,
+    terreno: Vec<(f64, f64)>,
+    /// Exagero vertical usado (10, 5, 2 ou 1).
+    exagero: f64,
+    /// `true` quando nem com exagero 1 o quadro cabe na vista.
+    cortado: bool,
+    /// Altura do quadro no modelo, em metros de desenho: `(cota1 - cota0) · exagero`.
+    altura: f64,
+}
+
+/// Mede o perfil de um trecho `[estaca_ini, estaca_fim]`: a faixa de cotas, o exagero vertical (o maior
+/// que faz o quadro caber em `altura_vista_m`, ver `exagero_que_cabe`) e a altura do quadro. Não depende
+/// do centro do quadro e não desenha nada.
+fn medir_perfil(
     corredor: &CorredorDoProjeto,
     trecho: &TrechoFolha,
-    folha_idx: usize,
-    y_topo_folha: f64,
-    x_base: f64,
-    comprimento_estaca: f64,
-) -> PerfilModelo {
+    altura_vista_m: f64,
+) -> MedidaPerfil {
     let est_ini = Estaca(corredor.eixo.estaca_inicial().0 + trecho.inicio_m);
     let est_fim = Estaca(corredor.eixo.estaca_inicial().0 + trecho.fim_m);
     let greide = pontos_do_perfil(&corredor.perfil, est_ini, est_fim);
@@ -823,9 +847,40 @@ fn montar_perfil_folha(
     } else {
         10.0
     };
+    let faixa = cota1 - cota0;
+    let (exagero, cortado) = match exagero_que_cabe(faixa, altura_vista_m, FOLGA_PERFIL_M) {
+        Some(e) => (e, false),
+        None => (1.0, true),
+    };
+    MedidaPerfil {
+        est_ini,
+        est_fim,
+        cota0,
+        cota1,
+        greide,
+        terreno,
+        exagero,
+        cortado,
+        altura: faixa * exagero,
+    }
+}
+
+/// Desenha o perfil longitudinal de uma medida (`medir_perfil`) no espaço do modelo, na camada
+/// `TRS-PRANCHA-PERFIL`, com o centro do quadro em `centro_y`. Não mede nada: exagero e altura vêm da
+/// medida, e o desenho é o mesmo que a 1ª passagem usou para as faixas.
+fn montar_perfil_folha(
+    medida: &MedidaPerfil,
+    folha_idx: usize,
+    centro_y: f64,
+    x_base: f64,
+    comprimento_estaca: f64,
+) -> PerfilModelo {
+    let (est_ini, est_fim) = (medida.est_ini, medida.est_fim);
+    let (cota0, cota1) = (medida.cota0, medida.cota1);
+    let (exagero, altura) = (medida.exagero, medida.altura);
+    let (greide, terreno) = (&medida.greide, &medida.terreno);
     let largura = (est_fim.0 - est_ini.0).max(1.0);
-    let altura = ((cota1 - cota0) * EXAGERO_VERTICAL).max(10.0);
-    let y0 = y_topo_folha - altura;
+    let y0 = centro_y - altura * 0.5;
     let x0 = x_base;
 
     let mut entidades = Vec::new();
@@ -843,7 +898,7 @@ fn montar_perfil_folha(
     // Grade horizontal de cotas (a cada 2 m de cota = 20 m no desenho)
     let mut c = cota0.ceil();
     while c <= cota1 {
-        let y = y0 + (c - cota0) * EXAGERO_VERTICAL;
+        let y = y0 + (c - cota0) * exagero;
         entidades.push(linha_ent(
             [x0, y],
             [x0 + largura, y],
@@ -852,7 +907,7 @@ fn montar_perfil_folha(
             None,
         ));
         entidades.push(texto_ent(
-            [x0 - 8.0, y],
+            [x0 + 1.0, y],
             1.5,
             &fixo(c, 0),
             CAMADA_PERFIL,
@@ -892,10 +947,10 @@ fn montar_perfil_folha(
     // Terreno no eixo
     if terreno.len() >= 2 {
         let mut poly = LwPolyline::new();
-        for (est, cot) in &terreno {
+        for (est, cot) in terreno {
             poly.add_point(Vector2::new(
                 x0 + (est - est_ini.0),
-                y0 + (cot - cota0) * EXAGERO_VERTICAL,
+                y0 + (cot - cota0) * exagero,
             ));
         }
         entidades.push(entidade_com_dono(
@@ -909,10 +964,10 @@ fn montar_perfil_folha(
     // Greide do canal
     if greide.len() >= 2 {
         let mut poly = LwPolyline::new();
-        for (est, cot) in &greide {
+        for (est, cot) in greide {
             poly.add_point(Vector2::new(
                 x0 + (est - est_ini.0),
-                y0 + (cot - cota0) * EXAGERO_VERTICAL,
+                y0 + (cot - cota0) * exagero,
             ));
         }
         entidades.push(entidade_com_dono(
@@ -926,7 +981,7 @@ fn montar_perfil_folha(
     entidades.push(texto_ent(
         [x0, y0 + altura + 2.0],
         2.5,
-        &format!("Perfil Longitudinal - Folha {folha_idx}"),
+        &format!("Perfil Longitudinal - Folha {folha_idx} (exagero vertical {exagero}x)"),
         CAMADA_PERFIL,
         "PRANCHA_PERFIL",
         None,
@@ -935,7 +990,18 @@ fn montar_perfil_folha(
     PerfilModelo {
         centro: [x0 + largura * 0.5, y0 + altura * 0.5],
         entidades,
+        exagero,
+        cortado: medida.cortado,
     }
+}
+
+/// Centro de um trecho de eixo (ponto médio de `a` e `b`) e o giro da vista, `-atan2(b - a)`.
+/// Com esse giro, o trecho sai horizontal na planta; o modelo gira `+twist`, anti-horário.
+fn centro_e_giro(a: [f64; 2], b: [f64; 2]) -> ([f64; 2], f64) {
+    let cx = (a[0] + b[0]) * 0.5;
+    let cy = (a[1] + b[1]) * 0.5;
+    let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
+    ([cx, cy], -ang)
 }
 
 fn ponto_eixo_e_angulo(corredor: &CorredorDoProjeto, trecho: &TrechoFolha) -> ([f64; 2], f64) {
@@ -947,10 +1013,7 @@ fn ponto_eixo_e_angulo(corredor: &CorredorDoProjeto, trecho: &TrechoFolha) -> ([
         (Some(a), Some(b)) => {
             let ga = corredor.origem.para_global2(a.ponto);
             let gb = corredor.origem.para_global2(b.ponto);
-            let cx = (ga.x + gb.x) * 0.5;
-            let cy = (ga.y + gb.y) * 0.5;
-            let ang = (gb.y - ga.y).atan2(gb.x - ga.x);
-            ([cx, cy], -ang)
+            centro_e_giro([ga.x, ga.y], [gb.x, gb.y])
         }
         _ => {
             let p_med: Option<PontoNoEixo> =
@@ -973,11 +1036,13 @@ fn block_record_do_layout(host: &dyn HostApi, nome: &str) -> Option<Handle> {
     })
 }
 
+/// Viewport no papel. `alvo_modelo` é o ponto do modelo (WCS/UTM) no centro da vista: vai em
+/// `view_target`, como faz o ALIGNSPACE da base (`view_center` fica zerado, é deslocamento no DCS).
 fn criar_viewport(
     center: [f64; 2],
     width: f64,
     height: f64,
-    view_center: [f64; 2],
+    alvo_modelo: [f64; 2],
     view_height: f64,
     twist_angle: f64,
     dono: Option<Handle>,
@@ -986,8 +1051,8 @@ fn criar_viewport(
     vp.center = Vector3::new(center[0], center[1], 0.0);
     vp.width = width;
     vp.height = height;
-    vp.view_center = Vector3::new(view_center[0], view_center[1], 0.0);
-    vp.view_target = Vector3::ZERO;
+    vp.view_center = Vector3::ZERO;
+    vp.view_target = Vector3::new(alvo_modelo[0], alvo_modelo[1], 0.0);
     vp.view_direction = Vector3::new(0.0, 0.0, 1.0);
     vp.view_height = view_height.max(1.0);
     vp.twist_angle = twist_angle;
@@ -1174,38 +1239,80 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
         return;
     }
 
+    // Altura das janelas (viewports) no modelo, uma conta só: o exagero do perfil e o viewport do
+    // perfil usam `vh_perfil`, e as seções usam `vh_secoes`.
+    let vh_perfil = fmt.perfil_mm.1 * escala_planta / 1000.0;
+    let vh_secoes = fmt.viewport_secoes_mm.1 * escala_secoes / 1000.0;
+
     // Monta entidades de modelo para perfis e seções antes de abrir transação no host
     let mut entidades_modelo: Vec<EntityType> = Vec::new();
     let mut perfis_modelo: Vec<PerfilModelo> = Vec::with_capacity(n_pp);
+    let mut avisos_perfil: Vec<String> = Vec::new();
     let y_topo_perfis = y0_orig - 200.0;
-    for (i, trecho) in trechos.iter().enumerate() {
-        let y_topo = y_topo_perfis - (i as f64) * 180.0;
-        let mut pm = montar_perfil_folha(
-            &corredor,
-            trecho,
-            i + 1,
-            y_topo,
-            x0_orig,
-            projeto.comprimento_estaca,
-        );
+
+    // Os perfis se espaçam pela janela do viewport (altura `vh_perfil`), não pelo quadro: cada faixa
+    // tem altura `max(vh_perfil, altura do quadro)` e o quadro fica centrado nela. Cada trecho é medido
+    // uma vez; a faixa e a montagem usam essa mesma medida.
+    let medidas: Vec<MedidaPerfil> = trechos
+        .iter()
+        .map(|trecho| medir_perfil(&corredor, trecho, vh_perfil))
+        .collect();
+    let faixas: Vec<f64> = medidas.iter().map(|m| m.altura.max(vh_perfil)).collect();
+
+    // Centros das faixas, de cima para baixo.
+    let mut centro_anterior: Option<(f64, f64)> = None;
+    let mut fundo_ultima_faixa: Option<f64> = None;
+    for (i, (medida, faixa)) in medidas.iter().zip(faixas.iter()).enumerate() {
+        let centro = match centro_anterior {
+            None => y_topo_perfis - *faixa * 0.5,
+            Some((c_ant, faixa_ant)) => {
+                c_ant - faixa_ant * 0.5 - FOLGA_ENTRE_JANELAS_M - *faixa * 0.5
+            }
+        };
+        let mut pm =
+            montar_perfil_folha(medida, i + 1, centro, x0_orig, projeto.comprimento_estaca);
+        if pm.exagero < EXAGERO_PERFIL_PADRAO {
+            avisos_perfil.push(format!(
+                "TRS_PRANCHAS: folha {}: o perfil não cabe com exagero {EXAGERO_PERFIL_PADRAO}; usado {}x",
+                i + 1,
+                pm.exagero
+            ));
+        }
+        if pm.cortado {
+            avisos_perfil.push(format!(
+                "TRS_PRANCHAS: folha {}: o perfil não cabe nem sem exagero e sai cortado; use uma escala menor",
+                i + 1
+            ));
+        }
+        // A 1ª folha de seções conta a partir do fundo da FAIXA do último perfil, não da janela: num
+        // perfil cortado, o quadro passa da janela e o pé dele não pode cair na janela das seções.
+        fundo_ultima_faixa = Some(centro - *faixa * 0.5);
+        centro_anterior = Some((centro, *faixa));
         entidades_modelo.append(&mut pm.entidades);
         perfis_modelo.push(pm);
     }
+
+    // Centro da janela da folha de seções `f`: a 1ª fica FOLGA abaixo da faixa do último perfil
+    // (sem perfis, abaixo de `y_topo_perfis`), e cada folha seguinte, uma janela e uma folga abaixo.
+    let topo_referencia = fundo_ultima_faixa.unwrap_or(y_topo_perfis);
+    let centro_y_folha_secoes = |f: usize| {
+        topo_referencia
+            - FOLGA_ENTRE_JANELAS_M
+            - vh_secoes * 0.5
+            - (f as f64) * (vh_secoes + FOLGA_ENTRE_JANELAS_M)
+    };
 
     let mut centros_secoes: Vec<[f64; 2]> = Vec::with_capacity(n_se);
     if let Some(g) = grade {
         let por_folha = g.colunas * g.linhas;
         let x_base_secoes = x0_orig;
-        let y_base_secoes = y_topo_perfis - ((n_pp + 1) as f64) * 180.0;
         let largura_folha_m = (g.colunas as f64) * cel_w;
         let altura_folha_m = (g.linhas as f64) * cel_h;
-        let stride_folha_y = altura_folha_m + 40.0;
 
         for f in 0..n_se {
-            let fy0 = y_base_secoes - (f as f64) * stride_folha_y;
             centros_secoes.push([
                 x_base_secoes + largura_folha_m * 0.5,
-                fy0 - altura_folha_m * 0.5,
+                centro_y_folha_secoes(f),
             ]);
         }
 
@@ -1237,7 +1344,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             let na_folha = sec_idx % por_folha;
             let col = na_folha % g.colunas;
             let lin = na_folha / g.colunas;
-            let fy0 = y_base_secoes - (folha as f64) * stride_folha_y;
+            let fy0 = centro_y_folha_secoes(folha) + altura_folha_m * 0.5;
             let novo_cx = x_base_secoes + (col as f64) * cel_w;
             let novo_cy = fy0 - (lin as f64) * cel_h;
 
@@ -1289,7 +1396,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
     let mut nomes_layouts: Vec<String> = Vec::with_capacity(total_folhas);
     let mut entidades_papel: Vec<EntityType> = Vec::new();
     let x_vp = MARGEM_ESQUERDA_MM + RECUO_VIEWPORT_MM;
-    let y_vp_perfil = MARGEM_PADRAO_MM + FAIXA_CARIMBO_MM;
+    let y_vp_perfil = MARGEM_PADRAO_MM + FAIXA_CARIMBO_MM + RECUO_VIEWPORT_MM;
     let y_vp_planta = y_vp_perfil + fmt.perfil_mm.1 + INTERVALO_PLANTA_PERFIL_MM;
 
     for (i, (trecho, pm)) in trechos.iter().zip(perfis_modelo.iter()).enumerate() {
@@ -1313,7 +1420,6 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
         let dono = block_record_do_layout(host, &nome);
         let (centro_planta, giro) = ponto_eixo_e_angulo(&corredor, trecho);
         let vh_planta = fmt.planta_mm.1 * escala_planta / 1000.0;
-        let vh_perfil = fmt.perfil_mm.1 * escala_planta / 1000.0;
 
         entidades_papel.push(criar_viewport(
             [
@@ -1370,7 +1476,6 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             return;
         }
         let dono = block_record_do_layout(host, &nome);
-        let vh_sec = fmt.viewport_secoes_mm.1 * escala_secoes / 1000.0;
         entidades_papel.push(criar_viewport(
             [
                 x_vp + fmt.viewport_secoes_mm.0 * 0.5,
@@ -1379,7 +1484,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             fmt.viewport_secoes_mm.0,
             fmt.viewport_secoes_mm.1,
             *centro_sec,
-            vh_sec,
+            vh_secoes,
             0.0,
             dono,
         ));
@@ -1433,25 +1538,18 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
     host.set_dirty();
 
     avisos(host, &todos_avisos);
+    for aviso in &avisos_perfil {
+        host.push_info(aviso);
+    }
 
     if dados.gerar_pdf {
         match caminho_do_desenho(host).and_then(|dwg| caminho_pdf(&dwg)) {
             None => {
-                host.push_info(
-                    "aviso: o desenho ainda não foi salvo; as folhas foram criadas, mas o PDF não foi gerado (salve o desenho e rode de novo)",
-                );
+                host.push_info(&format!(
+                    "{COMANDO}: aviso: o desenho ainda não foi salvo; as folhas foram criadas, mas o PDF não foi gerado (salve o desenho e rode de novo)"
+                ));
             }
-            Some(pdf) => {
-                let cmd = format!("-PUBLISH \"{}\" {}", pdf.display(), nomes_layouts.join(" "));
-                match host.run_command(CommandRequest::Run { line: cmd }) {
-                    Ok(_) => {
-                        host.push_info(&format!("{COMANDO}: PDF gravado em {}", pdf.display()));
-                    }
-                    Err(motivo) => {
-                        host.push_error(&format!("{COMANDO}: falha ao gerar PDF: {motivo}"));
-                    }
-                }
-            }
+            Some(pdf) => gerar_pdf(host, &pdf, &nomes_layouts),
         }
     }
 
@@ -1460,11 +1558,46 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
     ));
 }
 
+/// Gera o PDF das folhas com `-PUBLISH`. Apaga o PDF antigo antes e só anuncia sucesso quando o
+/// arquivo existe depois do comando (o `-PUBLISH` pode devolver erro ou terminar sem gravar).
+fn gerar_pdf(host: &mut dyn HostApi, pdf: &Path, nomes: &[String]) {
+    match std::fs::remove_file(pdf) {
+        Ok(()) => {}
+        Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
+        Err(erro) => {
+            host.push_error(&format!(
+                "{COMANDO}: não foi possível substituir {} ({erro}); feche o PDF se estiver aberto",
+                pdf.display()
+            ));
+            return;
+        }
+    }
+    let cmd = format!("-PUBLISH \"{}\" {}", pdf.display(), nomes.join(" "));
+    match host.run_command(CommandRequest::Run { line: cmd }) {
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: falha ao gerar PDF: {motivo}"));
+        }
+        Ok(saida) => {
+            if let Some(motivo) = saida.error {
+                host.push_error(&format!("{COMANDO}: falha ao gerar PDF: {motivo}"));
+            } else if pdf.is_file() {
+                host.push_info(&format!("{COMANDO}: PDF gravado em {}", pdf.display()));
+            } else {
+                host.push_error(&format!(
+                    "{COMANDO}: o -PUBLISH terminou sem gravar {}",
+                    pdf.display()
+                ));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
-    use crate::teste_host::{FakeHost, host_com_projeto};
+    use crate::teste_host::{FakeHost, host_com_projeto, host_com_texto};
+    use ocs_plugin_api::host::CommandOutcome;
 
     fn contar_layouts(h: &FakeHost, prefixo: &str) -> usize {
         h.doc
@@ -1474,10 +1607,128 @@ mod testes {
             .count()
     }
 
+    /// Pasta temporária de um teste: apagada no fim do teste (o `Drop` ignora erro).
+    struct PastaTeste(PathBuf);
+
+    impl std::ops::Deref for PastaTeste {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for PastaTeste {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Diretório temporário próprio de um teste, vazio a cada chamada e apagado ao fim.
+    fn dir_teste(nome: &str) -> PastaTeste {
+        let dir = std::env::temp_dir().join(format!("trs-pranchas-{}-{nome}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        PastaTeste(dir)
+    }
+
+    const TOL: f64 = 1e-9;
+
+    /// Viewports de pranchas (na camada do carimbo): o `Layout1` padrão da base tem os seus.
+    fn viewports(h: &FakeHost) -> Vec<&Viewport> {
+        h.doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_CARIMBO)
+            .filter_map(|e| match e {
+                EntityType::Viewport(vp) => Some(vp.as_ref()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn vp_com_altura<'a>(vps: &[&'a Viewport], altura: f64) -> &'a Viewport {
+        vps.iter()
+            .copied()
+            .find(|v| (v.height - altura).abs() < TOL)
+            .unwrap()
+    }
+
+    /// Quadros de perfil (polilinhas fechadas de 4 vértices na camada do perfil), de cima para baixo.
+    fn molduras_de_perfil(h: &FakeHost) -> Vec<(f64, f64, f64)> {
+        let mut saida: Vec<(f64, f64, f64)> = h
+            .doc
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::LwPolyline(p)
+                    if p.is_closed && p.vertices.len() == 4 && p.common.layer == CAMADA_PERFIL =>
+                {
+                    let xs: Vec<f64> = p.vertices.iter().map(|v| v.location.x).collect();
+                    let ys: Vec<f64> = p.vertices.iter().map(|v| v.location.y).collect();
+                    let (x0, x1) = (
+                        xs.iter().copied().fold(f64::INFINITY, f64::min),
+                        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    );
+                    let (y0, y1) = (
+                        ys.iter().copied().fold(f64::INFINITY, f64::min),
+                        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    );
+                    Some(((x0 + x1) * 0.5, y0, y1))
+                }
+                _ => None,
+            })
+            .collect();
+        saida.sort_by(|a, b| b.2.total_cmp(&a.2));
+        saida
+    }
+
+    /// Janela de modelo de cada viewport de perfil, de cima para baixo: `(x0, x1, y0, y1)`, com
+    /// `view_target` no centro e `largura` e `view_height` nos lados (o que o viewport mostra).
+    fn janelas_de_perfil(h: &FakeHost, largura: f64) -> Vec<(f64, f64, f64, f64)> {
+        let mut vps: Vec<&Viewport> = viewports(h)
+            .into_iter()
+            .filter(|v| (v.height - 200.0).abs() < TOL)
+            .collect();
+        vps.sort_by(|a, b| b.view_target.y.total_cmp(&a.view_target.y));
+        vps.iter()
+            .map(|v| {
+                let (cx, cy) = (v.view_target.x, v.view_target.y);
+                (
+                    cx - largura * 0.5,
+                    cx + largura * 0.5,
+                    cy - v.view_height * 0.5,
+                    cy + v.view_height * 0.5,
+                )
+            })
+            .collect()
+    }
+
+    /// Vértices (x, y) das entidades de uma camada: extremos de linhas, vértices de polilinhas e
+    /// pontos de inserção de textos.
+    fn vertices_da_camada(h: &FakeHost, camada: &str) -> Vec<(f64, f64)> {
+        let mut saida = Vec::new();
+        for e in h.doc.entities().filter(|e| e.common().layer == camada) {
+            match e {
+                EntityType::Line(l) => {
+                    saida.push((l.start.x, l.start.y));
+                    saida.push((l.end.x, l.end.y));
+                }
+                EntityType::LwPolyline(p) => {
+                    saida.extend(p.vertices.iter().map(|v| (v.location.x, v.location.y)));
+                }
+                EntityType::Text(t) => saida.push((t.insertion_point.x, t.insertion_point.y)),
+                _ => {}
+            }
+        }
+        saida
+    }
+
     #[test]
     fn p1_cria_layouts_carimbo_e_xrecord() {
+        let dir = dir_teste("p1");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
         let mut h = host_com_projeto("50", "");
-        h.caminho = Some(PathBuf::from("/tmp/teste-pranchas.dwg"));
+        h.caminho = Some(dwg);
+        h.arquivo_do_comando = Some(pdf.clone());
         let dados = DadosPranchas::default();
         executar_com(&mut h, dados);
         assert!(h.erros.is_empty(), "{:?}", h.erros);
@@ -1487,7 +1738,7 @@ mod testes {
         assert_eq!(h.comandos.len(), 1);
         match &h.comandos[0] {
             CommandRequest::Run { line: cmd } => {
-                assert!(cmd.starts_with("-PUBLISH \"/tmp/teste-pranchas-pranchas.pdf\""));
+                assert!(cmd.starts_with(&format!("-PUBLISH \"{}\"", pdf.display())));
                 assert!(cmd.contains("TRS-PP-01"));
                 assert!(cmd.contains("TRS-SE-01"));
             }
@@ -1496,9 +1747,489 @@ mod testes {
     }
 
     #[test]
-    fn p2_rodar_de_novo_nao_duplica() {
+    fn v1_criar_viewport_poe_o_alvo_em_view_target() {
+        let e = criar_viewport(
+            [0.0, 0.0],
+            801.0,
+            289.0,
+            [712345.6, 7456789.1],
+            144.5,
+            0.0,
+            None,
+        );
+        match e {
+            EntityType::Viewport(vp) => {
+                assert!((vp.view_target.x - 712345.6).abs() < TOL);
+                assert!((vp.view_target.y - 7456789.1).abs() < TOL);
+                assert!(vp.view_center.x.abs() < TOL && vp.view_center.y.abs() < TOL);
+                assert!((vp.view_direction.z - 1.0).abs() < TOL);
+            }
+            other => panic!("esperado Viewport, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v2_centro_e_giro_do_trecho_de_30_graus() {
+        let a = [712000.0, 7456000.0];
+        let b = [a[0] + 100.0 * 30f64.to_radians().cos(), a[1] + 50.0];
+        let (centro, giro) = centro_e_giro(a, b);
+        assert!((centro[0] - (712000.0 + 50.0 * 3f64.sqrt() / 2.0)).abs() < TOL);
+        assert!((centro[1] - 7456025.0).abs() < TOL);
+        assert!((giro + std::f64::consts::FRAC_PI_6).abs() < TOL);
+    }
+
+    #[test]
+    fn v3_girar_o_trecho_pelo_giro_deixa_horizontal() {
+        let a = [712000.0, 7456000.0];
+        let b = [a[0] + 100.0 * 30f64.to_radians().cos(), a[1] + 50.0];
+        let (_, giro) = centro_e_giro(a, b);
+        let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+        let (s, c) = giro.sin_cos();
+        let (rx, ry) = (vx * c - vy * s, vx * s + vy * c);
+        assert!(ry.atan2(rx).abs() < 1e-12);
+    }
+
+    #[test]
+    fn v4_viewports_com_alvo_e_alturas_do_formato() {
         let mut h = host_com_projeto("50", "");
-        h.caminho = Some(PathBuf::from("/tmp/teste-pranchas.dwg"));
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        assert_eq!(vps.len(), 3);
+        let planta = vp_com_altura(&vps, 289.0);
+        let perfil = vp_com_altura(&vps, 200.0);
+        let secoes = vp_com_altura(&vps, 499.0);
+        assert!((planta.view_height - 144.5).abs() < TOL);
+        assert!((perfil.view_height - 100.0).abs() < TOL);
+        assert!((secoes.view_height - 99.8).abs() < TOL);
+        for vp in [planta, perfil, secoes] {
+            assert!((vp.width - 801.0).abs() < TOL);
+            assert!(vp.view_center.x.abs() < TOL && vp.view_center.y.abs() < TOL);
+            assert!(vp.view_target.x.abs() + vp.view_target.y.abs() > 1.0);
+        }
+        // Perfil e seções não giram: o eixo inclinado só gira a planta (o giro de plano.xml é −π/2).
+        assert!(perfil.twist_angle.abs() < TOL, "{}", perfil.twist_angle);
+        assert!(secoes.twist_angle.abs() < TOL, "{}", secoes.twist_angle);
+    }
+
+    #[test]
+    fn v5_centros_no_papel_com_recuo_de_5_mm() {
+        let mut h = host_com_projeto("50", "");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let planta = vp_com_altura(&vps, 289.0);
+        let perfil = vp_com_altura(&vps, 200.0);
+        assert!((perfil.center.y - 180.0).abs() < TOL);
+        assert!((planta.center.y - 434.5).abs() < TOL);
+    }
+
+    #[test]
+    fn v6_view_target_do_perfil_e_o_centro_do_quadro() {
+        let mut h = host_com_projeto("50", "");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let perfil = vp_com_altura(&vps, 200.0);
+        let molduras = molduras_de_perfil(&h);
+        assert_eq!(molduras.len(), 1);
+        let (cx, y0, y1) = molduras[0];
+        let cy = (y0 + y1) * 0.5;
+        assert!((perfil.view_target.x - cx).abs() < TOL);
+        assert!((perfil.view_target.y - cy).abs() < TOL);
+    }
+
+    #[test]
+    fn x1_plano_cabe_com_exagero_10_sem_aviso() {
+        let mut h = host_com_projeto("50", "");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            !h.infos.iter().any(|i| i.contains("o perfil não cabe")),
+            "{:?}",
+            h.infos
+        );
+        let molduras = molduras_de_perfil(&h);
+        let (_, y0, y1) = molduras[0];
+        // A altura do quadro é faixa · exagero: com exagero 10, a faixa é a altura / 10.
+        assert!((y1 - y0) / 10.0 <= 9.0);
+        let titulo = h.doc.entities().any(|e| match e {
+            EntityType::Text(t) => t
+                .value
+                .contains("Perfil Longitudinal - Folha 1 (exagero vertical 10x)"),
+            _ => false,
+        });
+        assert!(titulo);
+    }
+
+    #[test]
+    fn x3_janelas_de_perfis_vizinhos_nao_se_tocam() {
+        // Planta 1:100 no eixo de 100 m: W = 80,1 m, duas folhas. A janela tem 20 m (vh = 200 · 100 / 1000)
+        // e o quadro de 9 m; a folga entre janelas é 20 m.
+        let mut h = host_com_projeto("50", "");
+        let dados = DadosPranchas {
+            escala_planta: "100".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert_eq!(contar_layouts(&h, "TRS-PP-"), 2);
+        let janelas = janelas_de_perfil(&h, 80.1);
+        assert_eq!(janelas.len(), 2);
+        let folga = janelas[0].2 - janelas[1].3;
+        assert!(folga >= 20.0 - TOL, "folga entre janelas: {folga}");
+    }
+
+    #[test]
+    fn x2_perfil_que_nao_cabe_com_10_usa_exagero_menor() {
+        // Greide a 5 m e terreno a 20 m: faixa de cotas 22 − 3 = 19 m. 19·10 + 10 > 100; 19·5 + 10 > 100;
+        // 19·2 + 10 = 48 <= 100: exagero 2.
+        let caminho = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/dados/plano_desnivel.xml"
+        );
+        let texto = format!(
+            "landxml = {caminho}\nsuperficie.terreno = TERRENO\neixo = Eixo\nperfil = Perfil\n\
+             estacas.intervalo = 50\nsecao.largura_fundo = 4\nsecao.talude_solo = 1\n\
+             secao.talude_aterro = 2\nsecao.talude_rocha = 0,25\n"
+        );
+        let mut h = host_com_texto(&texto);
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i == "TRS_PRANCHAS: folha 1: o perfil não cabe com exagero 10; usado 2x"),
+            "{:?}",
+            h.infos
+        );
+        assert!(
+            !h.infos.iter().any(|i| i.contains("sai cortado")),
+            "{:?}",
+            h.infos
+        );
+        let titulo = h.doc.entities().any(|e| match e {
+            EntityType::Text(t) => t
+                .value
+                .contains("Perfil Longitudinal - Folha 1 (exagero vertical 2x)"),
+            _ => false,
+        });
+        assert!(titulo);
+    }
+
+    /// Host com um LandXML de `tests/dados/<nome>` e a seção-tipo usada em X2.
+    fn host_do_xml(nome: &str) -> FakeHost {
+        let caminho = format!("{}/tests/dados/{nome}", env!("CARGO_MANIFEST_DIR"));
+        let texto = format!(
+            "landxml = {caminho}\nsuperficie.terreno = TERRENO\neixo = Eixo\nperfil = Perfil\n\
+             estacas.intervalo = 50\nsecao.largura_fundo = 4\nsecao.talude_solo = 1\n\
+             secao.talude_aterro = 2\nsecao.talude_rocha = 0,25\n"
+        );
+        host_com_texto(&texto)
+    }
+
+    #[test]
+    fn x2b_quadro_e_grade_usam_o_exagero_escolhido() {
+        // Como X2: faixa 19 m com exagero 2. O quadro mede 38 m e nenhuma linha de cota sai dele.
+        let mut h = host_do_xml("plano_desnivel.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let molduras = molduras_de_perfil(&h);
+        assert_eq!(molduras.len(), 1);
+        let (_, y0, y1) = molduras[0];
+        assert!((y1 - y0 - 38.0).abs() < TOL, "{}", y1 - y0);
+        let fora: Vec<f64> = h
+            .doc
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Line(l)
+                    if l.common.layer == CAMADA_PERFIL && (l.start.y - l.end.y).abs() < TOL =>
+                {
+                    Some(l.start.y)
+                }
+                _ => None,
+            })
+            .filter(|y| *y < y0 - TOL || *y > y1 + TOL)
+            .collect();
+        assert!(fora.is_empty(), "linhas de cota fora do quadro: {fora:?}");
+        // Greide (cota 5) e terreno (cota 20) com cota0 = 3 e exagero 2: y0 + 4 e y0 + 34.
+        let polilinhas: Vec<Vec<f64>> = h
+            .doc
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::LwPolyline(p) if !p.is_closed && p.common.layer == CAMADA_PERFIL => {
+                    Some(p.vertices.iter().map(|v| v.location.y).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(polilinhas.len(), 2, "{polilinhas:?}");
+        for alvo in [4.0, 34.0] {
+            let achou = polilinhas
+                .iter()
+                .any(|ys| !ys.is_empty() && ys.iter().all(|y| (y - (y0 + alvo)).abs() < TOL));
+            assert!(achou, "nenhuma polilinha em y0 + {alvo}: {polilinhas:?}");
+        }
+    }
+
+    #[test]
+    fn b1_textos_do_perfil_ficam_dentro_do_quadro() {
+        // Rótulos de cota e de estaca do perfil ficam dentro do quadro: x >= x0 (regra B).
+        let mut h = host_do_xml("plano_desnivel.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let x0 = h
+            .doc
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::LwPolyline(p)
+                    if p.is_closed && p.vertices.len() == 4 && p.common.layer == CAMADA_PERFIL =>
+                {
+                    p.vertices.iter().map(|v| v.location.x).reduce(f64::min)
+                }
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        let textos: Vec<f64> = h
+            .doc
+            .entities()
+            .filter_map(|e| match e {
+                EntityType::Text(t) if t.common.layer == CAMADA_PERFIL => Some(t.insertion_point.x),
+                _ => None,
+            })
+            .collect();
+        assert!(textos.len() > 10, "{}", textos.len());
+        let fora: Vec<f64> = textos.into_iter().filter(|x| *x < x0 - TOL).collect();
+        assert!(
+            fora.is_empty(),
+            "textos do perfil à esquerda do quadro: {fora:?}"
+        );
+    }
+
+    #[test]
+    fn x4_perfil_que_nao_cabe_nem_sem_exagero_sai_cortado() {
+        // Terreno a 100 m e greide a 5 m: faixa 102 − 3 = 99 m. Com exagero 1: 99 + 10 > 100.
+        // Seções a 1:500: o talude de 95 m não cabe na folha a 1:200 (a seção sai maior que a grade).
+        let mut h = host_do_xml("plano_cortado.xml");
+        let dados = DadosPranchas {
+            escala_secoes: "500".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i == "TRS_PRANCHAS: folha 1: o perfil não cabe com exagero 10; usado 1x"),
+            "{:?}",
+            h.infos
+        );
+        assert!(
+            h.infos.iter().any(|i| i
+                == "TRS_PRANCHAS: folha 1: o perfil não cabe nem sem exagero e sai cortado; use uma escala menor"),
+            "{:?}",
+            h.infos
+        );
+        let titulo = h.doc.entities().any(|e| match e {
+            EntityType::Text(t) => t
+                .value
+                .contains("Perfil Longitudinal - Folha 1 (exagero vertical 1x)"),
+            _ => false,
+        });
+        assert!(titulo);
+    }
+
+    #[test]
+    fn v7_planta_gira_com_o_eixo_inclinado() {
+        // Eixo de 60 m a 30° (plano_girado.xml): a planta gira −30° para o trecho ficar horizontal.
+        let mut h = host_do_xml("plano_girado.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let planta = vp_com_altura(&vps, 289.0);
+        assert!(
+            (planta.twist_angle + std::f64::consts::FRAC_PI_6).abs() < TOL,
+            "{}",
+            planta.twist_angle
+        );
+    }
+
+    #[test]
+    fn v8_planta_da_segunda_folha_anda_pelo_trecho() {
+        // Planta 1:100 no eixo de 100 m (plano.xml, norte = y no LandXML): trecho 1 = [0; 80,1] e o
+        // último alinhado à direita, [19,9; 100]. Meio do trecho 2 − meio do trecho 1 = 59,95 − 40,05 = 19,9 m.
+        let mut h = host_com_projeto("50", "");
+        let dados = DadosPranchas {
+            escala_planta: "100".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let mut plantas: Vec<&Viewport> = vps
+            .iter()
+            .copied()
+            .filter(|v| (v.height - 289.0).abs() < TOL)
+            .collect();
+        assert_eq!(plantas.len(), 2);
+        plantas.sort_by(|a, b| a.view_target.y.total_cmp(&b.view_target.y));
+        let trechos = folhas_de_planta(100.0, 100.0, 801.0, 20.0).unwrap();
+        let meio = |t: &TrechoFolha| (t.inicio_m + t.fim_m) * 0.5;
+        let esperado = meio(&trechos[1]) - meio(&trechos[0]);
+        let obtido = plantas[1].view_target.y - plantas[0].view_target.y;
+        assert!((obtido - esperado).abs() < TOL, "{obtido} vs {esperado}");
+        assert!((plantas[1].view_target.x - plantas[0].view_target.x).abs() < TOL);
+    }
+
+    /// Viewports de seções (altura de papel 499 mm), de cima para baixo.
+    fn janelas_de_secoes(h: &FakeHost) -> Vec<&Viewport> {
+        let mut secoes: Vec<&Viewport> = viewports(h)
+            .into_iter()
+            .filter(|v| (v.height - 499.0).abs() < TOL)
+            .collect();
+        secoes.sort_by(|a, b| b.view_target.y.total_cmp(&a.view_target.y));
+        secoes
+    }
+
+    #[test]
+    fn x5_janelas_de_secoes_descem_uma_janela_mais_a_folga() {
+        // Intervalo 0,1 m com seções 1:200: várias folhas de seções. O centro de cada janela desce
+        // vh_secoes + 20 m (vh_secoes = 499 · 200 / 1000 = 99,8 m) em relação à anterior.
+        let mut h = host_com_projeto("0,1", "");
+        let dados = DadosPranchas {
+            escala_secoes: "200".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let secoes = janelas_de_secoes(&h);
+        assert!(secoes.len() >= 3, "{}", secoes.len());
+        for par in secoes.windows(2) {
+            let passo = par[0].view_target.y - par[1].view_target.y;
+            assert!((passo - 119.8).abs() < TOL, "passo {passo}");
+        }
+    }
+
+    #[test]
+    fn x5b_primeira_janela_de_secoes_fica_abaixo_do_ultimo_perfil() {
+        // Mesma conta que J4 num caso com uma folha de perfil: a janela das seções fica 20 m abaixo
+        // da janela do perfil (a janela toda, não só o centro).
+        let mut h = host_com_projeto("0,1", "");
+        let dados = DadosPranchas {
+            escala_secoes: "200".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let perfil = janelas_de_perfil(&h, 400.5);
+        let fundo = perfil.last().map_or(f64::NAN, |j| j.2);
+        let secoes = janelas_de_secoes(&h);
+        let topo = secoes[0].view_target.y + secoes[0].view_height * 0.5;
+        assert!(topo <= fundo - 20.0 + TOL, "topo {topo} vs fundo {fundo}");
+    }
+
+    #[test]
+    fn r1_erro_do_publish_aparece_e_nao_anuncia_sucesso() {
+        let dir = dir_teste("r1");
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dir.join("teste-pranchas.dwg"));
+        h.resposta_comando = Some(Ok(CommandOutcome {
+            error: Some("x".to_owned()),
+            ..CommandOutcome::default()
+        }));
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e == "TRS_PRANCHAS: falha ao gerar PDF: x"),
+            "{:?}",
+            h.erros
+        );
+        assert!(
+            !h.infos.iter().any(|i| i.contains("PDF gravado")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn r2_publish_sem_erro_e_sem_arquivo_falha() {
+        let dir = dir_teste("r2");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        executar_com(&mut h, DadosPranchas::default());
+        let esperado = format!(
+            "TRS_PRANCHAS: o -PUBLISH terminou sem gravar {}",
+            pdf.display()
+        );
+        assert!(h.erros.contains(&esperado), "{:?}", h.erros);
+        assert!(
+            !h.infos.iter().any(|i| i.contains("PDF gravado")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn r3_publish_que_grava_anuncia_pdf() {
+        let dir = dir_teste("r3");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        h.arquivo_do_comando = Some(pdf.clone());
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos.iter().any(|i| i.contains("PDF gravado em")),
+            "{:?}",
+            h.infos
+        );
+        let bytes = std::fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn r4_pdf_antigo_e_apagado_antes_do_publish() {
+        let dir = dir_teste("r4");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        std::fs::write(&pdf, b"%PDF-1.4 antigo\n").unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        executar_com(&mut h, DadosPranchas::default());
+        let esperado = format!(
+            "TRS_PRANCHAS: o -PUBLISH terminou sem gravar {}",
+            pdf.display()
+        );
+        assert!(h.erros.contains(&esperado), "{:?}", h.erros);
+        assert!(!pdf.exists());
+    }
+
+    #[test]
+    fn r5_aviso_de_desenho_nao_salvo_comeca_pelo_prefixo() {
+        let mut h = host_com_projeto("50", "");
+        h.caminho = None;
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(
+            h.infos
+                .iter()
+                .any(|i| i.starts_with("TRS_PRANCHAS: aviso: o desenho ainda não foi salvo")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn p2_rodar_de_novo_nao_duplica() {
+        let dir = dir_teste("p2");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        h.arquivo_do_comando = Some(pdf);
         executar_com(&mut h, DadosPranchas::default());
         let total_ent = h.doc.entities().count();
         executar_com(&mut h, DadosPranchas::default());
@@ -1538,6 +2269,388 @@ mod testes {
         );
         assert_eq!(contar_layouts(&h, "TRS-"), 0);
         assert_eq!(h.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn j1_plano_500_janelas_dos_perfis_nao_se_tocam() {
+        // Eixo de 500 m, A1, planta 1:500: W = 400,5 m e n_pp = ceil(480 / 380,5) = 2.
+        let mut h = host_do_xml("plano_500.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert_eq!(contar_layouts(&h, "TRS-PP-"), 2);
+        let janelas = janelas_de_perfil(&h, 400.5);
+        assert_eq!(janelas.len(), 2);
+        let folga = janelas[0].2 - janelas[1].3;
+        assert!(folga >= 20.0 - TOL, "folga entre janelas: {folga}");
+    }
+
+    #[test]
+    fn j2_nenhum_ponto_de_perfil_cai_na_faixa_de_outro_quadro() {
+        // Terreno a 6 m: quadro de 50 m (faixa de 5 m com exagero 10) numa janela de 100 m. Intruso:
+        // ponto de perfil dentro da janela i e a ±5 m (em y) do quadro de outro perfil j.
+        const BANDA_M: f64 = 5.0;
+        let mut h = host_do_xml("plano_500_baixo.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let janelas = janelas_de_perfil(&h, 400.5);
+        let molduras = molduras_de_perfil(&h);
+        assert_eq!(molduras.len(), 2, "{molduras:?}");
+        assert_eq!(janelas.len(), molduras.len());
+        let vertices = vertices_da_camada(&h, CAMADA_PERFIL);
+        for (i, &(x0, x1, y0, y1)) in janelas.iter().enumerate() {
+            let intrusos = vertices
+                .iter()
+                .filter(|&&(x, y)| {
+                    x >= x0 - TOL
+                        && x <= x1 + TOL
+                        && y >= y0 - TOL
+                        && y <= y1 + TOL
+                        && molduras.iter().enumerate().any(|(j, &(_, qy0, qy1))| {
+                            j != i && y >= qy0 - BANDA_M - TOL && y <= qy1 + BANDA_M + TOL
+                        })
+                })
+                .count();
+            assert_eq!(
+                intrusos, 0,
+                "janela {i}: {intrusos} pontos na faixa de outro quadro"
+            );
+        }
+    }
+
+    #[test]
+    fn j3_secoes_fora_das_janelas_de_perfil_a_1_1000() {
+        // Planta 1:1000 (vh = 200 m): uma folha de planta; as seções não podem entrar na janela do perfil.
+        let mut h = host_do_xml("plano_500.xml");
+        let dados = DadosPranchas {
+            escala_planta: "1000".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let janelas = janelas_de_perfil(&h, 801.0);
+        assert_eq!(janelas.len(), 1);
+        let vertices = vertices_da_camada(&h, CAMADA_SECOES);
+        assert!(vertices.len() > 50, "{}", vertices.len());
+        let intrusos = vertices
+            .iter()
+            .filter(|&&(x, y)| {
+                janelas
+                    .iter()
+                    .any(|&(x0, x1, y0, y1)| x >= x0 && x <= x1 && y >= y0 && y <= y1)
+            })
+            .count();
+        assert_eq!(intrusos, 0);
+    }
+
+    #[test]
+    fn j4_primeira_janela_de_secoes_abaixo_do_ultimo_perfil() {
+        let mut h = host_do_xml("plano_500.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let janelas = janelas_de_perfil(&h, 400.5);
+        let fundo = janelas.last().map_or(f64::NAN, |j| j.2);
+        let secoes = janelas_de_secoes(&h);
+        assert!(!secoes.is_empty());
+        let topo = secoes[0].view_target.y + secoes[0].view_height * 0.5;
+        assert!(topo <= fundo - 20.0 + TOL, "topo {topo} vs fundo {fundo}");
+    }
+
+    #[test]
+    fn j5_perfil_cortado_e_janela_seguinte_sem_tocar_o_quadro() {
+        // Terreno a 100 m e greide a 5 m: faixa 99 m. Planta 1:250 (vh = 50 m): o quadro sai cortado
+        // com altura 99 m, maior que a janela. Eixo de 500 m: n_pp = ceil(480 / 180,25) = 3.
+        let mut h = host_do_xml("plano_cortado_500.xml");
+        let dados = DadosPranchas {
+            escala_planta: "250".to_owned(),
+            gerar: GerarPranchas::PlantaPerfil,
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos.iter().any(|i| i.contains("sai cortado")),
+            "{:?}",
+            h.infos
+        );
+        let molduras = molduras_de_perfil(&h);
+        assert_eq!(molduras.len(), 3, "{molduras:?}");
+        for &(_, y0, y1) in &molduras {
+            assert!((y1 - y0 - 99.0).abs() < TOL, "altura {}", y1 - y0);
+        }
+        let janelas = janelas_de_perfil(&h, 200.25);
+        assert_eq!(janelas.len(), 3);
+        for i in 0..molduras.len() - 1 {
+            let (_, base_a, _) = molduras[i];
+            let (_, _, topo_b) = molduras[i + 1];
+            assert!(
+                base_a - topo_b >= 20.0 - TOL,
+                "quadros {i}: {}",
+                base_a - topo_b
+            );
+            let folga = janelas[i].2 - janelas[i + 1].3;
+            assert!(folga >= 20.0 - TOL, "janelas {i}: {folga}");
+            let topo_janela_b = janelas[i + 1].3;
+            assert!(
+                topo_janela_b <= base_a - 20.0 + TOL,
+                "janela {} toca o quadro {i}",
+                i + 1
+            );
+        }
+    }
+
+    #[test]
+    fn m1_cada_perfil_mostra_as_estacas_do_seu_trecho() {
+        // Cada perfil é montado com a medida do seu trecho (M-a): as estacas abaixo do quadro são as do
+        // trecho da sua folha. Com a medida do 1º trecho em todas as folhas, os rótulos sairiam iguais.
+        let mut h = host_do_xml("plano_500.xml");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let molduras = molduras_de_perfil(&h);
+        assert!(molduras.len() >= 2, "{molduras:?}");
+        let rotulos_do_quadro = |y0: f64| -> Vec<String> {
+            h.doc
+                .entities()
+                .filter_map(|e| match e {
+                    EntityType::Text(t)
+                        if e.common().layer == CAMADA_PERFIL
+                            && t.value.starts_with("E ")
+                            && t.insertion_point.y >= y0 - 4.0
+                            && t.insertion_point.y < y0 =>
+                    {
+                        Some(t.value.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let primeiro = rotulos_do_quadro(molduras[0].1);
+        let segundo = rotulos_do_quadro(molduras[1].1);
+        assert!(!segundo.is_empty(), "{molduras:?}");
+        assert_ne!(primeiro, segundo);
+    }
+
+    #[test]
+    fn j5b_perfil_cortado_nao_entra_na_1a_janela_de_secoes() {
+        // Mesmo caso do j5, com seções em 1:1000 e as duas pranchas (gerar = tudo). O quadro cortado
+        // passa da janela do perfil; o pé dele e os rótulos não podem cair na 1ª janela de seções.
+        let mut h = host_do_xml("plano_cortado_500.xml");
+        let dados = DadosPranchas {
+            escala_planta: "250".to_owned(),
+            escala_secoes: "1000".to_owned(),
+            gerar: GerarPranchas::Ambas,
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let secoes = janelas_de_secoes(&h);
+        assert!(!secoes.is_empty());
+        let v = secoes[0];
+        let meia_largura = v.view_height * v.width / v.height * 0.5;
+        let meia_altura = v.view_height * 0.5;
+        let (cx, cy) = (v.view_target.x, v.view_target.y);
+        let intrusos = vertices_da_camada(&h, CAMADA_PERFIL)
+            .iter()
+            .filter(|&&(x, y)| {
+                (x - cx).abs() <= meia_largura + TOL && (y - cy).abs() <= meia_altura + TOL
+            })
+            .count();
+        assert_eq!(
+            intrusos, 0,
+            "{intrusos} pontos de perfil na 1ª janela de seções"
+        );
+    }
+
+    /// Pontos (x, y) de uma entidade para o teste de janelas: extremos, vértices e ponto de inserção.
+    fn pontos_da_entidade(e: &EntityType) -> Option<Vec<(f64, f64)>> {
+        match e {
+            EntityType::Line(l) => Some(vec![(l.start.x, l.start.y), (l.end.x, l.end.y)]),
+            EntityType::LwPolyline(p) => Some(
+                p.vertices
+                    .iter()
+                    .map(|v| (v.location.x, v.location.y))
+                    .collect(),
+            ),
+            EntityType::Text(t) => Some(vec![(t.insertion_point.x, t.insertion_point.y)]),
+            // Hachura: os pontos das bordas retas e poligonais. Arcos e splines não entram (não têm
+            // vértices simples); se uma hachura só tiver essas bordas, não contribui com pontos.
+            EntityType::Hatch(hc) => Some(
+                hc.paths
+                    .iter()
+                    .flat_map(|caminho| caminho.edges.iter())
+                    .flat_map(|borda| match borda {
+                        ocs_plugin_api::host::document::entities::BoundaryEdge::Line(l) => {
+                            vec![(l.start.x, l.start.y), (l.end.x, l.end.y)]
+                        }
+                        ocs_plugin_api::host::document::entities::BoundaryEdge::Polyline(p) => {
+                            p.vertices.iter().map(|v| (v.x, v.y)).collect()
+                        }
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+            ),
+            // Tipo que este teste não cobre: sem pontos. O teste conta esses casos e confere zero.
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn s1_pecas_de_secoes_cada_uma_numa_janela_e_rotulos_por_folha() {
+        // Mesmo caso do x5 (intervalo 0,1 m, seções 1:200, várias folhas). Cada entidade de
+        // TRS-PRANCHA-SECOES cai em exatamente uma janela de seções, e a janela k tem
+        // min(por_folha, n − k·por_folha) rótulos de estaca "E …", com por_folha = rótulos da 1ª janela.
+        let mut h = host_com_projeto("0,1", "");
+        let dados = DadosPranchas {
+            escala_secoes: "200".to_owned(),
+            ..DadosPranchas::default()
+        };
+        executar_com(&mut h, dados);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let secoes = janelas_de_secoes(&h);
+        assert!(secoes.len() >= 3, "{}", secoes.len());
+        let janelas: Vec<(f64, f64, f64, f64)> = secoes
+            .iter()
+            .map(|v| {
+                let meia_l = v.view_height * v.width / v.height * 0.5;
+                let meia_a = v.view_height * 0.5;
+                (
+                    v.view_target.x - meia_l,
+                    v.view_target.x + meia_l,
+                    v.view_target.y - meia_a,
+                    v.view_target.y + meia_a,
+                )
+            })
+            .collect();
+        let mut rotulos = vec![0usize; janelas.len()];
+        let mut entidades = 0;
+        // Rótulos de cota da coluna 0, em x = x_col0 − 2 (caso M-d da revisão 2), que caem até 2 m à
+        // esquerda da janela. Só esses são aceitos: texto numérico na coluna 0, e é contado. O resto da
+        // camada tem de cair numa janela.
+        let x_col0 = h
+            .doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_SECOES)
+            .filter_map(|e| match e {
+                EntityType::LwPolyline(p) => Some(p.vertices.iter().map(|v| v.location.x)),
+                _ => None,
+            })
+            .flatten()
+            .fold(f64::INFINITY, f64::min);
+        assert!(x_col0.is_finite(), "sem polilinhas de seção");
+        let mut excecoes_m_d = 0;
+        let mut ignoradas = 0;
+        for e in h
+            .doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_SECOES)
+        {
+            entidades += 1;
+            if let EntityType::Text(t) = e {
+                let (x, y) = (t.insertion_point.x, t.insertion_point.y);
+                let a_esquerda = janelas.iter().any(|&(x0, _, y0, y1)| {
+                    x >= x0 - 2.0 - TOL && x < x0 && y >= y0 - TOL && y <= y1 + TOL
+                });
+                if a_esquerda && (x - (x_col0 - 2.0)).abs() <= TOL && t.value.parse::<f64>().is_ok()
+                {
+                    excecoes_m_d += 1;
+                    continue;
+                }
+            }
+            let Some(pontos) = pontos_da_entidade(e) else {
+                // Tipo sem pontos simples (ver pontos_da_entidade): ignorado, mas contado.
+                ignoradas += 1;
+                continue;
+            };
+            // Janela de cada ponto: exatamente uma, e a mesma para a entidade inteira.
+            let mut janela_da_entidade: Option<usize> = None;
+            for &(x, y) in &pontos {
+                let ondes: Vec<usize> = janelas
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &(x0, x1, y0, y1))| {
+                        x >= x0 - TOL && x <= x1 + TOL && y >= y0 - TOL && y <= y1 + TOL
+                    })
+                    .map(|(k, _)| k)
+                    .collect();
+                assert_eq!(
+                    ondes.len(),
+                    1,
+                    "ponto ({x}, {y}) em {} janelas",
+                    ondes.len()
+                );
+                let k = ondes[0];
+                assert!(
+                    janela_da_entidade.is_none_or(|anterior| anterior == k),
+                    "entidade espalhada por mais de uma janela"
+                );
+                janela_da_entidade = Some(k);
+            }
+            if let (Some(k), EntityType::Text(t)) = (janela_da_entidade, e)
+                && t.value.starts_with("E ")
+            {
+                rotulos[k] += 1;
+            }
+        }
+        assert!(entidades > 50, "{entidades}");
+        assert_eq!(
+            excecoes_m_d, 502,
+            "rótulos de cota da coluna 0 de {entidades}"
+        );
+        assert_eq!(ignoradas, 0, "entidades sem pontos simples");
+        let total: usize = rotulos.iter().sum();
+        let por_folha = rotulos[0];
+        assert!(por_folha > 0, "{rotulos:?}");
+        assert_eq!(secoes.len(), total.div_ceil(por_folha), "{rotulos:?}");
+        for (k, &n) in rotulos.iter().enumerate() {
+            let esperado = por_folha.min(total.saturating_sub(k * por_folha));
+            assert_eq!(n, esperado, "janela {k}: {rotulos:?}");
+        }
+    }
+
+    #[test]
+    fn r1b_erro_do_publish_vence_o_arquivo_gravado() {
+        let dir = dir_teste("r1b");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        h.arquivo_do_comando = Some(pdf);
+        h.resposta_comando = Some(Ok(CommandOutcome {
+            error: Some("x".to_owned()),
+            ..CommandOutcome::default()
+        }));
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e == "TRS_PRANCHAS: falha ao gerar PDF: x"),
+            "{:?}",
+            h.erros
+        );
+        assert!(
+            !h.infos.iter().any(|i| i.contains("PDF gravado")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn r6_pdf_antigo_que_nao_se_apaga_nao_roda_o_publish() {
+        // Um diretório não vazio no lugar do PDF: o `remove_file` falha (não é "não existe").
+        let dir = dir_teste("r6");
+        let dwg = dir.join("teste-pranchas.dwg");
+        let pdf = caminho_pdf(&dwg).unwrap();
+        std::fs::create_dir_all(pdf.join("preso")).unwrap();
+        let mut h = host_com_projeto("50", "");
+        h.caminho = Some(dwg);
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(
+            h.erros
+                .iter()
+                .any(|e| e.contains("não foi possível substituir")),
+            "{:?}",
+            h.erros
+        );
+        assert!(h.comandos.is_empty(), "{:?}", h.comandos);
     }
 
     #[test]
