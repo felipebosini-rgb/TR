@@ -15,6 +15,7 @@
 
 mod barragem_aterro;
 mod cava;
+mod corpo_ensecadeira;
 mod corredor;
 mod corredor_barragem_aterro;
 mod corredor_ensecadeira;
@@ -35,6 +36,10 @@ pub use barragem_aterro::{
 pub use cava::{
     AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,
     RaioDaCava, RegularizacaoDoPatamar, calcular_cava,
+};
+pub use corpo_ensecadeira::{
+    CorpoZona, CorposEnsecadeira, MalhaFechada, TipoCorpo, corpos_por_zona, malha_fechada,
+    volume_malha,
 };
 pub use corredor::{AvisoCorredor, Corredor, ErroNoCorredor, SecaoNoCorredor};
 pub use corredor_barragem_aterro::{
