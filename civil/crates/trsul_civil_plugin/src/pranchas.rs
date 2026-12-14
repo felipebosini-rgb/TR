@@ -31,7 +31,7 @@ use crate::folhas::{
     INTERVALO_PLANTA_PERFIL_MM, MARGEM_ESQUERDA_MM, MARGEM_PADRAO_MM, RECUO_VIEWPORT_MM,
     SOBREPOSICAO_PADRAO_M, TrechoFolha, folhas_de_planta, formato, grade_de_secoes,
 };
-use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::projeto::vencido;
 use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::projeto_dwg::{DICIONARIO, entradas_para_texto, texto_para_entradas};
@@ -433,9 +433,7 @@ fn gravar_xrecord_pranchas(host: &mut dyn HostApi, texto: &str) -> Result<(), St
 
 /// Comando `TRS_PRANCHAS`: lê padrões do XRecord `PRANCHAS` e abre a janela.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "gere as pranchas") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let texto = ler_xrecord_pranchas(host);
     host.start_interactive(Box::new(JanelaPranchas {
         dados: padroes(&texto),
@@ -1050,9 +1048,7 @@ fn apagar_layouts_anteriores(host: &mut dyn HostApi) -> Result<(), String> {
 
 /// Executa o fluxo completo de `TRS_PRANCHAS` com os parâmetros já validados.
 pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
-    if recusa_aecc(host, COMANDO, "gere as pranchas") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let fmt = match formato(&dados.formato) {
         Ok(f) => f,
         Err(motivo) => {

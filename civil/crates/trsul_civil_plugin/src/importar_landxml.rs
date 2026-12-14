@@ -205,14 +205,13 @@ pub(crate) fn tirar<T>(slot: &Guarda<T>) -> Result<Option<Pedido<T>>, ()> {
 
 /// Emite aviso informativo quando o desenho contém objetos do Civil 3D (`AECC*`) sem projeto
 /// TRSul, permitindo o uso direto sem bloquear o comando (os objetos AECC não são modificados).
-pub(crate) fn recusa_aecc(host: &mut dyn HostApi, comando: &str, _acao: &str) -> bool {
+pub(crate) fn avisar_aecc(host: &mut dyn HostApi, comando: &str) {
     if !tem_projeto(host) && tem_aecc(host) {
         host.push_info(&format!(
             "aviso: {comando}: desenho com objetos do Civil 3D (AECC); dados TRSul serão \
              gravados em TRSUL_CIVIL e camadas TRS-* sem alterar os objetos AECC."
         ));
     }
-    false
 }
 
 /// Lê o texto do LandXML (UTF-8), com a mensagem em português.
@@ -416,9 +415,7 @@ fn escolha_da_resposta(
 
 /// Comando `TRS_IMPORTARLANDXML`: recusa AECC e abre a primeira janela.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "importe") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let padrao = match texto_do_desenho(host) {
         Ok(Some(texto)) => valor(&texto, "landxml").unwrap_or_default(),
         Ok(None) => String::new(),
@@ -459,9 +456,7 @@ pub(crate) fn ler(host: &mut dyn HostApi) {
         }
         Some((_, Ok(caminho))) => caminho,
     };
-    if recusa_aecc(host, COMANDO, "importe") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let do_fio = caminho.clone();
     let lido = com_pulso(host, "lendo o LandXML", move || {
         let texto = ler_texto(&do_fio)?;
@@ -917,9 +912,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         }
         Some((_, Ok(escolha))) => escolha,
     };
-    if recusa_aecc(host, COMANDO, "importe") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
 
     let (caminho_fio, eixo_fio, perfil_fio) = (
         escolha.caminho.clone(),
@@ -952,6 +945,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     let caminho_txt = escolha.caminho.display().to_string();
     let rocha = escolha.rocha.clone();
     let mudancas: Vec<(&str, Option<&str>)> = vec![
+        ("fonte", Some("landxml")),
         ("landxml", Some(caminho_txt.as_str())),
         ("superficie.terreno", Some(escolha.terreno.as_str())),
         ("superficie.rocha", rocha.as_deref()),
@@ -999,6 +993,11 @@ fn concluir(
             "aviso: o registro do LandXML no desenho é de uma versão mais nova do TRSul; não foi atualizado",
         );
     }
+    // Antes de gravar: se o projeto do desenho tinha `fonte = desenho`, a importação a troca.
+    let era_desenho = texto_do_desenho(host)
+        .ok()
+        .flatten()
+        .is_some_and(|t| valor(&t, "fonte").as_deref() == Some("desenho"));
     host.begin_undo_group(ROTULO_DESFAZER);
     let feito = gravar_no_desenho(host, texto, registro, &antes, escolha, lido);
     host.end_undo_group();
@@ -1023,6 +1022,11 @@ fn concluir(
     }
     if let Err(erro) = Projeto::ler(texto, Path::new("")) {
         host.push_info(&format!("aviso: projeto ainda incompleto: {erro}"));
+    }
+    if era_desenho {
+        host.push_info(&format!(
+            "aviso: {COMANDO}: fonte mudou de desenho para landxml"
+        ));
     }
 }
 
@@ -1398,5 +1402,127 @@ mod testes {
             "nada novo deveria ser desenhado"
         );
         assert!(h.comandos.is_empty());
+    }
+
+    /// Texto final que `executar` passa a `concluir`: o projeto com `fonte = landxml`.
+    fn texto_landxml() -> String {
+        definir(EXEMPLO, &[("fonte", Some("landxml"))])
+    }
+
+    /// Escolha do sintético com o arquivo de teste de verdade, para `executar` ler do disco.
+    fn escolha_do_arquivo_sintetico() -> Escolha {
+        Escolha {
+            caminho: PathBuf::from(SINT_ARQUIVO),
+            ..escolha_sintetica()
+        }
+    }
+
+    /// Importação completa (`executar`, o caminho do usuário) sobre um projeto com `fonte = desenho`.
+    /// Única função de teste que usa `PENDENTE_ESCOLHA`, então não há corrida entre testes.
+    #[test]
+    fn importar_depois_de_fonte_desenho() {
+        let mut h = FakeHost::default();
+        let desenho = definir(CABECALHO, &[("fonte", Some("desenho"))]);
+        gravar_texto(&mut h, &desenho).unwrap();
+        guardar(&PENDENTE_ESCOLHA, Ok(escolha_do_arquivo_sintetico()));
+        executar(&mut h);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let texto = texto_do_desenho(&h).unwrap().unwrap();
+        assert_eq!(valor(&texto, "fonte").as_deref(), Some("landxml"));
+        assert!(
+            h.infos.contains(
+                &"aviso: TRS_IMPORTARLANDXML: fonte mudou de desenho para landxml".to_owned()
+            ),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn importar_sem_projeto() {
+        let mut h = FakeHost::default();
+        concluir(
+            &mut h,
+            &texto_landxml(),
+            &registro_de_teste(),
+            &escolha_sintetica(),
+            &lido_sintetico(),
+            Vec::new(),
+        );
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let texto = texto_do_desenho(&h).unwrap().unwrap();
+        assert_eq!(valor(&texto, "fonte").as_deref(), Some("landxml"));
+        assert!(
+            !h.infos.iter().any(|i| i.contains("fonte mudou")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn importar_sobre_projeto_com_outra_fonte_nao_avisa() {
+        let mut h = FakeHost::default();
+        let antigo = definir(CABECALHO, &[("fonte", Some("landxml"))]);
+        gravar_texto(&mut h, &antigo).unwrap();
+        concluir(
+            &mut h,
+            &texto_landxml(),
+            &registro_de_teste(),
+            &escolha_sintetica(),
+            &lido_sintetico(),
+            Vec::new(),
+        );
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            !h.infos.iter().any(|i| i.contains("fonte mudou")),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    /// Desenho com objetos do Civil 3D (`AECC*`), sem projeto TRSul.
+    fn host_com_aecc() -> FakeHost {
+        let mut h = FakeHost::default();
+        let arch = ocs_plugin_api::host::document::classes::arch::ArchEntityData::from_parts(
+            "AECC_TIN_SURFACE",
+            "AeccDbSurfaceTin",
+            None,
+        );
+        let ent = ocs_plugin_api::host::EntityType::Extended(Box::new(
+            ocs_plugin_api::host::document::entities::ExtendedEntity {
+                common: ocs_plugin_api::host::document::entities::EntityCommon::default(),
+                data: ExtendedEntityData::Arch(arch),
+            },
+        ));
+        let _ = h.doc.add_entity(ent);
+        h
+    }
+
+    #[test]
+    fn avisar_aecc_sem_projeto_avisa() {
+        let mut h = host_com_aecc();
+        avisar_aecc(&mut h, COMANDO);
+        assert_eq!(
+            h.infos,
+            vec![
+                "aviso: TRS_IMPORTARLANDXML: desenho com objetos do Civil 3D (AECC); dados TRSul serão gravados em TRSUL_CIVIL e camadas TRS-* sem alterar os objetos AECC."
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn avisar_aecc_com_projeto_nao_avisa() {
+        let mut h = host_com_aecc();
+        gravar_texto(&mut h, CABECALHO).unwrap();
+        avisar_aecc(&mut h, COMANDO);
+        assert!(h.infos.is_empty(), "{:?}", h.infos);
+    }
+
+    #[test]
+    fn avisar_aecc_sem_aecc_nao_avisa() {
+        let mut h = FakeHost::default();
+        avisar_aecc(&mut h, COMANDO);
+        assert!(h.infos.is_empty(), "{:?}", h.infos);
     }
 }

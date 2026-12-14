@@ -185,22 +185,34 @@ pub(crate) fn tem_aecc(host: &dyn HostApi) -> bool {
         .any(|e| matches!(e, EntityType::Extended(x) if x.class_name().starts_with("AECC")))
 }
 
-/// Texto inicial do projeto quando o desenho ainda não tem `TRSUL_CIVIL/PROJETO`.
-///
-/// Se o desenho já contém objetos civis nativos (ex.: superfícies/eixos/perfis de um DWG do
-/// Civil 3D), pré-configura `fonte = desenho` e preenche automaticamente o terreno (e eixo/perfil
-/// quando inequívocos) para permitir uso imediato sem exigir `TRS_USARDESENHO` antes.
-pub(crate) fn base_inicial_do_desenho(host: &dyn HostApi) -> String {
+/// Texto inicial do projeto quando o desenho ainda não tem `TRSUL_CIVIL/PROJETO`, conforme as
+/// superfícies TIN nativas do desenho (ex.: DWG do Civil 3D):
+/// - nenhuma: devolve só o cabeçalho e não avisa nada;
+/// - mais de uma: devolve o cabeçalho sem `fonte` e avisa para rodar `TRS_USARDESENHO`;
+/// - uma: pré-configura `fonte = desenho` e o terreno, com eixo e perfil só quando únicos, e avisa
+///   o que foi escolhido, para o uso seguir sem `TRS_USARDESENHO` antes.
+pub(crate) fn base_inicial_do_desenho(host: &mut dyn HostApi, comando: &str) -> String {
     let objs = crate::leitura_nativa::listar_objetos_nativos(host.document());
-    let Some(terreno) = objs.superficies.first() else {
-        return crate::projeto_texto::CABECALHO.to_owned();
+    let terreno = match objs.superficies.as_slice() {
+        [] => return crate::projeto_texto::CABECALHO.to_owned(),
+        [unica] => unica.as_str(),
+        varias => {
+            host.push_info(&format!(
+                "aviso: {comando}: o desenho tem {} superfícies; rode TRS_USARDESENHO para escolher o terreno",
+                varias.len()
+            ));
+            return crate::projeto_texto::CABECALHO.to_owned();
+        }
     };
     let mut mudancas: Vec<(&str, Option<&str>)> = vec![
         ("fonte", Some("desenho")),
-        ("superficie.terreno", Some(terreno.as_str())),
+        ("superficie.terreno", Some(terreno)),
     ];
+    let mut eixo_escolhido: Option<&str> = None;
+    let mut perfil_escolhido: Option<&str> = None;
     if let [(nome_eixo, handle_eixo)] = objs.eixos.as_slice() {
         mudancas.push(("eixo", Some(nome_eixo.as_str())));
+        eixo_escolhido = Some(nome_eixo.as_str());
         let perfis_do_eixo: Vec<&str> = objs
             .perfis
             .iter()
@@ -208,10 +220,17 @@ pub(crate) fn base_inicial_do_desenho(host: &dyn HostApi) -> String {
             .map(|(n, _)| n.as_str())
             .collect();
         if let [nome_perfil] = perfis_do_eixo.as_slice() {
-            mudancas.push(("perfil", Some(nome_perfil)));
+            mudancas.push(("perfil", Some(*nome_perfil)));
+            perfil_escolhido = Some(*nome_perfil);
         }
     }
-    crate::projeto_texto::definir(crate::projeto_texto::CABECALHO, &mudancas)
+    let texto = crate::projeto_texto::definir(crate::projeto_texto::CABECALHO, &mudancas);
+    host.push_info(&format!(
+        "aviso: {comando}: fonte = desenho automática (terreno «{terreno}», eixo «{}», perfil «{}»)",
+        eixo_escolhido.unwrap_or("—"),
+        perfil_escolhido.unwrap_or("—")
+    ));
+    texto
 }
 
 /// Executa o pedido guardado pela janela. Nunca entra em pânico; erros vão para `push_error`.
@@ -413,6 +432,148 @@ fn mostrar(host: &mut dyn HostApi) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
+    use crate::projeto_texto::{CABECALHO, valor};
+    use crate::teste_host::FakeHost;
+    use ocs_plugin_api::host::Handle;
+    use ocs_plugin_api::host::document::classes::civil::create::{
+        add_alignment, add_profile, add_tin_surface_from_triangles,
+    };
+    use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+    fn tin(h: &mut FakeHost, nome: &str) -> Handle {
+        let vertices = [
+            Vector3::new(0.0, -50.0, 0.0),
+            Vector3::new(100.0, -50.0, 0.0),
+            Vector3::new(100.0, 50.0, 0.0),
+            Vector3::new(0.0, 50.0, 0.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            nome,
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap()
+    }
+
+    fn eixo(h: &mut FakeHost, nome: &str) -> Handle {
+        add_alignment(
+            &mut h.doc,
+            nome,
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap()
+    }
+
+    fn perfil(h: &mut FakeHost, eixo_h: Handle, nome: &str) {
+        add_profile(
+            &mut h.doc,
+            eixo_h,
+            nome,
+            &[Vector2::new(0.0, 2.0), Vector2::new(100.0, 2.0)],
+            &[],
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn base_sem_superficie() {
+        let mut h = FakeHost::default();
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(texto, CABECALHO);
+        assert!(h.infos.is_empty(), "{:?}", h.infos);
+    }
+
+    #[test]
+    fn base_uma_superficie_sem_eixo() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "Terreno");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(valor(&texto, "fonte").as_deref(), Some("desenho"));
+        assert_eq!(
+            valor(&texto, "superficie.terreno").as_deref(),
+            Some("Terreno")
+        );
+        assert_eq!(valor(&texto, "eixo"), None);
+        assert_eq!(
+            h.infos,
+            vec![
+                "aviso: TRS_X: fonte = desenho automática (terreno «Terreno», eixo «—», perfil «—»)"
+            ]
+        );
+    }
+
+    #[test]
+    fn base_uma_superficie_eixo_e_perfil_unicos() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "Terreno");
+        let eixo_h = eixo(&mut h, "Eixo");
+        perfil(&mut h, eixo_h, "GreideA");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(valor(&texto, "eixo").as_deref(), Some("Eixo"));
+        assert_eq!(valor(&texto, "perfil").as_deref(), Some("GreideA"));
+        assert_eq!(
+            h.infos,
+            vec![
+                "aviso: TRS_X: fonte = desenho automática (terreno «Terreno», eixo «Eixo», perfil «GreideA»)"
+            ]
+        );
+    }
+
+    #[test]
+    fn base_eixo_com_dois_perfis() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "Terreno");
+        let eixo_h = eixo(&mut h, "Eixo");
+        perfil(&mut h, eixo_h, "GreideA");
+        perfil(&mut h, eixo_h, "GreideB");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(valor(&texto, "eixo").as_deref(), Some("Eixo"));
+        assert_eq!(valor(&texto, "perfil"), None);
+    }
+
+    #[test]
+    fn base_perfil_de_outro_objeto_nao_conta() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "Terreno");
+        let eixo_h = eixo(&mut h, "Eixo");
+        perfil(&mut h, eixo_h, "GreideA");
+        // Eixo sem nome (só espaços): não entra na lista de eixos, então o perfil dele não conta.
+        let sem_nome_h = eixo(&mut h, "   ");
+        perfil(&mut h, sem_nome_h, "Solto");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(valor(&texto, "perfil").as_deref(), Some("GreideA"));
+    }
+
+    #[test]
+    fn base_dois_eixos() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "Terreno");
+        let _ = eixo(&mut h, "Eixo 1");
+        let _ = eixo(&mut h, "Eixo 2");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(valor(&texto, "eixo"), None);
+        assert_eq!(valor(&texto, "perfil"), None);
+    }
+
+    #[test]
+    fn base_duas_superficies() {
+        let mut h = FakeHost::default();
+        tin(&mut h, "FUNDO");
+        tin(&mut h, "TERRENO");
+        let texto = base_inicial_do_desenho(&mut h, "TRS_X");
+        assert_eq!(texto, CABECALHO);
+        assert_eq!(
+            h.infos,
+            vec![
+                "aviso: TRS_X: o desenho tem 2 superfícies; rode TRS_USARDESENHO para escolher o terreno"
+            ]
+        );
+    }
 
     fn mapa(pares: &[(&str, DialogValue)]) -> HashMap<String, DialogValue> {
         pares

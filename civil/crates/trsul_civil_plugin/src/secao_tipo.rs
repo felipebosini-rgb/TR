@@ -12,7 +12,7 @@ use civil_cli::projeto::{Projeto, conferir_rascunho};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
 
-use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
 use crate::projeto_texto::{definir, valor};
 
@@ -303,9 +303,7 @@ static PENDENTE_SECAO: Guarda<Campos> = Mutex::new(None);
 
 /// Comando `TRS_SECAOTIPO`: recusa AECC, lê o projeto e abre a janela com os valores atuais.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "defina a seção") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
         Ok(t) => t.unwrap_or_default(),
         Err(motivo) => {
@@ -346,9 +344,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         }
         Some((_, Ok(campos))) => campos,
     };
-    if recusa_aecc(host, COMANDO, "defina a seção") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let existente = match texto_do_desenho(host) {
         Ok(t) => t,
         Err(motivo) => {
@@ -356,7 +352,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
             return;
         }
     };
-    let base = existente.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host));
+    let base = existente.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host, COMANDO));
     let tem_rocha = valor(&base, "superficie.rocha").is_some();
     let mudancas = match mudancas(&campos, tem_rocha) {
         Ok(m) => m,
@@ -551,6 +547,45 @@ mod testes {
         assert_eq!(
             mudancas(&c, false).unwrap_err(),
             "o campo «Largura do fundo (m)» tem caractere inválido"
+        );
+    }
+
+    #[test]
+    fn secao_tipo_dwg_duas_superficies() {
+        use crate::teste_host::FakeHost;
+        use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
+        use ocs_plugin_api::host::document::types::Vector3;
+
+        let mut h = FakeHost::default();
+        for nome in ["FUNDO", "TERRENO"] {
+            let vertices = [
+                Vector3::new(0.0, -50.0, 0.0),
+                Vector3::new(100.0, -50.0, 0.0),
+                Vector3::new(100.0, 50.0, 0.0),
+                Vector3::new(0.0, 50.0, 0.0),
+            ];
+            add_tin_surface_from_triangles(
+                &mut h.doc,
+                nome,
+                &vertices,
+                &[[0, 1, 2], [0, 2, 3]],
+                &[false, false],
+                None,
+            )
+            .unwrap();
+        }
+        guardar(&PENDENTE_SECAO, Ok(campos_do_exemplo()));
+        executar(&mut h);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let texto = texto_do_desenho(&h).unwrap().unwrap();
+        assert_eq!(valor(&texto, "fonte"), None);
+        assert!(
+            h.infos.contains(
+                &"aviso: TRS_SECAOTIPO: o desenho tem 2 superfícies; rode TRS_USARDESENHO para escolher o terreno"
+                    .to_owned()
+            ),
+            "{:?}",
+            h.infos
         );
     }
 }
