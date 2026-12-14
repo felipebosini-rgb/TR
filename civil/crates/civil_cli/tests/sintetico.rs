@@ -154,6 +154,27 @@ fn volumes_conferem_com_o_arquivo_esperado() {
     }
 }
 
+/// O stderr do `volumes` no sintético, pelo binário, é igual ao arquivo gravado: pega mensagem
+/// com espaço sobrando ou texto trocado, que o teste de CSV não vê.
+#[test]
+fn stderr_volumes_sintetico_igual_ao_gravado() {
+    conferir_ou_gravar("sintetico.xml", &xml_sintetico());
+    conferir_ou_gravar("sintetico.txt", PROJETO);
+    let saida = rodar_binario(&["volumes", &caminho_dados("sintetico.txt")]);
+    assert_eq!(saida.status.code(), Some(0), "{}", texto(&saida.stderr));
+    let err = texto(&saida.stderr);
+    conferir_ou_gravar("esperado_volumes_sintetico.stderr", &err);
+    // Nenhuma linha do aviso pode ter dois espaços seguidos (sobra de indentação numa quebra).
+    for l in err.lines() {
+        assert!(!l.contains("  "), "{l}");
+    }
+    let cunhas: Vec<&str> = err.lines().filter(|l| l.contains("cunha de ")).collect();
+    assert!(!cunhas.is_empty(), "{err}");
+    for l in &cunhas {
+        assert!(l.contains("sobre o topo do revestimento ("), "{l}");
+    }
+}
+
 #[test]
 fn hidraulica_confere_com_o_arquivo_esperado() {
     conferir_ou_gravar("sintetico.xml", &xml_sintetico());

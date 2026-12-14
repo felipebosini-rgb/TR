@@ -65,13 +65,49 @@ pub fn corredor_ensecadeira_do_projeto(
         CristaDaEnsecadeira::CotaFixa(_) => None,
         CristaDaEnsecadeira::Perfil(p) => Some(p.as_str()),
     };
-    let entrada = entrada_obra_do_landxml(projeto, nome_eixo, nome_perfil)
-        .map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let projeto_ens = projeto_da_ensecadeira(projeto, ens);
+    let entrada = entrada_obra_do_landxml(&projeto_ens, nome_eixo, nome_perfil)
+        .map_err(|e| rotular_superficie_propria(e, ens).com_avisos_antes(&projeto.avisos))?;
     corredor_ensecadeira_do_projeto_com(projeto, nome, &entrada)
 }
 
+/// Clona o projeto trocando as superfícies pelas próprias da ensecadeira, quando informadas
+/// (`ensecadeira.<id>.terreno` e `ensecadeira.<id>.rocha`). `None` mantém a do projeto.
+pub fn projeto_da_ensecadeira(projeto: &Projeto, ens: &EnsecadeiraDoProjeto) -> Projeto {
+    let mut proprio = projeto.clone();
+    if let Some(terreno) = &ens.terreno {
+        proprio.superficie_terreno = terreno.clone();
+    }
+    if let Some(rocha) = &ens.rocha {
+        proprio.superficie_rocha = Some(rocha.clone());
+    }
+    proprio
+}
+
+/// Rotula o erro de `entrada_obra_do_landxml` com a chave própria da ensecadeira: se ela tem
+/// `terreno` ou `rocha` próprios, a mensagem cita `ensecadeira.<id>.terreno` (ou `.rocha`) em vez
+/// de `superficie.terreno` (ou `.rocha`). Sem superfície própria, o erro sai como veio.
+pub fn rotular_superficie_propria(mut erro: ErroCli, ens: &EnsecadeiraDoProjeto) -> ErroCli {
+    if ens.terreno.is_some() {
+        erro.mensagem = erro.mensagem.replacen(
+            "`superficie.terreno`",
+            &format!("`ensecadeira.{}.terreno`", ens.id),
+            1,
+        );
+    }
+    if ens.rocha.is_some() {
+        erro.mensagem = erro.mensagem.replacen(
+            "`superficie.rocha`",
+            &format!("`ensecadeira.{}.rocha`", ens.id),
+            1,
+        );
+    }
+    erro
+}
+
 /// Calcula o corredor de uma ensecadeira de um [`Projeto`] usando uma [`EntradaObra`] já
-/// carregada (do LandXML ou do desenho), sem CSV.
+/// carregada (do LandXML ou do desenho), sem CSV. A `entrada` deve ter sido carregada de
+/// `projeto_da_ensecadeira(..)` para respeitar as superfícies próprias.
 ///
 /// # Erros
 /// Ensecadeira ausente ou ambígua, perfil ausente quando exigido pela crista, ou erro do corredor
@@ -96,7 +132,8 @@ pub fn ensecadeira_do_projeto(projeto: &Projeto, nome: Option<&str>) -> Result<C
 }
 
 /// Calcula os volumes de uma ensecadeira de um [`Projeto`] usando uma [`EntradaObra`] já
-/// carregada (do LandXML ou do desenho) e devolve o CSV.
+/// carregada (do LandXML ou do desenho) e devolve o CSV. A `entrada` deve ter sido carregada de
+/// `projeto_da_ensecadeira(..)` para respeitar as superfícies próprias.
 ///
 /// # Erros
 /// Os de [`corredor_ensecadeira_do_projeto_com`] ou do cálculo de volumes, com os avisos da

@@ -65,7 +65,7 @@ pub use cmd_corredor::{CorredorDoProjeto, corredor_do_projeto, corredor_do_proje
 pub use cmd_ensecadeira::{
     CorredorEnsecadeiraDoProjeto, corredor_ensecadeira_do_projeto,
     corredor_ensecadeira_do_projeto_com, csv_da_ensecadeira, ensecadeira, ensecadeira_do_projeto,
-    ensecadeira_do_projeto_com,
+    ensecadeira_do_projeto_com, projeto_da_ensecadeira, rotular_superficie_propria,
 };
 pub use cmd_exportar::{
     SaidaExportar, TerrenoFinalDoProjeto, avisos_da_colagem, exportar_do_projeto,

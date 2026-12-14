@@ -23,7 +23,7 @@ pub(crate) const COMANDO_BIM_PRANCHA: &str = "TRS_BIMPRANCHA";
 /// Camada dedicada da prancha BIM + armaduras.
 pub(crate) const CAMADA_BIM_PRANCHA: &str = "TRS-BIM-PRANCHA";
 /// Identificador de classe no carimbo XDATA `TRSBIM` para idempotência da prancha.
-const CLASSE_BIM_PRANCHA: &str = "BIM_PRANCHA";
+pub(crate) const CLASSE_BIM_PRANCHA: &str = "BIM_PRANCHA";
 
 const LOTE_REMOCAO: usize = 5000;
 

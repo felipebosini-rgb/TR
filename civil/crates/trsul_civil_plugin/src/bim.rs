@@ -34,6 +34,7 @@ use ocs_plugin_api::host::{
     SolidOperation, SolidPrimitive, XDataValue, XRecordEntry, XRecordValue,
 };
 
+use crate::bim_prancha::CLASSE_BIM_PRANCHA;
 use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, nome_do_desenho};
 use crate::painel::{marcar_falha, mostrar};
 use crate::projeto::vencido;
@@ -113,28 +114,48 @@ pub(crate) fn despachar_bim(host: &mut dyn HostApi) {
     host.start_interactive(Box::new(JanelaBim));
 }
 
+/// Próximo id livre do prefixo (`P1`, `P2`, …) segundo o projeto do XRecord `TRS_BIM_PROJETO`.
+/// Sem projeto, ou com projeto ilegível, devolve o primeiro (`P1`).
+fn proximo_id_livre(host: &dyn HostApi, prefixo: char) -> String {
+    let existentes: BTreeSet<String> = ler_projeto_xrecord(host)
+        .ok()
+        .flatten()
+        .map(|p| p.elementos.iter().map(|e| e.id().to_owned()).collect())
+        .unwrap_or_default();
+    (1u32..)
+        .map(|n| format!("{prefixo}{n}"))
+        .find(|candidato| !existentes.contains(candidato))
+        .unwrap_or_else(|| format!("{prefixo}1"))
+}
+
 pub(crate) fn despachar_pilar(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Pilar));
+    let id = proximo_id_livre(host, 'P');
+    host.start_interactive(Box::new(JanelaElemento::Pilar(id)));
 }
 
 pub(crate) fn despachar_viga(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Viga));
+    let id = proximo_id_livre(host, 'V');
+    host.start_interactive(Box::new(JanelaElemento::Viga(id)));
 }
 
 pub(crate) fn despachar_laje(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Laje));
+    let id = proximo_id_livre(host, 'L');
+    host.start_interactive(Box::new(JanelaElemento::Laje(id)));
 }
 
 pub(crate) fn despachar_sapata(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Sapata));
+    let id = proximo_id_livre(host, 'S');
+    host.start_interactive(Box::new(JanelaElemento::Sapata(id)));
 }
 
 pub(crate) fn despachar_muro(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Muro));
+    let id = proximo_id_livre(host, 'M');
+    host.start_interactive(Box::new(JanelaElemento::Muro(id)));
 }
 
 pub(crate) fn despachar_bueiro(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaElemento::Bueiro));
+    let id = proximo_id_livre(host, 'B');
+    host.start_interactive(Box::new(JanelaElemento::Bueiro(id)));
 }
 
 pub(crate) fn executar_elemento_pendente(host: &mut dyn HostApi) {
@@ -250,6 +271,11 @@ pub(crate) fn criar_elemento(
     host: &mut dyn HostApi,
     elemento: ElementoBim,
 ) -> Result<Handle, String> {
+    if elemento.id() == CLASSE_BIM_PRANCHA {
+        return Err(format!(
+            "o id `{CLASSE_BIM_PRANCHA}` é reservado para a prancha BIM; escolha outro id"
+        ));
+    }
     elemento.validar().map_err(|e| e.to_string())?;
     let quantitativo = elemento.quantitativo().map_err(|e| e.to_string())?;
 
@@ -260,9 +286,10 @@ pub(crate) fn criar_elemento(
 
     host.begin_undo_group(&format!("TRSul BIM: {}", elemento.id()));
 
-    let resultado = (|| -> Result<Handle, String> {
+    let resultado = (|| -> Result<(Handle, bool), String> {
         let anteriores = handles_bim_por_id(host, elemento.id());
-        if !anteriores.is_empty() {
+        let substituiu = !anteriores.is_empty();
+        if substituiu {
             let removidos = host.remove_entities(anteriores.clone());
             let ok = removidos.len() == anteriores.len() && removidos.into_iter().all(|v| v);
             if !ok {
@@ -294,16 +321,17 @@ pub(crate) fn criar_elemento(
             projeto.elementos.push(elemento.clone());
         }
         gravar_projeto_xrecord(host, &projeto)?;
-        Ok(handle)
+        Ok((handle, substituiu))
     })();
 
     host.end_undo_group();
 
     match resultado {
-        Ok(handle) => {
+        Ok((handle, substituiu)) => {
             host.set_dirty();
+            let acao = if substituiu { "substituído" } else { "criado" };
             host.push_info(&format!(
-                "TRSul BIM: {} `{}` criado ({:.3} m³, fôrma {:.3} m², {:.2} kN)",
+                "TRSul BIM: {} `{}` {acao} ({:.3} m³, fôrma {:.3} m², {:.2} kN)",
                 quantitativo.tipo.rotulo(),
                 quantitativo.id,
                 quantitativo.volume_m3,
@@ -465,7 +493,11 @@ fn material_do_elemento(elem: &ElementoBim) -> &MaterialConcreto {
 fn id_do_carimbo_bim(host: &dyn HostApi, handle: Handle) -> Option<String> {
     let reg = host.read_record(handle, APP_XDATA_BIM)?;
     match reg.values.first() {
-        Some(XDataValue::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+        Some(XDataValue::String(id))
+            if !id.trim().is_empty() && id.as_str() != CLASSE_BIM_PRANCHA =>
+        {
+            Some(id.clone())
+        }
         _ => None,
     }
 }
@@ -498,9 +530,7 @@ pub(crate) fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, S
             .to_owned()
     })?;
     let ativos = ids_bim_ativos_no_desenho(host);
-    if !ativos.is_empty() {
-        projeto.elementos.retain(|e| ativos.contains(e.id()));
-    }
+    projeto.elementos.retain(|e| ativos.contains(e.id()));
     Ok(projeto)
 }
 
@@ -1045,7 +1075,13 @@ fn entradas_para_projeto(entradas: &[XRecordEntry]) -> Result<ProjetoBim, String
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 
-    let mut elementos = Vec::with_capacity(qtd);
+    if qtd > entradas.len() {
+        return Err(format!(
+            "quantidade de elementos ({qtd}) maior que o XRecord ({} entradas)",
+            entradas.len()
+        ));
+    }
+    let mut elementos = Vec::with_capacity(qtd.min(entradas.len()));
     for idx in 0..qtd {
         let pref = format!("elemento.{idx}");
         let get = |campo: &str| -> Result<&str, String> {
@@ -1273,25 +1309,26 @@ impl InteractiveCommand for JanelaBim {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Janela de um elemento BIM. Cada variante carrega o id sugerido no campo `ID` da janela.
+#[derive(Debug, Clone)]
 pub(crate) enum JanelaElemento {
-    Pilar,
-    Viga,
-    Laje,
-    Sapata,
-    Muro,
-    Bueiro,
+    Pilar(String),
+    Viga(String),
+    Laje(String),
+    Sapata(String),
+    Muro(String),
+    Bueiro(String),
 }
 
 impl JanelaElemento {
-    fn comando(self) -> &'static str {
+    fn comando(&self) -> &'static str {
         match self {
-            Self::Pilar => COMANDO_PILAR,
-            Self::Viga => COMANDO_VIGA,
-            Self::Laje => COMANDO_LAJE,
-            Self::Sapata => COMANDO_SAPATA,
-            Self::Muro => COMANDO_MURO,
-            Self::Bueiro => COMANDO_BUEIRO,
+            Self::Pilar(_) => COMANDO_PILAR,
+            Self::Viga(_) => COMANDO_VIGA,
+            Self::Laje(_) => COMANDO_LAJE,
+            Self::Sapata(_) => COMANDO_SAPATA,
+            Self::Muro(_) => COMANDO_MURO,
+            Self::Bueiro(_) => COMANDO_BUEIRO,
         }
     }
 }
@@ -1307,12 +1344,12 @@ impl InteractiveCommand for JanelaElemento {
 
     fn modal_dialog(&self) -> Option<DialogDef> {
         Some(match self {
-            Self::Pilar => dialog_pilar(),
-            Self::Viga => dialog_viga(),
-            Self::Laje => dialog_laje(),
-            Self::Sapata => dialog_sapata(),
-            Self::Muro => dialog_muro(),
-            Self::Bueiro => dialog_bueiro(),
+            Self::Pilar(id) => dialog_pilar(id),
+            Self::Viga(id) => dialog_viga(id),
+            Self::Laje(id) => dialog_laje(id),
+            Self::Sapata(id) => dialog_sapata(id),
+            Self::Muro(id) => dialog_muro(id),
+            Self::Bueiro(id) => dialog_bueiro(id),
         })
     }
 
@@ -1320,12 +1357,12 @@ impl InteractiveCommand for JanelaElemento {
         match resposta {
             DialogResponse::Submitted(mapa) => {
                 let parsed = match self {
-                    Self::Pilar => parse_pilar(&mapa),
-                    Self::Viga => parse_viga(&mapa),
-                    Self::Laje => parse_laje(&mapa),
-                    Self::Sapata => parse_sapata(&mapa),
-                    Self::Muro => parse_muro(&mapa),
-                    Self::Bueiro => parse_bueiro(&mapa),
+                    Self::Pilar(_) => parse_pilar(&mapa),
+                    Self::Viga(_) => parse_viga(&mapa),
+                    Self::Laje(_) => parse_laje(&mapa),
+                    Self::Sapata(_) => parse_sapata(&mapa),
+                    Self::Muro(_) => parse_muro(&mapa),
+                    Self::Bueiro(_) => parse_bueiro(&mapa),
                 };
                 guardar_elemento(parsed);
                 CommandStep::Dispatch(COMANDO_EXECUTAR_ELEMENTO.to_owned())
@@ -1367,15 +1404,30 @@ fn grupo_campos(id: &str, titulo: Option<&str>, controls: Vec<DialogControl>) ->
     })
 }
 
+/// Campo da resposta de janela: procura no nível de cima e depois dentro de cada grupo
+/// `Fields` (a base aninha os campos dos grupos). Mesmo padrão de `barragem.rs`.
+fn valor_da_resposta<'a>(
+    mapa: &'a HashMap<String, DialogValue>,
+    id: &str,
+) -> Option<&'a DialogValue> {
+    if let Some(v) = mapa.get(id) {
+        return Some(v);
+    }
+    mapa.values().find_map(|v| match v {
+        DialogValue::Fields(interno) => interno.get(id),
+        _ => None,
+    })
+}
+
 fn ler_texto_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<String, String> {
-    match mapa.get(id) {
+    match valor_da_resposta(mapa, id) {
         Some(DialogValue::Text(s)) if !s.trim().is_empty() => Ok(s.trim().to_owned()),
         _ => Err(format!("campo `{id}` não pode ser vazio")),
     }
 }
 
 fn ler_num_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<f64, String> {
-    match mapa.get(id) {
+    match valor_da_resposta(mapa, id) {
         Some(DialogValue::Number(v)) if v.is_finite() => Ok(*v),
         Some(DialogValue::Text(s)) => s
             .trim()
@@ -1393,13 +1445,13 @@ fn ler_material_mapa(mapa: &HashMap<String, DialogValue>) -> Result<MaterialConc
     Ok(MaterialConcreto::novo(format!("Concreto C{fck:.0}"), fck))
 }
 
-fn dialog_pilar() -> DialogDef {
+fn dialog_pilar(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Pilar 3D")
         .with_row(grupo_campos(
             "g1",
             None,
             vec![
-                campo_texto("id", "ID", "P1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Térreo"),
                 campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
             ],
@@ -1444,7 +1496,7 @@ fn parse_pilar(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, Strin
     let largura = ler_num_mapa(mapa, "largura")?;
     let altura = ler_num_mapa(mapa, "altura")?;
     let circular = matches!(
-        mapa.get("secao"),
+        valor_da_resposta(mapa, "secao"),
         Some(DialogValue::Choice { index: 1, .. })
     );
     if circular {
@@ -1472,13 +1524,13 @@ fn parse_pilar(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, Strin
     }
 }
 
-fn dialog_viga() -> DialogDef {
+fn dialog_viga(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Viga 3D")
         .with_row(grupo_campos(
             "g4",
             None,
             vec![
-                campo_texto("id", "ID", "V1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Térreo"),
                 campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
             ],
@@ -1531,13 +1583,13 @@ fn parse_viga(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String
     })
 }
 
-fn dialog_laje() -> DialogDef {
+fn dialog_laje(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Laje Maciça 3D")
         .with_row(grupo_campos(
             "g8",
             None,
             vec![
-                campo_texto("id", "ID", "L1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Térreo"),
                 campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
             ],
@@ -1577,13 +1629,13 @@ fn parse_laje(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String
     })
 }
 
-fn dialog_sapata() -> DialogDef {
+fn dialog_sapata(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Sapata Isolada 3D")
         .with_row(grupo_campos(
             "g11",
             None,
             vec![
-                campo_texto("id", "ID", "S1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Fundação"),
                 campo_numero("fck_mpa", "fck", 25.0, Some("MPa")),
             ],
@@ -1636,13 +1688,13 @@ fn parse_sapata(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, Stri
     })
 }
 
-fn dialog_muro() -> DialogDef {
+fn dialog_muro(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Muro de Arrimo 3D")
         .with_row(grupo_campos(
             "g15",
             None,
             vec![
-                campo_texto("id", "ID", "M1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Contenção"),
                 campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
             ],
@@ -1707,13 +1759,13 @@ fn parse_muro(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, String
     })
 }
 
-fn dialog_bueiro() -> DialogDef {
+fn dialog_bueiro(id: &str) -> DialogDef {
     DialogDef::new("TRSul BIM: Bueiro Celular 3D")
         .with_row(grupo_campos(
             "g20",
             None,
             vec![
-                campo_texto("id", "ID", "B1"),
+                campo_texto("id", "ID", id),
                 campo_texto("pavimento", "Pavimento", "Drenagem"),
                 campo_numero("fck_mpa", "fck", 30.0, Some("MPa")),
             ],
@@ -1837,7 +1889,7 @@ impl InteractiveCommand for JanelaExportarIfc {
 
 fn parse_exportar_ifc(mapa: &HashMap<String, DialogValue>) -> Result<(PathBuf, VersaoIfc), String> {
     let bruto = match mapa.get("arquivo") {
-        Some(DialogValue::Text(s)) if !s.trim().is_empty() => s.trim(),
+        Some(DialogValue::FilePath(s) | DialogValue::Text(s)) if !s.trim().is_empty() => s.trim(),
         _ => return Err("escolha o arquivo de saída `.ifc`".to_owned()),
     };
     let mut caminho = PathBuf::from(bruto);
@@ -2248,11 +2300,17 @@ mod testes {
     #[test]
     fn b6_fluxo_dialogo_janela_elemento_executa_comando_interno() {
         let mut host = FakeHost::default();
-        let mut janela = JanelaElemento::Pilar;
+        let mut janela = JanelaElemento::Pilar("P1".to_owned());
+        // Formato real da base: os campos dos grupos `Fields` vêm aninhados.
         let step = janela.on_dialog_response(DialogResponse::Submitted(mapa_submissao(&[
-            ("id", DialogValue::Text("P10".into())),
-            ("pavimento", DialogValue::Text("Tipo 1".into())),
-            ("fck_mpa", DialogValue::Number(35.0)),
+            (
+                "g1",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("id", DialogValue::Text("P10".into())),
+                    ("pavimento", DialogValue::Text("Tipo 1".into())),
+                    ("fck_mpa", DialogValue::Number(35.0)),
+                ])),
+            ),
             (
                 "secao",
                 DialogValue::Choice {
@@ -2260,13 +2318,23 @@ mod testes {
                     text: "Retangular".into(),
                 },
             ),
-            ("x", DialogValue::Number(1.0)),
-            ("y", DialogValue::Number(2.0)),
-            ("z", DialogValue::Number(0.0)),
-            ("largura", DialogValue::Number(0.30)),
-            ("profundidade", DialogValue::Number(0.60)),
-            ("altura", DialogValue::Number(2.80)),
-            ("rotacao_graus", DialogValue::Number(0.0)),
+            (
+                "g2",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("x", DialogValue::Number(1.0)),
+                    ("y", DialogValue::Number(2.0)),
+                    ("z", DialogValue::Number(0.0)),
+                ])),
+            ),
+            (
+                "g3",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("largura", DialogValue::Number(0.30)),
+                    ("profundidade", DialogValue::Number(0.60)),
+                    ("altura", DialogValue::Number(2.80)),
+                    ("rotacao_graus", DialogValue::Number(0.0)),
+                ])),
+            ),
         ])));
         assert!(matches!(
             step,
@@ -2275,5 +2343,268 @@ mod testes {
         assert!(comandos::despachar(&mut host, COMANDO_EXECUTAR_ELEMENTO));
         assert_eq!(host.doc.entities().count(), 1);
         assert_eq!(host.operacoes_solidos.len(), 1);
+    }
+
+    /// Resposta "padrão" montada a partir do `DialogDef`, no formato real da base: grupos
+    /// `Fields` aninhados, `Text`/`Number` com o padrão, `RadioGroup` na opção 0.
+    fn resposta_padrao(def: &DialogDef) -> HashMap<String, DialogValue> {
+        fn preenche(controles: &[DialogControl], saida: &mut HashMap<String, DialogValue>) {
+            for c in controles {
+                match c {
+                    DialogControl::Text { id, default, .. } => {
+                        saida.insert(id.clone(), DialogValue::Text(default.clone()));
+                    }
+                    DialogControl::Number { id, default, .. } => {
+                        saida.insert(id.clone(), DialogValue::Number(*default));
+                    }
+                    DialogControl::RadioGroup { id, options, .. } => {
+                        let text = options.first().cloned().unwrap_or_default();
+                        saida.insert(id.clone(), DialogValue::Choice { index: 0, text });
+                    }
+                    DialogControl::Fields {
+                        id,
+                        controls: filhos,
+                        ..
+                    } => {
+                        let mut interno = HashMap::new();
+                        preenche(filhos, &mut interno);
+                        saida.insert(id.clone(), DialogValue::Fields(interno));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut mapa = HashMap::new();
+        for linha in &def.rows {
+            preenche(&linha.controls, &mut mapa);
+        }
+        mapa
+    }
+
+    /// Padrão de um campo `Text` da janela, procurando dentro dos grupos `Fields`.
+    fn padrao_do_texto(def: &DialogDef, campo: &str) -> Option<String> {
+        fn busca(controles: &[DialogControl], campo: &str) -> Option<String> {
+            controles.iter().find_map(|c| match c {
+                DialogControl::Text { id, default, .. } if id.as_str() == campo => {
+                    Some(default.clone())
+                }
+                DialogControl::Fields {
+                    controls: filhos, ..
+                } => busca(filhos, campo),
+                _ => None,
+            })
+        }
+        def.rows
+            .iter()
+            .find_map(|linha| busca(&linha.controls, campo))
+    }
+
+    fn pilar_de_teste(id: &str) -> ElementoBim {
+        ElementoBim::PilarRetangular {
+            id: id.into(),
+            pavimento: "Térreo".into(),
+            base: [0.0, 0.0, 0.0],
+            largura: 0.30,
+            profundidade: 0.40,
+            altura: 3.00,
+            rotacao_rad: 0.0,
+            material: MaterialConcreto::padrao(),
+        }
+    }
+
+    #[test]
+    fn a1_pilar_campos_aninhados() {
+        let mapa = mapa_submissao(&[
+            (
+                "g1",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("id", DialogValue::Text("P9".into())),
+                    ("pavimento", DialogValue::Text("T".into())),
+                    ("fck_mpa", DialogValue::Number(30.0)),
+                ])),
+            ),
+            (
+                "g2",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("x", DialogValue::Number(0.0)),
+                    ("y", DialogValue::Number(0.0)),
+                    ("z", DialogValue::Number(0.0)),
+                ])),
+            ),
+            (
+                "g3",
+                DialogValue::Fields(mapa_submissao(&[
+                    ("largura", DialogValue::Number(0.30)),
+                    ("profundidade", DialogValue::Number(0.40)),
+                    ("altura", DialogValue::Number(3.00)),
+                    ("rotacao_graus", DialogValue::Number(0.0)),
+                ])),
+            ),
+            (
+                "secao",
+                DialogValue::Choice {
+                    index: 0,
+                    text: "Retangular".into(),
+                },
+            ),
+        ]);
+        let elemento = parse_pilar(&mapa).unwrap();
+        assert!(matches!(elemento, ElementoBim::PilarRetangular { .. }));
+        assert_eq!(elemento.id(), "P9");
+        let volume = elemento.quantitativo().unwrap().volume_m3;
+        assert!((volume - 0.36).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a1_pilar_circular_aninhado() {
+        let mut mapa = resposta_padrao(&dialog_pilar("P8"));
+        mapa.insert(
+            "secao".to_owned(),
+            DialogValue::Choice {
+                index: 1,
+                text: "Circular".into(),
+            },
+        );
+        let elemento = parse_pilar(&mapa).unwrap();
+        assert!(matches!(elemento, ElementoBim::PilarCircular { .. }));
+        assert_eq!(elemento.id(), "P8");
+    }
+
+    #[test]
+    fn a1_todos_os_dialogos_aninhados() {
+        type Parser = fn(&HashMap<String, DialogValue>) -> Result<ElementoBim, String>;
+        let casos: [(&str, DialogDef, Parser); 6] = [
+            ("pilar", dialog_pilar("P1"), parse_pilar),
+            ("viga", dialog_viga("V1"), parse_viga),
+            ("laje", dialog_laje("L1"), parse_laje),
+            ("sapata", dialog_sapata("S1"), parse_sapata),
+            ("muro", dialog_muro("M1"), parse_muro),
+            ("bueiro", dialog_bueiro("B1"), parse_bueiro),
+        ];
+        for (nome, def, parse) in casos {
+            let mapa = resposta_padrao(&def);
+            let r = parse(&mapa);
+            assert!(r.is_ok(), "{nome}: {:?}", r.as_ref().err());
+        }
+    }
+
+    #[test]
+    fn a2_exportar_filepath() {
+        let mapa = mapa_submissao(&[
+            ("arquivo", DialogValue::FilePath("/tmp/x".into())),
+            (
+                "versao",
+                DialogValue::Choice {
+                    index: 1,
+                    text: "IFC2X3".into(),
+                },
+            ),
+        ]);
+        assert_eq!(
+            parse_exportar_ifc(&mapa),
+            Ok((PathBuf::from("/tmp/x.ifc"), VersaoIfc::Ifc2x3))
+        );
+    }
+
+    #[test]
+    fn a3_tudo_apagado_nao_devolve_o_projeto_inteiro() {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        criar_elemento(&mut host, pilar_de_teste("A")).unwrap();
+        criar_elemento(&mut host, pilar_de_teste("B")).unwrap();
+        let todos: Vec<Handle> = host.doc.entities().map(|e| e.common().handle).collect();
+        assert!(!todos.is_empty());
+        let _ = host.remove_entities(todos);
+        assert_eq!(carregar_projeto_ativo(&host).unwrap().elementos.len(), 0);
+    }
+
+    #[test]
+    fn a3_entidades_da_prancha_nao_contam_como_elementos() {
+        use crate::bim_prancha::{CAMADA_BIM_PRANCHA, COMANDO_BIM_PRANCHA};
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        criar_elemento(&mut host, pilar_de_teste("A")).unwrap();
+        assert!(comandos::despachar(&mut host, COMANDO_BIM_PRANCHA));
+        let da_prancha = host
+            .doc
+            .entities()
+            .filter(|e| e.common().layer == CAMADA_BIM_PRANCHA)
+            .count();
+        assert!(da_prancha > 0);
+        assert!(!ids_bim_ativos_no_desenho(&host).contains(CLASSE_BIM_PRANCHA));
+        let do_a = handles_bim_por_id(&host, "A");
+        let _ = host.remove_entities(do_a);
+        assert_eq!(carregar_projeto_ativo(&host).unwrap().elementos.len(), 0);
+    }
+
+    #[test]
+    fn a3_id_bim_prancha_e_reservado() {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        let erro = criar_elemento(&mut host, pilar_de_teste(CLASSE_BIM_PRANCHA))
+            .err()
+            .unwrap_or_default();
+        assert!(erro.contains("reservado"), "{erro}");
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn a4_quantidade_absurda_no_xrecord_da_erro_sem_aborto() {
+        let entradas = vec![
+            XRecordEntry {
+                code: 70,
+                value: XRecordValue::Int16(VERSAO_ESQUEMA_BIM),
+            },
+            XRecordEntry {
+                code: 1,
+                value: XRecordValue::String("elementos.quantidade = 1000000000000".to_owned()),
+            },
+        ];
+        let erro = entradas_para_projeto(&entradas).err().unwrap_or_default();
+        assert!(erro.contains("maior que o XRecord"), "{erro}");
+    }
+
+    #[test]
+    fn a5_proximo_id_livre_considera_o_projeto() {
+        let mut host = FakeHost::default();
+        assert_eq!(proximo_id_livre(&host, 'P'), "P1");
+
+        let mut projeto = projeto_bim_padrao();
+        projeto.elementos.push(pilar_de_teste("P1"));
+        projeto.elementos.push(pilar_de_teste("P2"));
+        gravar_projeto_xrecord(&mut host, &projeto).unwrap();
+        assert_eq!(proximo_id_livre(&host, 'P'), "P3");
+        assert_eq!(proximo_id_livre(&host, 'V'), "V1");
+
+        let janela = JanelaElemento::Pilar(proximo_id_livre(&host, 'P'));
+        let def = janela.modal_dialog().unwrap();
+        assert_eq!(padrao_do_texto(&def, "id").as_deref(), Some("P3"));
+
+        let mut com_lacuna = FakeHost::default();
+        let mut projeto_lacuna = projeto_bim_padrao();
+        projeto_lacuna.elementos.push(pilar_de_teste("P1"));
+        projeto_lacuna.elementos.push(pilar_de_teste("P3"));
+        gravar_projeto_xrecord(&mut com_lacuna, &projeto_lacuna).unwrap();
+        assert_eq!(proximo_id_livre(&com_lacuna, 'P'), "P2");
+    }
+
+    #[test]
+    fn a5_criar_de_novo_diz_substituido() {
+        let mut host = FakeHost {
+            cria_camadas: true,
+            ..FakeHost::default()
+        };
+        criar_elemento(&mut host, pilar_de_teste("P1")).unwrap();
+        criar_elemento(&mut host, pilar_de_teste("P1")).unwrap();
+        assert_eq!(host.infos.len(), 2);
+        assert!(host.infos[0].contains("criado"), "{}", host.infos[0]);
+        assert!(host.infos[1].contains("substituído"), "{}", host.infos[1]);
+        assert_eq!(host.doc.entities().count(), 1);
     }
 }

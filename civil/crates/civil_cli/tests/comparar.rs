@@ -451,6 +451,131 @@ fn c6_erros() {
     assert!(s6.stderr.contains("desconhecida"), "{}", s6.stderr);
 }
 
+/// C7: B abaixo de A em parte da área (A plana z = 0; B = 0,2 − x/100; 100 × 100 m). Confere os
+/// dois volumes, as diferenças dos dois lados, o ponto da maior diferença em módulo (negativo),
+/// a porcentagem com as duas parcelas e o veredito.
+#[test]
+fn c7_b_abaixo_de_a() {
+    let pasta = PastaTemporaria::nova("comparar_c7");
+    let sup_a = xml_superficie("A", &[0.0, 100.0], &[0.0, 100.0], |_, _| 0.0);
+    let sup_b = xml_superficie("B", &[0.0, 100.0], &[0.0, 100.0], |x, _| 0.2 - x / 100.0);
+    let xml = gravar_xml(&pasta, "cruzamento.xml", &[sup_a, sup_b]);
+
+    let (r, avisos) =
+        comparar_arquivos(&xml, "A", &xml, "B", PASSO_PADRAO, Some(1_000_000.0)).unwrap();
+    assert!(avisos.is_empty(), "avisos inesperados: {avisos:?}");
+    assert!(
+        (r.area_comum - 10_000.0).abs() <= 1e-6,
+        "area={}",
+        r.area_comum
+    );
+    assert!(
+        (r.volume_b_acima_a - 200.0).abs() <= 1e-6,
+        "acima={}",
+        r.volume_b_acima_a
+    );
+    assert!(
+        (r.volume_b_abaixo_a - 3_200.0).abs() <= 1e-6,
+        "abaixo={}",
+        r.volume_b_abaixo_a
+    );
+    assert!(
+        (r.diferenca_maxima - 0.2).abs() <= 1e-9,
+        "max={}",
+        r.diferenca_maxima
+    );
+    assert!(
+        (r.diferenca_minima + 0.8).abs() <= 1e-9,
+        "min={}",
+        r.diferenca_minima
+    );
+    assert!(
+        (r.ponto_maior_diferenca_leste - (LESTE0 + 100.0)).abs() <= 1e-6,
+        "leste={}",
+        r.ponto_maior_diferenca_leste
+    );
+    // Empate ao longo da borda x = 100: o negativo é igual em todo y, então qualquer y vale.
+    // A faixa absorve o desempate e o ruído de ponto flutuante na interpolação.
+    assert!(
+        r.ponto_maior_diferenca_norte >= NORTE0 - 1e-6
+            && r.ponto_maior_diferenca_norte <= NORTE0 + 100.0 + 1e-6,
+        "norte={}",
+        r.ponto_maior_diferenca_norte
+    );
+    assert_eq!(r.pontos_grade, 10_201);
+    let pct = r.diferenca_volume_pct.unwrap();
+    assert!((pct - 0.34).abs() <= 1e-9, "pct={pct}");
+    assert_eq!(r.veredito, Some(VereditoComparacao::Fora));
+
+    let saida = executar(&[
+        "comparar".to_owned(),
+        xml.clone(),
+        "A".to_owned(),
+        xml,
+        "B".to_owned(),
+        "--volume-referencia".to_owned(),
+        "1000000".to_owned(),
+    ]);
+    assert_eq!(saida.codigo, 0, "stderr={}", saida.stderr);
+    let mapa = ler_csv(&saida.stdout);
+    assert_eq!(mapa["volume_b_acima_a"].0, "200,000");
+    assert_eq!(mapa["volume_b_abaixo_a"].0, "3200,000");
+    assert_eq!(mapa["veredito"].0, "fora");
+}
+
+/// C8: A e B em arquivos diferentes, com origens diferentes. A plana z = 0 em x de 0 a 100; B =
+/// x/100 em x de 30 a 130 (na sua própria origem). A área comum é x de 30 a 100.
+#[test]
+fn c8_dois_arquivos() {
+    let pasta = PastaTemporaria::nova("comparar_c8");
+    let sup_a = xml_superficie("A", &[0.0, 100.0], &[0.0, 100.0], |_, _| 0.0);
+    let sup_b = xml_superficie("B", &[30.0, 130.0], &[0.0, 100.0], |x, _| x / 100.0);
+    let a = gravar_xml(&pasta, "a.xml", &[sup_a]);
+    let b = gravar_xml(&pasta, "b.xml", &[sup_b]);
+
+    let (r, avisos) = comparar_arquivos(&a, "A", &b, "B", PASSO_PADRAO, None).unwrap();
+    assert!(avisos.is_empty(), "avisos inesperados: {avisos:?}");
+    assert!(
+        (r.area_comum - 7_000.0).abs() <= 1e-6,
+        "area={}",
+        r.area_comum
+    );
+    assert!(
+        (r.volume_b_acima_a - 4_550.0).abs() <= 1e-6,
+        "acima={}",
+        r.volume_b_acima_a
+    );
+    assert!(
+        r.volume_b_abaixo_a.abs() <= 1e-6,
+        "abaixo={}",
+        r.volume_b_abaixo_a
+    );
+    assert!(
+        (r.diferenca_maxima - 1.0).abs() <= 1e-9,
+        "max={}",
+        r.diferenca_maxima
+    );
+    assert!(
+        (r.diferenca_minima - 0.3).abs() <= 1e-9,
+        "min={}",
+        r.diferenca_minima
+    );
+    assert!(
+        (r.ponto_maior_diferenca_leste - (LESTE0 + 100.0)).abs() <= 1e-6,
+        "leste={}",
+        r.ponto_maior_diferenca_leste
+    );
+    assert_eq!(r.pontos_grade, 7_171);
+    assert!(r.veredito.is_none());
+
+    let saida = executar(&["comparar".to_owned(), a, "A".to_owned(), b, "B".to_owned()]);
+    assert_eq!(saida.codigo, 0, "stderr={}", saida.stderr);
+    let mapa = ler_csv(&saida.stdout);
+    assert_eq!(mapa["area_comum"].0, "7000,000");
+    assert_eq!(mapa["volume_b_acima_a"].0, "4550,000");
+    assert_eq!(mapa["diferenca_maxima"].0, "1,000");
+}
+
 #[test]
 fn ajuda_cita_comparar() {
     let saida = executar(&["ajuda".to_owned()]);
