@@ -8,15 +8,21 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 14 botões estão organizados em 5 grupos na sequência natural do projeto (o primeiro botão de cada grupo é grande):
+Os 38 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
-| Grupo | Ordem dos botões | Comando acionado |
-|---|---|---|
-| **Terreno** | 1. **Importar pontos**<br>2. Criar superfície<br>3. Importar LandXML | `IMPORTPOINTS` (base)<br>`CREATESURFACE` (base)<br>`TRS_IMPORTARLANDXML` |
-| **Eixo e perfil** | 1. **Criar eixo**<br>2. Perfil do terreno<br>3. Criar perfil<br>4. Vista de perfil | `CREATEALIGNMENT` (base)<br>`CREATESURFACEPROFILE` (base)<br>`CREATEPROFILE` (base)<br>`CREATEPROFILEVIEW` (base) |
-| **Desvio** | 1. **Seção-tipo**<br>2. Canal de desvio<br>3. Seções | `TRS_SECAOTIPO`<br>`TRS_CANALDESVIO`<br>`TRS_SECOES` |
-| **Resultados** | 1. **Volumes**<br>2. Hidráulica | `TRS_VOLUMES`<br>`TRS_HIDRAULICA` |
-| **Projeto** | 1. **Projeto**<br>2. Exportar LandXML | `TRS_PROJETO`<br>`TRS_EXPORTARLANDXML` |
+| Grupo | Ordem dos botões (comando) |
+|---|---|
+| **Terreno** | 1. **Importar pontos** (`IMPORTPOINTS`, base)<br>2. Criar superfície (`CREATESURFACE`, base)<br>3. Importar LandXML (`TRS_IMPORTARLANDXML`)<br>4. Usar desenho (`TRS_USARDESENHO`) |
+| **Eixo e perfil** | 1. **Criar eixo** (`CREATEALIGNMENT`, base)<br>2. Perfil do terreno (`CREATESURFACEPROFILE`, base)<br>3. Criar perfil (`CREATEPROFILE`, base)<br>4. Vista de perfil (`CREATEPROFILEVIEW`, base) |
+| **Desvio** | 1. **Seção-tipo** (`TRS_SECAOTIPO`)<br>2. Canal de desvio (`TRS_CANALDESVIO`)<br>3. Seções (`TRS_SECOES`)<br>4. Ensecadeira (`TRS_ENSECADEIRA`)<br>5. Seções Ensec. (`TRS_ENSECADEIRASECOES`)<br>6. Vol. Ensec. (`TRS_ENSECADEIRAVOLUMES`)<br>7. Ensecadeira 3D (`TRS_ENSECADEIRA3D`) |
+| **Resultados** | 1. **Volumes** (`TRS_VOLUMES`)<br>2. Hidráulica (`TRS_HIDRAULICA`) |
+| **Projeto** | 1. **Projeto** (`TRS_PROJETO`)<br>2. Exportar LandXML (`TRS_EXPORTARLANDXML`) |
+| **Pranchas** | 1. **Pranchas** (`TRS_PRANCHAS`) |
+| **Acessos** | 1. **Acesso** (`TRS_ACESSO`)<br>2. Seções acesso (`TRS_ACESSOSECOES`)<br>3. Volumes acesso (`TRS_ACESSOVOLUMES`) |
+| **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
+| **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
+| **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -25,6 +31,21 @@ Os 14 botões estão organizados em 5 grupos na sequência natural do projeto (o
 3. **Canal de desvio** e **Seções** para gerar o corredor em planta, a malha de escavação, o terreno final e as seções transversais.
 4. **Volumes** e **Hidráulica** para abrir os painéis laterais e gravar os CSVs ao lado do DWG.
 5. **Exportar LandXML** para gerar o LandXML final e a ficha da seção-tipo.
+
+### Fluxo típico da cava
+
+1. Tenha a superfície de terreno no desenho (e a de rocha, se houver).
+2. Desenhe uma `LwPolyline` FECHADA por patamar, com a elevação na cota do patamar.
+3. Selecione as polilinhas e rode **Cava** (`TRS_CAVA`): a janela pede nome, terreno, rocha, taludes, bermas, malha e a tabela de patamares. Patamar sem contorno pede um clique na polilinha. A cota de cada patamar é a da tabela (na pré-seleção, vem da elevação da polilinha). O clique só troca o contorno; a elevação da polilinha clicada não muda a cota. Para trocar a polilinha de um patamar já gravado, marque «Escolher de novo os contornos».
+4. A cava segue a polilinha: se você editar a polilinha, rode **Cava** de novo.
+5. **Volumes cava** (`TRS_CAVAVOLUMES`) abre o painel, grava o CSV ao lado do desenho e tem o botão **Terreno final**.
+6. **Terreno final** (`TRS_CAVATERRENOFINAL`) cria a superfície «<nome> - terreno final».
+7. **Seções cava** (`TRS_CAVASECAO`): selecione `Line` ou `LwPolyline` abertas e tecle Enter. Enter sem seleção redesenha os cortes gravados.
+
+- O `TRS_CAVA` pergunta qual cava já com 1 cava no desenho (há «(nova cava)»); sem cava, a janela abre direto; `TRS_CAVAVOLUMES`, `TRS_CAVATERRENOFINAL` e `TRS_CAVASECAO` perguntam quando há 2 ou mais.
+- Regravar a cava (**Cava** de novo) apaga o terreno final dela: rode **Terreno final** de novo.
+- Salve o desenho antes de usar os botões do painel de **Volumes cava** (`civil/docs/trsul_civil_plugin.md`, seção da cava).
+- Ainda não há atalho do Civil 3D para a cava.
 
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 
