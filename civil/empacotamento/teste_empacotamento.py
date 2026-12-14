@@ -237,6 +237,34 @@ def teste_bootstrapper_visual() -> None:
         assert marcador in html, f"conteúdo esperado ausente em installer.html: {marcador}"
 
 
+def teste_licenca_componente_e_csharp() -> None:
+    """Caso 7: licença GPL-3.0 na tela 2, arquivo LICENSE.rtf instalado e marcadores do instalador em C#."""
+    pasta = PASTA_WIX / "bootstrapper"
+
+    html = (pasta / "ui" / "installer.html").read_text(encoding="utf-8")
+    for marcador in (
+        "GNU GENERAL PUBLIC LICENSE",
+        "Version 3, 29 June 2007",
+        "Open CAD Studio",
+        "CREA/ART",
+    ):
+        assert marcador in html, f"licença: marcador ausente em installer.html: {marcador}"
+    for proibido in ("não remova nem modifique", "nos termos acordados"):
+        assert proibido not in html, f"licença: texto antigo ainda presente: {proibido}"
+
+    wxs = (PASTA_WIX / "main.wxs").read_text(encoding="utf-8")
+    for marcador in (
+        "<Component Id='CivilLicenca'",
+        "ComponentRef Id='CivilLicenca'",
+        "Source='$(var.License)'",
+    ):
+        assert marcador in wxs, f"componente: marcador ausente em main.wxs: {marcador}"
+
+    cs = (pasta / "InstallerForm.cs").read_text(encoding="utf-8")
+    for marcador in ("NormalizarPasta", "OnFormClosing", "explorer.exe"):
+        assert marcador in cs, f"C#: marcador ausente em InstallerForm.cs: {marcador}"
+
+
 CHAVE_APPLICATIONS_LIMPEZA = r"SOFTWARE\Classes\Applications\TRSulCAD.exe"
 
 
@@ -287,6 +315,7 @@ def main() -> int:
         teste_guids_sem_colisao,
         teste_plugin_toml_embarcado,
         teste_bootstrapper_visual,
+        teste_licenca_componente_e_csharp,
         teste_sem_chave_applications,
     ]
     for fn in testes:

@@ -172,6 +172,15 @@
               Source='$(var.ExtrasDir)\guia-rapido.txt' />
           </Component>
 
+          <Component Id='CivilLicenca' Guid='6c4b3389-68a5-4688-b826-56487d5ff5b1' Win64='yes'>
+            <File
+              Id='LicencaRtf'
+              Name='LICENSE.rtf'
+              DiskId='1'
+              Source='$(var.License)'
+              KeyPath='yes' />
+          </Component>
+
           <Directory Id='ExemploDir' Name='exemplo'>
             <Component Id='CivilExemplo' Guid='364a3ccf-f34f-4b93-906a-81d91a09a618' Win64='yes'>
               <File
@@ -237,6 +246,7 @@
       <ComponentRef Id='DefaultPrograms' />
       <ComponentRef Id='ProgramMenuDirComp' />
       <ComponentRef Id='CivilExtras' />
+      <ComponentRef Id='CivilLicenca' />
       <ComponentRef Id='CivilExemplo' />
       <?ifdef CivilPluginDir ?>
       <ComponentRef Id='CivilPluginCore' />
