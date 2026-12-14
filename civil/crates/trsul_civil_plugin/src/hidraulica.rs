@@ -17,7 +17,7 @@ use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
 
 use crate::canal::avisos;
 use crate::csv_saida::{gravar_ao_lado, nome_do_desenho};
-use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::painel::{
     PAINEL_HIDRAULICA, blocos_da_hidraulica, linhas_csv, marcar_falha, mostrar, painel_hidraulica,
     sem_repetir, situacao_hidraulica,
@@ -396,9 +396,7 @@ impl InteractiveCommand for JanelaHidraulica {
 
 /// Comando `TRS_HIDRAULICA`: recusa AECC, lê o projeto e abre a janela com os valores atuais.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "informe a hidráulica") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
         Ok(t) => t.unwrap_or_default(),
         Err(motivo) => {
@@ -445,11 +443,9 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 /// Grava o pedido no projeto do desenho (num grupo de desfazer) e calcula. Erro de validação não
 /// grava nada; erro do cálculo depois de gravar sai como aviso, com o painel marcado.
 pub(crate) fn executar_com(host: &mut dyn HostApi, dados: Dados) {
-    if recusa_aecc(host, COMANDO, "informe a hidráulica") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let base = match texto_do_desenho(host) {
-        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host)),
+        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host, COMANDO)),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
@@ -1166,5 +1162,37 @@ mod testes_rev1 {
         );
         let n = h.infos.iter().filter(|i| leitura(i, "5.000")).count();
         assert_eq!(n, 1, "{:?}", h.infos);
+    }
+
+    #[test]
+    fn sem_projeto_com_uma_superficie_avisa_com_o_comando_da_hidraulica() {
+        use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
+        use ocs_plugin_api::host::document::types::Vector3;
+
+        let mut h = FakeHost::default();
+        let vertices = [
+            Vector3::new(0.0, -50.0, 0.0),
+            Vector3::new(100.0, -50.0, 0.0),
+            Vector3::new(100.0, 50.0, 0.0),
+            Vector3::new(0.0, 50.0, 0.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "Terreno",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        executar_com(&mut h, padroes(""));
+        assert!(
+            h.infos.contains(
+                &"aviso: TRS_HIDRAULICA: fonte = desenho automática (terreno «Terreno», eixo «—», perfil «—»)"
+                    .to_owned()
+            ),
+            "{:?}",
+            h.infos
+        );
     }
 }

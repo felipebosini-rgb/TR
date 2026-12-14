@@ -30,7 +30,7 @@ use crate::desenho_canal::Forma;
 use crate::desenho_ensecadeira::{
     CAMADA_ENSECADEIRA, CLASSES_ENSECADEIRA, PecaEnsecadeira, pecas_da_planta,
 };
-use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::projeto::{gravar_texto, texto_do_desenho, vencido};
 use crate::projeto_calculo::{entrada_obra_da_ensecadeira, preparar_ensecadeira};
 use crate::projeto_texto::{definir, valor};
@@ -779,9 +779,7 @@ fn gravar_e_desenhar_no_grupo(
 
 /// Comando `TRS_ENSECADEIRA`: recusa AECC, lê o projeto e abre a janela pré-preenchida.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "defina a ensecadeira") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
         Ok(t) => t.unwrap_or_default(),
         Err(motivo) => {
@@ -828,11 +826,9 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 /// Valida, calcula a planta da ensecadeira em fio separado com pulso e grava/desenha em um único
 /// grupo de desfazer.
 pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosEnsecadeira) {
-    if recusa_aecc(host, COMANDO, "defina a ensecadeira") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let base = match texto_do_desenho(host) {
-        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host)),
+        Ok(t) => t.unwrap_or_else(|| crate::projeto::base_inicial_do_desenho(host, COMANDO)),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
@@ -1487,5 +1483,37 @@ ensecadeira.montante.material_casca = enrocamento
         )
         .unwrap();
         assert!(preparar_ensecadeira(&h, None, Some("montante")).is_ok());
+    }
+
+    #[test]
+    fn sem_projeto_com_uma_superficie_avisa_com_o_comando_da_ensecadeira() {
+        use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
+        use ocs_plugin_api::host::document::types::Vector3;
+
+        let mut h = crate::teste_host::FakeHost::default();
+        let vertices = [
+            Vector3::new(0.0, -50.0, 0.0),
+            Vector3::new(100.0, -50.0, 0.0),
+            Vector3::new(100.0, 50.0, 0.0),
+            Vector3::new(0.0, 50.0, 0.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "Terreno",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        executar_com(&mut h, padroes("", None));
+        assert!(
+            h.infos.contains(
+                &"aviso: TRS_ENSECADEIRA: fonte = desenho automática (terreno «Terreno», eixo «—», perfil «—»)"
+                    .to_owned()
+            ),
+            "{:?}",
+            h.infos
+        );
     }
 }

@@ -1,5 +1,5 @@
 //! Comando `TRS_USARDESENHO` (Parte 2): lista superfícies, eixos e perfis nativos do próprio
-//! desenho e grava a escolha no projeto (`fonte = desenho` e os quatro nomes), respeitando D5.
+//! desenho e grava a escolha no projeto (`fonte = desenho` e os quatro nomes).
 //!
 //! Segue o padrão de janela -> `PENDENTE` -> `Dispatch(TRS_USARDESENHO_EXECUTAR)`. Não desenha nada.
 
@@ -22,9 +22,6 @@ pub(crate) const COMANDO: &str = "TRS_USARDESENHO";
 pub(crate) const COMANDO_EXECUTAR: &str = "TRS_USARDESENHO_EXECUTAR";
 /// Rótulo do grupo de desfazer.
 const ROTULO_DESFAZER: &str = "TRSul: usar desenho";
-/// Texto da caixa de confirmação D5.
-pub(crate) const TEXTO_D5: &str =
-    "Este desenho é uma cópia de trabalho do TRSul (não é o DWG original do Civil 3D)";
 
 /// Escolha vinda da janela.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +30,6 @@ pub(crate) struct EscolhaDesenho {
     pub rocha: Option<String>,
     pub eixo: String,
     pub perfil: String,
-    pub copia_trabalho: bool,
 }
 
 /// Opções preparadas para a janela.
@@ -170,11 +166,6 @@ impl JanelaUsarDesenho {
                 options: perfis_rotulos,
                 default_index: p_i,
             }))
-            .with_row(DialogRow::single(DialogControl::Checkbox {
-                id: "copia_trabalho".into(),
-                label: TEXTO_D5.into(),
-                default: true,
-            }))
     }
 }
 
@@ -231,13 +222,11 @@ pub(crate) fn escolha_da_resposta(
             "o perfil «{perfil}» pertence ao eixo «{eixo_do_perfil}», não ao eixo «{eixo}»"
         ));
     }
-    let copia_trabalho = matches!(mapa.get("copia_trabalho"), Some(DialogValue::Bool(true)));
     Ok(EscolhaDesenho {
         terreno,
         rocha,
         eixo,
         perfil: perfil.clone(),
-        copia_trabalho,
     })
 }
 
@@ -303,7 +292,7 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
     host.start_interactive(Box::new(JanelaUsarDesenho { opcoes, padroes }));
 }
 
-/// Segunda etapa: valida a escolha (incluindo D5), atualiza o projeto do desenho no grupo de
+/// Segunda etapa: valida a escolha, atualiza o projeto do desenho no grupo de
 /// desfazer e não desenha nada.
 pub(crate) fn executar(host: &mut dyn HostApi) {
     let pendente = match tirar(&PENDENTE) {
@@ -337,7 +326,6 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Lógica testável de gravação do `TRS_USARDESENHO`.
 pub(crate) fn executar_com(host: &mut dyn HostApi, escolha: &EscolhaDesenho) {
-    let _ = escolha.copia_trabalho;
     if !tem_projeto(host) && tem_aecc(host) {
         host.push_info(&format!(
             "aviso: {COMANDO}: desenho com objetos do Civil 3D (AECC); projeto TRSul será \
@@ -430,7 +418,6 @@ mod testes {
             rocha: None,
             eixo: "Eixo1".to_owned(),
             perfil: "Prof1".to_owned(),
-            copia_trabalho: false,
         };
         executar_com(&mut h, &escolha);
         assert!(h.erros.is_empty(), "{:?}", h.erros);
@@ -444,7 +431,7 @@ mod testes {
     }
 
     #[test]
-    fn n5_caixa_d5_marcada_grava_projeto_no_grupo_e_nao_desenha_entidades() {
+    fn n5_grava_projeto_no_grupo_e_nao_desenha_entidades() {
         let mut h = dummy_host_com_aecc_sem_projeto();
         let antes = h.doc.entities().count();
         let escolha = EscolhaDesenho {
@@ -452,7 +439,6 @@ mod testes {
             rocha: Some("Rocha".to_owned()),
             eixo: "Eixo1".to_owned(),
             perfil: "Prof1".to_owned(),
-            copia_trabalho: true,
         };
         executar_com(&mut h, &escolha);
         assert!(h.erros.is_empty(), "{:?}", h.erros);
@@ -536,9 +522,92 @@ secao.talude_aterro = 1,5
                 text: "E1 / P1".to_owned(),
             },
         );
-        mapa.insert("copia_trabalho".to_owned(), DialogValue::Bool(true));
         let err = escolha_da_resposta(&mapa, &op).unwrap_err();
         assert!(err.contains("pertence ao eixo «E1»"), "{err}");
+    }
+
+    /// Resposta da janela com os índices escolhidos (terreno, rocha, eixo, perfil).
+    fn resposta(t: usize, r: usize, e: usize, p: usize) -> HashMap<String, DialogValue> {
+        let choice = |index: usize| DialogValue::Choice {
+            index,
+            text: String::new(),
+        };
+        HashMap::from([
+            ("terreno".to_owned(), choice(t)),
+            ("rocha".to_owned(), choice(r)),
+            ("eixo".to_owned(), choice(e)),
+            ("perfil".to_owned(), choice(p)),
+        ])
+    }
+
+    fn dois_eixos() -> OpcoesDesenho {
+        let obj = ObjetosNativos {
+            superficies: vec!["T".to_owned(), "R".to_owned()],
+            eixos: vec![("E1".to_owned(), 1), ("E2".to_owned(), 2)],
+            perfis: vec![("P1".to_owned(), Some(1)), ("P2".to_owned(), Some(2))],
+        };
+        opcoes_do_desenho(&obj).unwrap()
+    }
+
+    #[test]
+    fn resposta_monta_a_escolha_sem_rocha() {
+        let op = dois_eixos();
+        let escolha = escolha_da_resposta(&resposta(1, 0, 1, 1), &op).unwrap();
+        assert_eq!(
+            escolha,
+            EscolhaDesenho {
+                terreno: "R".to_owned(),
+                rocha: None,
+                eixo: "E2".to_owned(),
+                perfil: "P2".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn resposta_monta_a_escolha_com_rocha() {
+        let op = dois_eixos();
+        let escolha = escolha_da_resposta(&resposta(0, 2, 0, 0), &op).unwrap();
+        assert_eq!(
+            escolha,
+            EscolhaDesenho {
+                terreno: "T".to_owned(),
+                rocha: Some("R".to_owned()),
+                eixo: "E1".to_owned(),
+                perfil: "P1".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn janela_nao_tem_caixa_d5() {
+        let op = dois_eixos();
+        let janela = JanelaUsarDesenho {
+            opcoes: op,
+            padroes: (0, 1, 0, 1),
+        };
+        let def = janela.def();
+        let tem_caixa = def
+            .rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .any(|c| matches!(c, DialogControl::Checkbox { .. }));
+        assert!(!tem_caixa, "a caixa D5 saiu da janela");
+        assert_eq!(
+            def.rows.len(),
+            5,
+            "infotexto, terreno, rocha, eixo e perfil"
+        );
+        let padroes: Vec<usize> = def
+            .rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .filter_map(|c| match c {
+                DialogControl::Choice { default_index, .. } => Some(*default_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(padroes, vec![0, 1, 0, 1]);
     }
 
     #[test]
@@ -604,7 +673,6 @@ secao.talude_aterro = 1,5
             rocha: None,
             eixo: "Eixo Canal".to_owned(),
             perfil: "Greide".to_owned(),
-            copia_trabalho: true,
         };
         executar_com(&mut h, &escolha);
         assert!(h.erros.is_empty(), "{:?}", h.erros);

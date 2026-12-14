@@ -290,7 +290,6 @@ def usar_desenho(
     rocha: str | None,
     eixo: str,
     perfil: str,
-    copia_trabalho: bool = True,
 ) -> list[str]:
     antes = historico(base)
     abre_comando(base, "TRS_USARDESENHO")
@@ -300,7 +299,6 @@ def usar_desenho(
     acao(base, f"rocha={rocha if rocha else '(sem rocha)'}")
     acao(base, f"eixo={eixo}")
     acao(base, f"perfil={eixo} / {perfil}")
-    acao(base, f"copia_trabalho={'true' if copia_trabalho else 'false'}")
     acao(base, "submit")
     time.sleep(1.0)
     return novas(antes, historico(base))
@@ -358,7 +356,7 @@ def n1_prisma_nativo(base: Base, ctx: dict) -> str:
     salva(base, dwg)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{PRISMA_XML}"'})
     preencher_secao_tipo(base, SECAO_PRISMA)
-    usar_desenho(base, "Terreno", "Rocha", "Eixo", "Greide", copia_trabalho=True)
+    usar_desenho(base, "Terreno", "Rocha", "Eixo", "Greide")
     textos, dt = roda(base, "TRS_VOLUMES", ctx)
     exige(textos, "TRS_VOLUMES: ")
     totais = ler_totais_csv(dwg.with_name("n1_prisma-volumes.csv"))
@@ -374,7 +372,7 @@ def n2_exemplo_nativo(base: Base, ctx: dict) -> str:
     salva(base, dwg)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{SINT_XML}"'})
     preencher_secao_tipo(base, SECAO_EXEMPLO)
-    usar_desenho(base, "TOPOGRAFIA", "Rocha", "Eixo Desvio", "Greide", copia_trabalho=True)
+    usar_desenho(base, "TOPOGRAFIA", "Rocha", "Eixo Desvio", "Greide")
     textos, dt = roda(base, "TRS_VOLUMES", ctx)
     exige(textos, "TRS_VOLUMES: ")
     totais = ler_totais_csv(dwg.with_name("n2_sintetico-volumes.csv"))
@@ -419,12 +417,12 @@ def n4_objeto_sumido(base: Base, ctx: dict) -> str:
     return "erro de objeto ausente emitido"
 
 
-def n5_caixa_d5(base: Base, ctx: dict) -> str:
+def n5_usar_desenho_grava_sem_caixa(base: Base, ctx: dict) -> str:
     novo(base)
     base.pede("landxmlimport", {"op": "run", "cmd": f'LANDXMLIMPORT "{PRISMA_XML}"'})
-    textos = usar_desenho(base, "Terreno", None, "Eixo", "Greide", copia_trabalho=False)
-    exige(textos, "TRS_USARDESENHO:")
-    return "recusa sem caixa D5"
+    textos = usar_desenho(base, "Terreno", None, "Eixo", "Greide")
+    exige(textos, "TRS_USARDESENHO: fonte = desenho gravada")
+    return "grava sem caixa D5"
 
 
 def n6_pontos(base: Base, ctx: dict) -> str:
@@ -454,7 +452,7 @@ CASOS: list[tuple[str, Callable[[Base, dict], str]]] = [
     ("N2 exemplo nativo", n2_exemplo_nativo),
     ("N3 comandos", n3_comandos),
     ("N4 objeto sumido", n4_objeto_sumido),
-    ("N5 caixa D5", n5_caixa_d5),
+    ("N5 grava sem caixa D5", n5_usar_desenho_grava_sem_caixa),
     ("N6 pontos", n6_pontos),
     ("N7 tempo", n7_tempo),
 ]

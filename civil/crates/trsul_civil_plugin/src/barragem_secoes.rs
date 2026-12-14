@@ -22,7 +22,7 @@ use crate::desenho_barragem::{
     CAMADA_BARRAGEM_SECOES, CLASSES_BARRAGEM_SECOES, PecaBarragem, pecas_das_secoes,
 };
 use crate::desenho_canal::Forma;
-use crate::importar_landxml::{Guarda, guardar, recusa_aecc, tirar};
+use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
 use crate::projeto::{texto_do_desenho, vencido};
 use crate::projeto_calculo::{entrada_obra_da_fonte, preparar_barragem};
 use crate::pulso::com_pulso;
@@ -234,9 +234,7 @@ fn desenhar_secoes_no_grupo(
 
 /// Comando `TRS_BARRAGEMSECOES`.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if recusa_aecc(host, COMANDO, "desenhe as seções da barragem") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let texto = match texto_do_desenho(host) {
         Ok(Some(t)) => t,
         Ok(None) => {
@@ -295,9 +293,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 
 /// Calcula o corredor e desenha as seções transversais da barragem escolhida.
 pub(crate) fn executar_para(host: &mut dyn HostApi, nome: Option<String>) {
-    if recusa_aecc(host, COMANDO, "desenhe as seções da barragem") {
-        return;
-    }
+    avisar_aecc(host, COMANDO);
     let preparada = match preparar_barragem(host, None, nome.as_deref()) {
         Ok(lido) => lido,
         Err(motivo) => {
