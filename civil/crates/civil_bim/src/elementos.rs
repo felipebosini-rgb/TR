@@ -479,6 +479,17 @@ impl ElementoBim {
                         });
                     }
                 }
+                let limpo = limpar_repetidos(contorno_xy);
+                if limpo.len() < 3 {
+                    return Err(ErroBim::GeometriaDegenerada {
+                        mensagem: "contorno da laje exige 3 vértices distintos".to_owned(),
+                    });
+                }
+                if !poligono_simples(&limpo) {
+                    return Err(ErroBim::GeometriaDegenerada {
+                        mensagem: "contorno da laje é autointersectante".to_owned(),
+                    });
+                }
                 let (area, _) = area_e_centroide_shoelace(contorno_xy)?;
                 if tol::nulo_area(area) {
                     return Err(ErroBim::GeometriaDegenerada {
@@ -503,6 +514,11 @@ impl ElementoBim {
                 exigir_positivo("altura_pescoco", *altura_pescoco)?;
                 exigir_positivo("topo_x", *topo_x)?;
                 exigir_positivo("topo_y", *topo_y)?;
+                if *topo_x > *largura_x || *topo_y > *largura_y {
+                    return Err(ErroBim::ParametroInvalido {
+                        mensagem: "topo da sapata não pode ser maior que a base".to_owned(),
+                    });
+                }
             }
             Self::MuroArrimo {
                 inicio,
@@ -1016,6 +1032,9 @@ fn aabb_extrusao(
 }
 
 /// Área (positiva) e centroide 2D pela fórmula do cadarço (shoelace).
+///
+/// As contas são feitas em coordenadas relativas ao 1º vértice (coordenadas UTM grandes perdem
+/// precisão na soma dos produtos cruzados); a origem é somada de volta ao centroide.
 pub(crate) fn area_e_centroide_shoelace(contorno: &[[f64; 2]]) -> Result<(f64, [f64; 2]), ErroBim> {
     let n = contorno.len();
     if n < 3 {
@@ -1023,6 +1042,11 @@ pub(crate) fn area_e_centroide_shoelace(contorno: &[[f64; 2]]) -> Result<(f64, [
             mensagem: "polígono exige ao menos 3 vértices".to_owned(),
         });
     }
+    let Some(&[ox, oy]) = contorno.first() else {
+        return Err(ErroBim::GeometriaDegenerada {
+            mensagem: "índice de contorno inválido".to_owned(),
+        });
+    };
     let mut soma_area = 0.0;
     let mut cx_acc = 0.0;
     let mut cy_acc = 0.0;
@@ -1037,6 +1061,7 @@ pub(crate) fn area_e_centroide_shoelace(contorno: &[[f64; 2]]) -> Result<(f64, [
                 mensagem: "índice de contorno inválido".to_owned(),
             });
         };
+        let (x0, y0, x1, y1) = (x0 - ox, y0 - oy, x1 - ox, y1 - oy);
         let cruz = x0 * y1 - x1 * y0;
         soma_area += cruz;
         cx_acc += (x0 + x1) * cruz;
@@ -1049,7 +1074,94 @@ pub(crate) fn area_e_centroide_shoelace(contorno: &[[f64; 2]]) -> Result<(f64, [
         });
     }
     let fator = 1.0 / (3.0 * soma_area);
-    Ok((area_abs, [cx_acc * fator, cy_acc * fator]))
+    Ok((area_abs, [ox + cx_acc * fator, oy + cy_acc * fator]))
+}
+
+/// Retira vértices consecutivos coincidentes (distância nula dentro de `tol::COMPRIMENTO`),
+/// inclusive o último igual ao primeiro (fecho repetido de polilinha).
+pub(crate) fn limpar_repetidos(contorno: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut saida: Vec<[f64; 2]> = Vec::with_capacity(contorno.len());
+    for &p in contorno {
+        if let Some(&ultimo) = saida.last()
+            && tol::nulo_comprimento(distancia(ultimo, p))
+        {
+            continue;
+        }
+        saida.push(p);
+    }
+    while saida.len() > 1 {
+        let (Some(&primeiro), Some(&ultimo)) = (saida.first(), saida.last()) else {
+            break;
+        };
+        if !tol::nulo_comprimento(distancia(primeiro, ultimo)) {
+            break;
+        }
+        saida.pop();
+    }
+    saida
+}
+
+/// Indica se o contorno fechado é simples: nenhum par de arestas não vizinhas se cruza nem se toca.
+/// Espera o contorno já sem vértices repetidos.
+pub(crate) fn poligono_simples(pts: &[[f64; 2]]) -> bool {
+    let n = pts.len();
+    let arestas: Vec<([f64; 2], [f64; 2])> = pts
+        .iter()
+        .copied()
+        .zip(pts.iter().copied().cycle().skip(1))
+        .collect();
+    for (i, &(a, b)) in arestas.iter().enumerate() {
+        for (j, &(c, d)) in arestas.iter().enumerate().skip(i + 1) {
+            let vizinhas = j == i + 1 || (i == 0 && j + 1 == n);
+            if !vizinhas && segmentos_tocam(a, b, c, d) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn distancia(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let [ax, ay] = a;
+    let [bx, by] = b;
+    (bx - ax).hypot(by - ay)
+}
+
+/// Produto vetorial (b - a) x (c - a): positivo se `c` está à esquerda de `a -> b`.
+fn orientacao(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    let [ax, ay] = a;
+    let [bx, by] = b;
+    let [cx, cy] = c;
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+fn distancia_ponto_segmento(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let [px, py] = p;
+    let [ax, ay] = a;
+    let [bx, by] = b;
+    let (vx, vy) = (bx - ax, by - ay);
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 > 0.0 {
+        (((px - ax) * vx + (py - ay) * vy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - (ax + t * vx)).hypot(py - (ay + t * vy))
+}
+
+/// Segmentos `ab` e `cd` se cruzam (propriamente) ou se tocam (extremo de um sobre o outro).
+fn segmentos_tocam(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let o1 = orientacao(a, b, c);
+    let o2 = orientacao(a, b, d);
+    let o3 = orientacao(c, d, a);
+    let o4 = orientacao(c, d, b);
+    if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+        return true;
+    }
+    tol::nulo_comprimento(distancia_ponto_segmento(c, a, b))
+        || tol::nulo_comprimento(distancia_ponto_segmento(d, a, b))
+        || tol::nulo_comprimento(distancia_ponto_segmento(a, c, d))
+        || tol::nulo_comprimento(distancia_ponto_segmento(b, c, d))
 }
 
 fn perimetro_poligono(contorno: &[[f64; 2]]) -> f64 {
