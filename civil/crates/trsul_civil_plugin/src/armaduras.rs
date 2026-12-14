@@ -454,7 +454,36 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
     }
 }
 
-/// Lê o arquivo IFC em `caminho`, consolida posições e grava no XRecord `ARMADURAS`.
+/// Conta, para a mensagem final, as posições que casaram (`casaram`), as novas e as que saíram.
+fn contar_reimportacao(
+    antiga: Option<&ListaDeFerros>,
+    final_: &ListaDeFerros,
+) -> (usize, usize, usize) {
+    let Some(antiga) = antiga else {
+        return (0, final_.posicoes.len(), 0);
+    };
+    let existe = |n: u32, lista: &ListaDeFerros| lista.posicoes.iter().any(|p| p.pos == n);
+    let casaram = antiga
+        .posicoes
+        .iter()
+        .filter(|p| !p.avulsa && existe(p.pos, final_))
+        .count();
+    let novas = final_
+        .posicoes
+        .iter()
+        .filter(|p| !existe(p.pos, antiga))
+        .count();
+    let sairam = antiga
+        .posicoes
+        .iter()
+        .filter(|p| !p.avulsa && !existe(p.pos, final_))
+        .count();
+    (casaram, novas, sairam)
+}
+
+/// Lê o arquivo IFC em `caminho` e grava a lista no XRecord `ARMADURAS`. Se o desenho já tem
+/// lista, a nova é mesclada nela: avulsas, ajustes `VAR.` e números de posição são preservados.
+/// Se o XRecord existe mas não lê, nada é gravado.
 pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     if tem_aecc(host) && !tem_projeto(host) && host.read_xrecord(DICIONARIO, NOME_XRECORD).is_err()
     {
@@ -463,13 +492,33 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
              serão gravados em TRSUL_CIVIL sem alterar os objetos AECC."
         ));
     }
-    let lista = match ListaDeFerros::ler_arquivo(caminho) {
+    let nova = match ListaDeFerros::ler_arquivo(caminho) {
         Ok(l) => l,
         Err(e) => {
             host.push_error(&format!("{COMANDO_IFC}: {e}"));
             return;
         }
     };
+    let antiga = match host.read_xrecord(DICIONARIO, NOME_XRECORD) {
+        Err(_) => None,
+        Ok(entradas) => match entradas_para_lista(&entradas) {
+            Ok(a) => Some(a),
+            Err(motivo) => {
+                host.push_error(&format!(
+                    "{COMANDO_IFC}: lista de armaduras do desenho ilegível ({motivo}); nada foi gravado"
+                ));
+                return;
+            }
+        },
+    };
+    let (lista, mensagens) = match &antiga {
+        Some(a) => {
+            let (mesclada, relatorio) = a.mesclar_reimportacao(nova);
+            (mesclada, relatorio.mensagens)
+        }
+        None => (nova, Vec::new()),
+    };
+    let (casaram, novas, sairam) = contar_reimportacao(antiga.as_ref(), &lista);
     let resumo = match lista.resumo(0.0) {
         Ok(r) => r,
         Err(e) => {
@@ -488,11 +537,14 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     }
     host.set_dirty();
 
+    for mensagem in &mensagens {
+        host.push_info(&format!("aviso: {mensagem}"));
+    }
     for aviso in &lista.avisos {
         host.push_info(&format!("aviso: {aviso}"));
     }
     host.push_info(&format!(
-        "{COMANDO_IFC}: {} posições, {} barras, {:.2} kg (sem perda) gravadas no desenho",
+        "{COMANDO_IFC}: {} posições ({casaram} casaram, {novas} novas, {sairam} saíram), {} barras, {:.2} kg (sem perda) gravadas no desenho",
         lista.posicoes.len(),
         resumo.total_barras,
         resumo.total_sem_perda_kg
@@ -544,6 +596,21 @@ impl InteractiveCommand for JanelaPosicaoAvulsa {
                     id: "formato".into(),
                     label: "Formato (00=reta, 11=L, 21=U, 51=estribo)".into(),
                     default: "00".into(),
+                }))
+                .with_row(DialogRow::single(DialogControl::Text {
+                    id: "cota_a".into(),
+                    label: "Cota A (cm)".into(),
+                    default: String::new(),
+                }))
+                .with_row(DialogRow::single(DialogControl::Text {
+                    id: "cota_b".into(),
+                    label: "Cota B (cm)".into(),
+                    default: String::new(),
+                }))
+                .with_row(DialogRow::single(DialogControl::Text {
+                    id: "cota_c".into(),
+                    label: "Cota C (cm)".into(),
+                    default: String::new(),
                 })),
         )
     }
@@ -576,17 +643,51 @@ impl InteractiveCommand for JanelaPosicaoAvulsa {
                 .parse::<u32>()
                 .map_err(|_| "comprimento inválido".to_owned())?;
             let formato = texto("formato");
+            let formato = if formato.is_empty() {
+                "00".to_owned()
+            } else {
+                formato
+            };
+            // Cotas opcionais em cm: vazio = não informada; preenchida tem de ser inteira e > 0.
+            let cota = |letra: char| -> Result<Option<u32>, String> {
+                let campo = format!("cota_{}", letra.to_ascii_lowercase());
+                let s = texto(&campo);
+                if s.is_empty() {
+                    return Ok(None);
+                }
+                match s.parse::<u32>() {
+                    Ok(v) if v > 0 => Ok(Some(v)),
+                    _ => Err(format!(
+                        "cota {letra} inválida: use um número inteiro maior que zero (cm)"
+                    )),
+                }
+            };
+            let cota_a = cota('A')?;
+            let cota_b = cota('B')?;
+            let cota_c = cota('C')?;
+            let pede_ab = matches!(formato.as_str(), "11" | "17" | "16" | "21" | "51");
+            if pede_ab && (cota_a.is_none() || cota_b.is_none()) {
+                return Err(format!("formato {formato} pede as cotas A e B"));
+            }
+            // Reta (00/01): A = cota A ou, vazia, o comprimento unitário.
+            let a = if matches!(formato.as_str(), "00" | "01") {
+                Some(cota_a.unwrap_or(c_unt_cm))
+            } else {
+                cota_a
+            };
+            let parametros_cm: Vec<(char, i32)> = [('A', a), ('B', cota_b), ('C', cota_c)]
+                .into_iter()
+                .filter_map(|(letra, valor)| {
+                    valor.map(|v| (letra, i32::try_from(v).unwrap_or(i32::MAX)))
+                })
+                .collect();
             Ok(NovaAvulsa {
                 aco,
                 bitola,
                 quantidade,
                 c_unt_cm,
-                formato: if formato.is_empty() {
-                    "00".to_owned()
-                } else {
-                    formato
-                },
-                parametros_cm: vec![('A', i32::try_from(c_unt_cm).unwrap_or(i32::MAX))],
+                formato,
+                parametros_cm,
             })
         })();
 
@@ -627,7 +728,19 @@ pub(crate) fn executar_avulsa_pedido(host: &mut dyn HostApi) {
 
 /// Cadastra uma posição avulsa na lista do desenho e grava no XRecord `ARMADURAS`.
 pub(crate) fn executar_avulsa(host: &mut dyn HostApi, nova: NovaAvulsa) -> Result<u32, String> {
-    let mut lista = ler_lista_dwg(host).unwrap_or_default();
+    // Sem XRecord, a avulsa inicia a lista; XRecord ilegível não é sobrescrito.
+    let mut lista = match host.read_xrecord(DICIONARIO, NOME_XRECORD) {
+        Err(_) => ListaDeFerros::default(),
+        Ok(entradas) => match entradas_para_lista(&entradas) {
+            Ok(l) => l,
+            Err(motivo) => {
+                let msg =
+                    format!("lista de armaduras do desenho ilegível ({motivo}); nada foi gravado");
+                host.push_error(&format!("{COMANDO_AVULSA}: {msg}"));
+                return Err(msg);
+            }
+        },
+    };
     let avisos_antes = lista.avisos.len();
     let pos = lista.adicionar_avulsa(nova).map_err(|e| {
         let msg = e.to_string();
@@ -941,15 +1054,9 @@ fn posicoes_movidas_chamadas(host: &dyn HostApi) -> HashMap<String, [f64; 2]> {
     movidas
 }
 
-/// Desenha corte padrão com chamadas e detalhes dobrados a partir da lista gravada no DWG.
+/// Desenha os detalhes dobrados a partir da lista gravada no DWG. Não há corte: as barras
+/// fictícias foram retiradas e o corte com chamadas automáticas ainda não está disponível.
 pub(crate) fn executar_chamadas(host: &mut dyn HostApi) {
-    let lista = match ler_lista_dwg(host) {
-        Ok(l) => l,
-        Err(motivo) => {
-            host.push_error(&format!("{COMANDO_CHAMADAS}: {motivo}"));
-            return;
-        }
-    };
     let plano = match PlanoCorte::xy(0.0, 1.0) {
         Ok(p) => p,
         Err(e) => {
@@ -957,18 +1064,7 @@ pub(crate) fn executar_chamadas(host: &mut dyn HostApi) {
             return;
         }
     };
-    // Monta barras representativas das posições para visualização do corte padrão.
-    let mut barras = Vec::with_capacity(lista.posicoes.len());
-    for (idx, p) in lista.posicoes.iter().enumerate() {
-        let x = (idx as f64) * 0.25;
-        barras.push(Barra3D {
-            pos: p.pos,
-            inicio: [x, 0.0, -0.5],
-            fim: [x, 0.0, 0.5],
-            diametro_mm: p.bitola.diametro_mm(),
-        });
-    }
-    executar_chamadas_com_corte(host, &barras, &plano, 0.30, &BTreeMap::new());
+    executar_chamadas_com_corte(host, &[], &plano, 0.30, &BTreeMap::new());
 }
 
 /// Desenha o corte de `barras` segundo `plano`, as chamadas agrupadas (preservando textos movidos
@@ -1048,15 +1144,21 @@ pub(crate) fn executar_chamadas_com_corte(
         ));
     }
 
-    // 3. Detalhes dobrados + etiquetas (N96 Ø12.5 mm C/15 cm C=500 cm)
-    let mut y_detalhe = -4.0_f64;
+    // 3. Detalhes dobrados + etiquetas (N96 Ø12.5 mm C/15 cm C=500 cm), a partir de (15, 0),
+    // um abaixo do outro, à direita do quadro da lista (largura 11,4 na origem).
+    let mut y_detalhe = 0.0_f64;
+    let mut sem_detalhe: Vec<u32> = Vec::new();
+    let mut detalhes_desenhados: usize = 0;
     for p in &lista.posicoes {
-        let dobra = TipoDobra::de_posicao(p);
+        let Some(dobra) = TipoDobra::de_posicao(p) else {
+            sem_detalhe.push(p.pos);
+            continue;
+        };
         let esp = espacamentos_cm.get(&p.pos).copied();
         let Ok(det) = gerar_detalhe_dobrado(p.pos, p.bitola, esp, p.c_unt_cm, dobra, 0.01) else {
             continue;
         };
-        let deslocar = |pt: [f64; 2]| -> [f64; 2] { [pt[0], pt[1] + y_detalhe] };
+        let deslocar = |pt: [f64; 2]| -> [f64; 2] { [pt[0] + 15.0, pt[1] + y_detalhe] };
         let verts: Vec<[f64; 2]> = det.vertices.iter().map(|&pt| deslocar(pt)).collect();
         entidades.push(criar_poli2d(
             CAMADA_DETALHES,
@@ -1095,6 +1197,7 @@ pub(crate) fn executar_chamadas_com_corte(
             carimbo_simples(CLASSE_DETALHE),
         ));
         y_detalhe -= 3.0;
+        detalhes_desenhados += 1;
     }
 
     host.begin_undo_group("TRSul: chamadas e detalhes");
@@ -1128,12 +1231,25 @@ pub(crate) fn executar_chamadas_com_corte(
         return;
     }
 
-    host.push_info(&format!(
-        "{COMANDO_CHAMADAS}: {} barras no corte, {} chamadas agrupadas, {} detalhes desenhados",
-        elementos.len(),
-        chamadas.len(),
-        lista.posicoes.len()
-    ));
+    if barras.is_empty() {
+        host.push_info(&format!(
+            "{COMANDO_CHAMADAS}: {detalhes_desenhados} detalhes desenhados (corte com chamadas automáticas ainda não disponível)"
+        ));
+    } else {
+        host.push_info(&format!(
+            "{COMANDO_CHAMADAS}: {} barras no corte, {} chamadas agrupadas, {} detalhes desenhados",
+            elementos.len(),
+            chamadas.len(),
+            detalhes_desenhados
+        ));
+    }
+    if !sem_detalhe.is_empty() {
+        let nomes: Vec<String> = sem_detalhe.iter().map(|pos| format!("N{pos}")).collect();
+        host.push_info(&format!(
+            "aviso: TRS_CHAMADAS: sem detalhe automático para {} (formato não reconhecido ou cotas faltando)",
+            nomes.join(", ")
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1159,6 +1275,67 @@ DATA;
 ENDSEC;
 END-ISO-10303-21;
 "
+    }
+
+    #[test]
+    fn chamadas_sem_detalhe_junta_os_n_num_aviso_unico() {
+        // N1 (Ø8, formato de vergalhão sem código) não tem detalhe; N2 (Ø12,5, forma 16 com A e B)
+        // tem. Esperado: um aviso só citando N1 e a contagem de 1 detalhe desenhado.
+        let ifc = r#"ISO-10303-21;
+DATA;
+#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);
+#30=IFCREINFORCINGBAR('g',#1,'B',$,'CA-50',#1,#31,$,$,1.25,$,500.0,$,$);
+#40=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#30),#41);
+#41=IFCPROPERTYSET('p',$,'Pset',$,(#42,#43,#44));
+#42=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeCode',$,IFCLABEL('16'),$);
+#43=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeParameter_A',$,IFCLENGTHMEASURE(50.),$);
+#44=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeParameter_B',$,IFCLENGTHMEASURE(100.),$);
+#50=IFCREINFORCINGBAR('g',#1,'B',$,'CA-50',#1,#51,$,$,0.8,$,300.0,$,$);
+#60=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#50),#61);
+#61=IFCPROPERTYSET('p',$,'Pset',$,(#62));
+#62=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeCode',$,IFCLABEL('Formato do vergalh\X\E3o 3'),$);
+ENDSEC;
+END-ISO-10303-21;
+"#;
+        let mut host = FakeHost::default();
+        let pasta = std::env::temp_dir().join(format!("trsul-arm-aviso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        let ifc_path = pasta.join("sem-detalhe.ifc");
+        std::fs::write(&ifc_path, ifc).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+
+        executar_ifc_com_caminho(&mut host, &ifc_path);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+
+        let plano = PlanoCorte::xy(0.0, 1.0).unwrap();
+        let barras = vec![Barra3D {
+            pos: 2,
+            inicio: [0.5, 0.5, -0.5],
+            fim: [0.5, 0.5, 0.5],
+            diametro_mm: 12.5,
+        }];
+        executar_chamadas_com_corte(&mut host, &barras, &plano, 0.30, &BTreeMap::new());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+
+        let avisos: Vec<&String> = host
+            .infos
+            .iter()
+            .filter(|m| m.starts_with("aviso: TRS_CHAMADAS"))
+            .collect();
+        assert_eq!(avisos.len(), 1, "infos: {:?}", host.infos);
+        assert!(
+            avisos[0].contains("sem detalhe automático para N1 ("),
+            "{}",
+            avisos[0]
+        );
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.contains("1 detalhes desenhados")),
+            "infos: {:?}",
+            host.infos
+        );
     }
 
     #[test]
@@ -1289,6 +1466,310 @@ END-ISO-10303-21;
             pos_apos.y
         );
 
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    fn pasta_teste(nome: &str) -> PathBuf {
+        let pasta = std::env::temp_dir().join(format!("trsul-arm-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).unwrap();
+        pasta
+    }
+
+    fn avulsa_de_teste(formato: &str, params: Vec<(char, i32)>) -> NovaAvulsa {
+        NovaAvulsa {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            quantidade: 4,
+            c_unt_cm: 180,
+            formato: formato.to_owned(),
+            parametros_cm: params,
+        }
+    }
+
+    #[test]
+    fn reimportar_depois_de_avulsa_mantem_avulsa_e_numeros() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("reimp");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+
+        executar_ifc_com_caminho(&mut host, &ifc);
+        let avulsa = avulsa_de_teste("11", vec![('A', 40), ('B', 145)]);
+        assert_eq!(executar_avulsa(&mut host, avulsa), Ok(2));
+        executar_ifc_com_caminho(&mut host, &ifc);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+
+        let lista = ler_lista_dwg(&host).unwrap();
+        let nums: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(nums, vec![1, 2]);
+        assert!(lista.posicoes[1].avulsa);
+        assert_eq!(lista.posicoes[1].quantidade, 4);
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.contains("(1 casaram, 0 novas, 0 saíram)")),
+            "{:?}",
+            host.infos
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn reimportar_publica_mensagem_da_mescla_e_mantem_var() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("msg");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+
+        executar_ifc_com_caminho(&mut host, &ifc);
+        let mut lista = ler_lista_dwg(&host).unwrap();
+        lista.posicoes[0].quantidade = 7;
+        lista.posicoes[0].quant_modelo = Some(999);
+        lista.posicoes[0].ajustada = true;
+        gravar_lista_dwg(&mut host, &lista).unwrap();
+
+        executar_ifc_com_caminho(&mut host, &ifc);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let depois = ler_lista_dwg(&host).unwrap();
+        assert_eq!(depois.posicoes[0].quantidade, 7);
+        assert!(depois.posicoes[0].quant_modelo.is_some());
+        assert!(
+            host.infos.iter().any(|m| m
+                .starts_with("aviso: N1: quantidade do modelo mudou de 999 para ")
+                && m.ends_with("; mantida a adotada 7 (VAR.)")),
+            "{:?}",
+            host.infos
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn xrecord_ilegivel_nao_e_sobrescrito_pelo_ifc() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("ilegivel-ifc");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+        // Versão de esquema desconhecida: o XRecord existe mas não lê.
+        host.xrecords
+            .insert(NOME_XRECORD.to_owned(), vec![XRecordEntry::int16(70, 99)]);
+
+        executar_ifc_com_caminho(&mut host, &ifc);
+
+        assert!(
+            host.erros.iter().any(|e| e
+                .starts_with("TRS_ARMADURAIFC: lista de armaduras do desenho ilegível")
+                && e.ends_with("nada foi gravado")),
+            "{:?}",
+            host.erros
+        );
+        let depois = host.xrecords.get(NOME_XRECORD).unwrap();
+        assert_eq!(depois.len(), 1);
+        assert!(matches!(depois[0].value, XRecordValue::Int16(99)));
+        assert!(
+            !host
+                .eventos
+                .iter()
+                .any(|e| e.starts_with("update_xrecord") || e.starts_with("create_xrecord"))
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn xrecord_ilegivel_nao_e_sobrescrito_pela_avulsa() {
+        let mut host = FakeHost::default();
+        host.xrecords
+            .insert(NOME_XRECORD.to_owned(), vec![XRecordEntry::int16(70, 99)]);
+
+        let res = executar_avulsa(&mut host, avulsa_de_teste("00", vec![('A', 180)]));
+
+        assert!(res.is_err());
+        assert!(
+            host.erros.iter().any(|e| e
+                .starts_with("TRS_POSICAOAVULSA: lista de armaduras do desenho ilegível")
+                && e.ends_with("nada foi gravado")),
+            "{:?}",
+            host.erros
+        );
+        let depois = host.xrecords.get(NOME_XRECORD).unwrap();
+        assert!(matches!(depois[0].value, XRecordValue::Int16(99)));
+        assert!(
+            !host
+                .eventos
+                .iter()
+                .any(|e| e.starts_with("update_xrecord") || e.starts_with("create_xrecord"))
+        );
+    }
+
+    #[test]
+    fn avulsa_sem_xrecord_inicia_a_lista() {
+        let mut host = FakeHost::default();
+        assert_eq!(
+            executar_avulsa(&mut host, avulsa_de_teste("00", vec![('A', 180)])),
+            Ok(1)
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let lista = ler_lista_dwg(&host).unwrap();
+        assert_eq!(lista.posicoes.len(), 1);
+        assert!(lista.posicoes[0].avulsa);
+    }
+
+    fn resposta_avulsa(formato: &str, a: &str, b: &str, c: &str) -> DialogResponse {
+        let campos = [
+            ("aco", "CA-50"),
+            ("bitola", "10"),
+            ("quantidade", "2"),
+            ("c_unt_cm", "200"),
+            ("formato", formato),
+            ("cota_a", a),
+            ("cota_b", b),
+            ("cota_c", c),
+        ];
+        DialogResponse::Submitted(
+            campos
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), DialogValue::Text((*v).to_owned())))
+                .collect(),
+        )
+    }
+
+    /// Envia a resposta da janela e executa o pedido pendente, como a base faz no `Dispatch`.
+    fn enviar_avulsa(host: &mut FakeHost, resposta: DialogResponse) {
+        let mut janela = JanelaPosicaoAvulsa;
+        let _ = janela.on_dialog_response(resposta);
+        executar_avulsa_pedido(host);
+    }
+
+    #[test]
+    fn dialogo_avulsa_valida_cotas_por_formato() {
+        // Os pedidos usam um único estado estático: todos os casos ficam num teste só.
+        let mut host = FakeHost::default();
+
+        enviar_avulsa(&mut host, resposta_avulsa("21", "50", "", ""));
+        assert_eq!(
+            host.erros,
+            vec!["TRS_POSICAOAVULSA: formato 21 pede as cotas A e B"]
+        );
+        assert!(ler_lista_dwg(&host).is_err(), "nada deve ser gravado");
+
+        enviar_avulsa(&mut host, resposta_avulsa("51", "20", "", ""));
+        assert_eq!(
+            host.erros.last().map(String::as_str),
+            Some("TRS_POSICAOAVULSA: formato 51 pede as cotas A e B")
+        );
+
+        enviar_avulsa(&mut host, resposta_avulsa("21", "50", "300", "30"));
+        let lista = ler_lista_dwg(&host).unwrap();
+        let p = lista.posicoes.last().unwrap();
+        assert_eq!(p.formato, "21");
+        assert_eq!(p.parametros_cm, vec![('A', 50), ('B', 300), ('C', 30)]);
+
+        enviar_avulsa(&mut host, resposta_avulsa("00", "", "", ""));
+        let lista = ler_lista_dwg(&host).unwrap();
+        assert_eq!(
+            lista.posicoes.last().unwrap().parametros_cm,
+            vec![('A', 200)]
+        );
+
+        enviar_avulsa(&mut host, resposta_avulsa("11", "0", "20", ""));
+        assert_eq!(
+            host.erros.last().map(String::as_str),
+            Some("TRS_POSICAOAVULSA: cota A inválida: use um número inteiro maior que zero (cm)")
+        );
+        enviar_avulsa(&mut host, resposta_avulsa("11", "10", "x", ""));
+        assert!(
+            host.erros
+                .last()
+                .is_some_and(|e| e.starts_with("TRS_POSICAOAVULSA: cota B inválida")),
+            "{:?}",
+            host.erros
+        );
+
+        // Formato fora da lista: aceito, com as cotas que vierem (sem cota, sem parâmetros).
+        let antes = ler_lista_dwg(&host).unwrap().posicoes.len();
+        enviar_avulsa(&mut host, resposta_avulsa("99", "", "", ""));
+        let lista = ler_lista_dwg(&host).unwrap();
+        assert_eq!(lista.posicoes.len(), antes + 1);
+        let p = lista.posicoes.last().unwrap();
+        assert_eq!(p.formato, "99");
+        assert!(p.parametros_cm.is_empty());
+        assert_eq!(host.erros.len(), 4, "{:?}", host.erros);
+    }
+
+    #[test]
+    fn chamadas_sem_corte_desenha_so_detalhes_a_direita_do_quadro() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("sem-corte");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+        executar_ifc_com_caminho(&mut host, &ifc);
+
+        executar_chamadas(&mut host);
+
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let proibidas = [
+            CLASSE_CORTE_BARRA,
+            CLASSE_CHAMADA_LINHA,
+            CLASSE_CHAMADA_TEXTO,
+        ];
+        let no_corte = host
+            .doc
+            .entities()
+            .filter(|e| {
+                classe_entidade(&host, e.common().handle)
+                    .is_some_and(|c| proibidas.contains(&c.as_str()))
+            })
+            .count();
+        assert_eq!(no_corte, 0);
+
+        let mut xs: Vec<f64> = Vec::new();
+        let mut ys: Vec<f64> = Vec::new();
+        let mut barras_x: Vec<f64> = Vec::new();
+        for e in host.doc.entities() {
+            if classe_entidade(&host, e.common().handle).as_deref() != Some(CLASSE_DETALHE) {
+                continue;
+            }
+            match e {
+                EntityType::Text(t) => {
+                    xs.push(t.insertion_point.x);
+                    ys.push(t.insertion_point.y);
+                }
+                EntityType::Line(l) => {
+                    xs.extend([l.start.x, l.end.x]);
+                    ys.extend([l.start.y, l.end.y]);
+                }
+                EntityType::LwPolyline(p) => {
+                    for v in &p.vertices {
+                        xs.push(v.location.x);
+                        ys.push(v.location.y);
+                        barras_x.push(v.location.x);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(!xs.is_empty(), "sem detalhes desenhados");
+        // A barra do detalhe começa em x = 15 (a cota vertical pode sair 0,18 m para a esquerda);
+        // nada fica do lado do quadro (largura 11,4 na origem).
+        let menor_barra = barras_x.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(menor_barra >= 15.0 - 1e-9, "x da barra = {menor_barra}");
+        let menor = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(menor > 11.4, "detalhe invade o quadro: x = {menor}");
+        assert!(
+            ys.iter().all(|y| *y > -0.5 && *y < 1.0),
+            "detalhes fora da faixa a partir de y = 0: {ys:?}"
+        );
+        assert!(
+            host.infos.iter().any(|m| m.contains(
+                "1 detalhes desenhados (corte com chamadas automáticas ainda não disponível)"
+            )),
+            "{:?}",
+            host.infos
+        );
         let _ = std::fs::remove_dir_all(&pasta);
     }
 }

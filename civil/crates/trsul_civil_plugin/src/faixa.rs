@@ -336,7 +336,7 @@ const GRUPOS: &[GrupoDef] = &[
             },
             BotaoDef {
                 id: "TRS_BTN_CHAMADAS",
-                rotulo: "Chamadas",
+                rotulo: "Detalhes",
                 comando: armaduras::COMANDO_CHAMADAS,
                 grande: false,
                 icone: include_bytes!("../assets/icons/chamadas.svg"),
@@ -542,7 +542,7 @@ mod tests {
                     ("Armadura IFC", armaduras::COMANDO_IFC),
                     ("Posição Avulsa", armaduras::COMANDO_AVULSA),
                     ("Lista de Ferros", armaduras::COMANDO_LISTA),
-                    ("Chamadas", armaduras::COMANDO_CHAMADAS),
+                    ("Detalhes", armaduras::COMANDO_CHAMADAS),
                 ],
             ),
         ];
