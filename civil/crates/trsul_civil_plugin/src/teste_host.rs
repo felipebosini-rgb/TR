@@ -3,7 +3,7 @@
 //! para a ordem (desfazer, XRecord, comandos) e as mensagens. Falhas são ligadas por campos.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 
 use ocs_plugin_api::dialog::{DialogValue, PanelDef};
@@ -33,6 +33,11 @@ pub(crate) struct FakeHost {
     pub(crate) comandos: Vec<CommandRequest>,
     /// Resposta de `run_command`; `None` é "concluído, sem erro".
     pub(crate) resposta_comando: Option<Result<CommandOutcome, String>>,
+    /// Respostas de `run_command` na ordem: cada chamada consome a primeira; depois de vazia, vale
+    /// `resposta_comando`.
+    pub(crate) fila_comando: VecDeque<Result<CommandOutcome, String>>,
+    /// Seleção atual, como a que `set_selection` deixou.
+    pub(crate) selecao: Vec<Handle>,
     /// Arquivo que `run_command` grava (`%PDF-1.4`) antes de responder, como o `-PUBLISH`.
     /// `None` = o comando não grava nada.
     pub(crate) arquivo_do_comando: Option<PathBuf>,
@@ -82,6 +87,14 @@ pub(crate) struct FakeHost {
     pub(crate) janelas: usize,
     /// Última janela aberta por `start_interactive` (para inspecionar o diálogo e responder).
     pub(crate) janela_aberta: Option<Box<dyn InteractiveCommand>>,
+    /// Ordem completa das chamadas que mudam o desenho ou a seleção, incluindo as adições (que
+    /// `eventos` não guarda): `add`, `remove`, `begin:<rótulo>`, `end`, `set_selection:<n>`,
+    /// `run_command`.
+    pub(crate) sequencia: Vec<String>,
+    /// Handles devolvidos por `add_entity` com sucesso, na ordem.
+    pub(crate) desenhadas: Vec<Handle>,
+    /// Seleção pedida a cada `set_selection`, na ordem (a lista inteira, não só o tamanho).
+    pub(crate) selecoes_pedidas: Vec<Vec<Handle>>,
 }
 
 impl HostApi for FakeHost {
@@ -108,7 +121,9 @@ impl HostApi for FakeHost {
         // Como a base: o XDATA que vem no `common` da entidade vale como carimbo dela.
         let registros: Vec<ExtendedDataRecord> = entity.common().extended_data.records().to_vec();
         let handle = self.doc.add_entity(entity).unwrap_or(Handle::NULL);
+        self.sequencia.push("add".to_owned());
         if !handle.is_null() {
+            self.desenhadas.push(handle);
             for registro in registros {
                 self.carimbos
                     .insert((handle, registro.application_name.clone()), registro);
@@ -149,6 +164,7 @@ impl HostApi for FakeHost {
 
     fn remove_entity(&mut self, handle: Handle) -> bool {
         self.eventos.push("remove_entity".to_owned());
+        self.sequencia.push("remove".to_owned());
         if self.falha_remocao {
             return false;
         }
@@ -183,10 +199,12 @@ impl HostApi for FakeHost {
 
     fn begin_undo_group(&mut self, label: &str) {
         self.eventos.push(format!("begin:{label}"));
+        self.sequencia.push(format!("begin:{label}"));
     }
 
     fn end_undo_group(&mut self) {
         self.eventos.push("end".to_owned());
+        self.sequencia.push("end".to_owned());
     }
 
     fn set_dirty(&mut self) {
@@ -323,11 +341,35 @@ impl HostApi for FakeHost {
         }
     }
 
+    fn set_selection(&mut self, handles: &[Handle]) -> Result<(), String> {
+        self.eventos
+            .push(format!("set_selection:{}", handles.len()));
+        self.sequencia
+            .push(format!("set_selection:{}", handles.len()));
+        self.selecoes_pedidas.push(handles.to_vec());
+        if handles
+            .iter()
+            .any(|h| self.doc.entities().all(|e| e.common().handle != *h))
+        {
+            return Err("seleção com handle ausente no desenho".to_owned());
+        }
+        self.selecao = handles.to_vec();
+        Ok(())
+    }
+
+    fn selection(&self) -> Vec<Handle> {
+        self.selecao.clone()
+    }
+
     fn run_command(&mut self, request: CommandRequest) -> Result<CommandOutcome, String> {
         self.eventos.push("run_command".to_owned());
+        self.sequencia.push("run_command".to_owned());
         self.comandos.push(request);
         if let Some(arquivo) = &self.arquivo_do_comando {
             std::fs::write(arquivo, b"%PDF-1.4\n").map_err(|e| e.to_string())?;
+        }
+        if let Some(proxima) = self.fila_comando.pop_front() {
+            return proxima;
         }
         self.resposta_comando
             .clone()

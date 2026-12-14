@@ -547,7 +547,7 @@ pub(crate) fn aplicar(d: &DadosEnsecadeira, texto_atual: &str) -> Result<(String
     Ok((id, definir(texto_atual, &pares)))
 }
 
-fn valor_da_resposta<'a>(
+pub(crate) fn valor_da_resposta<'a>(
     mapa: &'a HashMap<String, DialogValue>,
     id: &str,
 ) -> Option<&'a DialogValue> {

@@ -15,6 +15,7 @@ use crate::barragem_volumes;
 use crate::bim;
 use crate::bim_prancha;
 use crate::ensecadeira;
+use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
 
@@ -148,6 +149,13 @@ const GRUPOS: &[GrupoDef] = &[
                 comando: ensecadeira_volumes::COMANDO,
                 grande: false,
                 icone: include_bytes!("../icones/volumes.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ENSECADEIRA_3D",
+                rotulo: "Ensecadeira 3D",
+                comando: ensecadeira_3d::COMANDO,
+                grande: false,
+                icone: include_bytes!("../icones/canal_desvio.svg"),
             },
         ],
     },
@@ -441,8 +449,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 6, 2, 2, 1, 3, 3, 3, 4, 4]);
-        assert_eq!(contagens.iter().sum::<usize>(), 36);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 3, 4, 4]);
+        assert_eq!(contagens.iter().sum::<usize>(), 37);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -489,6 +497,7 @@ mod tests {
                     ("Ensecadeira", ensecadeira::COMANDO),
                     ("Seções Ensec.", ensecadeira_secoes::COMANDO),
                     ("Vol. Ensec.", ensecadeira_volumes::COMANDO),
+                    ("Ensecadeira 3D", ensecadeira_3d::COMANDO),
                 ],
             ),
             (

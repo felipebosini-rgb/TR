@@ -22,6 +22,7 @@ mod desenho_canal;
 mod desenho_eixo;
 mod desenho_ensecadeira;
 mod ensecadeira;
+mod ensecadeira_3d;
 mod ensecadeira_secoes;
 mod ensecadeira_volumes;
 mod exportar_landxml;
@@ -43,6 +44,8 @@ mod secao_tipo;
 mod secoes;
 #[cfg(feature = "sondas")]
 mod sondas;
+#[cfg(feature = "sondas")]
+mod sondas_corpo;
 #[cfg(test)]
 mod teste_host;
 mod usar_desenho;

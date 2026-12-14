@@ -12,6 +12,7 @@ use crate::bim_prancha;
 use crate::canal;
 use crate::cava;
 use crate::ensecadeira;
+use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
 use crate::exportar_landxml;
@@ -46,6 +47,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     ensecadeira::COMANDO,
     ensecadeira_secoes::COMANDO,
     ensecadeira_volumes::COMANDO,
+    ensecadeira_3d::COMANDO,
     acesso::COMANDO,
     acesso::COMANDO_SECOES,
     acesso::COMANDO_VOLUMES,
@@ -182,6 +184,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(ensecadeira_volumes::COMANDO_EXPORTAR_CSV) {
         ensecadeira_volumes::exportar_csv(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_3d::COMANDO) {
+        ensecadeira_3d::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(ensecadeira_3d::COMANDO_EXECUTAR) {
+        ensecadeira_3d::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(acesso::COMANDO) {

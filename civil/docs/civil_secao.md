@@ -299,6 +299,20 @@ alterar o comportamento de `SecaoTipoCanal`.
   por T6 e T7), omissão do piso de rocha na limpeza (morto por T10 / teste de rocha rasa), omissão
   da subtração da largura da trincheira ou seu preenchimento (morto por T5) e troca de sinal do
   afastamento da crista/zona (morto por T8 e propriedade).
+
+### Corpo 3D por zona e curvas fechadas (`corpo_ensecadeira`)
+- `corpos_por_zona(corredor)` liga as seções de cada material em malhas fechadas (`CorpoZona`,
+  `TipoCorpo::Ligado` ou `Bloco`). `corpos_por_zona_limitado(corredor, max_vertices)` faz o mesmo e
+  parte cada corpo `Ligado` em segmentos que cabem no limite; `Bloco` nunca é partido.
+- Partição (guloso): o segmento `i..=j` cabe se `Σ custo(i..=j) + custo(i) + custo(j) <= max`, com
+  `custo` = nº de vértices do polígono do anel. O 2º anel entra sempre. Segmentos vizinhos
+  compartilham o anel de fronteira, e cada um fecha com as suas tampas. Com `usize::MAX` o resultado
+  é o de `corpos_por_zona`.
+- `curvas_fechadas(corredor)` devolve `CurvaFechada` (material, estacas, raio, meia largura) para
+  cada intervalo em que o raio do eixo (`distância / giro`, giro normalizado em `(−π, π]`) é menor
+  ou igual à maior `|a|` do material nas duas seções. Um item por intervalo e material, sem fusão.
+- Testes: `corpo_ensecadeira.rs` (P1 a P4, P6, C1 a C5) e `tests/corpo_ensecadeira.rs` (P2 e P5 no
+  corpus real R1, R2 e R4, limite de 200 vértices).
 ## Cava por contorno
 `calcular_cava(patamares, terreno, rocha, parametros) -> Result<CavaCalculada, ErroNaCava>`
 gera a superfície TIN da escavação de múltiplos patamares fechados.
