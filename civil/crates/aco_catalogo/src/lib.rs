@@ -32,10 +32,14 @@ impl Aco {
         }
     }
 
-    /// Infere a categoria de aço a partir do texto do `ObjectType` ou descrição do IFC.
+    /// Infere a categoria de aço a partir do texto do `SteelGrade` ou `ObjectType` do IFC.
+    ///
+    /// Só `CA-60`, `CA60` ou `CA 60` (sem diferenciar maiúsculas) viram CA-60; o resto é CA-50.
     #[must_use]
     pub fn de_texto_ifc(texto: &str) -> Self {
-        if texto.contains("60") {
+        let maiusculo = texto.to_ascii_uppercase();
+        if maiusculo.contains("CA-60") || maiusculo.contains("CA60") || maiusculo.contains("CA 60")
+        {
             Self::CA60
         } else {
             Self::CA50
@@ -412,5 +416,70 @@ mod testes {
     fn comprimento_acima_12m_sinalizado() {
         assert!(!excede_comprimento_padrao(1200));
         assert!(excede_comprimento_padrao(1201));
+    }
+
+    #[test]
+    fn massa_linear_tabela_nbr7480_literal() {
+        let tabela = [
+            (Bitola::D5, 0.154),
+            (Bitola::D6_3, 0.245),
+            (Bitola::D8, 0.395),
+            (Bitola::D10, 0.617),
+            (Bitola::D12_5, 0.963),
+            (Bitola::D16, 1.578),
+            (Bitola::D20, 2.466),
+            (Bitola::D22, 2.984),
+            (Bitola::D25, 3.853),
+            (Bitola::D32, 6.313),
+            (Bitola::D40, 9.865),
+        ];
+        for (bitola, kg_m) in tabela {
+            let obtido = bitola.massa_nominal_kg_m();
+            assert!(
+                (obtido - kg_m).abs() <= 1e-9,
+                "Ø{bitola}: esperado {kg_m}, obtido {obtido}"
+            );
+        }
+    }
+
+    #[test]
+    fn estribo_20x40_gancho7_d63_ca50_confere_conta() {
+        // d = 0,63 cm -> pino 5d = 3,15 cm -> r_eixo = 1,89 cm, r_ext = 2,205 cm.
+        // trechos = 2*(20-4,41) + 2*(40-4,41) = 102,36 cm; arcos = 4 * (PI/2 * 1,89) = 11,87522 cm.
+        let com_gancho = comprimento_eixo_estribo_cm(20.0, 40.0, 7.0, Bitola::D6_3, Aco::CA50)
+            .expect("estribo válido");
+        assert!(
+            (com_gancho - 128.2352).abs() <= 0.001,
+            "obtido {com_gancho:.4} cm"
+        );
+        let sem_gancho = comprimento_eixo_estribo_cm(20.0, 40.0, 0.0, Bitola::D6_3, Aco::CA50)
+            .expect("estribo válido");
+        assert!(
+            (sem_gancho - 114.2352).abs() <= 0.001,
+            "obtido {sem_gancho:.4} cm"
+        );
+    }
+
+    #[test]
+    fn estribo_cota_menor_que_dois_raios_externos_e_erro() {
+        // Ø6,3 CA-50: r_ext = 2,205 cm, mínimo de cada cota = 2 * r_ext = 4,41 cm.
+        assert_eq!(
+            comprimento_eixo_estribo_cm(3.0, 40.0, 7.0, Bitola::D6_3, Aco::CA50),
+            Err(ErroCatalogo::CotaMenorQueRaioDobra)
+        );
+        assert_eq!(
+            comprimento_eixo_estribo_cm(40.0, 3.0, 7.0, Bitola::D6_3, Aco::CA50),
+            Err(ErroCatalogo::CotaMenorQueRaioDobra)
+        );
+    }
+
+    #[test]
+    fn aco_texto_ifc_so_reconhece_ca60_pelos_padroes() {
+        assert_eq!(Aco::de_texto_ifc("Vergalhao:16 CA-50 (L=600)"), Aco::CA50);
+        assert_eq!(Aco::de_texto_ifc("Fio CA60"), Aco::CA60);
+        assert_eq!(Aco::de_texto_ifc("ca-60"), Aco::CA60);
+        assert_eq!(Aco::de_texto_ifc("CA 60"), Aco::CA60);
+        assert_eq!(Aco::de_texto_ifc("CA-50"), Aco::CA50);
+        assert_eq!(Aco::de_texto_ifc(""), Aco::CA50);
     }
 }
