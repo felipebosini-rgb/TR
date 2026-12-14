@@ -41,15 +41,15 @@ const ID_ZONAS: &str = "barragem.zonas";
 const LOTE: usize = 5000;
 
 const TEXTO_JANELA: &str = "Parâmetros da barragem de aterro. Informe cota fixa da crista OU \
-    nome do perfil longitudinal. Bermas, proteções, tapete e zonas por polilinha podem ser \
-    definidos no projeto.txt ou editados abaixo.";
+    nome do perfil longitudinal. Bermas, proteções e zonas por polilinha são definidas no \
+    projeto.txt; o tapete e as zonas por medidas podem ser editados abaixo.";
 
 /// Campos de texto da janela: `(id, rótulo)`.
 pub(crate) const CAMPOS: [(&str, &str); 23] = [
     ("nome", "Nome da barragem"),
     ("eixo", "Eixo (vazio = eixo do projeto)"),
-    ("terreno", "Superfície de terreno"),
-    ("rocha", "Superfície de rocha (opcional)"),
+    ("terreno", "Superfície de terreno (vazio = a do projeto)"),
+    ("rocha", "Superfície de rocha (vazio = a do projeto)"),
     ("cota_crista", "Cota fixa da crista (m)"),
     ("perfil", "Perfil longitudinal da crista (ou cota fixa)"),
     ("largura_crista", "Largura da crista (m)"),
@@ -169,8 +169,10 @@ pub(crate) fn padroes(texto: &str, alvo_id: Option<&str>) -> DadosBarragem {
     let mut campos = BTreeMap::new();
     for (campo, _) in CAMPOS {
         let v = match campo {
-            "terreno" => valor(texto, "superficie.terreno").unwrap_or_default(),
-            "rocha" => valor(texto, "superficie.rocha").unwrap_or_default(),
+            "terreno" | "rocha" => id_opt
+                .and_then(|id| valor(texto, &format!("barragem.{id}.{campo}")))
+                .or_else(|| valor(texto, &format!("superficie.{campo}")))
+                .unwrap_or_default(),
             "eixo" => id_opt
                 .and_then(|id| valor(texto, &format!("barragem.{id}.eixo")))
                 .or_else(|| valor(texto, "eixo"))
@@ -216,7 +218,15 @@ pub(crate) fn aplicar(d: &DadosBarragem, base: &str) -> Result<(String, String),
         return Err("informe o nome da barragem".to_owned());
     }
     let terreno = lido(d, "terreno");
-    if terreno.is_empty() {
+    let id = id_para_nome(base, nome);
+    let texto_atual = if base.trim().is_empty() {
+        CABECALHO
+    } else {
+        base
+    };
+    let global_terreno = valor(texto_atual, "superficie.terreno");
+    let global_rocha = valor(texto_atual, "superficie.rocha");
+    if terreno.is_empty() && global_terreno.is_none() {
         return Err("informe a superfície de terreno".to_owned());
     }
     let cota = lido(d, "cota_crista");
@@ -235,20 +245,31 @@ pub(crate) fn aplicar(d: &DadosBarragem, base: &str) -> Result<(String, String),
         _ => {}
     }
 
-    let id = id_para_nome(base, nome);
-    let texto_atual = if base.trim().is_empty() {
-        CABECALHO
-    } else {
-        base
-    };
-
     let mut mudancas: Vec<(String, Option<String>)> = Vec::new();
-    mudancas.push(("superficie.terreno".to_owned(), Some(terreno.to_owned())));
+    // A janela nunca altera `superficie.terreno`/`superficie.rocha` (são do projeto). A única
+    // exceção é o projeto novo, sem `superficie.terreno`: aí o terreno digitado vira a global.
+    let chave_terreno = format!("barragem.{id}.terreno");
+    if global_terreno.is_none() && !terreno.is_empty() {
+        mudancas.push(("superficie.terreno".to_owned(), Some(terreno.to_owned())));
+        if valor(texto_atual, &chave_terreno).is_some() {
+            mudancas.push((chave_terreno, None));
+        }
+    } else if terreno.is_empty() || global_terreno.as_deref() == Some(terreno) {
+        if valor(texto_atual, &chave_terreno).is_some() {
+            mudancas.push((chave_terreno, None));
+        }
+    } else {
+        mudancas.push((chave_terreno, Some(terreno.to_owned())));
+    }
     let rocha = lido(d, "rocha");
-    mudancas.push((
-        "superficie.rocha".to_owned(),
-        (!rocha.is_empty()).then(|| rocha.to_owned()),
-    ));
+    let chave_rocha = format!("barragem.{id}.rocha");
+    if rocha.is_empty() || global_rocha.as_deref() == Some(rocha) {
+        if valor(texto_atual, &chave_rocha).is_some() {
+            mudancas.push((chave_rocha, None));
+        }
+    } else {
+        mudancas.push((chave_rocha, Some(rocha.to_owned())));
+    }
     mudancas.push((format!("barragem.{id}.nome"), Some(nome.to_owned())));
 
     for (campo, opcional) in [
@@ -286,7 +307,8 @@ pub(crate) fn aplicar(d: &DadosBarragem, base: &str) -> Result<(String, String),
         "trincheira.material",
     ];
     let algum_tr = tr_campos.iter().any(|c| !lido(d, c).is_empty());
-    if algum_tr && rocha.is_empty() {
+    let rocha_efetiva = !rocha.is_empty() || global_rocha.is_some();
+    if algum_tr && !rocha_efetiva {
         return Err("trincheira exige informar a superfície de rocha".to_owned());
     }
     for c in tr_campos {
@@ -964,5 +986,150 @@ mod testes {
             "{:?}",
             h.infos
         );
+    }
+
+    const BASE_COM_SUPERFICIES: &str =
+        "landxml = t.xml\nsuperficie.terreno = TOPOGRAFIA\nsuperficie.rocha = Rocha\n";
+
+    fn dados_com(nome: &str, terreno: &str, rocha: &str) -> DadosBarragem {
+        let mut d = dados_exemplo(nome);
+        d.campos.insert("terreno".to_owned(), terreno.to_owned());
+        d.campos.insert("rocha".to_owned(), rocha.to_owned());
+        d
+    }
+
+    #[test]
+    fn janela_barragem_nao_altera_superficies_do_projeto() {
+        let (id, texto) = aplicar(
+            &dados_com("Barragem A", "OUTRO", "ROCHA2"),
+            BASE_COM_SUPERFICIES,
+        )
+        .unwrap();
+        assert_eq!(
+            valor(&texto, "superficie.terreno").as_deref(),
+            Some("TOPOGRAFIA")
+        );
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+        assert_eq!(
+            valor(&texto, &format!("barragem.{id}.terreno")).as_deref(),
+            Some("OUTRO")
+        );
+        assert_eq!(
+            valor(&texto, &format!("barragem.{id}.rocha")).as_deref(),
+            Some("ROCHA2")
+        );
+        assert!(conferir_rascunho(&texto).is_ok());
+    }
+
+    #[test]
+    fn janela_barragem_rocha_vazia_nao_apaga_global() {
+        let (id, texto) = aplicar(
+            &dados_com("Barragem A", "TOPOGRAFIA", ""),
+            BASE_COM_SUPERFICIES,
+        )
+        .unwrap();
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+        assert!(valor(&texto, &format!("barragem.{id}.rocha")).is_none());
+        assert!(valor(&texto, &format!("barragem.{id}.terreno")).is_none());
+    }
+
+    #[test]
+    fn janela_barragem_rocha_igual_a_global_nao_cria_chave() {
+        let (id, texto) = aplicar(
+            &dados_com("Barragem A", "TOPOGRAFIA", "Rocha"),
+            BASE_COM_SUPERFICIES,
+        )
+        .unwrap();
+        assert_eq!(valor(&texto, "superficie.rocha").as_deref(), Some("Rocha"));
+        assert!(valor(&texto, &format!("barragem.{id}.rocha")).is_none());
+        assert!(valor(&texto, &format!("barragem.{id}.terreno")).is_none());
+    }
+
+    #[test]
+    fn janela_barragem_projeto_novo_grava_terreno_global() {
+        let (id, texto) = aplicar(&dados_com("Barragem A", "T1", ""), "").unwrap();
+        assert_eq!(valor(&texto, "superficie.terreno").as_deref(), Some("T1"));
+        assert!(valor(&texto, &format!("barragem.{id}.terreno")).is_none());
+    }
+
+    #[test]
+    fn janela_barragem_terreno_vazio_com_global_usa_a_do_projeto() {
+        let (id, texto) =
+            aplicar(&dados_com("Barragem A", "", "Rocha"), BASE_COM_SUPERFICIES).unwrap();
+        assert_eq!(
+            valor(&texto, "superficie.terreno").as_deref(),
+            Some("TOPOGRAFIA")
+        );
+        assert!(valor(&texto, &format!("barragem.{id}.terreno")).is_none());
+        // Projeto novo sem terreno digitado continua sendo erro.
+        assert!(aplicar(&dados_com("Barragem A", "", ""), "").is_err());
+    }
+
+    #[test]
+    fn padroes_mostra_superficie_propria() {
+        let texto = "superficie.terreno = TOPOGRAFIA\nsuperficie.rocha = Rocha\n\
+            barragem.barragem_a.nome = Barragem A\nbarragem.barragem_a.terreno = OUTRO\n";
+        let p = padroes(texto, None);
+        assert_eq!(p.campos.get("terreno").map(String::as_str), Some("OUTRO"));
+        assert_eq!(p.campos.get("rocha").map(String::as_str), Some("Rocha"));
+    }
+
+    #[test]
+    fn trincheira_com_rocha_so_global_e_aceita() {
+        let mut d = dados_com("Barragem A", "TOPOGRAFIA", "");
+        d.campos
+            .insert("trincheira.largura_fundo".to_owned(), "3".to_owned());
+        d.campos
+            .insert("trincheira.talude".to_owned(), "2".to_owned());
+        d.campos
+            .insert("trincheira.afastamento".to_owned(), "0".to_owned());
+        d.campos
+            .insert("trincheira.material".to_owned(), "argila".to_owned());
+        assert!(aplicar(&d, BASE_COM_SUPERFICIES).is_ok());
+        // Sem rocha alguma (nem global) continua sendo erro.
+        assert!(aplicar(&d, "landxml = t.xml\nsuperficie.terreno = TOPOGRAFIA\n").is_err());
+    }
+
+    #[test]
+    fn preparar_barragem_usa_terreno_proprio_da_barragem() {
+        use ocs_plugin_api::host::document::classes::civil::create::{
+            add_alignment, add_tin_surface_from_triangles,
+        };
+        use ocs_plugin_api::host::document::types::{Vector2, Vector3};
+
+        let mut h = crate::teste_host::FakeHost::default();
+        let vertices = [
+            Vector3::new(-50.0, -50.0, 10.0),
+            Vector3::new(150.0, -50.0, 10.0),
+            Vector3::new(150.0, 50.0, 10.0),
+            Vector3::new(-50.0, 50.0, 10.0),
+        ];
+        add_tin_surface_from_triangles(
+            &mut h.doc,
+            "TERRENO",
+            &vertices,
+            &[[0, 1, 2], [0, 2, 3]],
+            &[false, false],
+            None,
+        )
+        .unwrap();
+        add_alignment(
+            &mut h.doc,
+            "Eixo Barragem",
+            &[Vector2::new(0.0, 0.0), Vector2::new(100.0, 0.0)],
+            None,
+        )
+        .unwrap();
+        // A global (TERRENO) existe no desenho; a própria da barragem não. Se a própria for
+        // ignorada, a preparação passaria: o erro prova que `preparar_barragem` a usou.
+        let texto = "fonte = desenho\nsuperficie.terreno = TERRENO\nestacas.intervalo = 50\n\
+            barragem.bp.nome = Barragem P\nbarragem.bp.eixo = Eixo Barragem\n\
+            barragem.bp.terreno = NAO_EXISTE\nbarragem.bp.cota_crista = 15\n\
+            barragem.bp.largura_crista = 6\nbarragem.bp.talude_montante = 2\n\
+            barragem.bp.talude_jusante = 1.5\nbarragem.bp.material_casca = enrocamento\n";
+        match crate::projeto_calculo::preparar_barragem(&h, Some(texto), Some("bp")) {
+            Ok(_) => panic!("a superfície própria NAO_EXISTE deveria ser usada e falhar"),
+            Err(motivo) => assert!(motivo.contains("NAO_EXISTE"), "{motivo}"),
+        }
     }
 }

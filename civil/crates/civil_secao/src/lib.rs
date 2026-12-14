@@ -28,9 +28,9 @@ mod secao;
 mod soma;
 
 pub use barragem_aterro::{
-    AvisoBarragemAterro, BORDA_LIVRE_MIN_PADRAO, BermaTalude, LadoBarragem, MAX_ZONAS_BARRAGEM,
-    ParametrosBarragemAterro, ProtecaoTalude, SecaoBarragemAterro, SecaoTipoBarragemAterro,
-    TapeteDrenante, ZonaPolilinha,
+    AvisoBarragemAterro, BORDA_LIVRE_MIN_PADRAO, BermaTalude, LadoBarragem, MAX_BERMAS_POR_LADO,
+    MAX_ZONAS_BARRAGEM, ParametrosBarragemAterro, ProtecaoTalude, SecaoBarragemAterro,
+    SecaoTipoBarragemAterro, TapeteDrenante, ZonaPolilinha,
 };
 pub use cava::{
     AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, Patamar,

@@ -33,6 +33,9 @@ pub const MAX_ZONAS_BARRAGEM: usize = MAX_ZONAS_ENSECADEIRA;
 /// Borda livre mínima padrão, em m.
 pub const BORDA_LIVRE_MIN_PADRAO: f64 = 1.5;
 
+/// Número máximo de bermas por lado do talude externo.
+pub const MAX_BERMAS_POR_LADO: usize = 6;
+
 /// Lado do talude externo da barragem de aterro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LadoBarragem {
@@ -76,8 +79,8 @@ impl BermaTalude {
 pub struct ProtecaoTalude {
     /// Lado do talude protegido (montante ou jusante).
     pub lado: LadoBarragem,
-    /// Espessura vertical da camada de proteção, em m (`> 0`).
-    pub espessura_vertical: f64,
+    /// Espessura perpendicular à face, em m (`> 0`).
+    pub espessura: f64,
     /// Cota mínima de aplicação da proteção no talude, em m.
     pub cota_minima: f64,
     /// Nome do material da proteção (ex.: `"rip_rap"`, `"protecao_montante"`).
@@ -86,7 +89,7 @@ pub struct ProtecaoTalude {
 
 impl ProtecaoTalude {
     fn validar(&self) -> Result<(), ErroCivil> {
-        validar_positivo(self.espessura_vertical, Grandeza::Comprimento)?;
+        validar_positivo(self.espessura, Grandeza::Comprimento)?;
         validar_finito(self.cota_minima, Grandeza::Comprimento)?;
         validar_texto_nao_vazio(&self.material)?;
         Ok(())
@@ -123,9 +126,11 @@ impl TapeteDrenante {
 
 /// Zona interna definida diretamente por polilinha `(x, z)` (segundo modo de entrada).
 ///
-/// Os pontos são ordenados por `x` crescente; segmentos verticais nas extremidades (ex.:
-/// filtro chaminé vertical `[(1.5, 0.0), (1.5, 9.5), (3.0, 9.5), (3.0, 0.0)]`) são tratados
-/// exatamente por limites laterais em cada subintervalo.
+/// A polilinha é a LINHA DE TOPO da zona (a zona vai da base ocupada até ela); polilinha fechada
+/// não é aceita nesta versão. Os x devem ser todos não decrescentes ou todos não crescentes, na
+/// ordem em que foram digitados (se não crescentes, a lista é invertida antes do uso). Dois
+/// pontos seguidos com o mesmo x (trecho vertical) só são aceitos no primeiro e no último par;
+/// ex.: filtro chaminé vertical `[(1.5, 0.0), (1.5, 9.5), (3.0, 9.5), (3.0, 0.0)]`.
 #[derive(Debug, Clone)]
 pub struct ZonaPolilinha {
     /// Nome identificador da zona (ex.: `"filtro_chamine"`).
@@ -154,12 +159,39 @@ impl ZonaPolilinha {
         if max_x - min_x <= tol::COMPRIMENTO {
             return Err(ErroCivil::Degenerada(Degeneracao::SegmentoNulo));
         }
+        let n = self.pontos_xz.len();
+        let mut sobe = false;
+        let mut desce = false;
+        let mut pares_verticais_ok = true;
+        for (i, par) in self.pontos_xz.windows(2).enumerate() {
+            let [p0, p1] = par else { continue };
+            let dx = p1.x - p0.x;
+            if dx > tol::COMPRIMENTO {
+                sobe = true;
+            } else if dx < -tol::COMPRIMENTO {
+                desce = true;
+            } else if i != 0 && i + 2 != n {
+                pares_verticais_ok = false;
+            }
+        }
+        if (sobe && desce) || !pares_verticais_ok {
+            return Err(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(
+                Grandeza::Comprimento,
+            )));
+        }
         Ok(())
     }
 
-    fn pontos_ordenados(&self) -> Vec<Ponto2> {
+    /// Pontos na ordem de x crescente (inverte a lista se foi digitada com x não crescente).
+    fn pontos_em_x_crescente(&self) -> Vec<Ponto2> {
         let mut pts = self.pontos_xz.clone();
-        pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let decrescente = match (pts.first(), pts.last()) {
+            (Some(a), Some(b)) => a.x > b.x,
+            _ => false,
+        };
+        if decrescente {
+            pts.reverse();
+        }
         pts
     }
 
@@ -252,6 +284,13 @@ pub enum AvisoBarragemAterro {
     RochaAcimaDaLimpeza,
     /// A linha de limpeza está acima ou no nível da crista em toda a sua largura (ombreira).
     SecaoEmOmbreira,
+    /// Berma na cota da crista ou acima: a berma é ignorada nesta seção.
+    BermaNaCristaOuAcima {
+        /// Lado do talude em que a berma foi definida.
+        lado: LadoBarragem,
+        /// Cota da berma, em m.
+        cota: f64,
+    },
     /// Borda livre (`cota_crista - na_max`) abaixo do mínimo exigido.
     BordaLivreInsuficiente {
         /// Borda livre calculada (`cota_crista - na_max`), em m.
@@ -272,6 +311,11 @@ impl fmt::Display for AvisoBarragemAterro {
             Self::SecaoEmOmbreira => write!(
                 f,
                 "terreno após limpeza acima da crista (ombreira): seção vazia"
+            ),
+            Self::BermaNaCristaOuAcima { lado, cota } => write!(
+                f,
+                "berma de {} na cota {cota:.2} m está na crista ou acima: ignorada nesta seção",
+                lado.rotulo()
             ),
             Self::BordaLivreInsuficiente {
                 borda_livre,
@@ -585,6 +629,69 @@ impl PerfilExterno {
     }
 }
 
+/// Linha interna de uma proteção: a face deslocada para dentro (perpendicular, distância `t`),
+/// com juntas em quina (interseção das linhas deslocadas de segmentos vizinhos). A face vai em
+/// `x` crescente; a polilinha devolvida também.
+fn linha_interna(face: &[Ponto2], t: f64) -> Result<Vec<Ponto2>, ErroNaSecao> {
+    let fora_da_faixa = || {
+        da_secao(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(
+            Grandeza::Comprimento,
+        )))
+    };
+    let mut linhas: Vec<(f64, f64)> = Vec::with_capacity(face.len());
+    for par in face.windows(2) {
+        let [p0, p1] = par else { continue };
+        let dx = p1.x - p0.x;
+        if dx.is_nan() || dx <= 0.0 {
+            return Err(fora_da_faixa());
+        }
+        let s = (p1.y - p0.y) / dx;
+        // z = s x + c - t sqrt(1 + s^2), com c = z0 - s x0 da face.
+        linhas.push((s, p0.y - s * p0.x - t * (1.0 + s * s).sqrt()));
+    }
+    let (Some(&(s_ini, c_ini)), Some(&(s_fim, c_fim))) = (linhas.first(), linhas.last()) else {
+        return Err(fora_da_faixa());
+    };
+    let (Some(f_ini), Some(f_fim)) = (face.first(), face.last()) else {
+        return Err(fora_da_faixa());
+    };
+
+    let mut pts = Vec::with_capacity(linhas.len() + 1);
+    pts.push(Ponto2::novo(f_ini.x, s_ini * f_ini.x + c_ini));
+    for (&(s1, c1), &(s2, c2)) in linhas.iter().zip(linhas.iter().skip(1)) {
+        let x = (c2 - c1) / (s1 - s2);
+        if !x.is_finite() {
+            return Err(fora_da_faixa());
+        }
+        pts.push(Ponto2::novo(x, s1 * x + c1));
+    }
+    pts.push(Ponto2::novo(f_fim.x, s_fim * f_fim.x + c_fim));
+
+    let monotona = pts.windows(2).all(|par| match par {
+        [a, b] => b.x > a.x,
+        _ => false,
+    });
+    if !monotona {
+        return Err(fora_da_faixa());
+    }
+    Ok(pts)
+}
+
+/// Ordenada de uma polilinha `pts` (em `x` crescente) em `x`, linear entre vértices.
+fn z_na_linha(pts: &[Ponto2], x: f64) -> Option<f64> {
+    for par in pts.windows(2) {
+        let [a, b] = par else { continue };
+        if x >= a.x && x <= b.x {
+            let dx = b.x - a.x;
+            if dx <= 0.0 {
+                return Some(a.y);
+            }
+            return Some(a.y + (b.y - a.y) * (x - a.x) / dx);
+        }
+    }
+    None
+}
+
 impl SecaoTipoBarragemAterro {
     /// Cria e valida a seção-tipo de barragem de aterro.
     ///
@@ -593,7 +700,12 @@ impl SecaoTipoBarragemAterro {
     /// - `EntradaInvalida(NaoFinito(_))`: parâmetro numérico NaN ou infinito;
     /// - `EntradaInvalida(NaoPositivo(_))`: dimensão ou talude externo `<= 0`;
     /// - `EntradaInvalida(ForaDaFaixa(_))`: parâmetro não negativo `< 0` ou tapete com `x_fim <= x_inicio`;
-    /// - `EntradaInvalida(LimiteExcedido)`: mais de [`MAX_ZONAS_BARRAGEM`] zonas (medidas + polilinha).
+    /// - `EntradaInvalida(LimiteExcedido)`: mais de [`MAX_ZONAS_BARRAGEM`] zonas (medidas + polilinha)
+    ///   ou mais de [`MAX_BERMAS_POR_LADO`] bermas num mesmo lado, ou mais de uma proteção
+    ///   num mesmo lado;
+    /// - `EntradaInvalida(TrechosSobrepostos)`: duas bermas no mesmo lado na mesma cota;
+    /// - `EntradaInvalida(ForaDaFaixa(Comprimento))`: polilinha que não é monotônica em x (ou com
+    ///   trecho vertical fora do primeiro ou do último par).
     pub fn nova(params: ParametrosBarragemAterro) -> Result<SecaoTipoBarragemAterro, ErroCivil> {
         validar_texto_nao_vazio(&params.nome)?;
         match &params.crista {
@@ -621,8 +733,27 @@ impl SecaoTipoBarragemAterro {
         for b in &params.bermas {
             b.validar()?;
         }
+        for lado in [LadoBarragem::Montante, LadoBarragem::Jusante] {
+            let do_lado: Vec<&BermaTalude> =
+                params.bermas.iter().filter(|b| b.lado == lado).collect();
+            if do_lado.len() > MAX_BERMAS_POR_LADO {
+                return Err(ErroCivil::EntradaInvalida(Invalida::LimiteExcedido));
+            }
+            for (i, a) in do_lado.iter().enumerate() {
+                for b in do_lado.iter().skip(i + 1) {
+                    if (a.cota - b.cota).abs() <= tol::COMPRIMENTO {
+                        return Err(ErroCivil::EntradaInvalida(Invalida::TrechosSobrepostos));
+                    }
+                }
+            }
+        }
         for p in &params.protecoes {
             p.validar()?;
+        }
+        for lado in [LadoBarragem::Montante, LadoBarragem::Jusante] {
+            if params.protecoes.iter().filter(|p| p.lado == lado).count() > 1 {
+                return Err(ErroCivil::EntradaInvalida(Invalida::LimiteExcedido));
+            }
         }
         if let Some(tap) = &params.tapete {
             tap.validar()?;
@@ -792,6 +923,14 @@ impl SecaoTipoBarragemAterro {
         let segs_zl = construir_segmentos_zl(terreno, rochas, self.espessura_limpeza);
         let ordem_materiais = self.materiais_ordenados();
         let mut avisos = Vec::new();
+        for b in &self.bermas {
+            if b.cota >= cota_crista - tol::COMPRIMENTO {
+                avisos.push(AvisoBarragemAterro::BermaNaCristaOuAcima {
+                    lado: b.lado,
+                    cota: b.cota,
+                });
+            }
+        }
         let borda_livre = self.verificar_borda_livre(cota_crista, &mut avisos);
 
         if !existe_topo_acima_zl_na_crista(&segs_zl, x_esq, x_dir, cota_crista) {
@@ -815,6 +954,21 @@ impl SecaoTipoBarragemAterro {
             self.talude_jusante,
             &self.bermas,
         );
+
+        // Linha interna de cada proteção (face do lado, deslocada `espessura` perpendicular à face).
+        let mut linhas_internas: Vec<Vec<Ponto2>> = Vec::with_capacity(self.protecoes.len());
+        for prot in &self.protecoes {
+            let face: Vec<Ponto2> = perfil_ext
+                .vertices
+                .iter()
+                .copied()
+                .filter(|v| match prot.lado {
+                    LadoBarragem::Montante => v.x <= x_esq + tol::COMPRIMENTO,
+                    LadoBarragem::Jusante => v.x >= x_dir - tol::COMPRIMENTO,
+                })
+                .collect();
+            linhas_internas.push(linha_interna(&face, prot.espessura)?);
+        }
 
         let (x_pe_m, z_pe_m) =
             self.encontrar_pe_montante(terreno, &segs_zl, &perfil_ext, x_esq, x_dir, cota_crista)?;
@@ -851,12 +1005,13 @@ impl SecaoTipoBarragemAterro {
         let polis_ord: Vec<Vec<Ponto2>> = self
             .zonas_polilinha
             .iter()
-            .map(ZonaPolilinha::pontos_ordenados)
+            .map(ZonaPolilinha::pontos_em_x_crescente)
             .collect();
 
         let xs = self.construir_pontos_criticos(
             terreno,
             rochas,
+            &segs_zl,
             &perfil_ext,
             &polis_ord,
             x_min,
@@ -867,6 +1022,7 @@ impl SecaoTipoBarragemAterro {
             x_dir,
             cota_crista,
             trincheira_ativa.as_ref(),
+            &linhas_internas,
         );
 
         let n_mat = ordem_materiais.len();
@@ -980,16 +1136,70 @@ impl SecaoTipoBarragemAterro {
 
                 soma_macico_total.somar(0.5 * ((teto_a - zl_a) + (teto_b - zl_b)) * dx);
 
+                // 0) Proteção superficial de talude (ganha de tapete, zonas e casca): ocupa de
+                // `teto_resto` até `teto`, com `teto_resto = max(zl, min(teto, z_in))`.
+                let topo_mid = 0.5 * (topo_a + topo_b);
+                let prot_coluna =
+                    self.protecoes
+                        .iter()
+                        .zip(&linhas_internas)
+                        .zip(&idx_prots)
+                        .find_map(|((prot, linha), &m_idx)| {
+                            let lado_ok = match prot.lado {
+                                LadoBarragem::Montante => x_mid < x_esq,
+                                LadoBarragem::Jusante => x_mid > x_dir,
+                            };
+                            (lado_ok && topo_mid >= prot.cota_minima - tol::COMPRIMENTO)
+                                .then_some((linha.as_slice(), m_idx, prot.lado))
+                        });
+                let (teto_resto_a, teto_resto_b) = match prot_coluna {
+                    Some((linha, _, _)) => {
+                        let erro_faixa = || {
+                            da_secao(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(
+                                Grandeza::Comprimento,
+                            )))
+                        };
+                        let z_in_a = z_na_linha(linha, a).ok_or_else(erro_faixa)?;
+                        let z_in_b = z_na_linha(linha, b).ok_or_else(erro_faixa)?;
+                        (zl_a.max(teto_a.min(z_in_a)), zl_b.max(teto_b.min(z_in_b)))
+                    }
+                    None => (teto_a, teto_b),
+                };
+
                 let mut ocupado_a = zl_a;
                 let mut ocupado_b = zl_b;
 
-                // 1) Tapete drenante na base (antes das zonas superiores, limitado ao maciço).
+                if let Some((_, m_idx, lado)) = prot_coluna {
+                    let esp_p_a = (teto_a - teto_resto_a).max(0.0);
+                    let esp_p_b = (teto_b - teto_resto_b).max(0.0);
+                    let area_p = 0.5 * (esp_p_a + esp_p_b) * dx;
+                    if area_p > 0.0 {
+                        match lado {
+                            LadoBarragem::Montante => soma_prot_m.somar(area_p),
+                            LadoBarragem::Jusante => soma_prot_j.somar(area_p),
+                        }
+                        if let Some(s) = somas_mat.get_mut(m_idx) {
+                            s.somar(area_p);
+                        }
+                        fatias_coluna.push((
+                            m_idx,
+                            Fatia {
+                                y_inf_esq: teto_resto_a,
+                                y_sup_esq: teto_a,
+                                y_inf_dir: teto_resto_b,
+                                y_sup_dir: teto_b,
+                            },
+                        ));
+                    }
+                }
+
+                // 1) Tapete drenante na base (antes das zonas superiores, limitado a `teto_resto`).
                 if let (Some(tap), Some(m_idx)) = (&self.tapete, idx_tapete)
                     && x_mid >= tap.x_inicio
                     && x_mid <= tap.x_fim
                 {
-                    let h_a = teto_a.min(zl_a + tap.espessura);
-                    let h_b = teto_b.min(zl_b + tap.espessura);
+                    let h_a = teto_resto_a.min(zl_a + tap.espessura);
+                    let h_b = teto_resto_b.min(zl_b + tap.espessura);
                     let novo_a = ocupado_a.max(h_a);
                     let novo_b = ocupado_b.max(h_b);
                     let esp_a = (novo_a - ocupado_a).max(0.0);
@@ -1017,8 +1227,8 @@ impl SecaoTipoBarragemAterro {
                 // 2) Zonas por medidas (modo 1 - igual à ensecadeira).
                 for (zona, &m_idx) in self.zonas.iter().zip(&idx_zonas) {
                     if let Some((tz_a, tz_b)) = zona.avaliar_no_subintervalo(cota_crista, a, b) {
-                        let h_a = teto_a.min(tz_a);
-                        let h_b = teto_b.min(tz_b);
+                        let h_a = teto_resto_a.min(tz_a);
+                        let h_b = teto_resto_b.min(tz_b);
                         let novo_a = ocupado_a.max(h_a);
                         let novo_b = ocupado_b.max(h_b);
                         let esp_a = (novo_a - ocupado_a).max(0.0);
@@ -1048,8 +1258,8 @@ impl SecaoTipoBarragemAterro {
                     if let Some((pz_a, pz_b)) =
                         ZonaPolilinha::avaliar_no_subintervalo(pts_ord, a, b)
                     {
-                        let h_a = teto_a.min(pz_a);
-                        let h_b = teto_b.min(pz_b);
+                        let h_a = teto_resto_a.min(pz_a);
+                        let h_b = teto_resto_b.min(pz_b);
                         let novo_a = ocupado_a.max(h_a);
                         let novo_b = ocupado_b.max(h_b);
                         let esp_a = (novo_a - ocupado_a).max(0.0);
@@ -1074,49 +1284,9 @@ impl SecaoTipoBarragemAterro {
                     }
                 }
 
-                // 4) Proteção superficial de talude (retirada da casca na faixa protegida).
-                let mut top_casca_a = teto_a;
-                let mut top_casca_b = teto_b;
-                let topo_mid = 0.5 * (topo_a + topo_b);
-
-                for (prot, &m_idx) in self.protecoes.iter().zip(&idx_prots) {
-                    let lado_ok = match prot.lado {
-                        LadoBarragem::Montante => x_mid < x_esq,
-                        LadoBarragem::Jusante => x_mid > x_dir,
-                    };
-                    if !lado_ok || topo_mid < prot.cota_minima - tol::COMPRIMENTO {
-                        continue;
-                    }
-                    let lim_a = top_casca_a.min(ocupado_a.max(teto_a - prot.espessura_vertical));
-                    let lim_b = top_casca_b.min(ocupado_b.max(teto_b - prot.espessura_vertical));
-                    let esp_p_a = (top_casca_a - lim_a).max(0.0);
-                    let esp_p_b = (top_casca_b - lim_b).max(0.0);
-                    let area_p = 0.5 * (esp_p_a + esp_p_b) * dx;
-                    if area_p > 0.0 {
-                        match prot.lado {
-                            LadoBarragem::Montante => soma_prot_m.somar(area_p),
-                            LadoBarragem::Jusante => soma_prot_j.somar(area_p),
-                        }
-                        if let Some(s) = somas_mat.get_mut(m_idx) {
-                            s.somar(area_p);
-                        }
-                        fatias_coluna.push((
-                            m_idx,
-                            Fatia {
-                                y_inf_esq: lim_a,
-                                y_sup_esq: top_casca_a,
-                                y_inf_dir: lim_b,
-                                y_sup_dir: top_casca_b,
-                            },
-                        ));
-                    }
-                    top_casca_a = lim_a;
-                    top_casca_b = lim_b;
-                }
-
-                // 5) Casca ocupa o restante até `top_casca`.
-                let esp_c_a = (top_casca_a - ocupado_a).max(0.0);
-                let esp_c_b = (top_casca_b - ocupado_b).max(0.0);
+                // 4) Casca ocupa o restante até `teto_resto` (abaixo da proteção, se houver).
+                let esp_c_a = (teto_resto_a - ocupado_a).max(0.0);
+                let esp_c_b = (teto_resto_b - ocupado_b).max(0.0);
                 let area_c = 0.5 * (esp_c_a + esp_c_b) * dx;
                 if area_c > 0.0 {
                     soma_casca.somar(area_c);
@@ -1127,9 +1297,9 @@ impl SecaoTipoBarragemAterro {
                         idx_casca,
                         Fatia {
                             y_inf_esq: ocupado_a,
-                            y_sup_esq: top_casca_a,
+                            y_sup_esq: teto_resto_a,
                             y_inf_dir: ocupado_b,
-                            y_sup_dir: top_casca_b,
+                            y_sup_dir: teto_resto_b,
                         },
                     ));
                 }
@@ -1695,6 +1865,7 @@ impl SecaoTipoBarragemAterro {
         &self,
         terreno: &Curva,
         rochas: &[Curva],
+        segs_zl: &[SegmentoLinear],
         perfil_ext: &PerfilExterno,
         polis_ord: &[Vec<Ponto2>],
         x_min: f64,
@@ -1705,6 +1876,7 @@ impl SecaoTipoBarragemAterro {
         x_dir: f64,
         cota_crista: f64,
         trincheira: Option<&TrincheiraAtiva>,
+        linhas_internas: &[Vec<Ponto2>],
     ) -> Vec<f64> {
         let mut base = vec![x_min, x_max, x_pe_m, x_pe_j];
         for &qx in &perfil_ext.quebras_x {
@@ -1751,6 +1923,23 @@ impl SecaoTipoBarragemAterro {
             for xc in perfil_ext.abscissas_na_cota(prot.lado, x_esq, x_dir, prot.cota_minima) {
                 if xc > x_min && xc < x_max {
                     base.push(xc);
+                }
+            }
+        }
+        // Vértices das linhas internas (quinas e pontas): entre eles a linha é linear.
+        for linha in linhas_internas {
+            for p in linha {
+                if p.x > x_min && p.x < x_max {
+                    base.push(p.x);
+                }
+            }
+        }
+        // Pontas dos trechos de zl (quebras onde a rocha cruza terreno - limpeza): sem elas o
+        // cruzamento do tapete com o talude sai pela corda (defeito B1).
+        for s in segs_zl {
+            for x in [s.x0, s.x1] {
+                if x > x_min && x < x_max {
+                    base.push(x);
                 }
             }
         }
@@ -1809,16 +1998,15 @@ impl SecaoTipoBarragemAterro {
                     funcoes.push(pab);
                 }
             }
-            for prot in &self.protecoes {
+            for (prot, linha) in self.protecoes.iter().zip(linhas_internas) {
                 let lado_ok = match prot.lado {
                     LadoBarragem::Montante => x_mid < x_esq,
                     LadoBarragem::Jusante => x_mid > x_dir,
                 };
-                if lado_ok {
-                    funcoes.push((
-                        topo_a - prot.espessura_vertical,
-                        topo_b - prot.espessura_vertical,
-                    ));
+                if lado_ok
+                    && let (Some(za), Some(zb)) = (z_na_linha(linha, a), z_na_linha(linha, b))
+                {
+                    funcoes.push((za, zb));
                 }
             }
             if let Some(tr) = trincheira

@@ -65,13 +65,48 @@ pub fn corredor_barragem_do_projeto(
         CristaDaEnsecadeira::CotaFixa(_) => None,
         CristaDaEnsecadeira::Perfil(p) => Some(p.as_str()),
     };
-    let entrada = entrada_obra_do_landxml(projeto, nome_eixo, nome_perfil)
-        .map_err(|e| e.com_avisos_antes(&projeto.avisos))?;
+    let entrada =
+        entrada_obra_do_landxml(&projeto_da_barragem(projeto, bar), nome_eixo, nome_perfil)
+            .map_err(|e| rotular_superficie_propria(e, bar).com_avisos_antes(&projeto.avisos))?;
     corredor_barragem_do_projeto_com(projeto, nome, &entrada)
 }
 
+/// Projeto com as superfícies próprias da barragem: `bar.terreno` e `bar.rocha`, quando `Some`,
+/// trocam `superficie_terreno` e `superficie_rocha`; `None` mantém a do projeto.
+pub fn projeto_da_barragem(projeto: &Projeto, bar: &BarragemDoProjeto) -> Projeto {
+    let mut proprio = projeto.clone();
+    if let Some(terreno) = &bar.terreno {
+        proprio.superficie_terreno = terreno.clone();
+    }
+    if let Some(rocha) = &bar.rocha {
+        proprio.superficie_rocha = Some(rocha.clone());
+    }
+    proprio
+}
+
+/// Troca, no erro de `entrada_obra_do_landxml`, a menção à superfície do projeto pela da
+/// barragem (`barragem.<id>.terreno` / `.rocha`), quando ela tem superfície própria.
+fn rotular_superficie_propria(mut erro: ErroCli, bar: &BarragemDoProjeto) -> ErroCli {
+    if bar.terreno.is_some() {
+        erro.mensagem = erro.mensagem.replacen(
+            "`superficie.terreno`",
+            &format!("`barragem.{}.terreno`", bar.id),
+            1,
+        );
+    }
+    if bar.rocha.is_some() {
+        erro.mensagem = erro.mensagem.replacen(
+            "`superficie.rocha`",
+            &format!("`barragem.{}.rocha`", bar.id),
+            1,
+        );
+    }
+    erro
+}
+
 /// Calcula o corredor de uma barragem de aterro de um [`Projeto`] usando uma [`EntradaObra`] já
-/// carregada (do LandXML ou do desenho), sem CSV.
+/// carregada (do LandXML ou do desenho), sem CSV. A `entrada` deve ter sido carregada de
+/// [`projeto_da_barragem`] para respeitar as superfícies próprias.
 ///
 /// # Erros
 /// Barragem ausente ou ambígua, perfil ausente quando exigido pela crista, ou erro do corredor
@@ -96,7 +131,8 @@ pub fn barragem_do_projeto(projeto: &Projeto, nome: Option<&str>) -> Result<Corp
 }
 
 /// Calcula os volumes de uma barragem de aterro de um [`Projeto`] usando uma [`EntradaObra`] já
-/// carregada (do LandXML ou do desenho) e devolve o CSV.
+/// carregada (do LandXML ou do desenho) e devolve o CSV. A `entrada` deve ter sido carregada de
+/// [`projeto_da_barragem`] para respeitar as superfícies próprias.
 ///
 /// # Erros
 /// Os de [`corredor_barragem_do_projeto_com`] ou do cálculo de volumes, com os avisos da leitura
@@ -200,7 +236,7 @@ fn construir_secao_tipo(b: &BarragemDoProjeto) -> Result<SecaoTipoBarragemAterro
         .iter()
         .map(|pr| ProtecaoTalude {
             lado: pr.lado,
-            espessura_vertical: pr.espessura_vertical,
+            espessura: pr.espessura,
             cota_minima: pr.cota_minima,
             material: pr.material.clone(),
         })

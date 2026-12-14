@@ -59,7 +59,7 @@ fn volume_barragem_conserva_soma_por_100m() {
         }],
         protecoes: vec![ProtecaoTalude {
             lado: LadoBarragem::Montante,
-            espessura_vertical: 0.8,
+            espessura: 0.8,
             cota_minima: 2.0,
             material: "rip_rap".to_owned(),
         }],
@@ -115,4 +115,36 @@ fn volume_barragem_conserva_soma_por_100m() {
     assert!(
         (rel.total_material("areia") - sec.area_material("areia") * 100.0).abs() <= tol::VOLUME
     );
+}
+
+#[test]
+fn a9_volume_por_categoria() {
+    // Conta a mao: materiais 0,5x(10+20)x10 = 150; tapete 0,5x(2+4)x10 = 30;
+    // prot. montante 0,5x(1+1)x10 = 10; prot. jusante 0,5x(1+3)x10 = 20; casca 150.
+    let area =
+        |material: f64, tapete: f64, pm: f64, pj: f64, casca: f64| AreasSecaoBarragemAterro {
+            materiais: vec![material],
+            limpeza: 0.0,
+            trincheira: 0.0,
+            tapete,
+            protecao_montante: pm,
+            protecao_jusante: pj,
+            casca,
+        };
+    let entrada = EntradaVolumeBarragemAterro::nova(
+        vec!["casca".to_owned()],
+        vec![
+            (Estaca(0.0), area(10.0, 2.0, 1.0, 1.0, 10.0)),
+            (Estaca(10.0), area(20.0, 4.0, 1.0, 3.0, 20.0)),
+        ],
+    )
+    .unwrap();
+    let rel = SemissomaPorEstaca
+        .calcular_barragem_aterro(&entrada)
+        .unwrap();
+    assert!((rel.total_material("casca") - 150.0).abs() <= 1e-9);
+    assert!((rel.total_tapete() - 30.0).abs() <= 1e-9);
+    assert!((rel.total_protecao_montante() - 10.0).abs() <= 1e-9);
+    assert!((rel.total_protecao_jusante() - 20.0).abs() <= 1e-9);
+    assert!((rel.total_casca() - 150.0).abs() <= 1e-9);
 }

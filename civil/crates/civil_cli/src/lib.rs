@@ -50,6 +50,7 @@ pub use civil_superficie::AvisosColagem;
 pub use cmd_barragem::{
     CorredorBarragemDoProjeto, barragem, barragem_do_projeto, barragem_do_projeto_com,
     corredor_barragem_do_projeto, corredor_barragem_do_projeto_com, csv_da_barragem,
+    projeto_da_barragem,
 };
 pub use cmd_bim::bim;
 pub use cmd_cava::{
