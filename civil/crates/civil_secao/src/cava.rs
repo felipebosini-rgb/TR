@@ -150,27 +150,27 @@ impl std::error::Error for ErroNaCava {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AvisoCava {
-    /// A cota de fundo do patamar ficou acima do terreno neste ponto de partida (`zf > terreno(q) + tol::COMPRIMENTO`);
-    /// o talude não foi montado neste raio.
+    /// A cota de fundo do patamar ficou acima do terreno em alguns pontos de partida (`zf > terreno(q) + tol::COMPRIMENTO`);
+    /// o talude não foi montado nesses raios. Sai no máximo um aviso por patamar.
     PatamarAcimaDoTerreno {
         /// Índice do patamar.
         patamar: usize,
-        /// Índice do raio no patamar.
-        raio: usize,
+        /// Quantos raios do patamar deram este aviso.
+        raios: usize,
     },
-    /// No regime de solo, a rocha aparece acima da face do talude.
+    /// No regime de solo, a rocha aparece acima da face do talude. Sai no máximo um aviso por patamar.
     RochaAcimaDoTaludeEmSolo {
         /// Índice do patamar.
         patamar: usize,
-        /// Índice do raio no patamar.
-        raio: usize,
+        /// Quantos raios do patamar deram este aviso.
+        raios: usize,
     },
-    /// A superfície Rocha acabou durante o regime de rocha.
+    /// A superfície Rocha acabou durante o regime de rocha. Sai no máximo um aviso por patamar.
     FimDaCoberturaDaRocha {
         /// Índice do patamar.
         patamar: usize,
-        /// Índice do raio no patamar.
-        raio: usize,
+        /// Quantos raios do patamar deram este aviso.
+        raios: usize,
     },
     /// A envoltória inferior deixou junções em T sem resolução.
     JuncoesRestantes {
@@ -182,23 +182,20 @@ pub enum AvisoCava {
 impl fmt::Display for AvisoCava {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PatamarAcimaDoTerreno { patamar, raio } => write!(
+            Self::PatamarAcimaDoTerreno { patamar, raios } => write!(
                 f,
-                "patamar {} acima do terreno no raio {}: talude não montado",
-                patamar + 1,
-                raio + 1
+                "patamar {} acima do terreno em {raios} raio(s): talude não montado",
+                patamar + 1
             ),
-            Self::RochaAcimaDoTaludeEmSolo { patamar, raio } => write!(
+            Self::RochaAcimaDoTaludeEmSolo { patamar, raios } => write!(
                 f,
-                "rocha acima do talude em solo no patamar {} (raio {})",
-                patamar + 1,
-                raio + 1
+                "rocha acima do talude em solo no patamar {} em {raios} raio(s)",
+                patamar + 1
             ),
-            Self::FimDaCoberturaDaRocha { patamar, raio } => write!(
+            Self::FimDaCoberturaDaRocha { patamar, raios } => write!(
                 f,
-                "fim da cobertura da rocha no patamar {} (raio {})",
-                patamar + 1,
-                raio + 1
+                "fim da cobertura da rocha no patamar {} em {raios} raio(s)",
+                patamar + 1
             ),
             Self::JuncoesRestantes { quantidade } => write!(
                 f,
@@ -405,10 +402,8 @@ pub fn calcular_cava(
             for s in 0..=passos {
                 let f = s as f64 / passos as f64;
                 let q = Ponto2::novo(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
-                let idx_raio = todos_raios.len();
                 let mont = montar_raio(
                     idx_p,
-                    idx_raio,
                     Some(i),
                     q,
                     dir,
@@ -483,10 +478,8 @@ pub fn calcular_cava(
                     let theta = giro * (step as f64 / k as f64);
                     let (s, c) = theta.sin_cos();
                     let dir = (n_ant.0 * c - n_ant.1 * s, n_ant.0 * s + n_ant.1 * c);
-                    let idx_raio = todos_raios.len();
                     let mont = montar_raio(
                         idx_p,
-                        idx_raio,
                         Some(j),
                         vertice,
                         dir,
@@ -547,10 +540,33 @@ struct MontagemRaio {
     alcance: f64,
 }
 
+/// Soma um aviso por patamar: se já há aviso do mesmo tipo para o mesmo patamar, soma os raios;
+/// senão acrescenta (na ordem do primeiro raio de cada tipo).
+fn registrar_aviso(avisos: &mut Vec<AvisoCava>, novo: AvisoCava) {
+    let chave = |a: &AvisoCava| match *a {
+        AvisoCava::PatamarAcimaDoTerreno { patamar, .. } => Some((0usize, patamar)),
+        AvisoCava::RochaAcimaDoTaludeEmSolo { patamar, .. } => Some((1, patamar)),
+        AvisoCava::FimDaCoberturaDaRocha { patamar, .. } => Some((2, patamar)),
+        AvisoCava::JuncoesRestantes { .. } => None,
+    };
+    let Some(k) = chave(&novo) else {
+        avisos.push(novo);
+        return;
+    };
+    let existente = avisos.iter_mut().find(|a| chave(a) == Some(k));
+    match existente {
+        Some(
+            AvisoCava::PatamarAcimaDoTerreno { raios, .. }
+            | AvisoCava::RochaAcimaDoTaludeEmSolo { raios, .. }
+            | AvisoCava::FimDaCoberturaDaRocha { raios, .. },
+        ) => *raios += 1,
+        _ => avisos.push(novo),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn montar_raio(
     idx_p: usize,
-    idx_raio: usize,
     vertice: Option<usize>,
     q: Ponto2,
     dir: (f64, f64),
@@ -568,10 +584,13 @@ fn montar_raio(
         )
     })?;
     if zf > zt + tol::COMPRIMENTO {
-        avisos.push(AvisoCava::PatamarAcimaDoTerreno {
-            patamar: idx_p,
-            raio: idx_raio,
-        });
+        registrar_aviso(
+            avisos,
+            AvisoCava::PatamarAcimaDoTerreno {
+                patamar: idx_p,
+                raios: 1,
+            },
+        );
         return Ok(MontagemRaio {
             regime: None,
             linha: Vec::new(),
@@ -625,16 +644,20 @@ fn montar_raio(
         .map_err(|e| erro_patamar(idx_p, vertice, e))?;
     for av in &montado.avisos {
         match av {
-            AvisoLado::RochaAcimaDoTaludeEmSolo => {
-                avisos.push(AvisoCava::RochaAcimaDoTaludeEmSolo {
+            AvisoLado::RochaAcimaDoTaludeEmSolo => registrar_aviso(
+                avisos,
+                AvisoCava::RochaAcimaDoTaludeEmSolo {
                     patamar: idx_p,
-                    raio: idx_raio,
-                })
-            }
-            AvisoLado::FimDaCoberturaDaRocha => avisos.push(AvisoCava::FimDaCoberturaDaRocha {
-                patamar: idx_p,
-                raio: idx_raio,
-            }),
+                    raios: 1,
+                },
+            ),
+            AvisoLado::FimDaCoberturaDaRocha => registrar_aviso(
+                avisos,
+                AvisoCava::FimDaCoberturaDaRocha {
+                    patamar: idx_p,
+                    raios: 1,
+                },
+            ),
             AvisoLado::MargemSemContencao => {}
         }
     }

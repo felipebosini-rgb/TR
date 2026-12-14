@@ -382,7 +382,8 @@ partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):
 - Taludes e discretização: `talude.solo`, `talude.rocha`, `talude.aterro`, `berma.solo.*`,
   `berma.rocha.*`, `largura_transicao`, `passo`, `flecha` e `faixa_busca`.
 - Patamares (`1..=32`): `patamar.N.nome`, `patamar.N.cota`, `patamar.N.regularizacao` e
-  múltiplas linhas `patamar.N.vertice = N, E` (ou `N; E`).
+  múltiplas linhas `patamar.N.vertice = N, E` (ou `N; E`). Nome repetido (inclusive o automático
+  «patamar N») é erro de dados; os avisos e erros de cálculo citam o nome do patamar.
 - CSV na saída padrão (e em `--saida-csv` se informado): totais (`corte_total`, `corte_solo`,
   `corte_rocha`, `acima_do_terreno`, `regularizacao_total`, `conferencia_fatias`,
   `diferenca_fatias_pct`) e bloco por patamar.

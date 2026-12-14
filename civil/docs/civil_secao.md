@@ -312,4 +312,7 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
   `ligar` geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
   `civil_superficie::envoltoria_inferior`.
-- Testes: `tests/cava.rs` (C9, C15 a C20).
+- Avisos agregados: `PatamarAcimaDoTerreno`, `RochaAcimaDoTaludeEmSolo` e `FimDaCoberturaDaRocha`
+  trazem `{ patamar, raios }` e saem no máximo um por tipo e por patamar (`raios` = quantos raios
+  deram aquele aviso), na ordem do primeiro raio de cada tipo.
+- Testes: `tests/cava.rs` (C9, C15 a C20) e `tests/cava_avisos.rs` (agregação e texto dos avisos).

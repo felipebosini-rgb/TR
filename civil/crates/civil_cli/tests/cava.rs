@@ -7,8 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use civil_base::tol;
+use civil_base::{Origem, Ponto2, Ponto3, tol};
 use civil_cli::{CavaDefinicao, calcular_cava_definicao, executar};
+use civil_landxml::{Carimbo, Exportacao, SuperficieExportada, escrever};
+use civil_superficie::Tin;
 
 static CONTADOR: AtomicU64 = AtomicU64::new(0);
 
@@ -301,4 +303,230 @@ patamar.1.vertice = 0, 10
     let s6 = executar(&s(&["cava", bad2.to_str().unwrap()]));
     assert_eq!(s6.codigo, 1);
     assert!(s6.stderr.contains("pelo menos 3 vértices"), "{}", s6.stderr);
+}
+
+/// Grava um LandXML com uma superfície `nome` (malha `tin`) e devolve o caminho.
+fn terreno_xml(dir: &TempDir, nome: &str, tin: &Tin) -> PathBuf {
+    let origem = Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap();
+    let exportacao = Exportacao {
+        origem,
+        projeto: "teste cava",
+        carimbo: Carimbo::de_segundos_unix(0),
+        superficies: vec![SuperficieExportada { nome, tin }],
+        alinhamentos: Vec::new(),
+    };
+    let xml = escrever(&exportacao).unwrap();
+    dir.escrever("terreno.xml", &xml)
+}
+
+/// Terreno retangular de `x0..x1` por `y0..y1`, em dois triângulos, com cota `z(x, y)`.
+fn tin_retangulo(x0: f64, y0: f64, x1: f64, y1: f64, z: impl Fn(f64, f64) -> f64) -> Tin {
+    let pts = [
+        Ponto3::novo(x0, y0, z(x0, y0)),
+        Ponto3::novo(x1, y0, z(x1, y0)),
+        Ponto3::novo(x1, y1, z(x1, y1)),
+        Ponto3::novo(x0, y1, z(x0, y1)),
+    ];
+    Tin::de_triangulos(
+        Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(),
+        &pts,
+        &[[0, 1, 2], [0, 2, 3]],
+    )
+    .unwrap()
+    .0
+}
+
+const PATAMAR_C1: &str = "\
+patamar.1.cota = -5,0
+patamar.1.vertice = 0,0; 0,0
+patamar.1.vertice = 0,0; 20,0
+patamar.1.vertice = 10,0; 20,0
+patamar.1.vertice = 10,0; 0,0
+";
+
+#[test]
+fn nome_de_patamar_repetido_e_erro_de_dados() {
+    let dir = TempDir::novo("nome-rep");
+    let explicito = dir.escrever(
+        "rep.cava",
+        &format!(
+            "terreno.cota = 0,0\ntalude.solo = 1,0\n\npatamar.1.nome = fundo\n{PATAMAR_C1}\npatamar.2.nome = fundo\npatamar.2.cota = -3,0\npatamar.2.vertice = 0,0; 0,0\npatamar.2.vertice = 0,0; 20,0\npatamar.2.vertice = 10,0; 20,0\npatamar.2.vertice = 10,0; 0,0\n"
+        ),
+    );
+    let s1 = executar(&s(&["cava", explicito.to_str().unwrap()]));
+    assert_eq!(s1.codigo, 1, "stdout: {}", s1.stdout);
+    assert!(
+        s1.stderr
+            .contains("nome de patamar repetido: «fundo» (patamar.1 e patamar.2)"),
+        "{}",
+        s1.stderr
+    );
+
+    // Nome automático («patamar 2») colide com o nome dado ao patamar 1.
+    let automatico = dir.escrever(
+        "auto.cava",
+        &format!(
+            "terreno.cota = 0,0\ntalude.solo = 1,0\n\npatamar.1.nome = patamar 2\n{PATAMAR_C1}\npatamar.2.cota = -3,0\npatamar.2.vertice = 0,0; 0,0\npatamar.2.vertice = 0,0; 20,0\npatamar.2.vertice = 10,0; 20,0\npatamar.2.vertice = 10,0; 0,0\n"
+        ),
+    );
+    let s2 = executar(&s(&["cava", automatico.to_str().unwrap()]));
+    assert_eq!(s2.codigo, 1, "stdout: {}", s2.stdout);
+    assert!(
+        s2.stderr
+            .contains("nome de patamar repetido: «patamar 2» (patamar.1 e patamar.2)"),
+        "{}",
+        s2.stderr
+    );
+}
+
+#[test]
+fn erro_de_talude_que_nao_fecha_traz_o_nome_do_patamar() {
+    let dir = TempDir::novo("talude-nao-fecha");
+    let xml = terreno_xml(
+        &dir,
+        "TERRENO",
+        &tin_retangulo(-300.0, -300.0, 300.0, 300.0, |x, _| 5.0 + x),
+    );
+    let texto = format!(
+        "landxml = {}\nsuperficie.terreno = TERRENO\ntalude.solo = 1,0\n\npatamar.1.nome = rampa\npatamar.1.cota = 0,0\npatamar.1.vertice = 0,0; 0,0\npatamar.1.vertice = 0,0; 20,0\npatamar.1.vertice = 10,0; 20,0\npatamar.1.vertice = 10,0; 0,0\n",
+        xml.display()
+    );
+    let arq = dir.escrever("nao_fecha.cava", &texto);
+    let saida = executar(&s(&["cava", arq.to_str().unwrap()]));
+    assert_eq!(saida.codigo, 1, "stdout: {}", saida.stdout);
+    assert!(
+        saida.stderr.contains("cálculo da cava:")
+            && saida
+                .stderr
+                .contains("no patamar «rampa» (vértice/aresta 2)"),
+        "{}",
+        saida.stderr
+    );
+}
+
+#[test]
+fn regularizacao_negativa_e_erro() {
+    let dir = TempDir::novo("reg-negativa");
+    let texto = format!(
+        "terreno.cota = 0,0\ntalude.solo = 1,0\n\npatamar.1.nome = cava\npatamar.1.regularizacao = -0,2\n{PATAMAR_C1}"
+    );
+    let arq = dir.escrever("reg_neg.cava", &texto);
+    let saida = executar(&s(&["cava", arq.to_str().unwrap()]));
+    assert_eq!(saida.codigo, 1, "stdout: {}", saida.stdout);
+    assert!(
+        saida.stderr.contains("no patamar «cava»"),
+        "{}",
+        saida.stderr
+    );
+}
+
+/// Terreno em anel: quadrado de 0 a 200 com furo de 40 a 60 (cota 5), em oito triângulos.
+fn tin_anel_com_furo() -> Tin {
+    let pts = [
+        Ponto3::novo(0.0, 0.0, 5.0),
+        Ponto3::novo(200.0, 0.0, 5.0),
+        Ponto3::novo(200.0, 200.0, 5.0),
+        Ponto3::novo(0.0, 200.0, 5.0),
+        Ponto3::novo(40.0, 40.0, 5.0),
+        Ponto3::novo(60.0, 40.0, 5.0),
+        Ponto3::novo(60.0, 60.0, 5.0),
+        Ponto3::novo(40.0, 60.0, 5.0),
+    ];
+    let faces = [
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
+    ];
+    Tin::de_triangulos(Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(), &pts, &faces)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn escavacao_sobre_vazio_do_terreno_avisa_e_confere() {
+    // A escavação (30 a 120 em x, 30 a 70 em y; fundo na cota -5) cobre o furo do terreno: a área
+    // ali fica fora do terreno e sai o aviso. Na fatia y = 50 o furo (40 a 60) não tem vértice
+    // interno, então só a guarda de ponto médio da conferência o deixa fora da área.
+    let dir = TempDir::novo("furo");
+    let xml = terreno_xml(&dir, "TERRENO", &tin_anel_com_furo());
+    let texto = format!(
+        "landxml = {}\nsuperficie.terreno = TERRENO\ntalude.solo = 1,0\n\npatamar.1.nome = cava\npatamar.1.cota = -5,0\npatamar.1.vertice = 30,0; 30,0\npatamar.1.vertice = 30,0; 120,0\npatamar.1.vertice = 70,0; 120,0\npatamar.1.vertice = 70,0; 30,0\n",
+        xml.display()
+    );
+    let arq = dir.escrever("furo.cava", &texto);
+    let saida = executar(&s(&["cava", arq.to_str().unwrap()]));
+    assert_eq!(saida.codigo, 0, "stderr: {}", saida.stderr);
+    assert!(
+        saida
+            .stderr
+            .contains("superfície de escavação fora do terreno em"),
+        "{}",
+        saida.stderr
+    );
+
+    let def = CavaDefinicao::ler(&texto, dir.0.as_path()).unwrap();
+    let res = calcular_cava_definicao(&def, 0.5).unwrap();
+    assert!(
+        !res.conferencia.excede_tolerancia,
+        "dif = {:.6}, vol_fatias = {:.6}, corte_tin = {:.6}",
+        res.conferencia.diferenca_relativa,
+        res.conferencia.volume_fatias_m3,
+        res.relatorio.volumes.corte_total
+    );
+}
+
+#[test]
+fn aviso_acima_do_terreno_sai_uma_vez_por_patamar_com_o_nome() {
+    let dir = TempDir::novo("p1-agregado");
+    let xml = terreno_xml(
+        &dir,
+        "TERRENO",
+        &tin_retangulo(-50.0, -50.0, 80.0, 80.0, |x, _| -3.0 + 0.5 * x),
+    );
+    let texto = format!(
+        "landxml = {}\nsuperficie.terreno = TERRENO\ntalude.solo = 1,0\npasso = 2,0\n\npatamar.1.nome = cava\npatamar.1.cota = 0,0\npatamar.1.vertice = 0,0; 0,0\npatamar.1.vertice = 0,0; 20,0\npatamar.1.vertice = 10,0; 20,0\npatamar.1.vertice = 10,0; 0,0\n",
+        xml.display()
+    );
+    let arq = dir.escrever("p1.cava", &texto);
+    let saida = executar(&s(&["cava", arq.to_str().unwrap()]));
+    assert_eq!(saida.codigo, 0, "stderr: {}", saida.stderr);
+    let avisos: Vec<&str> = saida
+        .stderr
+        .lines()
+        .filter(|l| l.contains("talude não montado"))
+        .collect();
+    assert_eq!(avisos.len(), 1, "{}", saida.stderr);
+    assert!(
+        avisos[0].contains("patamar «cava» acima do terreno em 12 raio(s): talude não montado"),
+        "{}",
+        avisos[0]
+    );
+}
+
+#[test]
+fn conferencia_por_fatias_no_c5_e_volume_gravado() {
+    let dir = TempDir::novo("c5-fatias");
+    let xml = terreno_xml(
+        &dir,
+        "TERRENO",
+        &tin_retangulo(-50.0, -50.0, 80.0, 80.0, |x, _| 5.0 + 0.1 * x),
+    );
+    let texto = format!(
+        "landxml = {}\nsuperficie.terreno = TERRENO\ntalude.solo = 1,0\npasso = 5,0\n\npatamar.1.nome = c5\npatamar.1.cota = 0,0\npatamar.1.vertice = 0,0; 0,0\npatamar.1.vertice = 0,0; 20,0\npatamar.1.vertice = 10,0; 20,0\npatamar.1.vertice = 10,0; 0,0\n",
+        xml.display()
+    );
+    let def = CavaDefinicao::ler(&texto, dir.0.as_path()).unwrap();
+    let res = calcular_cava_definicao(&def, 0.5).unwrap();
+    assert!(res.conferencia.diferenca_relativa < 0.005);
+    let gravado = 2574.4021478914838;
+    assert!(
+        (res.conferencia.volume_fatias_m3 - gravado).abs() <= 1e-9 * gravado,
+        "volume por fatias = {:.10}",
+        res.conferencia.volume_fatias_m3
+    );
 }
