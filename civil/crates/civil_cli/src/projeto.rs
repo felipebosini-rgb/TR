@@ -289,8 +289,8 @@ pub struct ProtecaoDaBarragem {
     pub linha: usize,
     /// Lado do talude (montante ou jusante).
     pub lado: LadoBarragem,
-    /// Espessura vertical da proteção, em m (`> 0`).
-    pub espessura_vertical: f64,
+    /// Espessura perpendicular à face, em m (`> 0`).
+    pub espessura: f64,
     /// Cota mínima de aplicação, em m.
     pub cota_minima: f64,
     /// Nome do material.
@@ -332,6 +332,10 @@ pub struct BarragemDoProjeto {
     pub nome: String,
     /// Nome do alinhamento próprio, se informado (senão usa `Projeto::eixo`).
     pub eixo: Option<String>,
+    /// Superfície de terreno própria (`barragem.<id>.terreno`); `None` = a do projeto.
+    pub terreno: Option<String>,
+    /// Superfície de rocha própria (`barragem.<id>.rocha`); `None` = a do projeto.
+    pub rocha: Option<String>,
     /// Definição da cota da crista (fixa ou por perfil).
     pub crista: CristaDaEnsecadeira,
     /// Largura da crista, em m (`> 0`).
@@ -1618,6 +1622,8 @@ fn ler_zona_ensecadeira(
 const SUBCHAVES_BARRAGEM: &[&str] = &[
     "nome",
     "eixo",
+    "terreno",
+    "rocha",
     "cota_crista",
     "perfil",
     "largura_crista",
@@ -1679,7 +1685,10 @@ fn chave_de_barragem(chave: &str) -> Option<(&str, &str)> {
 }
 
 fn subchave_barragem_de_texto(subchave: &str) -> bool {
-    subchave_ensecadeira_de_texto(subchave) || subchave == "tapete.material"
+    subchave_ensecadeira_de_texto(subchave)
+        || subchave == "tapete.material"
+        || subchave == "terreno"
+        || subchave == "rocha"
 }
 
 fn ler_barragens(
@@ -1690,6 +1699,8 @@ fn ler_barragens(
     for id in &mapa.barragem_ids {
         let ch = |sub: &str| format!("barragem.{id}.{sub}");
         let nome = mapa.texto(&ch("nome")).unwrap_or(id).to_owned();
+        let terreno = mapa.texto(&ch("terreno")).map(str::to_owned);
+        let rocha = mapa.texto(&ch("rocha")).map(str::to_owned);
         if lista.iter().any(|b: &BarragemDoProjeto| b.nome == nome) {
             return Err(ErroProjeto::geral(format!(
                 "nome de barragem repetido: «{nome}»"
@@ -1850,6 +1861,8 @@ fn ler_barragens(
             id: id.clone(),
             nome,
             eixo: mapa.texto(&ch("eixo")).map(str::to_owned),
+            terreno,
+            rocha,
             crista,
             largura_crista,
             afastamento_crista,
@@ -1959,7 +1972,20 @@ fn ler_protecao_barragem(
     linha: usize,
     valor: &str,
 ) -> Result<ProtecaoDaBarragem, ErroProjeto> {
-    const PERMITIDOS: &[&str] = &["lado", "espessura_vertical", "cota_minima", "material"];
+    const PERMITIDOS: &[&str] = &["lado", "espessura", "cota_minima", "material"];
+    let antiga = valor.split(';').any(|parte| {
+        parte
+            .split_once('=')
+            .is_some_and(|(nome, _)| nome.trim() == "espessura_vertical")
+    });
+    if antiga {
+        return Err(ErroProjeto::em(
+            linha,
+            format!(
+                "{chave}: `espessura_vertical` não vale mais: use `espessura` (perpendicular à face)"
+            ),
+        ));
+    }
     let campos = dividir_campos(chave, linha, valor, PERMITIDOS)?;
     let material = campos
         .texto("material")
@@ -1968,7 +1994,7 @@ fn ler_protecao_barragem(
     Ok(ProtecaoDaBarragem {
         linha,
         lado: ler_lado_barragem(&campos)?,
-        espessura_vertical: campos.exigir("espessura_vertical", Dominio::Positivo)?,
+        espessura: campos.exigir("espessura", Dominio::Positivo)?,
         cota_minima: campos.exigir("cota_minima", Dominio::Qualquer)?,
         material,
     })

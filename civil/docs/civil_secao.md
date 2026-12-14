@@ -320,3 +320,26 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   trazem `{ patamar, raios }` e saem no máximo um por tipo e por patamar (`raios` = quantos raios
   deram aquele aviso), na ordem do primeiro raio de cada tipo.
 - Testes: `tests/cava.rs` (C9, C15 a C20) e `tests/cava_avisos.rs` (agregação e texto dos avisos).
+
+## Barragem de aterro (`SecaoTipoBarragemAterro`, `CorredorBarragemAterro`)
+
+- Cálculo por colunas herdado da ensecadeira (integrador exato com soma compensada). Com só os
+  recursos da ensecadeira (T1, sem tapete, polilinha, proteção ou bermas), a seção coincide com
+  `SecaoTipoEnsecadeira` (teste `regressao_t1_identica_a_ensecadeira`).
+- Ordem de preenchimento de cada coluna: proteção superficial primeiro (do topo do talude para
+  baixo, ocupando `teto_resto` até `teto`); depois, de baixo para cima, tapete drenante (acima da
+  linha de limpeza), zonas por medidas, zonas por polilinha e casca, cada um só até `teto_resto`
+  (a proteção ganha de todas as zonas e do tapete).
+- Zona por polilinha: a polilinha é a LINHA DE TOPO da zona (a zona vai da base ocupada até ela).
+  Os x devem ser todos não decrescentes ou todos não crescentes, na ordem digitada (se não crescentes,
+  a lista é invertida). Trecho vertical (mesmo x em dois pontos seguidos) só no primeiro e no último
+  par, como na chaminé `[(1,5; 0), (1,5; 9,5), (3; 9,5), (3; 0)]`. Polilinha fechada não é aceita
+  nesta versão (erro `ForaDaFaixa(Comprimento)`).
+- Bermas: no máximo 6 por lado (`MAX_BERMAS_POR_LADO`, erro `LimiteExcedido`); duas no mesmo lado na
+  mesma cota são recusadas (`TrechosSobrepostos`). Berma na cota da crista ou acima é ignorada nesta
+  seção e gera o aviso `BermaNaCristaOuAcima`; a geometria não muda.
+- Proteção de talude: espessura perpendicular à face (`espessura`), linha interna com juntas em quina
+  (interseção das linhas deslocadas de segmentos vizinhos), cortes verticais na crista e na cota
+  mínima. A proteção ganha das zonas e do tapete; no máximo 1 por lado (`LimiteExcedido`).
+- Testes: `tests/barragem_aterro.rs` (A1 a A8, A10, a3c, a4f, a4g, a8b e B1 a B8) e
+  `civil_volume/tests/barragem_aterro.rs` (A9).

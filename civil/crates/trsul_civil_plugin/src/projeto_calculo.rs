@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use civil_cli::projeto::{CristaDaEnsecadeira, Fonte, Projeto};
 use civil_cli::{
     Entrada, EntradaObra, ErroCli, entrada_do_landxml, entrada_obra_do_landxml,
-    projeto_da_ensecadeira, rotular_superficie_propria,
+    projeto_da_barragem, projeto_da_ensecadeira, rotular_superficie_propria,
 };
 use ocs_plugin_api::host::HostApi;
 
@@ -285,7 +285,7 @@ pub(crate) fn preparar_barragem(
     texto: Option<&str>,
     alvo: Option<&str>,
 ) -> Result<ObraPreparada, String> {
-    let mut projeto = match texto {
+    let projeto = match texto {
         Some(t) => ler_projeto_do_texto(t)?,
         None => ler_projeto_do_desenho(host)?,
     };
@@ -310,6 +310,7 @@ pub(crate) fn preparar_barragem(
         Some(p) => PerfilRequisito::Obrigatorio(Some(p)),
         None => PerfilRequisito::Nenhum,
     };
+    let mut projeto = projeto_da_barragem(&projeto, bar);
     let (fonte, avisos) =
         resolver_fonte_para(host, &mut projeto, nome_eixo.as_deref(), perfil_req)?;
     Ok(ObraPreparada {

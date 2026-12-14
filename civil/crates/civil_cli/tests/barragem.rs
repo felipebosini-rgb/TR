@@ -53,7 +53,7 @@ barragem.principal.tapete.x_fim = 12
 barragem.principal.tapete.espessura = 0.5
 barragem.principal.tapete.material = areia_tapete
 barragem.principal.zona_polilinha.1 = nome=filtro; material=areia_filtro; pontos=1.5:0.5 | 1.5:9.5 | 3.0:9.5 | 3.0:0.5
-barragem.principal.protecao.1 = lado=montante; espessura_vertical=0.6; cota_minima=2; material=rip_rap
+barragem.principal.protecao.1 = lado=montante; espessura=0.6; cota_minima=2; material=rip_rap
 barragem.principal.na_max = 9.0
 barragem.principal.borda_livre_min = 1.5
 ";
@@ -92,4 +92,110 @@ fn erro_quando_barragem_ausente_ou_fora_de_ordem() {
     )
     .unwrap_err();
     assert!(err.mensagem.contains("fora de ordem"), "{}", err);
+}
+
+/// Texto de projeto com uma barragem fixa; `extra` entra no fim (superfícies próprias etc.).
+fn texto_barragem(extra: &str) -> String {
+    format!(
+        "landxml = terreno.xml\nsuperficie.terreno = Terreno\neixo = EixoBarragem\n\
+         estacas.intervalo = 20\nbarragem.principal.nome = Barragem Principal\n\
+         barragem.principal.cota_crista = 10\nbarragem.principal.largura_crista = 6\n\
+         barragem.principal.talude_montante = 2\nbarragem.principal.talude_jusante = 1.5\n\
+         barragem.principal.material_casca = enrocamento\n{extra}"
+    )
+}
+
+fn dir_de_teste(nome: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("civil_cli_barragem_{nome}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("terreno.xml"), xml_terreno_plano(0.0)).unwrap();
+    dir
+}
+
+#[test]
+fn barragem_usa_terreno_proprio_no_calculo() {
+    let dir = dir_de_teste("terreno_proprio");
+    let proj = Projeto::ler(
+        &texto_barragem("barragem.principal.terreno = NAO_EXISTE\n"),
+        &dir,
+    )
+    .unwrap();
+    let erro = civil_cli::corredor_barragem_do_projeto(&proj, None).unwrap_err();
+    assert!(erro.mensagem.contains("NAO_EXISTE"), "{}", erro.mensagem);
+    assert!(
+        erro.mensagem.contains("`barragem.principal.terreno`"),
+        "{}",
+        erro.mensagem
+    );
+    assert!(
+        !erro.mensagem.contains("superficie.terreno"),
+        "{}",
+        erro.mensagem
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn barragem_usa_rocha_propria_no_calculo() {
+    let dir = dir_de_teste("rocha_propria");
+    let proj = Projeto::ler(
+        &texto_barragem("barragem.principal.rocha = NAO_EXISTE_R\n"),
+        &dir,
+    )
+    .unwrap();
+    let erro = civil_cli::corredor_barragem_do_projeto(&proj, None).unwrap_err();
+    assert!(erro.mensagem.contains("NAO_EXISTE_R"), "{}", erro.mensagem);
+    assert!(
+        erro.mensagem.contains("`barragem.principal.rocha`"),
+        "{}",
+        erro.mensagem
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn projeto_da_barragem_troca_so_as_superficies_proprias() {
+    let dir = dir_de_teste("projeto_da_barragem");
+
+    let sem = Projeto::ler(&texto_barragem(""), &dir).unwrap();
+    let p = civil_cli::projeto_da_barragem(&sem, &sem.barragens[0]);
+    assert_eq!(p.superficie_terreno, "Terreno");
+    assert_eq!(p.superficie_rocha, None);
+
+    let com = Projeto::ler(
+        &texto_barragem("barragem.principal.terreno = OUTRO\nbarragem.principal.rocha = ROCHA2\n"),
+        &dir,
+    )
+    .unwrap();
+    let p = civil_cli::projeto_da_barragem(&com, &com.barragens[0]);
+    assert_eq!(p.superficie_terreno, "OUTRO");
+    assert_eq!(p.superficie_rocha.as_deref(), Some("ROCHA2"));
+
+    let so_rocha = Projeto::ler(
+        &texto_barragem("superficie.rocha = Rocha\nbarragem.principal.rocha = ROCHA2\n"),
+        &dir,
+    )
+    .unwrap();
+    let p = civil_cli::projeto_da_barragem(&so_rocha, &so_rocha.barragens[0]);
+    assert_eq!(p.superficie_terreno, "Terreno");
+    assert_eq!(p.superficie_rocha.as_deref(), Some("ROCHA2"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn espessura_vertical_nao_vale_mais_erro_com_a_linha() {
+    // A linha 11 é a primeira depois do cabeçalho da barragem de `texto_barragem`.
+    let texto = texto_barragem(
+        "barragem.principal.protecao.1 = lado=montante; espessura_vertical=0.6; cota_minima=2; material=rip_rap\n",
+    );
+    let err = Projeto::ler(&texto, Path::new(".")).unwrap_err();
+    assert_eq!(err.linha, Some(11), "{err:?}");
+    assert!(err.mensagem.contains("espessura_vertical"), "{err:?}");
+    assert!(
+        err.mensagem
+            .contains("`espessura_vertical` não vale mais: use `espessura` (perpendicular à face)"),
+        "{err:?}"
+    );
 }
