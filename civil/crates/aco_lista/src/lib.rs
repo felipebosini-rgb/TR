@@ -134,7 +134,7 @@ fn decodificar_iso_8859_1(texto: &str) -> String {
 }
 
 /// Uma posição consolidada na lista de ferros (`N1..Nn`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PosicaoLista {
     /// Número da posição (`1` corresponde a `N1`).
     pub pos: u32,
@@ -160,6 +160,11 @@ pub struct PosicaoLista {
     pub c_unt_modelo_cm: Option<u32>,
     /// Bitola original do modelo antes do ajuste, quando alterada.
     pub bitola_modelo: Option<Bitola>,
+    /// Eixo 3D das barras da posição: uma polilinha por barra, em metros, nas coordenadas de mapa
+    /// quando o IFC tem georreferência (`IfcMapConversion` / `ePSet_MapConversion`); senão nas
+    /// coordenadas do IFC (mundo, depois da cadeia de placements e da unidade). Vazio = sem eixo
+    /// legível.
+    pub eixos: Vec<Vec<[f64; 3]>>,
 }
 
 impl PosicaoLista {
@@ -350,11 +355,12 @@ fn mesclar_par(
         quant_modelo,
         c_unt_modelo_cm,
         bitola_modelo,
+        eixos: nova.eixos.clone(),
     }
 }
 
 /// Lista consolidada de posições de armadura e seus avisos.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ListaDeFerros {
     /// Posições da lista, com numeração estável `N1..Nn`.
     pub posicoes: Vec<PosicaoLista>,
@@ -410,6 +416,7 @@ impl ListaDeFerros {
             quant_modelo: None,
             c_unt_modelo_cm: None,
             bitola_modelo: None,
+            eixos: Vec::new(),
         });
         Ok(prox)
     }
@@ -687,6 +694,7 @@ impl ListaDeFerros {
                         quant_modelo: None,
                         c_unt_modelo_cm: None,
                         bitola_modelo: None,
+                        eixos: n.eixos.clone(),
                     });
                 }
             }
@@ -721,6 +729,7 @@ mod testes {
                     quant_modelo: None,
                     c_unt_modelo_cm: None,
                     bitola_modelo: None,
+                    eixos: Vec::new(),
                 },
                 PosicaoLista {
                     pos: 2,
@@ -735,6 +744,7 @@ mod testes {
                     quant_modelo: None,
                     c_unt_modelo_cm: None,
                     bitola_modelo: None,
+                    eixos: Vec::new(),
                 },
             ],
             avisos: Vec::new(),
@@ -1412,6 +1422,7 @@ END-ISO-10303-21;
             quant_modelo: None,
             c_unt_modelo_cm: None,
             bitola_modelo: None,
+            eixos: Vec::new(),
         }
     }
 
@@ -1597,6 +1608,7 @@ END-ISO-10303-21;
             ajustada: true,
             bitola: Bitola::D10,
             bitola_modelo: Some(Bitola::D12_5),
+            eixos: Vec::new(),
             ..p_mescla(7, Bitola::D10, 300, "17", 20, &[('A', 50), ('B', 100)])
         }]);
         let nova = nova_de(vec![p_mescla(
@@ -1626,6 +1638,7 @@ END-ISO-10303-21;
             c_unt_modelo_cm: Some(185),
             bitola: Bitola::D8,
             bitola_modelo: Some(Bitola::D10),
+            eixos: Vec::new(),
             ..p_mescla(3, Bitola::D8, 190, "16", 40, &[('A', 56), ('B', 78)])
         }]);
         let nova = nova_de(vec![p_mescla(
@@ -1699,5 +1712,36 @@ END-ISO-10303-21;
         assert_eq!(m.posicoes[0].quantidade, 3);
         assert_eq!(m.posicoes[1].quantidade, 12);
         assert_eq!(rel.mensagens, vec!["N3: posição nova (Ø10 C=200)"]);
+    }
+
+    #[test]
+    fn mescla_eixo_vem_sempre_da_lista_nova() {
+        let eixo_velho = vec![vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]];
+        let eixo_novo = vec![vec![[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]]];
+        let eixo_nova_pos = vec![vec![[0.5, 0.5, 0.5], [0.6, 0.6, 0.6]]];
+        let mut casada_antiga = p_mescla(1, Bitola::D10, 200, "00", 3, &[('A', 200)]);
+        casada_antiga.eixos = eixo_velho;
+        let avulsa = PosicaoLista {
+            avulsa: true,
+            ..p_mescla(2, Bitola::D12_5, 100, "00", 1, &[])
+        };
+        let antiga = nova_de(vec![casada_antiga, avulsa]);
+        let mut casada_nova = p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)]);
+        casada_nova.eixos = eixo_novo.clone();
+        let mut sem_par = p_mescla(2, Bitola::D16, 50, "00", 2, &[]);
+        sem_par.eixos = eixo_nova_pos.clone();
+        let nova = nova_de(vec![casada_nova, sem_par]);
+        let (m, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 2, 3]);
+        assert_eq!(m.posicoes[0].eixos, eixo_novo, "casada leva o eixo novo");
+        assert!(m.posicoes[1].avulsa);
+        assert!(
+            m.posicoes[1].eixos.is_empty(),
+            "avulsa mantém o seu (vazio)"
+        );
+        assert_eq!(
+            m.posicoes[2].eixos, eixo_nova_pos,
+            "posição nova leva o seu"
+        );
     }
 }

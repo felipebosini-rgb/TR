@@ -859,6 +859,7 @@ mod testes {
             quant_modelo: None,
             c_unt_modelo_cm: None,
             bitola_modelo: None,
+            eixos: Vec::new(),
         }
     }
 

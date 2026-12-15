@@ -46,7 +46,10 @@ pub(crate) const COMANDO_CHAMADAS: &str = "TRS_CHAMADAS";
 
 /// Nome do XRecord dentro do dicionário `TRSUL_CIVIL`.
 pub(crate) const NOME_XRECORD: &str = "ARMADURAS";
-const VERSAO_ESQUEMA: i16 = 1;
+/// Esquema atual: `E|` (eixo 3D das barras) logo depois de cada `P|` com eixo.
+const VERSAO_ESQUEMA: i16 = 2;
+/// Esquema anterior, ainda lido (sem linhas `E|`).
+const VERSAO_ESQUEMA_ANTIGO: i16 = 1;
 
 /// Camada do quadro da lista de ferros.
 pub(crate) const CAMADA_QUADRO: &str = "TRS-ARMADURA-QUADRO";
@@ -250,6 +253,30 @@ fn parse_opt_bitola(s: &str) -> Result<Option<Bitola>, String> {
     }
 }
 
+/// Lê `x,y,z;x,y,z;...` (metros) de uma linha `E|`. Ponto sem três coordenadas ou não finito é erro.
+fn parsear_eixo(texto: &str) -> Result<Vec<[f64; 3]>, String> {
+    texto
+        .split(';')
+        .map(|ponto| {
+            let coords: Vec<&str> = ponto.split(',').collect();
+            let [x, y, z] = coords.as_slice() else {
+                return Err(format!("ponto de eixo sem 3 coordenadas: «{ponto}»"));
+            };
+            let mut valores = [0.0_f64; 3];
+            for (destino, texto_coord) in valores.iter_mut().zip([x, y, z]) {
+                let valor = texto_coord
+                    .parse::<f64>()
+                    .map_err(|_| format!("coordenada inválida no eixo: «{ponto}»"))?;
+                if !valor.is_finite() {
+                    return Err(format!("coordenada não finita no eixo: «{ponto}»"));
+                }
+                *destino = valor;
+            }
+            Ok(valores)
+        })
+        .collect()
+}
+
 /// Converte uma [`ListaDeFerros`] para entradas do XRecord `ARMADURAS`.
 pub(crate) fn lista_para_entradas(lista: &ListaDeFerros) -> Vec<XRecordEntry> {
     let mut entradas = Vec::with_capacity(1 + lista.posicoes.len() + lista.avisos.len());
@@ -271,6 +298,16 @@ pub(crate) fn lista_para_entradas(lista: &ListaDeFerros) -> Vec<XRecordEntry> {
             opt_bitola_str(p.bitola_modelo),
         );
         entradas.push(XRecordEntry::string(1, linha));
+        for eixo in &p.eixos {
+            let pontos: Vec<String> = eixo
+                .iter()
+                .map(|&[x, y, z]| format!("{x:.4},{y:.4},{z:.4}"))
+                .collect();
+            entradas.push(XRecordEntry::string(
+                1,
+                format!("E|{}|{}", p.pos, pontos.join(";")),
+            ));
+        }
     }
     for aviso in &lista.avisos {
         let limpo = aviso.replace(['\r', '\n'], " ");
@@ -285,10 +322,10 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
         return Err("XRecord de armaduras vazio".to_owned());
     };
     match (primeira.code, &primeira.value) {
-        (70, XRecordValue::Int16(v)) if *v == VERSAO_ESQUEMA => {}
+        (70, XRecordValue::Int16(v)) if *v == VERSAO_ESQUEMA || *v == VERSAO_ESQUEMA_ANTIGO => {}
         (70, XRecordValue::Int16(v)) => {
             return Err(format!(
-                "esquema de armaduras {v} desconhecido (esperado {VERSAO_ESQUEMA})"
+                "esquema de armaduras {v} desconhecido (esperado {VERSAO_ESQUEMA_ANTIGO} ou {VERSAO_ESQUEMA})"
             ));
         }
         _ => return Err("XRecord de armaduras sem versão (código 70)".to_owned()),
@@ -301,6 +338,22 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
         };
         if let Some(aviso) = texto.strip_prefix("A|") {
             lista.avisos.push(aviso.to_owned());
+            continue;
+        }
+        if let Some(eixo) = texto.strip_prefix("E|") {
+            let (pos_txt, pontos_txt) = eixo
+                .split_once('|')
+                .ok_or_else(|| format!("registro de eixo inválido: «{texto}»"))?;
+            let pos = pos_txt
+                .parse::<u32>()
+                .map_err(|_| format!("posição inválida no eixo: «{texto}»"))?;
+            let barra = parsear_eixo(pontos_txt)?;
+            let posicao = lista
+                .posicoes
+                .iter_mut()
+                .find(|p| p.pos == pos)
+                .ok_or_else(|| format!("eixo de N{pos} antes da própria posição"))?;
+            posicao.eixos.push(barra);
             continue;
         }
         let Some(resto) = texto.strip_prefix("P|") else {
@@ -351,6 +404,7 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
             quant_modelo,
             c_unt_modelo_cm,
             bitola_modelo,
+            eixos: Vec::new(),
         });
     }
     Ok(lista)
@@ -1654,6 +1708,121 @@ END-ISO-10303-21;
             formato: formato.to_owned(),
             parametros_cm: params,
         }
+    }
+
+    const TOL_XRECORD_M: f64 = 0.5e-4;
+
+    fn posicao_com_eixos(pos: u32, eixos: Vec<Vec<[f64; 3]>>) -> aco_lista::PosicaoLista {
+        aco_lista::PosicaoLista {
+            pos,
+            aco: aco_lista::Aco::CA50,
+            bitola: aco_lista::Bitola::D10,
+            quantidade: 2,
+            c_unt_cm: 150,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 150)],
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+            eixos,
+        }
+    }
+
+    /// Linha `P|` de uma posição (sem eixo), tirada da própria gravação.
+    fn linha_p(pos: u32) -> String {
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![posicao_com_eixos(pos, Vec::new())],
+            avisos: Vec::new(),
+        };
+        match &lista_para_entradas(&lista)[1].value {
+            XRecordValue::String(texto) => texto.clone(),
+            _ => panic!("linha P esperada"),
+        }
+    }
+
+    fn entradas_com(linhas: &[&str]) -> Vec<XRecordEntry> {
+        let mut entradas = vec![XRecordEntry::int16(70, VERSAO_ESQUEMA)];
+        entradas.extend(
+            linhas
+                .iter()
+                .map(|l| XRecordEntry::string(1, (*l).to_owned())),
+        );
+        entradas
+    }
+
+    #[test]
+    fn xrecord_eixo_vai_e_volta_com_utm() {
+        let barra_a = vec![
+            [500000.1234, 7500000.5678, 12.3456],
+            [500_001.0, 7_500_002.25, 12.0],
+        ];
+        let barra_b = vec![[500_000.0, 7_500_000.0, 0.5], [500_000.0, 7_500_003.0, 0.5]];
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![posicao_com_eixos(1, vec![barra_a.clone(), barra_b.clone()])],
+            avisos: Vec::new(),
+        };
+        let entradas = lista_para_entradas(&lista);
+        let linhas_e = entradas
+            .iter()
+            .filter(|e| matches!(&e.value, XRecordValue::String(t) if t.starts_with("E|")))
+            .count();
+        assert_eq!(linhas_e, 2, "uma linha E| por barra");
+        assert!(matches!(entradas[0].value, XRecordValue::Int16(2)));
+
+        let volta = entradas_para_lista(&entradas).expect("leitura do esquema 2");
+        let eixos = &volta.posicoes[0].eixos;
+        assert_eq!(eixos.len(), 2);
+        for (lido, esperado) in eixos.iter().zip([barra_a, barra_b]) {
+            assert_eq!(lido.len(), esperado.len());
+            for (p, q) in lido.iter().zip(esperado.iter()) {
+                for k in 0..3 {
+                    assert!((p[k] - q[k]).abs() <= TOL_XRECORD_M, "{p:?} != {q:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xrecord_esquema_1_sem_eixo_ainda_le() {
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![posicao_com_eixos(1, Vec::new())],
+            avisos: Vec::new(),
+        };
+        let mut entradas = lista_para_entradas(&lista);
+        entradas[0] = XRecordEntry::int16(70, VERSAO_ESQUEMA_ANTIGO);
+        let volta = entradas_para_lista(&entradas).expect("esquema 1 ainda lido");
+        assert_eq!(volta.posicoes.len(), 1);
+        assert!(volta.posicoes[0].eixos.is_empty());
+    }
+
+    #[test]
+    fn xrecord_eixo_ruim_da_erro_com_mensagem() {
+        let p1 = linha_p(1);
+        let antes_da_posicao = entradas_com(&["E|1|1.0,2.0,3.0;4.0,5.0,6.0", &p1]);
+        let erro = entradas_para_lista(&antes_da_posicao).expect_err("eixo antes da posição");
+        assert!(erro.contains("antes da própria posição"), "{erro}");
+
+        let sem_pos = entradas_com(&[&p1, "E|7|1.0,2.0,3.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&sem_pos).expect_err("posição inexistente");
+        assert!(erro.contains("N7"), "{erro}");
+
+        let duas_coords = entradas_com(&[&p1, "E|1|1.0,2.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&duas_coords).expect_err("ponto com 2 coordenadas");
+        assert!(erro.contains("sem 3 coordenadas"), "{erro}");
+
+        let nao_finito = entradas_com(&[&p1, "E|1|1.0,NaN,3.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&nao_finito).expect_err("coordenada NaN");
+        assert!(erro.contains("não finita"), "{erro}");
+
+        let quatro_coords = entradas_com(&[&p1, "E|1|1.0,2.0,3.0,4.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&quatro_coords).expect_err("ponto com 4 coordenadas");
+        assert!(erro.contains("sem 3 coordenadas"), "{erro}");
+
+        let pos_ruim = entradas_com(&[&p1, "E|x|1.0,2.0,3.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&pos_ruim).expect_err("posição não numérica");
+        assert!(erro.contains("posição inválida"), "{erro}");
     }
 
     #[test]
