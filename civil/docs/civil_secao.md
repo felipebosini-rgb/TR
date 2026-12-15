@@ -328,8 +328,28 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   os raios de borda.
 - Montagem e envoltória: onde `zf > terreno(q) + tol::COMPRIMENTO`, o talude não é montado e
   sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
-  `ligar` geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
+  ligação por lance geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
   `civil_superficie::envoltoria_inferior`.
+- Ligação por lance (`ligar_por_lance`, `raios_extras`, `monta_sequencia`, `liga_sequencia`): dois raios
+  vizinhos são ligados pelos rótulos de crista e de pé, lance a lance, e não pela fração do comprimento
+  total do raio (`corredor::ligar`, que não mudou). Quando os rótulos mudam entre raios vizinhos (um raio
+  aflora num talude e o outro passa da berma), entram raios extras entre eles: com prefixo, o raio que
+  corta no vértice que aflora (R-) e o raio um degrau de `tol::DEGRAU_TIN` adiante (R+); sem prefixo, raios
+  a cada 0,05 m (`VAO_MINIMO_RAIOS`). A bisseção do afloramento para quando o intervalo chega a
+  `PRECISAO_AFLORAMENTO` (1e-9 m de planta, abaixo de `tol::SOLDA_PLANTA`) ou após `PASSOS_AFLORAMENTO`
+  (60) passos, o que vier antes. Falha de `montar` num extra tira só aquele extra (sem erro). Os extras
+  não entram em `raios()` nem nos avisos, e entram na sequência de cristas e pés. No leque, `t` é o ângulo
+  em radianos e o vão em metros é Δθ · alcance. Não há filtro de vértice escondido: a escavação não afunda
+  abaixo do modelo de raios e sobe até 0,003 m com flecha 0,002 (até 0,06 m com flecha 0,05, corda do leque).
+  Medido contra o oráculo de campo com contorno (L e LAGUDO, terreno inclinado, grade de 0,25 m): afunda
+  0,000 m; sobe 0,0020 m (L) e 0,0023 m (LAGUDO) com flecha 0,002, e 0,046 m (L) e 0,056 m (LAGUDO) com
+  flecha 0,05. Em I8 (rocha 1:1, igual ao solo), a troca de regime sem troca de assinatura faz uma dobra
+  na berma que sobe até 0,13 m (revisão 1, D4): ainda não tratada. As faixas de 1 mm do afloramento ficam
+  conformes porque a malha é refeita por CDT
+  (`refazer_malha`). Na varredura de 120 casos (`sonda varre`), 120 de 120 são aceitos pela base, sem
+  junção em T nem aresta cruzando. Junções em T ainda podem aparecer em cava
+  com canto côncavo em encosta, porque dependem da envoltória. O volume de dois patamares (DUPLO e DUPLO_L,
+  em terreno ondulado e plano) é calculado sem `AreaInconsistente` (`civil_volume/tests/cava_ingreme.rs`, D8).
 - Arco em cordas (`contorno.rs`, `cordas_da_polilinha(vertices, fechada, flecha)`): cada trecho com
   bulge `b` vira cordas pela mesma regra do leque, `n = teto(θ / (2 · acos(1 − flecha / R)) − tol::ANGULO)`,
   com `R = c (1 + b²) / (4 |b|)` e `θ = 4 atan |b|`, mínimo 1. Arco com sagita `b·c/2 ≤ flecha` vira uma
@@ -393,7 +413,10 @@ as linhas (`trsul_civil_plugin.md`, seção da cava).
   limpo, sem vértices a menos de cerca de 1 m. Entalhe côncavo raso (vértice a 0,5 m da aresta, giro de
   5,7°) fecha em anel (teste `l4c_entalhe_raso_um_anel_por_rotulo`).
 - Testes: `tests/cava_lances.rs` (L1 a L7, L4b, L4c, T2 a T5) e os unitários `testes_lances` em `src/cava.rs`
-  (L8, empate, janela, cruzamento, bisseção, junção, anel, pedaço de 1 cm).
+  (L8, empate, janela, cruzamento, bisseção, junção, anel, pedaço de 1 cm). Ligação por lance: `tests/cava_ingreme.rs`
+  (I4 sem afundar em I1, I2, L e LAGUDO; I6 raios e avisos; I7 linhas; D1 em L) e os unitários de
+  `src/cava.rs`; volumes em `civil_volume/tests/cava_ingreme.rs` (I1 a I3, I8, I9 com rocha 1:4, D8 dois
+  patamares e B07 raio vazio). Base real: `trsul_civil_plugin/src/cava_testes_ingreme.rs`.
 
 ## Barragem de aterro (`SecaoTipoBarragemAterro`, `CorredorBarragemAterro`)
 
