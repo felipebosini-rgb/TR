@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 civil_base = { path = "../civil_base" }
+spade = { version = "=2.15.1" }

@@ -417,3 +417,146 @@ fn g14_g2_sem_juncao_em_t_e_contorno_da_uniao() {
     assert_eq!(av.tin, AvisosTin::default());
     assert!((area(&colada) - 10200.0).abs() <= 1e-6);
 }
+
+#[test]
+fn g15_degrau_nao_vale_na_colagem() {
+    // Reprodução do achado 1 da revisão Opus 1 (`sonda_degrau_colagem.rs`). Terreno plano z = 0 com
+    // (3; 0) e (6; 0) na aresta (0; 0)-(10; 0) do triângulo de cima (junção em T própria, como as
+    // curvas de nível colineares do C2). Escavação plana z = 1 cobrindo x >= 8: a borda passa pelo
+    // ponto (8; 0), que recebe a cota 1. Fora da escavação o terreno tem de valer 0 em (3; 0) e (6; 0);
+    // com degrau na colagem, a rampa daria 0,375 e 0,75.
+    let o = origem(0.0, 0.0);
+    let p = |x: f64, y: f64, z: f64| Ponto3::novo(x, y, z);
+    let pts = [
+        p(0.0, 0.0, 0.0),
+        p(10.0, 0.0, 0.0),
+        p(5.0, 5.0, 0.0),
+        p(3.0, 0.0, 0.0),
+        p(6.0, 0.0, 0.0),
+        p(5.0, -5.0, 0.0),
+    ];
+    let faces = [[0, 1, 2], [0, 5, 3], [3, 5, 4], [4, 5, 1]];
+    let (terreno, _) = Tin::de_triangulos(o, &pts, &faces).unwrap();
+    let e = [p(8.0, -1.0, 1.0), p(12.0, -1.0, 1.0), p(8.0, 3.0, 1.0)];
+    let (escavacao, _) = Tin::de_triangulos(o, &e, &[[0, 1, 2]]).unwrap();
+    let (tf, av) = colar(&terreno, &escavacao).unwrap();
+    for x in [3.0, 6.0] {
+        let z = cota_local(&tf, x, 0.0);
+        assert!(z.abs() <= 1e-9, "terreno final em ({x}; 0) = {z}");
+    }
+    conforme(&tf).unwrap();
+    assert_eq!(av.juncoes_restantes, 0);
+}
+
+/// Mesmo verificador de `tests/envoltoria.rs` (cópia): pontos de mesma planta com a mesma cota;
+/// triângulo com área2 acima de `tol::FORMA_TRIANGULO` vezes o maior lado²; aresta dirigida única;
+/// nenhuma aresta sem par com ponto da malha a até `tol::SOLDA_PLANTA` do seu interior.
+fn conforme(tin: &civil_superficie::Tin) -> Result<(), String> {
+    type Bits = (u64, u64);
+    let bits = |p: Ponto2| (p.x.to_bits(), p.y.to_bits());
+    let mut cota_de: std::collections::HashMap<Bits, u64> = Default::default();
+    let mut dirigidas: HashSet<(Bits, Bits)> = HashSet::new();
+    let mut arestas: Vec<(Ponto2, Ponto2)> = Vec::new();
+    let mut pontos: Vec<Ponto2> = Vec::new();
+    for t in tin.triangulos() {
+        let [a, b, c] = t;
+        let (pa, pb, pc) = (a.xy(), b.xy(), c.xy());
+        let dobro = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+        let d2 = |p: Ponto2, q: Ponto2| (q.x - p.x).powi(2) + (q.y - p.y).powi(2);
+        let maior2 = d2(pa, pb).max(d2(pb, pc)).max(d2(pc, pa));
+        if dobro.is_nan() || dobro <= tol::FORMA_TRIANGULO * maior2 {
+            return Err(format!("triângulo degenerado ou horário: {t:?}"));
+        }
+        for p in t {
+            match cota_de.get(&bits(p.xy())) {
+                Some(&z) if z != p.z.to_bits() => {
+                    return Err(format!("mesma planta, cotas diferentes: {p:?}"));
+                }
+                Some(_) => {}
+                None => {
+                    cota_de.insert(bits(p.xy()), p.z.to_bits());
+                    pontos.push(p.xy());
+                }
+            }
+        }
+        for (u, v) in [(pa, pb), (pb, pc), (pc, pa)] {
+            if !dirigidas.insert((bits(u), bits(v))) {
+                return Err(format!("aresta dirigida repetida: {u:?} -> {v:?}"));
+            }
+            arestas.push((u, v));
+        }
+    }
+    for &(u, v) in &arestas {
+        if dirigidas.contains(&(bits(v), bits(u))) {
+            continue;
+        }
+        let (ex, ey) = (v.x - u.x, v.y - u.y);
+        let l2 = ex * ex + ey * ey;
+        for &p in &pontos {
+            if bits(p) == bits(u) || bits(p) == bits(v) {
+                continue;
+            }
+            let s = ((p.x - u.x) * ex + (p.y - u.y) * ey) / l2;
+            if s <= 0.0 || s >= 1.0 {
+                continue;
+            }
+            let (px, py) = (u.x + s * ex - p.x, u.y + s * ey - p.y);
+            if (px * px + py * py).sqrt() <= tol::SOLDA_PLANTA {
+                return Err(format!(
+                    "aresta sem par com ponto no interior: {u:?} -> {v:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// X7 (achado 3 da revisão Opus 2): `juncoes_resolvidas` na colagem é as quebras partidas mais os
+/// vértices de cruzamento. Este caso não tem cruzamento e dá 7 partições; o cruzamento está no teste
+/// `x7_base_sobreposta_conta_cruzamentos_alem_das_particoes`, logo abaixo.
+#[test]
+fn g16_juncoes_resolvidas_conta_quebras_partidas_mais_cruzamentos() {
+    let o = origem(0.0, 0.0);
+    let p = |x: f64, y: f64, z: f64| Ponto3::novo(x, y, z);
+    let pts = [
+        p(0.0, 0.0, 0.0),
+        p(10.0, 0.0, 0.0),
+        p(5.0, 5.0, 0.0),
+        p(3.0, 0.0, 0.0),
+        p(6.0, 0.0, 0.0),
+        p(5.0, -5.0, 0.0),
+    ];
+    let faces = [[0, 1, 2], [0, 5, 3], [3, 5, 4], [4, 5, 1]];
+    let (terreno, _) = Tin::de_triangulos(o, &pts, &faces).unwrap();
+    let e = [p(8.0, -1.0, 1.0), p(12.0, -1.0, 1.0), p(8.0, 3.0, 1.0)];
+    let (escavacao, _) = Tin::de_triangulos(o, &e, &[[0, 1, 2]]).unwrap();
+    let (_tf, av) = colar(&terreno, &escavacao).unwrap();
+    assert_eq!(av.juncoes_resolvidas, 7, "{av:?}");
+}
+
+/// X7 (achado 1a da revisão Opus 3): a base sobreposta é proposital. `colar` não corta a base contra
+/// ela mesma: os dois triângulos que se cruzam (z = x + y, o M6 de `malha.rs`) entram como estão, e a
+/// escavação fica longe, em (100, 100). O 4 = 2 partições + 2 cruzamentos. Um contador que deixe de
+/// somar os cruzamentos dá 2 e este teste cai (medido pelo revisor).
+#[test]
+fn x7_base_sobreposta_conta_cruzamentos_alem_das_particoes() {
+    let o = origem(0.0, 0.0);
+    let p = |x: f64, y: f64| Ponto3::novo(x, y, x + y);
+    let pts = [
+        p(0.0, 0.0),
+        p(4.0, 0.0),
+        p(0.0, 4.0),
+        p(1.0, -1.0),
+        p(3.0, 1.0),
+        p(1.0, 3.0),
+    ];
+    let (base, _) = Tin::de_triangulos(o, &pts, &[[0, 1, 2], [3, 4, 5]]).unwrap();
+    let e = [
+        Ponto3::novo(100.0, 100.0, 1.0),
+        Ponto3::novo(101.0, 100.0, 1.0),
+        Ponto3::novo(100.0, 101.0, 1.0),
+    ];
+    let (esc, _) = Tin::de_triangulos(o, &e, &[[0, 1, 2]]).unwrap();
+    let (_tf, av) = colar(&base, &esc).unwrap();
+    assert_eq!(av.juncoes_resolvidas, 4, "{av:?}");
+}

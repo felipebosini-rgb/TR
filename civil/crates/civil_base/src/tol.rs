@@ -1,7 +1,8 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
 //! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], [`RELATIVA_TESTE`],
-//! [`RELATIVA_AREA`] e [`RELATIVA_METODOS`], que são adimensionais.
+//! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`] e [`FOLGA_BARICENTRICA`], que são
+//! adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -36,7 +37,9 @@ pub const RELATIVA_TESTE: f64 = 1e-9;
 pub const RELATIVA_AREA: f64 = 1e-4;
 /// Distância em planta, em metros, abaixo da qual dois pontos de uma TIN montada por recorte
 /// viram um só (o mesmo ponto calculado duas vezes, que difere por arredondamento). 0,1 µm: as
-/// interseções do recorte erram até ~1e-8 m em coordenadas locais de centenas de metros.
+/// interseções do recorte erram até ~1e-8 m em coordenadas locais de centenas de metros. Vale
+/// também para a solda e a partição da malha refeita da colagem (`civil_superficie::malha`): um
+/// vértice a mais de 0,1 µm de uma quebra não a parte, e fica na lasca que a sopa já tinha.
 pub const SOLDA_PLANTA: f64 = 1e-7;
 /// Afastamento em planta, em metros, que a TIN de escavação dá a um trecho vertical da linha de
 /// superfície (degrau do revestimento ou talude vertical), para não ter dois pontos na mesma
@@ -53,6 +56,15 @@ pub const RELATIVA_METODOS: f64 = 5e-3;
 /// Tolerância de inclinação (H:V, adimensional e absoluta): dois trechos de lance com H:V diferindo
 /// até isto contam como o mesmo talude na classificação de crista e pé (`civil_secao::cava`).
 pub const HV: f64 = 1e-6;
+/// Área em planta, em metros quadrados, abaixo da qual um furo fechado da malha refeita é
+/// preenchido (sobra de recorte). Os furos medidos na cava ficam até 6,4e-6 m².
+pub const AREA_FURO: f64 = 1e-4;
+/// Razão adimensional: triângulo com `|área2| ≤ FORMA_TRIANGULO · maior lado²` é degenerado. É a
+/// mesma regra que a base aplica ao recusar a superfície (`add_tin_surface_from_triangles`).
+pub const FORMA_TRIANGULO: f64 = 1e-12;
+/// Folga adimensional das coordenadas baricêntricas ao localizar um ponto num triângulo da sopa
+/// (cota de vértice novo de cruzamento e centróide das faces da malha refeita).
+pub const FOLGA_BARICENTRICA: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

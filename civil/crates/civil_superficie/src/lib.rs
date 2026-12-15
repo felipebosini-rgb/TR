@@ -37,6 +37,7 @@ mod corte;
 mod envoltoria;
 mod grade;
 mod integracao;
+mod malha;
 mod soma;
 mod tin;
 

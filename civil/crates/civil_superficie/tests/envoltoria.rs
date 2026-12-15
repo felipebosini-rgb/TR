@@ -265,11 +265,16 @@ fn e6_giro_33_3_e_deslocamento() {
 
 #[test]
 fn e7_ordem_invertida() {
+    // O 2º quadrado cobre [0, 20]² (antes [2, 18]²): com [2, 18]² a sopa tinha uma parede vertical
+    // de 0,23 m na borda dele, que uma TIN conforme não representa; a rampa então dependia da
+    // sopa vizinha e da ordem de entrada. Com os três planos cobrindo o quadrado inteiro, a
+    // envoltória é contínua e a asserção mede só a ordem de entrada. A versão com a parede fica
+    // em `e7b_parede_vertical_so_longe_da_borda` (regra do degrau, malha.rs passo e).
     let mut tris = Vec::new();
     tris.extend(quadrado_tris(0.0, 0.0, 20.0, 20.0, |x, y| {
         10.0 + 0.3 * x + 0.1 * y
     }));
-    tris.extend(quadrado_tris(2.0, 2.0, 18.0, 18.0, |x, y| {
+    tris.extend(quadrado_tris(0.0, 0.0, 20.0, 20.0, |x, y| {
         18.0 - 0.2 * x - 0.2 * y
     }));
     tris.extend(quadrado_tris(0.0, 0.0, 20.0, 20.0, |_, _| 13.5));
@@ -293,6 +298,64 @@ fn e7_ordem_invertida() {
             );
         }
     }
+}
+
+/// Distância de `p` à borda do quadrado [lo, hi]² (dentro), ou ao quadrado (fora).
+fn distancia_a_borda_do_quadrado(p: Ponto2, lo: f64, hi: f64) -> f64 {
+    let dentro = (lo..=hi).contains(&p.x) && (lo..=hi).contains(&p.y);
+    if dentro {
+        (p.x - lo).min(hi - p.x).min(p.y - lo).min(hi - p.y)
+    } else {
+        let dx = (lo - p.x).max(0.0).max(p.x - hi);
+        let dy = (lo - p.y).max(0.0).max(p.y - hi);
+        dx.hypot(dy)
+    }
+}
+
+#[test]
+fn e7b_parede_vertical_so_longe_da_borda() {
+    // E7 com o 2º quadrado em [2, 18]²: a sua borda é um degrau vertical de 0,23 m (o plano de
+    // fora vale 13,5 e o quadrado vale 13,267 em (5,667; 18)). Uma TIN conforme não representa
+    // parede: a rampa cai nos triângulos vizinhos da sopa, e esses mudam com a ordem de entrada
+    // (diferença de 0,10 a 0,12 m em (3; 19)). Por isso a igualdade das duas ordens só vale longe
+    // da borda, a mais de 3 m. Dentro de [0, 20]² (a sopa) nenhum ponto de [2, 18]² fica a mais de
+    // 3 m de fora da borda, então a faixa de fora é vazia nesta grade.
+    let mut tris = Vec::new();
+    tris.extend(quadrado_tris(0.0, 0.0, 20.0, 20.0, |x, y| {
+        10.0 + 0.3 * x + 0.1 * y
+    }));
+    tris.extend(quadrado_tris(2.0, 2.0, 18.0, 18.0, |x, y| {
+        18.0 - 0.2 * x - 0.2 * y
+    }));
+    tris.extend(quadrado_tris(0.0, 0.0, 20.0, 20.0, |_, _| 13.5));
+
+    let mut inv = tris.clone();
+    inv.reverse();
+
+    let (t1, _) = envoltoria_inferior(origem_zero(), &tris).unwrap();
+    let (t2, _) = envoltoria_inferior(origem_zero(), &inv).unwrap();
+    sem_sobreposicao(&t1);
+    sem_sobreposicao(&t2);
+    conforme(&t1).unwrap();
+    conforme(&t2).unwrap();
+
+    let mut longe = 0;
+    for ix in 1..20 {
+        for iy in 1..20 {
+            let p = Ponto2::novo(ix as f64, iy as f64);
+            if distancia_a_borda_do_quadrado(p, 2.0, 18.0) <= 3.0 {
+                continue;
+            }
+            longe += 1;
+            let z1 = t1.cota(p).unwrap();
+            let z2 = t2.cota(p).unwrap();
+            assert!(
+                (z1 - z2).abs() <= tol::COMPRIMENTO,
+                "em {p:?}: {z1} != {z2}"
+            );
+        }
+    }
+    assert!(longe > 0);
 }
 
 #[test]
@@ -508,6 +571,69 @@ fn e12_entradas_ruins() {
 
 /// Pares de triângulos (em planta) cuja interseção tem área maior que `1e-12` m² (recorte
 /// convexo de Sutherland-Hodgman; o auxiliar é o mesmo do teste de `civil_secao`).
+/// Conformidade (como o verificador de `malha.rs`): pontos de mesma planta com a mesma cota;
+/// triângulo com área2 acima de `tol::FORMA_TRIANGULO` vezes o maior lado²; aresta dirigida única;
+/// nenhuma aresta sem par com ponto da malha a até `tol::SOLDA_PLANTA` do seu interior.
+fn conforme(tin: &civil_superficie::Tin) -> Result<(), String> {
+    type Bits = (u64, u64);
+    let bits = |p: Ponto2| (p.x.to_bits(), p.y.to_bits());
+    let mut cota_de: std::collections::HashMap<Bits, u64> = Default::default();
+    let mut dirigidas: HashSet<(Bits, Bits)> = HashSet::new();
+    let mut arestas: Vec<(Ponto2, Ponto2)> = Vec::new();
+    let mut pontos: Vec<Ponto2> = Vec::new();
+    for t in tin.triangulos() {
+        let [a, b, c] = t;
+        let (pa, pb, pc) = (a.xy(), b.xy(), c.xy());
+        let dobro = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x);
+        let d2 = |p: Ponto2, q: Ponto2| (q.x - p.x).powi(2) + (q.y - p.y).powi(2);
+        let maior2 = d2(pa, pb).max(d2(pb, pc)).max(d2(pc, pa));
+        if dobro.is_nan() || dobro <= tol::FORMA_TRIANGULO * maior2 {
+            return Err(format!("triângulo degenerado ou horário: {t:?}"));
+        }
+        for p in t {
+            match cota_de.get(&bits(p.xy())) {
+                Some(&z) if z != p.z.to_bits() => {
+                    return Err(format!("mesma planta, cotas diferentes: {p:?}"));
+                }
+                Some(_) => {}
+                None => {
+                    cota_de.insert(bits(p.xy()), p.z.to_bits());
+                    pontos.push(p.xy());
+                }
+            }
+        }
+        for (u, v) in [(pa, pb), (pb, pc), (pc, pa)] {
+            if !dirigidas.insert((bits(u), bits(v))) {
+                return Err(format!("aresta dirigida repetida: {u:?} -> {v:?}"));
+            }
+            arestas.push((u, v));
+        }
+    }
+    for &(u, v) in &arestas {
+        if dirigidas.contains(&(bits(v), bits(u))) {
+            continue;
+        }
+        let (ex, ey) = (v.x - u.x, v.y - u.y);
+        let l2 = ex * ex + ey * ey;
+        for &p in &pontos {
+            if bits(p) == bits(u) || bits(p) == bits(v) {
+                continue;
+            }
+            let s = ((p.x - u.x) * ex + (p.y - u.y) * ey) / l2;
+            if s <= 0.0 || s >= 1.0 {
+                continue;
+            }
+            let (px, py) = (u.x + s * ex - p.x, u.y + s * ey - p.y);
+            if (px * px + py * py).sqrt() <= tol::SOLDA_PLANTA {
+                return Err(format!(
+                    "aresta sem par com ponto no interior: {u:?} -> {v:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn pares_sobrepostos_em_planta(tin: &civil_superficie::Tin) -> usize {
     type Pt = (f64, f64);
     fn cruz(o: Pt, a: Pt, b: Pt) -> f64 {
@@ -577,16 +703,22 @@ fn e17_cunha_plana_de_2_5e_menos_11_m2_nao_sobrepoe() {
     // fica entre `tol::AREA_INTERSECAO` e `tol::AREA`, e o par tem de ser resolvido.
     let t = tri((0.0, 0.0, 10.0), (10.0, 0.0, 10.0), (0.0, 10.0, 10.0));
     let u = tri((5.0, 4.99999, 0.0), (15.0, 15.0, 0.0), (5.0, 15.0, 0.0));
-    let (tin, _) = envoltoria_inferior(origem_zero(), &[t, u]).unwrap();
+    let (tin, av) = envoltoria_inferior(origem_zero(), &[t, u]).unwrap();
     assert_eq!(pares_sobrepostos_em_planta(&tin), 0);
-    // Dentro da cunha vence `u` (cota 0); longe dela, `t` (cota 10).
+    conforme(&tin).unwrap();
+    // O degrau da regra (passo e) corta a aresta de `t` que chegou antes: dois pontos mudam de cota.
+    assert_eq!(av.degraus, 2);
+    // Dentro da cunha vence `u` (cota 0).
     let na_cunha = tin.cota(Ponto2::novo(5.000_001_7, 4.999_995)).unwrap();
     assert!(
         (na_cunha - 0.0).abs() <= tol::COMPRIMENTO,
         "cunha: {na_cunha}"
     );
+    // Longe da cunha a parede de `u` não tem largura numa TIN: a rampa vai para o lado de `t` (a
+    // aresta de `t` que chegou antes sai pela regra do degrau, malha.rs passo e). Em (1; 1) cai na
+    // aresta (0; 0; 10)-(5; 5; 0), então a cota é 8, não 10.
     let longe = tin.cota(Ponto2::novo(1.0, 1.0)).unwrap();
-    assert!((longe - 10.0).abs() <= tol::COMPRIMENTO, "longe: {longe}");
+    assert!((7.9..=8.1).contains(&longe), "longe: {longe}");
 }
 
 #[test]
@@ -622,4 +754,103 @@ fn triangulo_de_entrada_entre_os_limiares_sai_da_malha() {
         envoltoria_inferior(origem_zero(), &[pequeno]).unwrap_err(),
         ErroCivil::Degenerada(Degeneracao::SuperficieVazia)
     );
+}
+
+/// M1 de `malha.rs`: quadrado [0,2]², z = x, com junção em T (o ponto (1; 1) no meio da aresta
+/// (1,0)-(1,2) da metade esquerda).
+fn junção_em_t(dx: f64, dy: f64) -> Vec<[Ponto3; 3]> {
+    let p = |x: f64, y: f64| Ponto3::novo(x + dx, y + dy, x);
+    vec![
+        [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 2.0)],
+        [p(0.0, 0.0), p(1.0, 2.0), p(0.0, 2.0)],
+        [p(1.0, 0.0), p(2.0, 0.0), p(1.0, 1.0)],
+        [p(2.0, 0.0), p(2.0, 2.0), p(1.0, 1.0)],
+        [p(2.0, 2.0), p(1.0, 2.0), p(1.0, 1.0)],
+    ]
+}
+
+fn area_da_tin(tin: &civil_superficie::Tin) -> f64 {
+    tin.triangulos()
+        .map(|[a, b, c]| 0.5 * (b.xy() - a.xy()).vetorial(c.xy() - a.xy()).abs())
+        .sum()
+}
+
+#[test]
+fn e19_junção_em_t_e_utm_pela_envoltoria() {
+    // E19 (briefing v2): M1 e M7 pela envoltória. M7 é o M1 deslocado de (500 000; 7 400 000),
+    // com origem zero e com origem no canto. Cada caso: `conforme`, área 4 e cota igual ao x local.
+    let utm = (500_000.0, 7_400_000.0);
+    let canto = Origem::nova(Ponto2::novo(utm.0, utm.1)).unwrap();
+    let casos = [
+        ("M1", origem_zero(), (0.0, 0.0), 1e-12),
+        ("M7 origem zero", origem_zero(), utm, 1e-6),
+        ("M7 origem no canto", canto, utm, 1e-6),
+    ];
+    for (nome, origem, (ox, oy), tolerancia) in casos {
+        let tris = junção_em_t(ox, oy);
+        let (tin, av) = envoltoria_inferior(origem, &tris).unwrap();
+        conforme(&tin).unwrap_or_else(|e| panic!("{nome} não é conforme: {e}"));
+        assert_eq!(av.juncoes_restantes, 0, "{nome}");
+        assert_eq!(tin.numero_de_triangulos(), 6, "{nome}");
+        assert!(
+            (area_da_tin(&tin) - 4.0).abs() <= tolerancia,
+            "{nome}: área"
+        );
+        for (x, y) in [(0.3, 1.1), (1.0, 1.0), (1.5, 0.4)] {
+            let p_local = origem.para_local2(Ponto2::novo(x + ox, y + oy));
+            let z = tin.cota(p_local).unwrap();
+            assert!(
+                (z - x).abs() <= tolerancia,
+                "{nome}: cota em ({x}; {y}) = {z}"
+            );
+        }
+    }
+}
+
+/// M6 de `malha.rs` pela envoltória: dois triângulos coplanares (z = x + y) que se cruzam. A
+/// envoltória corta o triângulo de cima (`triangulos_cortados = 1`) e depois conforma; o total de
+/// `juncoes_resolvidas` medido é 2.
+/// este caso não tem cruzamento de arestas, então o 2 são só partições; o X7 da envoltória é o E21.
+#[test]
+fn e20_juncoes_resolvidas_da_envoltoria_no_cruzamento_de_m6() {
+    let z = |x: f64, y: f64| x + y;
+    let p = |x: f64, y: f64| Ponto3::novo(x, y, z(x, y));
+    let tris = [
+        [p(0.0, 0.0), p(4.0, 0.0), p(0.0, 4.0)],
+        [p(1.0, -1.0), p(3.0, 1.0), p(1.0, 3.0)],
+    ];
+    let (tin, av) = envoltoria_inferior(origem_zero(), &tris).unwrap();
+    conforme(&tin).unwrap();
+    assert_eq!(av.juncoes_resolvidas, 2, "{av:?}");
+}
+
+/// Lê uma sopa de `tests/dados` (uma `TRI [(x, y, z), (x, y, z), (x, y, z)]` por linha; o resto é ignorado).
+fn sopa_do_arquivo(texto: &str) -> Vec<[Ponto3; 3]> {
+    texto
+        .lines()
+        .filter(|l| l.starts_with("TRI"))
+        .map(|l| {
+            let limpo = l.replace(['T', 'R', 'I', '[', ']', '(', ')'], "");
+            let v: Vec<f64> = limpo
+                .split(',')
+                .map(|s| s.trim().parse::<f64>().unwrap())
+                .collect();
+            [
+                Ponto3::novo(v[0], v[1], v[2]),
+                Ponto3::novo(v[3], v[4], v[5]),
+                Ponto3::novo(v[6], v[7], v[8]),
+            ]
+        })
+        .collect()
+}
+
+/// E21 (achado 1b da revisão Opus 3, o X7 da envoltória): a sopa `sopa_r1_degrau_rodada2.txt` pela
+/// envoltória tem partições e cruzamentos; `juncoes_resolvidas` medido é 66. Um contador que deixe de
+/// somar os cruzamentos dá 64 (medido pelo revisor).
+#[test]
+fn e21_juncoes_resolvidas_da_envoltoria_com_cruzamentos_da_sopa_r1() {
+    let tris = sopa_do_arquivo(include_str!("dados/sopa_r1_degrau_rodada2.txt"));
+    let (tin, av) = envoltoria_inferior(origem_zero(), &tris).unwrap();
+    conforme(&tin).unwrap();
+    assert_eq!(av.juncoes_resolvidas, 66, "{av:?}");
 }

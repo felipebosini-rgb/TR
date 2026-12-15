@@ -1,0 +1,17 @@
+terreno.cota = 5
+talude.solo = 1
+largura_transicao = 0,5
+passo = 1
+flecha = 0,0005
+patamar.1.nome = p1
+patamar.1.cota = 1
+patamar.1.vertice = 9,4150; 0,2937
+patamar.1.vertice = 10,3352; 8,5555
+patamar.1.vertice = 21,9710; 7,2595
+patamar.1.vertice = 21,0508; -1,0024
+patamar.2.nome = p2
+patamar.2.cota = 1
+patamar.2.vertice = 9,3149; 9,8687
+patamar.2.vertice = 9,3149; 23,5760
+patamar.2.vertice = 16,9428; 23,5760
+patamar.2.vertice = 16,9428; 9,8687

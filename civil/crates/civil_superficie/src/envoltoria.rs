@@ -17,10 +17,14 @@ pub struct AvisosEnvoltoria {
     pub triangulos_cortados: usize,
     /// Pedaços de recorte com área em planta até `tol::AREA`, descartados.
     pub pedacos_descartados: usize,
-    /// Pontos inseridos em arestas de triângulos vizinhos para resolver junções em T.
+    /// Pontos inseridos nas quebras da malha (partição das junções em T) mais os vértices de
+    /// cruzamento criados ao refazer a malha (`malha.rs`).
     pub juncoes_resolvidas: usize,
-    /// Junções em T que ficaram na malha final depois das passadas de resolução.
+    /// Junções que ficam na malha final: zero, porque a malha refeita é conforme por construção.
     pub juncoes_restantes: usize,
+    /// Pontos da malha cuja cota mudou pelo degrau (a aresta de menor cota entre as de entrada
+    /// manda) mais de `tol::COMPRIMENTO`. Sai de `AvisosMalha::degraus`.
+    pub degraus: usize,
     /// Avisos da montagem da TIN final.
     pub tin: AvisosTin,
 }
@@ -194,9 +198,10 @@ pub fn envoltoria_inferior(
             med_a.total_cmp(&med_b)
         })
     });
-    let (tin, av_tin, juncoes, restantes) = soldar_e_conformar(origem, &saida)?;
-    avisos.juncoes_resolvidas = juncoes;
-    avisos.juncoes_restantes = restantes;
+    let (tin, av_tin, av_malha) = soldar_e_conformar(origem, &saida, true)?;
+    avisos.juncoes_resolvidas = av_malha.quebras_partidas + av_malha.vertices_de_cruzamento;
+    avisos.juncoes_restantes = 0;
+    avisos.degraus = av_malha.degraus;
     avisos.tin = av_tin;
     Ok((tin, avisos))
 }

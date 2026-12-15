@@ -187,6 +187,31 @@ impl Tin {
         ))
     }
 
+    /// Monta a TIN de triângulos já em coordenada local de `origem` e anti-horários, sem descartar
+    /// nenhum por área. É a carga da malha refeita (`malha::refazer_malha`), cujos triângulos
+    /// legítimos podem ter área menor que [`tol::AREA`] (até 2,7e-10 m² na cava).
+    ///
+    /// Erros:
+    /// - [`Invalida::NaoFinito`] (comprimento) se algum vértice não for finito;
+    /// - [`Degeneracao::SuperficieVazia`] se a lista estiver vazia.
+    pub(crate) fn de_locais_conformes(
+        origem: Origem,
+        triangulos: Vec<[Ponto3; 3]>,
+    ) -> Result<Tin, ErroCivil> {
+        if !triangulos.iter().flatten().all(|p| p.e_finito()) {
+            return Err(nao_finito());
+        }
+        let limite = Retangulo::de_pontos(triangulos.iter().flatten().map(|p| p.xy()))
+            .ok_or(ErroCivil::Degenerada(Degeneracao::SuperficieVazia))?;
+        let grade = Grade::nova(&triangulos, &limite)?;
+        Ok(Tin {
+            origem,
+            triangulos,
+            limite,
+            grade,
+        })
+    }
+
     /// Origem de trabalho: as coordenadas de consulta são locais em relação a ela.
     pub fn origem(&self) -> Origem {
         self.origem
