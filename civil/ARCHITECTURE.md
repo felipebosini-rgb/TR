@@ -41,7 +41,7 @@ civil_base ◄── civil_superficie ◄──┐
 | Crate | O que faz | Depende de |
 |---|---|---|
 | `civil_base` | tolerâncias, unidades, ponto, estaca, erros | `std` |
-| `civil_superficie` | TIN, cota em ponto, curvas de nível, diferença entre superfícies | base |
+| `civil_superficie` | TIN, cota em ponto, curvas de nível, diferença entre superfícies, malha refeita por CDT | base, `spade` =2.15.1 (mesma versão da base) |
 | `civil_alinhamento` | eixo em planta, estaqueamento, perfil longitudinal | base |
 | `civil_secao` | seção-tipo do canal, taludes por material, seções transversais | base, alinhamento, superficie |
 | `civil_volume` | semissoma por estaca e volume entre superfícies, por material | base, secao, superficie |

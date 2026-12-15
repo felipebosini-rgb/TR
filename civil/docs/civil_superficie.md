@@ -49,11 +49,53 @@ terreno final (o terreno com a escavação colada).
   os pedaços da base em volta ligam o terreno à borda. Perto da borda o terreno final não é mais o
   terreno original, só nos triângulos da base que foram recortados ou tocam a borda. Fora da faixa, o
   terreno não muda nem 1 ulp.
-- Junções em T: depois da solda, um vértice que cai no meio de uma aresta sem par de outro triângulo
-  (vértice de pedaço sobre a aresta de um vizinho que não foi cortado) é inserido nessa aresta, e o
-  triângulo vira polígono convexo, triangulado por corte de orelha. Assim a malha fica conforme (cada
-  aresta interna aparece uma vez em cada sentido, e as arestas sem par formam o contorno), que é o
-  que a base exige no LandXML. Até 3 passadas; o que sobra fica em `juncoes_restantes`, sem erro.
+- Malha refeita (`malha.rs`, usada pela colagem e pela envoltória): a sopa recortada não é mais
+  soldada e corrigida por triângulo; ela é refeita como malha conforme por triangulação de Delaunay
+  com restrições (crate `spade` =2.15.1, `ConstrainedDelaunayTriangulation`; a mesma versão da base em
+  `ocs_geom`; licença MIT OR Apache-2.0; decisão D11 em `decisoes.md`). Por que: a sopa de recortes tem
+  vértices a micrômetros uns dos outros, junções em T e arestas que se cruzam, e a base (LANDXMLIMPORT,
+  `add_tin_surface_from_triangles`) recusa isso com «boundary cannot be filled». A malha refeita passa
+  na regra sem borda: pontos de mesma planta proibidos, triângulo anti-horário com área2 acima de
+  `tol::FORMA_TRIANGULO` vezes o maior lado² e aresta dirigida única. A regra sem borda NÃO confere o
+  preenchimento da borda, que é o passo da base que recusa; esse passo é risco residual (abaixo).
+- Passos de `refazer_malha`: (a) as contas são feitas em `p − âncora` (menor x e menor y da sopa), e a
+  saída soma a âncora de volta, para não perder precisão em UTM; (b) solda: pontos a até
+  `tol::SOLDA_PLANTA` (1e-7 m) em planta viram um, com o representante de menor índice na ordem de
+  chegada; (c) faces com índice repetido ou com forma abaixo de `tol::FORMA_TRIANGULO` saem (contadas
+  em `faces_degeneradas`), e as restantes ficam anti-horárias; (d) quebras: toda aresta de toda face,
+  sem repetição; (e) partição: um vértice a até `tol::SOLDA_PLANTA` do interior de uma quebra, com
+  parâmetro entre 0 e 1, parte a quebra (é a junção em T); (f) CDT: insere os vértices, depois cada
+  quebra com `add_constraint_and_split`; um vértice novo de cruzamento recebe a cota da sopa no ponto (a do triângulo de maior margem
+  baricêntrica, com `tol::FOLGA_BARICENTRICA`; se nenhum o contém, a do vértice mais próximo, em
+  `cotas_aproximadas`). O vértice novo entra em `pts` já encaixado na grade da soma, `(p.x + ax) − ax`:
+  a volta da âncora arredonda em UTM, e encaixado antes a ida e a volta são exatas (achado 1 da revisão
+  Opus 2; a conferência depois da soma continua);
+  (f2) se nasceu vértice de cruzamento, as arestas de restrição da CDT viram as quebras e (b), (e) e (f)
+  se repetem, até uma rodada sem vértice novo ou `RODADAS_MALHA` (6); só a 1ª rodada tem degrau. (g)
+  exterior: inundação a partir das faces vizinhas das arestas do fecho que não são restrição, sem
+  atravessar restrição; (h) dentro: face não exterior cujo centróide cai na sopa; componentes que não
+  são nem uma coisa nem outra são furos, e entram se a área for abaixo de `tol::AREA_FURO` (1e-4 m²),
+  senão ficam de fora (`furos_fechados`, `furos_mantidos`); (i) saída: os triângulos de dentro, por
+  `Tin::de_locais_conformes`, que não descarta por `tol::AREA`. Antes da saída, a forma é conferida de
+  novo, depois da soma da âncora: triângulo horário ou fino demais sai e conta em `faces_degeneradas`.
+- Degrau (só com `degrau = true`, a envoltória): a aresta que chegou antes na sopa manda. Na 1ª rodada
+  da partição, se a quebra tem ordem (índice da primeira face que a usa) menor que a do ponto cortado,
+  o ponto recebe a cota da quebra no parâmetro do corte. Quando a mudança passa de `tol::COMPRIMENTO`,
+  conta-se em `degraus` (`AvisosEnvoltoria::degraus`). Na envoltória, a aresta que chegou antes é a da
+  menor cota, na ordem de entrada da sopa. Motivo: uma TIN não representa parede vertical. Uma parede
+  de 0,23 m na borda de um quadrado (caso e7b) fica como rampa nos triângulos vizinhos, e esses
+  dependem da ordem de entrada.
+- Na colagem não há degrau (`degrau = false`). A escavação já impõe a cota da sua borda na `cotar`,
+  então o degrau não acrescenta nada ali, e mudaria também vértices do terreno fora da escavação
+  (achado 1 da revisão Opus 1: no C2, até 1,14 m, e aterro +1,41 m³). Sem degrau, a junção em T fica
+  com a cota da própria quebra.
+- Alcance da frase das 178 malhas: as 178 malhas reais do protótipo (cavas) não tiveram degrau
+  (`degraus = 0`). A frase vale para as cavas. Para a colagem com terreno real não vale, e não precisa
+  valer, porque a colagem não tem degrau. Com a malha refeita, o canal C2 foi conferido à parte: o
+  terreno final sai igual ao antigo a 5e-8 m.
+- Resultado: `juncoes_resolvidas` = quebras partidas mais vértices de cruzamento; `juncoes_restantes`
+  = 0, porque a malha refeita é conforme por construção; `triangulos_degenerados` = faces descartadas
+  por forma.
 - Origem: o resultado fica na origem de `sobre`; a base é convertida pela coordenada global (sem cópia
   se a origem for a mesma).
 - Borda ajustada: onde a borda da escavação tem cota diferente do terreno além de `tol::COMPRIMENTO`
@@ -62,26 +104,55 @@ terreno final (o terreno com a escavação colada).
   colagem conta esses vértices em `AvisosColagem::pontos_ajustados_na_borda` (aproximado, por bits de
   x, y, contando só os que trocaram de cota).
 - Avisos: `triangulos_cortados`, `pedacos_descartados` (pedaço com área até `tol::AREA`, fora),
-  `pontos_ajustados_na_borda`, `juncoes_resolvidas` (pontos inseridos em arestas), `juncoes_restantes`
-  (junções que sobram) e os da montagem da TIN (`tin`).
+  `pontos_ajustados_na_borda`, `juncoes_resolvidas` (quebras partidas mais vértices de cruzamento),
+  `juncoes_restantes` (zero, pela malha refeita) e os da montagem da TIN (`tin`).
 - Erro: `AreaInconsistente` se `sobre` tiver triângulos que se sobrepõem; `EntradaInvalida` se a
   conversão de origem ou o índice de face não couberem.
-- Custo: a colagem leva ~0,05 s em `--release` (~0,2 s em depuração) no caso real de 48 mil
-  triângulos; o `exportar` inteiro ~0,24 s em `--release` (~1,7 s em depuração), quase tudo leitura do
+- Custo, com a malha refeita (C2, `exportar_do_projeto`): 0,43 s em `--release` (0,427 s medidos em 15/12; 3,8 s em
+  depuração, 3,81 s; 4,33 s na 5A); a base antiga levava 0,23 a 0,29 s em `--release` e 1,46 s em depuração. A malha refeita é o que pesa.
+  Antes da malha refeita, a colagem levava ~0,05 s em `--release` (~0,2 s em depuração) no caso real de
+  48 mil triângulos; o `exportar` inteiro ~0,24 s em `--release` (~1,7 s em depuração), quase tudo leitura do
   XML e corredor. Pior caso: um triângulo da base sob milhares de triângulos de `sobre` custa mais que
   linear (12 800 sob um: 2,9 s em `--release`); o canal não chega perto. A cada triângulo da base, só
   os candidatos do índice em grade de `sobre` são olhados.
-- Limitações: (a) pontos quase coincidentes são soldados por bits e também quando estão a até 1e-7 m
-  em planta (`tol::SOLDA_PLANTA`; qualquer cota; vale o primeiro visto, e os da escavação entram primeiro);
+- Riscos conhecidos: (i) pânico do spade (`resolve_splitting_constraint_request`, spade 2.15.1,
+  `cdt.rs:978`) vira `Degenerada(TrianguloDegenerado)` por `catch_unwind` em `construir_cdt`; a mensagem
+  do pânico ainda sai no stderr (sopa 2347, teste M9); (ii) travamento possível do spade (laço em
+  `trace_direction_out_of_vertex`) com sopa degenerada: não tem conserto aqui, e a partição é a única
+  defesa; (iii) volta da âncora: a soma de `p − âncora` arredonda no ulp de UTM (~1e-9); um triângulo que
+  ficaria horário ou fino seria descartado e deixaria um furo. Com o encaixe do vértice novo (ver
+  `malha.rs`), o M10 exige 0 descartes. A soma da origem na exportação arredonda de novo, fora deste
+  módulo, então a conferência daqui não é a última palavra; (iv) furo: o encaixe do vértice novo
+  na grade da soma (ver `malha.rs`) evita o descarte nos casos medidos (s3723 e s213), mas, se a CDT ainda criar
+  vértice na última rodada, o descarte pode deixar um furo, e a base recusa a borda desse furo (não
+  conferido aqui); (v) a base pode recusar a borda em sopas degeneradas (componentes que se tocam num
+  vértice, ilhas finas): a s1665 da revisão Opus 2 é a menor reprodução, e a sonda deu 21 recusas em 4.289
+  saídas (sopas aleatórias, pela base real); nos dados reais (80 cavas e C2) são 0.
+- Limitações: (a) pontos quase coincidentes viram um só quando estão a até 1e-7 m em planta
+  (`tol::SOLDA_PLANTA`; qualquer cota; vale o de menor índice, e os da escavação entram primeiro);
   (b) pedaços até `tol::AREA` ficam de fora (uma lasca não deixa fenda; um pedaço não fino deixa um
-  furo do tamanho dele: no C2, um de 3,1e-7 m²); (c) faixa fina: um vértice a até `10 · tol::SOLDA_PLANTA` do
-  interior de uma aresta é inserido nela; o que não puder ser triangulado com área acima de `tol::AREA`
-  fica em `juncoes_restantes`, com aviso. Antes de resolver as junções, as faces que a `Tin` descartaria
-  (área abaixo de `tol::AREA` ou índice repetido da solda) saem da malha.
+  furo do tamanho dele: no C2, um de 3,1e-7 m²); o furo abaixo de `tol::AREA_FURO` é preenchido pela
+  malha refeita; (c) junção a mais de `tol::SOLDA_PLANTA` do interior de uma aresta não é partida: a
+  base a aceita (M2b, desvios de 5e-5 e 2e-4 m), e a conformidade é medida com a mesma distância.
 - Testes: `tests/colagem.rs` (G1 a G14: recorte, borda ajustada, sem ajuste, origens diferentes, sobreposição,
   nada em comum, só encostar; G13 sem dois pontos na mesma planta com cotas diferentes; G14 sem junção em T
   e com o contorno das arestas sem par). `tests/rev3_colagem_robustez.rs`: escavação com os pontos de topo
   sobre as arestas do terreno, em 100 casos girados e em UTM, com malha conforme e sem sobreposição.
+  `src/malha.rs` (módulo `testes`): M1 a M12, R1, R3 e R14, com o verificador `conforme` (mesma planta,
+  área2, aresta dirigida única e aresta sem par a até `tol::SOLDA_PLANTA`). M7b, M9, M10 e M11 usam sopas
+  reais de `tests/dados/`: a âncora em UTM, o pânico do spade (vira erro), a volta da âncora (M10: com o
+  encaixe, nenhuma face cai depois da soma) e a 2ª rodada. Regra sem borda: o verificador
+  `regra_da_base_sem_borda` NÃO confere o preenchimento da borda. M12 é sintético (aresta longa). R1: o degrau só na 1ª rodada (sopa 1536, `degraus = 8`). R3: a cota do
+  cruzamento é a da face de maior margem. R14: a solda nas rodadas (sopa 41, 292 cruzamentos).
+  `tests/colagem.rs` G15: o degrau não vale na colagem. Aceite pela base dos sete casos `.cava` e
+  da cava UTM (A1 a A8): `trsul_civil_plugin/src/cava_testes_malha.rs`. A9: as sopas s3723 e s213 como base
+  de `colar`, pela base real. Quem mostra a recusa sem o encaixe é a s213; a s3723 só cai no M10. A base
+  sobreposta é proposital (`colar` não corta a base contra ela mesma). A envoltória corta a sopa antes e não
+  reproduz o caso.
+  `tests/colagem.rs` G16 e `tests/envoltoria.rs` E20: contagem exata de `juncoes_resolvidas` (7 e 2, medidos;
+  sem cruzamento). Os cruzamentos: `tests/colagem.rs` X7 (base sobreposta do M6, escavação longe: 4 = 2
+  partições + 2 cruzamentos) e `tests/envoltoria.rs` E21 (sopa r1 pela envoltória: 66). `malha.rs` X9:
+  `forma_valida` recusa a lasca anti-horária.
 
 ## Envoltória inferior
 `envoltoria_inferior(origem, triangulos) -> Result<(Tin, AvisosEnvoltoria), ErroCivil>` calcula a
@@ -96,10 +167,11 @@ envoltória inferior (`min z`) de uma sopa de triângulos em coordenadas globais
   `tol::SOLDA_PLANTA` são removidos antes da diferença convexa, evitando arestas nulas.
 - Cota dos pedaços: todo vértice de um pedaço recortado de `t` recebe a cota do plano de `t`.
 - Conformação final: os triângulos resultantes (ordenados da menor para a maior cota mínima) passam
-  por `soldar_e_conformar` (extraído de `colagem.rs`), que solda vértices próximos, descarta faces
-  menores que `tol::AREA`, resolve junções em T e monta a `Tin` final.
+  por `soldar_e_conformar` (`colagem.rs`), que chama `refazer_malha` (`malha.rs`, ver Colagem): solda,
+  descarta faces por forma, parte as junções em T, triangula com restrições e devolve a `Tin` conforme.
+  A ordem de entrada decide a cota só onde há degrau (ver Colagem); e7 e e7b medem isso.
 - Avisos (`AvisosEnvoltoria`): `triangulos_cortados`, `pedacos_descartados`, `juncoes_resolvidas`,
-  `juncoes_restantes` e `tin`.
+  `juncoes_restantes`, `degraus` e `tin`.
 - Custo: no teste E9 (2.000 triângulos em duas camadas sobrepostas), a envoltória completa levou
   `0,010 s` em `--release` (`0,096 s` em depuração), abaixo do limite de `5 s`.
 - Dois limiares de área, e não confundi-los: `tol::AREA` (1e-6 m²) é o limiar de **pedaço**: um
@@ -113,11 +185,14 @@ envoltória inferior (`min z`) de uma sopa de triângulos em coordenadas globais
   sobrepostos em planta, que a base recusa com «the triangles overlap: their boundary cannot be
   filled» (caso P6, flecha 0,0005). Os testes de interseção usam `AREA_INTERSECAO`; o descarte de
   pedaço continua em `AREA`.
-- Limites conhecidos: vértices quase coincidentes (1e-7 a 1e-4 m) e junções em T restantes ainda podem
-  fazer a base recusar a malha em cavas com patamares sobrepostos e girados. O aviso de junções
-  restantes aparece na cava.
+- Limites conhecidos: a cota da envoltória só não depende da ordem de entrada onde não há degrau. Parede
+  vertical na sopa vira rampa cujo valor depende dos vizinhos (e7b: diferença de 0,10 a 0,12 m a menos
+  de 3 m da borda; a mais de 3 m as duas ordens são iguais). Vértices a mais de `tol::SOLDA_PLANTA` de
+  uma aresta não são partidos (ver Colagem, limitação (c)).
 - Testes: `tests/envoltoria.rs` (E1 a E12, E17 e E18: cunhas de 2,5e-11 e 3,1e-12 m², e
-  `triangulo_de_entrada_entre_os_limiares_sai_da_malha`);
+  `triangulo_de_entrada_entre_os_limiares_sai_da_malha`; E7 com o 2º quadrado em [0, 20]², sem parede;
+  E7b com o quadrado antigo em [2, 18]², igualdade das ordens só a mais de 3 m da borda; E19: M1 e
+  M7 pela envoltória, com origem zero e no canto);
   `civil_secao/tests/cava.rs` (E13 e E14: P6 e três patamares girados, sem sobreposição em planta);
   na seção `envoltoria` de `src` há o teste de fronteira `interseccao_no_limite_devolve_a_peca_inteira`
   e o de lasca `lasca_entre_os_dois_limiares_e_descartada_e_contada`.

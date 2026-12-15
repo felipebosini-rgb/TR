@@ -33,37 +33,37 @@
 //!
 //! # Limitações
 //!
-//! - (a) Pontos quase coincidentes: a solda é por bits de x, y e z locais e, além disso, um
-//!   ponto a até `tol::SOLDA_PLANTA` em planta (qualquer cota) de um já visto vira o mesmo
-//!   ponto, com a cota que `cotar` deu ao primeiro visto (os da escavação entram primeiro).
+//! - (a) Pontos quase coincidentes: a sopa de recortes é soldada na malha refeita (ver
+//!   `malha.rs`): pontos a até `tol::SOLDA_PLANTA` (1e-7 m) em planta viram um só, com a cota do de
+//!   menor índice (o primeiro que chegou na sopa).
 //! - (b) Pedaços de recorte com área em planta até `tol::AREA` ficam de fora (contados em
-//!   `pedacos_descartados` quando positivos). Uma lasca sai sem deixar fenda (o resolvedor de
-//!   junções fecha a malha), mas um pedaço "gordo" menor que `tol::AREA` deixa um furo do
-//!   tamanho dele (ex.: canto da escavação a menos de 1 mm de uma aresta do terreno; no C2, um
-//!   furo de 3,1e-7 m², aceito pelo LANDXMLIMPORT, efeito no volume < 1e-6 m³).
-//! - (c) Faixa fina: um vértice a até `10 · tol::SOLDA_PLANTA` do interior de uma aresta é
-//!   inserido nela; o que não puder ser triangulado com área acima de `tol::AREA` fica em
-//!   `AvisosColagem::juncoes_restantes`, com aviso.
+//!   `pedacos_descartados` quando positivos). O furo que um pedaço desses deixa é fechado e
+//!   preenchido pela malha refeita, se a área dele ficar abaixo de `tol::AREA_FURO`.
 //!
-//! # Junções em T
+//! # Malha refeita
 //!
-//! Depois da solda, um vértice que cai no meio de uma aresta sem par de outro triângulo (um
-//! vértice de pedaço sobre a aresta de um vizinho que não foi cortado) é inserido nessa aresta, e
-//! o triângulo vira polígono convexo, triangulado por corte de orelha. Assim a malha fica
-//! conforme: cada aresta interna aparece uma vez em cada sentido, e as arestas sem par formam o
-//! contorno externo (e os furos da limitação (b)). A inserção vale para vértices a até `10 · tol::SOLDA_PLANTA` da aresta. São
-//! até `PASSADAS_JUNCOES` passadas; o que sobrar fica em `AvisosColagem::juncoes_restantes`, sem
-//! erro. As faces que a `Tin` descartaria (área em planta abaixo de `tol::AREA` ou índice
-//! repetido da solda) saem antes das junções, para que a carga da `Tin` não abra fendas depois da
-//! resolução.
+//! Depois do recorte, a sopa é refeita como malha conforme ([`crate::malha`]): solda a
+//! `tol::SOLDA_PLANTA`, quebra em toda aresta da sopa, parte as quebras pelos vértices a até
+//! `tol::SOLDA_PLANTA` delas e faz a triangulação de Delaunay com restrições (spade). Junção em T
+//! vira vértice na quebra; vértice de cruzamento vira vértice novo, com a cota da sopa. A CDT só
+//! acrescenta arestas dentro dos triângulos da sopa, então regiões planas não são refeitas. A
+//! `Tin` resultante passa na regra sem borda (pontos de mesma planta, forma, orientação, aresta
+//! dirigida única). O preenchimento da borda, que a base também confere, não é garantido pelo
+//! módulo: ver o risco residual em `malha.rs`. `juncoes_restantes` é zero.
+//!
+//! Sem degrau na colagem: a malha é refeita com `degrau = false`, e a junção em T fica com a cota
+//! que a própria quebra tem. O degrau (a aresta que chegou antes na sopa manda) é só da envoltória
+//! (`envoltoria_inferior`): na colagem a cota da borda da escavação já vem de `cotar`, e um degrau
+//! aqui mudaria vértices do terreno fora da escavação (achado 1 da revisão Opus 1: C2, até 1,14 m).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use civil_base::{Degeneracao, ErroCivil, Grandeza, Invalida, Origem, Ponto2, Ponto3, tol};
+use civil_base::{ErroCivil, Origem, Ponto2, Ponto3, tol};
 
 use crate::Superficie;
 use crate::integracao::{area_poligono, caixa, recortar, se_sobrepoe};
-use crate::tin::{AvisosTin, Tin, cota_no_triangulo, dobro_area};
+use crate::malha::{AvisosMalha, refazer_malha};
+use crate::tin::{AvisosTin, Tin, cota_no_triangulo};
 
 /// O que a colagem cortou, descartou e encontrou.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,11 +75,11 @@ pub struct AvisosColagem {
     /// Vértices de recorte da base sobre a borda da superfície colada cuja cota foi trocada pela
     /// dela, com diferença acima de `tol::COMPRIMENTO`; aproximado.
     pub pontos_ajustados_na_borda: usize,
-    /// Pontos inseridos em arestas de triângulos vizinhos para resolver junções em T (um vértice
-    /// no meio da aresta sem par de outro triângulo); conta uma vez por triângulo e aresta.
+    /// Pontos inseridos nas quebras da malha (partição das junções em T) mais os vértices de
+    /// cruzamento criados ao refazer a malha (`malha.rs`).
     pub juncoes_resolvidas: usize,
-    /// Junções em T que ficaram na malha colada depois de `PASSADAS_JUNCOES` passadas (pares de
-    /// aresta sem par e vértice no interior dela). Não dão erro; a exportação avisa.
+    /// Junções que ficam na malha colada: zero, porque a malha refeita é conforme por construção.
+    /// Campo mantido para as exportações, que avisam quando é diferente de zero.
     pub juncoes_restantes: usize,
     /// Avisos da montagem da TIN final.
     pub tin: AvisosTin,
@@ -143,353 +143,34 @@ pub fn colar(base: &Tin, sobre: &Tin) -> Result<(Tin, AvisosColagem), ErroCivil>
         }
     }
     avisos.pontos_ajustados_na_borda = ajustados.len();
-    let (tin, av, juncoes, restantes) = soldar_e_conformar(origem, &tri)?;
-    avisos.juncoes_resolvidas = juncoes;
-    avisos.juncoes_restantes = restantes;
-    avisos.tin = av;
+    let (tin, av_tin, av_malha) = soldar_e_conformar(origem, &tri, false)?;
+    avisos.juncoes_resolvidas = av_malha.quebras_partidas + av_malha.vertices_de_cruzamento;
+    avisos.juncoes_restantes = 0;
+    avisos.tin = av_tin;
     Ok((tin, avisos))
 }
 
-/// Solda vértices próximos, descarta faces degeneradas, resolve junções em T e monta a [`Tin`].
+/// Refaz a malha da sopa (`malha::refazer_malha`) e a devolve como [`Tin`], com os avisos da malha
+/// para quem monta os contadores. Os contadores que a exportação lê são calculados por quem chama:
+/// `juncoes_resolvidas` são as quebras partidas mais os vértices de cruzamento; `juncoes_restantes`
+/// é zero (a malha é conforme por construção); `triangulos_degenerados` são as faces descartadas por
+/// forma, incluindo as que a volta da âncora deixou horárias ou finas demais.
+///
+/// `degrau`: repassado a `refazer_malha` (só a envoltória o liga; ver o cabeçalho do módulo).
 ///
 /// Os triângulos de entrada `tri` devem estar em coordenada local relativa a `origem`.
-/// Devolve `(tin, avisos_tin, juncoes_resolvidas, juncoes_restantes)`.
+/// Devolve `(tin, avisos_tin, avisos_malha)`.
 pub(crate) fn soldar_e_conformar(
     origem: Origem,
     tri: &[[Ponto3; 3]],
-) -> Result<(Tin, AvisosTin, usize, usize), ErroCivil> {
-    // solda por bits de x, y, z locais, com zero negativo trocado por zero; depois, ponto a até
-    // tol::SOLDA_PLANTA em planta (qualquer cota) de um já visto vira o mesmo ponto, com a cota
-    // que `cotar` deu ao primeiro visto (a grade olha a célula do ponto e as 8 vizinhas)
-    let celula = |p: &Ponto3| {
-        (
-            (p.x / tol::SOLDA_PLANTA).floor() as i64,
-            (p.y / tol::SOLDA_PLANTA).floor() as i64,
-        )
+    degrau: bool,
+) -> Result<(Tin, AvisosTin, AvisosMalha), ErroCivil> {
+    let (tin, av) = refazer_malha(origem, tri, degrau)?;
+    let avisos = AvisosTin {
+        triangulos_degenerados: av.faces_degeneradas,
+        ..AvisosTin::default()
     };
-    let mut indice: HashMap<(u64, u64, u64), usize> = HashMap::new();
-    let mut grade: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    let mut locais: Vec<Ponto3> = Vec::new();
-    let mut globais: Vec<Ponto3> = Vec::new();
-    let mut faces: Vec<[u32; 3]> = Vec::with_capacity(tri.len());
-    for t in tri {
-        let mut face = [0_u32; 3];
-        for (slot, p) in face.iter_mut().zip(t) {
-            let chave = (
-                sem_zero(p.x).to_bits(),
-                sem_zero(p.y).to_bits(),
-                sem_zero(p.z).to_bits(),
-            );
-            let n = match indice.get(&chave) {
-                Some(&n) => n,
-                None => {
-                    let (cx, cy) = celula(p);
-                    let vizinhos =
-                        (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)));
-                    let achado = vizinhos
-                        .filter_map(|c| grade.get(&c))
-                        .flatten()
-                        .copied()
-                        .find(|&m| {
-                            locais
-                                .get(m)
-                                .is_some_and(|q| p.xy().distancia(q.xy()) <= tol::SOLDA_PLANTA)
-                        });
-                    let n = match achado {
-                        Some(m) => m,
-                        None => {
-                            let n = globais.len();
-                            globais.push(origem.para_global(*p));
-                            locais.push(*p);
-                            grade.entry((cx, cy)).or_default().push(n);
-                            n
-                        }
-                    };
-                    indice.insert(chave, n);
-                    n
-                }
-            };
-            *slot = u32::try_from(n).map_err(|_| fora_da_faixa())?;
-        }
-        faces.push(face);
-    }
-    // faces que a `Tin` descartaria (índice repetido da solda, ou área em planta abaixo de
-    // tol::AREA, a mesma regra de `Tin::de_triangulos`) saem ANTES das junções em T; se saíssem
-    // depois, na carga da `Tin`, deixariam fendas sem par que ninguém conserta
-    let xy_soldados: Vec<Ponto2> = locais.iter().map(|p| p.xy()).collect();
-    let faces: Vec<[u32; 3]> = faces
-        .into_iter()
-        .filter(|&[i, j, k]| {
-            match (
-                no(&xy_soldados, i),
-                no(&xy_soldados, j),
-                no(&xy_soldados, k),
-            ) {
-                (Some(a), Some(b), Some(c)) => 0.5 * dobro_area(a, b, c).abs() >= tol::AREA,
-                _ => true,
-            }
-        })
-        .collect();
-    let (faces, juncoes, restantes) = resolver_juncoes_t(&faces, &locais);
-    let (tin, av) = Tin::de_triangulos(origem, &globais, &faces)?;
-    Ok((tin, av, juncoes, restantes))
-}
-
-/// Passadas de inserção de vértices em arestas antes de desistir.
-const PASSADAS_JUNCOES: usize = 3;
-
-/// Resolve as junções em T da malha colada. A passada insere cada vértice que cai no meio de uma
-/// aresta sem par de outro triângulo, e o triângulo vira polígono convexo, triangulado por corte
-/// de orelha. Devolve as faces, o número de pontos inseridos em arestas e o de junções que ficaram
-/// (contadas por `contar_juncoes` no fim). Não dá erro: o que ficar é avisado na exportação.
-fn resolver_juncoes_t(faces: &[[u32; 3]], pontos: &[Ponto3]) -> (Vec<[u32; 3]>, usize, usize) {
-    let mut atuais = faces.to_vec();
-    let mut inseridos = 0;
-    for _ in 0..PASSADAS_JUNCOES {
-        let (novas, n) = passada_juncoes(pontos, &atuais);
-        if n == 0 {
-            break;
-        }
-        atuais = novas;
-        inseridos += n;
-    }
-    let restantes = contar_juncoes(pontos, &atuais);
-    (atuais, inseridos, restantes)
-}
-
-/// Ponto de planta do índice `i` da lista, ou `None` se o índice não existe.
-fn no(xy: &[Ponto2], i: u32) -> Option<Ponto2> {
-    xy.get(usize::try_from(i).ok()?).copied()
-}
-
-/// Arestas (a, b) da malha, uma vez cada, como aparecem nos triângulos.
-fn arestas_da_malha(faces: &[[u32; 3]]) -> HashSet<(u32, u32)> {
-    faces
-        .iter()
-        .flat_map(|&[i, j, k]| [(i, j), (j, k), (k, i)])
-        .collect()
-}
-
-/// Arestas sem par (a, b sem b, a na malha), em ordem.
-fn arestas_sem_par(arestas: &HashSet<(u32, u32)>) -> Vec<(u32, u32)> {
-    let mut sem_par: Vec<(u32, u32)> = arestas
-        .iter()
-        .filter(|&&(a, b)| !arestas.contains(&(b, a)))
-        .copied()
-        .collect();
-    sem_par.sort_unstable();
-    sem_par
-}
-
-/// Comprimento médio das arestas da malha: o lado da célula da grade de vértices.
-fn media_das_arestas(xy: &[Ponto2], arestas: &HashSet<(u32, u32)>) -> f64 {
-    let soma: f64 = arestas
-        .iter()
-        .filter_map(|&(a, b)| Some(no(xy, a)?.distancia(no(xy, b)?)))
-        .sum();
-    soma / arestas.len().max(1) as f64
-}
-
-/// Célula da grade de vértices de lado `media`.
-fn celula_da_grade(p: Ponto2, media: f64) -> (i64, i64) {
-    ((p.x / media).floor() as i64, (p.y / media).floor() as i64)
-}
-
-/// Grade dos vértices usados pelas faces, por célula de lado `media`.
-fn grade_de_vertices(
-    xy: &[Ponto2],
-    faces: &[[u32; 3]],
-    media: f64,
-) -> HashMap<(i64, i64), Vec<u32>> {
-    let usados: HashSet<u32> = faces.iter().flatten().copied().collect();
-    let mut grade: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
-    for i in usados {
-        if let Some(p) = no(xy, i) {
-            grade.entry(celula_da_grade(p, media)).or_default().push(i);
-        }
-    }
-    grade
-}
-
-/// Vértices da malha no interior da aresta `(a, b)` (sem as pontas), a até
-/// `10 · tol::SOLDA_PLANTA` da reta, com parâmetro `t` em (ε, 1 − ε): devolve `(t, vértice)`
-/// ordenados por `t`.
-fn vertices_na_aresta(
-    xy: &[Ponto2],
-    grade: &HashMap<(i64, i64), Vec<u32>>,
-    media: f64,
-    a: u32,
-    b: u32,
-) -> Vec<(f64, u32)> {
-    let (Some(pa), Some(pb)) = (no(xy, a), no(xy, b)) else {
-        return Vec::new();
-    };
-    let (ex, ey) = (pb.x - pa.x, pb.y - pa.y);
-    let comprimento = pa.distancia(pb);
-    if comprimento <= 0.0 {
-        return Vec::new();
-    }
-    // amostras a cada meia célula: todo vértice a até um lado de célula do segmento cai nas
-    // 3 × 3 células em volta de alguma amostra
-    let passos = (comprimento / (media / 2.0)).ceil() as usize + 1;
-    let mut candidatos: Vec<u32> = Vec::new();
-    for s in 0..=passos {
-        let f = s as f64 / passos as f64;
-        let (cx, cy) = celula_da_grade(Ponto2::novo(pa.x + ex * f, pa.y + ey * f), media);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(lista) = grade.get(&(cx + dx, cy + dy)) {
-                    candidatos.extend(lista.iter().copied());
-                }
-            }
-        }
-    }
-    candidatos.sort_unstable();
-    candidatos.dedup();
-    let eps = tol::SOLDA_PLANTA / comprimento;
-    let mut achados: Vec<(f64, u32)> = Vec::new();
-    for v in candidatos {
-        if v == a || v == b {
-            continue;
-        }
-        let Some(pv) = no(xy, v) else {
-            continue;
-        };
-        let (wx, wy) = (pv.x - pa.x, pv.y - pa.y);
-        let t = (wx * ex + wy * ey) / (comprimento * comprimento);
-        let distancia = (ex * wy - ey * wx).abs() / comprimento;
-        // distância à reta: até 10 solda de planta (vértice que a malha já tem, com erro de
-        // arredondamento na interseção)
-        if distancia <= tol::SOLDA_PLANTA * 10.0 && t > eps && t < 1.0 - eps {
-            achados.push((t, v));
-        }
-    }
-    achados.sort_by(|p, q| p.0.total_cmp(&q.0));
-    achados
-}
-
-/// Número de junções que restam na malha: pares (aresta sem par, vértice no interior dela).
-fn contar_juncoes(pontos: &[Ponto3], faces: &[[u32; 3]]) -> usize {
-    let xy: Vec<Ponto2> = pontos.iter().map(|p| p.xy()).collect();
-    let arestas = arestas_da_malha(faces);
-    let media = media_das_arestas(&xy, &arestas);
-    if !(media.is_finite() && media > 0.0) {
-        return 0;
-    }
-    let grade = grade_de_vertices(&xy, faces, media);
-    arestas_sem_par(&arestas)
-        .into_iter()
-        .map(|(a, b)| vertices_na_aresta(&xy, &grade, media, a, b).len())
-        .sum()
-}
-
-/// Uma passada: para cada aresta sem par, acha os vértices no interior dela e refaz o triângulo
-/// com eles. Devolve as faces e o número de pontos inseridos. Um triângulo que não tem corte de
-/// orelha com área acima de `tol::AREA` fica como está (a junção resta, e `contar_juncoes` a
-/// conta).
-fn passada_juncoes(pontos: &[Ponto3], faces: &[[u32; 3]]) -> (Vec<[u32; 3]>, usize) {
-    let xy: Vec<Ponto2> = pontos.iter().map(|p| p.xy()).collect();
-    let arestas = arestas_da_malha(faces);
-    let media = media_das_arestas(&xy, &arestas);
-    if !(media.is_finite() && media > 0.0) {
-        return (faces.to_vec(), 0);
-    }
-    let grade = grade_de_vertices(&xy, faces, media);
-    let mut novas: Vec<[u32; 3]> = Vec::with_capacity(faces.len());
-    let mut inseridos = 0;
-    for &[i, j, k] in faces {
-        let lados = [(i, j), (j, k), (k, i)];
-        let por_lado: Vec<Vec<u32>> = lados
-            .iter()
-            .map(|&(a, b)| {
-                if arestas.contains(&(b, a)) {
-                    Vec::new()
-                } else {
-                    vertices_na_aresta(&xy, &grade, media, a, b)
-                        .into_iter()
-                        .map(|(_, v)| v)
-                        .collect()
-                }
-            })
-            .collect();
-        let n: usize = por_lado.iter().map(Vec::len).sum();
-        if n == 0 {
-            novas.push([i, j, k]);
-            continue;
-        }
-        // anel: a, pontos de ab, b, pontos de bc, c, pontos de ca
-        let mut anel: Vec<u32> = Vec::with_capacity(n + 3);
-        for ((a, _), pts) in lados.iter().zip(&por_lado) {
-            anel.push(*a);
-            anel.extend(pts.iter().copied());
-        }
-        match cortar_orelhas(&xy, &anel) {
-            Ok(tris) => {
-                inseridos += n;
-                novas.extend(tris);
-            }
-            Err(_) => novas.push([i, j, k]),
-        }
-    }
-    (novas, inseridos)
-}
-
-/// Triangula o polígono convexo `anel` (anti-horário, com vértices colineares nas arestas) por
-/// corte de orelha: a cada passo corta a orelha de maior área, só com área acima de `tol::AREA`
-/// (triângulo menor que isso some na carga de `Tin::de_triangulos` e deixaria um buraco). Uma
-/// orelha só vale se o que sobra também tem área acima de `tol::AREA`: cortar o ápice de um
-/// triângulo com pontos numa aresta deixa esses pontos colineares.
-fn cortar_orelhas(xy: &[Ponto2], anel: &[u32]) -> Result<Vec<[u32; 3]>, ErroCivil> {
-    let sem_orelha = || ErroCivil::Degenerada(Degeneracao::TrianguloDegenerado);
-    let area = |a: u32, b: u32, c: u32| -> Option<f64> {
-        Some(0.5 * dobro_area(no(xy, a)?, no(xy, b)?, no(xy, c)?))
-    };
-    let mut anel = anel.to_vec();
-    let mut saida: Vec<[u32; 3]> = Vec::with_capacity(anel.len().saturating_sub(2));
-    while anel.len() > 3 {
-        let n = anel.len();
-        let contorno: Vec<Ponto2> = anel.iter().filter_map(|&i| no(xy, i)).collect();
-        let total = area_poligono(&contorno);
-        let mut melhor: Option<(usize, f64)> = None;
-        for i in 0..n {
-            let (Some(&a), Some(&b), Some(&c)) = (
-                anel.get((i + n - 1) % n),
-                anel.get(i),
-                anel.get((i + 1) % n),
-            ) else {
-                continue;
-            };
-            let Some(ar) = area(a, b, c) else {
-                continue;
-            };
-            if ar > tol::AREA && total - ar > tol::AREA && melhor.is_none_or(|(_, m)| ar > m) {
-                melhor = Some((i, ar));
-            }
-        }
-        let Some((i, _)) = melhor else {
-            return Err(sem_orelha());
-        };
-        let (Some(&a), Some(&b), Some(&c)) = (
-            anel.get((i + n - 1) % n),
-            anel.get(i),
-            anel.get((i + 1) % n),
-        ) else {
-            return Err(sem_orelha());
-        };
-        saida.push([a, b, c]);
-        anel.remove(i);
-    }
-    match anel.as_slice() {
-        [a, b, c] if area(*a, *b, *c).is_some_and(|ar| ar > tol::AREA) => {
-            saida.push([*a, *b, *c]);
-            Ok(saida)
-        }
-        _ => Err(sem_orelha()),
-    }
-}
-
-fn fora_da_faixa() -> ErroCivil {
-    ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(Grandeza::Comprimento))
+    Ok((tin, avisos, av))
 }
 
 /// Zero negativo vira zero (para a chave da solda e dos ajustes na borda).

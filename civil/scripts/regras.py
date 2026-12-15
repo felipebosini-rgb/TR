@@ -95,18 +95,26 @@ PERMITIDO: dict[str, frozenset[str]] = {
     PLUGIN: frozenset([*_CALCULO, APLICACAO]),
 }
 
+#: Fecho externo do spade 2.15.1 (CDT da malha refeita da cava), como `isolamento` o acusa em
+#: `cargo metadata --all-features` (o spade não ativa features opcionais sem pedido).
+_FECHO_SPADE = frozenset({
+    "spade", "hashbrown", "num-traits", "robust", "smallvec",
+    "allocator-api2", "equivalent", "foldhash", "autocfg",
+})
+
 #: Lista branca de crates externas no fecho transitivo (dependências normais e de
 #: build). ``None`` = sem restrição de lista branca (só a lista negra vale).
 EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     "civil_base": frozenset(),
-    "civil_superficie": frozenset(),
+    # spade: triangulação de Delaunay com restrições da malha refeita (`malha.rs`)
+    "civil_superficie": _FECHO_SPADE,
     "civil_alinhamento": frozenset(),
-    "civil_secao": frozenset(),
-    "civil_volume": frozenset(),
+    "civil_secao": _FECHO_SPADE,
+    "civil_volume": _FECHO_SPADE,
     "civil_hidraulica": frozenset(),
     "civil_bim": frozenset(),
     # memchr: dependência obrigatória do roxmltree desde a 0.21 (conferido em 07/12/2026)
-    "civil_landxml": frozenset({"roxmltree", "memchr"}),
+    "civil_landxml": frozenset({"roxmltree", "memchr"}) | _FECHO_SPADE,
     "aco_catalogo": frozenset(),
     "aco_lista": frozenset(),
     # flate2 e o fecho dele (cargo metadata --all-features, que esta regra lê; zlib-rs é aresta
@@ -116,7 +124,7 @@ EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     # as transitivas do civil_landxml (roxmltree, memchr) e as do civil_xlsx (flate2 e fecho), de
     # que o civil_cli depende; sem dependência externa direta e sem `ocs_*`
     APLICACAO: frozenset({"roxmltree", "memchr", "flate2", "crc32fast", "cfg-if", "miniz_oxide",
-                          "adler2", "simd-adler32", "zlib-rs"}),
+                          "adler2", "simd-adler32", "zlib-rs"}) | _FECHO_SPADE,
     PLUGIN: None,
 }
 

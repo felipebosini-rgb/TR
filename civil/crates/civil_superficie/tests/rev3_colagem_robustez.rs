@@ -19,7 +19,7 @@
 use std::collections::HashSet;
 
 use civil_base::{Origem, Ponto2, Ponto3, tol};
-use civil_superficie::{AvisosTin, Superficie, Tin, colar, integrar};
+use civil_superficie::{Superficie, Tin, colar, integrar};
 
 /// Gerador congruencial (sem dependência): números em [0, 1).
 struct Lcg(u64);
@@ -198,6 +198,10 @@ fn rev3_escavacao_com_topo_nas_arestas_do_terreno_da_malha_conforme() {
     let mut r = Lcg(20261209);
     let mut falhas = Vec::new();
     let casos = 100;
+    // `triangulos_degenerados` somado nos casos: antes 0 (o teste da base exigia `AvisosTin::default()`);
+    // depois, faces de sopa descartadas por forma (`tol::FORMA_TRIANGULO`), medidas: 1442 em 100 casos
+    // (mínimo 9, máximo 24 por caso). A área perdida já está coberta pela conta de área abaixo.
+    let mut degenerados = 0;
     for caso in 0..casos {
         let ang = r.proximo() * std::f64::consts::TAU;
         // origem local longe dos pontos, como no `exportar` (a do terreno é o 1º ponto dele)
@@ -207,6 +211,7 @@ fn rev3_escavacao_com_topo_nas_arestas_do_terreno_da_malha_conforme() {
         let (colada, av) = colar(&base, &sobre).unwrap();
         let m = medir(&colada, ang);
         let sem_sobreposicao = integrar(&base, None, &colada).is_ok();
+        degenerados += av.tin.triangulos_degenerados;
         let ok = av.juncoes_restantes == 0
             && m.juncoes == 0
             && m.repetidas == 0
@@ -215,8 +220,11 @@ fn rev3_escavacao_com_topo_nas_arestas_do_terreno_da_malha_conforme() {
             && m.area <= 10_000.0 + 1e-6
             && 10_000.0 - m.area <= tol::AREA * (av.pedacos_descartados as f64 + 1.0)
             && sem_sobreposicao
-            // nenhuma face chega degenerada ou invertida à `Tin` (o filtro vem antes das junções)
-            && av.tin == AvisosTin::default();
+            // nenhuma face chega invertida ou com índice inexistente à `Tin`. As degeneradas
+            // (`triangulos_degenerados`) são contadas à parte, abaixo: a malha refeita as descarta
+            // por forma (`tol::FORMA_TRIANGULO`) antes da `Tin`.
+            && av.tin.faces_reorientadas == 0
+            && av.tin.faces_com_indice_inexistente == 0;
         if !ok {
             falhas.push(format!(
                 "caso {caso} (ângulo {ang:.6}): restantes {} junções {} repetidas {} contorno \
@@ -235,6 +243,10 @@ fn rev3_escavacao_com_topo_nas_arestas_do_terreno_da_malha_conforme() {
         "{} de {casos}:\n{}",
         falhas.len(),
         falhas.join("\n")
+    );
+    assert_eq!(
+        degenerados, 1442,
+        "triangulos_degenerados somados (antes 0)"
     );
 }
 
