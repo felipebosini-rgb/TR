@@ -346,6 +346,55 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   deram aquele aviso), na ordem do primeiro raio de cada tipo.
 - Testes: `tests/cava.rs` (C9, C15 a C20) e `tests/cava_avisos.rs` (agregação e texto dos avisos).
 
+### Cristas e pés por lance
+
+`CavaCalculada::linhas_de_lance()` devolve as linhas de crista (topo) e de pé (base) de cada lance de
+talude, como `LinhaDeLance { patamar, tipo, material, ordinal, fechada, pontos }` (coordenada local da
+origem do terreno; `fechada = true` = anel inteiro, último ponto = primeiro). Só calcula; o `TRS_CAVA` desenha
+as linhas (`trsul_civil_plugin.md`, seção da cava).
+- **Rótulos de um raio:** para cada vértice interno `k` da linha do raio, `a` e `b` são os trechos antes
+  e depois (`dh` em planta, `dz`; plano se `dz ≤ tol::COMPRIMENTO`, senão H:V = `dh / dz`). Crista se `a` é
+  inclinado e (`b` é plano ou `hv_b > hv_a + tol::HV`); pé se `b` é inclinado e (`a` é plano ou
+  `hv_a > hv_b + tol::HV`). Material pelo H:V do lance: rocha só se estiver mais perto do talude de rocha;
+  empate é solo. `ordinal` conta 1, 2, 3… por (tipo, material), do fundo para fora. O primeiro e o último
+  vértice nunca são rótulo.
+- **Ligação:** os raios são percorridos na ordem do contorno (aresta, canto, aresta…). Um rótulo presente
+  em dois raios seguidos continua a mesma corrida. Não liga em canto côncavo (`giro < −tol::ANGULO`, que
+  deixa um marcador de quebra) nem em raio com linha vazia (patamar acima do terreno). No anel, a corrida do
+  fim junta-se à do começo; com quebra côncava no fecho, as duas ficam como anel para o recorte.
+- **Recorte pela envoltória:** cada corrida é amostrada a cada 0,10 m em planta (vértices incluídos). Entre
+  duas amostras de visibilidade diferente, a fronteira é achada por bisseção até as pontas ficarem a 1 mm,
+  e a ponta do pedaço é o ponto visível. Um ponto é visível se a escavação está em `z − 0,001` ou acima e,
+  em cada lado inclinado do rótulo, a 1 cm para fora (trecho `b`) ou para dentro (trecho `a`) a envoltória
+  segue o talude (folga de 25%). O pedaço visível leva a ponta inicial, os vértices originais do meio e a
+  ponta final. Pedaço com menos de 0,01 m em planta sai antes da junção.
+- **Junção no canto côncavo:** o pedaço que termina no canto (o último da corrida que chega a ele) e o que
+  começa nele (o primeiro da corrida que sai, do mesmo rótulo) se juntam no ponto de encontro `X`. Procura-se,
+  da ponta do primeiro para trás e da do segundo para frente, até 1,0 m, o primeiro par de trechos que se
+  cruza; `X` é o cruzamento, com a cota interpolada no trecho do primeiro. Corta-se o primeiro em `X` e o
+  segundo em `X`, e une-se. Sem cruzamento, prolonga-se o último trecho do primeiro e o primeiro do segundo
+  como retas; une-se em `X` só se ele fica a até 0,10 m de cada ponta, não fica atrás da cauda, fica no
+  máximo no primeiro trecho da cabeça, e os trechos novos (da ponta até `X`) têm a cota da envoltória
+  `≥ z − 0,001` na ponta, no meio e em `X` (opção A da r5: sem o teste lateral pelo H:V, que na quina
+  côncava reprovava o trecho que vai até a quina). Senão, a junção cai na por proximidade. Se é o mesmo pedaço nos dois lados (anel
+  inteiro com o canto no meio), o anel fecha em `X`, que vira o começo e o fim.
+- **Junção por proximidade:** pedaços do mesmo rótulo cujas pontas distam até 0,03 m em planta se juntam,
+  com um ponto só (o da ponta do pedaço que vem antes). No anel, pontas a até 0,03 m fecham a polilinha
+  (`fechada = true`, último ponto = primeiro).
+- **Ordem de saída:** patamar, crista antes de pé, rocha antes de solo, ordinal. Dentro de um rótulo, os
+  pedaços saem na ordem de criação das corridas, que segue o contorno (a corrida que começa no fim do contorno
+  e absorve a do começo fica na posição dela); dentro de cada corrida, do começo para o fim.
+- **Limites conhecidos:** (a) uma faixa visível de menos de 0,10 m, entre duas amostras invisíveis, não é
+  achada pela amostragem; (b) um cruzamento a mais de 1,0 m da ponta não é usado: os pedaços ficam separados
+  e a junção cai na por proximidade; (c) côncavos seguidos em que a corrida do meio não tem pedaço visível
+  (engolida pelo offset, ou com janela visível menor que 0,10 m) deixam a crista ou o pé partidos, com
+  cruzamento próprio e sobreposição. Ocorre em contorno digitalizado com vértices a 0,2–0,4 m e ruído de
+  1–3 cm, com bermas, e em canto côncavo arredondado com raio pouco acima do da berma. Recomenda-se contorno
+  limpo, sem vértices a menos de cerca de 1 m. Entalhe côncavo raso (vértice a 0,5 m da aresta, giro de
+  5,7°) fecha em anel (teste `l4c_entalhe_raso_um_anel_por_rotulo`).
+- Testes: `tests/cava_lances.rs` (L1 a L7, L4b, L4c, T2 a T5) e os unitários `testes_lances` em `src/cava.rs`
+  (L8, empate, janela, cruzamento, bisseção, junção, anel, pedaço de 1 cm).
+
 ## Barragem de aterro (`SecaoTipoBarragemAterro`, `CorredorBarragemAterro`)
 
 - Cálculo por colunas herdado da ensecadeira (integrador exato com soma compensada). Com só os

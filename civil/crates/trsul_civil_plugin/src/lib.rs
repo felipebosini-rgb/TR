@@ -41,10 +41,16 @@ mod cava_testes_d;
 mod cava_testes_e;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_envoltoria;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod cava_testes_f;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod cava_testes_g;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod cava_testes_lances;
 mod cava_validacao;
 mod cava_volumes;
 mod comandos;

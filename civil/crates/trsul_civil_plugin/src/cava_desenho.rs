@@ -1,6 +1,7 @@
 //! Núcleo do `TRS_CAVA`: `executar_pedido` monta o texto da cava, calcula com as superfícies do
-//! desenho, grava o registro `CAVA_NN` e refaz o desenho (contorno, raios, linha de encontro e, se a
-//! base recusar a superfície, faces 3D). Tudo que muda o desenho sai num só grupo de desfazer.
+//! desenho, grava o registro `CAVA_NN` e refaz o desenho (contorno, raios, cristas e pés, linha de
+//! encontro e, se a base recusar a superfície, faces 3D). Tudo que muda o desenho sai num só grupo
+//! de desfazer.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +12,7 @@ use civil_cli::{
     CavaDefinicao, PASSO_CONFERENCIA_PADRAO, ResultadoCava, calcular_cava_com_superficies,
 };
 use civil_landxml::{Carimbo, Exportacao, SuperficieExportada, escrever};
+use civil_secao::TipoLinhaDeLance;
 use civil_superficie::{Superficie as _, Tin, bordas_externas};
 use ocs_plugin_api::host::document::classes::civil::{CivilKind, TinSurface};
 use ocs_plugin_api::host::document::entities::ExtendedEntityData;
@@ -18,7 +20,10 @@ use ocs_plugin_api::host::{CommandRequest, Document, EntityType, Handle, HostApi
 
 use crate::canal::avisos;
 use crate::canal_escrita::{APP_XDATA, Camada, desenhar_no_grupo};
-use crate::cava::{CAMADA_CAVA, COMANDO_CAVA, pasta_do_desenho};
+use crate::cava::{
+    CAMADA_CAVA, CAMADA_CAVA_CRISTA, CAMADA_CAVA_PE, CAMADA_CAVA_RAIOS, COMANDO_CAVA,
+    pasta_do_desenho,
+};
 use crate::cava_contorno::{
     FonteLinha, PedidoCava, contorno_da_polilinha, handle_do_texto, handle_para_texto,
     numero_texto, vertice_texto,
@@ -39,8 +44,20 @@ type Contorno = (Vec<Ponto2>, Option<Handle>);
 const ROTULO_DESFAZER: &str = "TRSul: cava";
 /// Classes que a cava antiga (esquema 1) deixou no desenho, sem registro no carimbo.
 const CLASSES_ANTIGAS: [&str; 3] = ["CAVA_CONTORNO", "CAVA_RAIO", "CAVA_MALHA"];
-/// Classes que o redesenho de uma cava apaga e refaz (filtradas pelo registro no carimbo).
-const CLASSES_DESENHO: [&str; 4] = ["CAVA_CONTORNO", "CAVA_RAIO", "CAVA_ENCONTRO", "CAVA_MALHA"];
+/// Classes que o redesenho de uma cava apaga e refaz (filtradas pelo registro no carimbo). Uma classe
+/// de peça que falta aqui duplica ao regravar: `CAVA_CRISTA` e `CAVA_PE` entram por isso.
+const CLASSES_DESENHO: [&str; 6] = [
+    "CAVA_CONTORNO",
+    "CAVA_RAIO",
+    "CAVA_ENCONTRO",
+    "CAVA_MALHA",
+    "CAVA_CRISTA",
+    "CAVA_PE",
+];
+/// Classe da crista de um lance (polilinha 3D na cota real, camada `TRS-CAVA-CRISTA`).
+const CLASSE_CRISTA: &str = "CAVA_CRISTA";
+/// Classe do pé de um lance (polilinha 3D na cota real, camada `TRS-CAVA-PE`).
+const CLASSE_PE: &str = "CAVA_PE";
 /// Classe das faces 3D da escavação, desenhadas só quando a base recusa a superfície.
 const CLASSE_MALHA: &str = "CAVA_MALHA";
 /// Classe das faces do terreno final (ainda não usada em `TRS_CAVA`).
@@ -552,7 +569,8 @@ fn rodar_landxmlimport(host: &mut dyn HostApi, caminho: &Path, mudou: &mut bool)
     }
 }
 
-/// Peças da cava: contorno de cada patamar, raios, linha de encontro e, se recusada, as faces 3D.
+/// Peças da cava: contorno de cada patamar, raios, cristas e pés, linha de encontro e, se recusada,
+/// as faces 3D.
 pub(crate) fn pecas_da_cava(
     def: &CavaDefinicao,
     res: &ResultadoCava,
@@ -588,12 +606,39 @@ pub(crate) fn pecas_da_cava(
                 .collect();
             pecas.push(Peca {
                 classe: "CAVA_RAIO",
-                camada: CAMADA_CAVA,
+                camada: CAMADA_CAVA_RAIOS,
                 estaca: None,
                 lado: None,
                 forma: Forma::Poli3d(pts),
             });
         }
+    }
+    // Cristas e pés: uma polilinha 3D por linha de lance, na cota real. Em linha fechada o último
+    // ponto já repete o primeiro (contrato de `linhas_de_lance`); `Forma::Poli3d` não tem flag de
+    // fechada, então esse ponto repetido é mantido como está.
+    for linha in res.cava.linhas_de_lance() {
+        if linha.pontos.len() < 2 {
+            continue;
+        }
+        let pts: Vec<[f64; 3]> = linha
+            .pontos
+            .iter()
+            .map(|&p| {
+                let g = origem.para_global(p);
+                [g.x, g.y, g.z]
+            })
+            .collect();
+        let (classe, camada) = match linha.tipo {
+            TipoLinhaDeLance::Crista => (CLASSE_CRISTA, CAMADA_CAVA_CRISTA),
+            TipoLinhaDeLance::Pe => (CLASSE_PE, CAMADA_CAVA_PE),
+        };
+        pecas.push(Peca {
+            classe,
+            camada,
+            estaca: None,
+            lado: None,
+            forma: Forma::Poli3d(pts),
+        });
     }
     let escavacao = res.cava.escavacao();
     match bordas_externas(escavacao) {
@@ -713,7 +758,12 @@ fn gravar_no_grupo(
     }
 
     let pecas = pecas_da_cava(def, res, recusada, aviso_lista);
-    let camadas: [Camada; 1] = [(CAMADA_CAVA, false)];
+    let camadas: [Camada; 4] = [
+        (CAMADA_CAVA, false),
+        (CAMADA_CAVA_RAIOS, false),
+        (CAMADA_CAVA_CRISTA, false),
+        (CAMADA_CAVA_PE, false),
+    ];
     let desenhado = desenhar_no_grupo(
         host,
         &CLASSES_DESENHO,

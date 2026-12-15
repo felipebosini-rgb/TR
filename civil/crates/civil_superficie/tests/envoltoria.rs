@@ -505,3 +505,121 @@ fn e12_entradas_ruins() {
         ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(Grandeza::Comprimento))
     );
 }
+
+/// Pares de triângulos (em planta) cuja interseção tem área maior que `1e-12` m² (recorte
+/// convexo de Sutherland-Hodgman; o auxiliar é o mesmo do teste de `civil_secao`).
+fn pares_sobrepostos_em_planta(tin: &civil_superficie::Tin) -> usize {
+    type Pt = (f64, f64);
+    fn cruz(o: Pt, a: Pt, b: Pt) -> f64 {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    }
+    fn area(poli: &[Pt]) -> f64 {
+        let dobro: f64 = poli
+            .iter()
+            .zip(poli.iter().cycle().skip(1).take(poli.len()))
+            .map(|(a, b)| a.0 * b.1 - b.0 * a.1)
+            .sum();
+        0.5 * dobro
+    }
+    fn recorta(sujeito: &[Pt], clip: &[Pt]) -> Vec<Pt> {
+        let mut atual = sujeito.to_vec();
+        for (u, v) in clip
+            .iter()
+            .zip(clip.iter().cycle().skip(1).take(clip.len()))
+        {
+            let entrada = std::mem::take(&mut atual);
+            for (p, q) in entrada
+                .iter()
+                .zip(entrada.iter().cycle().skip(1).take(entrada.len()))
+            {
+                let dp = cruz(*u, *v, *p);
+                let dq = cruz(*u, *v, *q);
+                if dp >= 0.0 {
+                    atual.push(*p);
+                }
+                if (dp >= 0.0) != (dq >= 0.0) {
+                    let t = dp / (dp - dq);
+                    atual.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+                }
+            }
+        }
+        atual
+    }
+    fn ccw(t: [Pt; 3]) -> [Pt; 3] {
+        if cruz(t[0], t[1], t[2]) < 0.0 {
+            [t[0], t[2], t[1]]
+        } else {
+            t
+        }
+    }
+    let tris: Vec<[Pt; 3]> = tin
+        .triangulos()
+        .map(|[a, b, c]| {
+            let (a, b, c) = (a.xy(), b.xy(), c.xy());
+            [(a.x, a.y), (b.x, b.y), (c.x, c.y)]
+        })
+        .collect();
+    let mut n = 0;
+    for (i, a) in tris.iter().enumerate() {
+        for b in &tris[i + 1..] {
+            let recorte = recorta(&ccw(*a), &ccw(*b));
+            if recorte.len() >= 3 && area(&recorte).abs() > 1e-12 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn e17_cunha_plana_de_2_5e_menos_11_m2_nao_sobrepoe() {
+    // `t` (z = 10) entra em `u` (z = 0) por uma ponta de área ~2,5e-11 m²: a área do recorte
+    // fica entre `tol::AREA_INTERSECAO` e `tol::AREA`, e o par tem de ser resolvido.
+    let t = tri((0.0, 0.0, 10.0), (10.0, 0.0, 10.0), (0.0, 10.0, 10.0));
+    let u = tri((5.0, 4.99999, 0.0), (15.0, 15.0, 0.0), (5.0, 15.0, 0.0));
+    let (tin, _) = envoltoria_inferior(origem_zero(), &[t, u]).unwrap();
+    assert_eq!(pares_sobrepostos_em_planta(&tin), 0);
+    // Dentro da cunha vence `u` (cota 0); longe dela, `t` (cota 10).
+    let na_cunha = tin.cota(Ponto2::novo(5.000_001_7, 4.999_995)).unwrap();
+    assert!(
+        (na_cunha - 0.0).abs() <= tol::COMPRIMENTO,
+        "cunha: {na_cunha}"
+    );
+    let longe = tin.cota(Ponto2::novo(1.0, 1.0)).unwrap();
+    assert!((longe - 10.0).abs() <= tol::COMPRIMENTO, "longe: {longe}");
+}
+
+#[test]
+fn e18_cunha_de_planos_cruzados_3e_menos_12_m2_nao_sobrepoe() {
+    // `u` (z = 10 + 1e4 · (y - 4,9999925)) cruza o plano de `t` (z = 10) dentro da cunha: o
+    // recorte com planos cruzados tem área ~3,1e-12 m², entre `tol::AREA_INTERSECAO` e `tol::AREA`.
+    let t = tri((0.0, 0.0, 10.0), (10.0, 0.0, 10.0), (0.0, 10.0, 10.0));
+    let z_u = |y: f64| 10.0 + 1.0e4 * (y - 4.999_992_5);
+    let u = tri(
+        (5.0, 4.99999, z_u(4.99999)),
+        (15.0, 15.0, z_u(15.0)),
+        (5.0, 15.0, z_u(15.0)),
+    );
+    let (tin, _) = envoltoria_inferior(origem_zero(), &[t, u]).unwrap();
+    assert_eq!(pares_sobrepostos_em_planta(&tin), 0);
+}
+
+#[test]
+fn triangulo_de_entrada_entre_os_limiares_sai_da_malha() {
+    // Triângulo de 5e-7 m² (entre `tol::AREA_INTERSECAO` e `tol::AREA`), dentro do quadrado de
+    // z = 1, com z = 0. O filtro de entrada (`tol::AREA`) tem de descartá-lo: se ele entrasse,
+    // a malha teria mais triângulos e a cota do centro dele seria 0, não 1.
+    let quadrado = quadrado_tris(0.0, 0.0, 10.0, 10.0, |_, _| 1.0);
+    let pequeno = tri((2.0, 2.0, 0.0), (2.001, 2.0, 0.0), (2.0, 2.001, 0.0));
+    let mut entrada = quadrado.to_vec();
+    entrada.push(pequeno);
+    let (tin, _) = envoltoria_inferior(origem_zero(), &entrada).unwrap();
+    assert_eq!(tin.triangulos().count(), 2);
+    let cota = tin.cota(Ponto2::novo(2.0003, 2.0003)).unwrap();
+    assert!((cota - 1.0).abs() <= tol::COMPRIMENTO, "cota = {cota}");
+    // Sozinho, o pequeno não deixa superfície nenhuma.
+    assert_eq!(
+        envoltoria_inferior(origem_zero(), &[pequeno]).unwrap_err(),
+        ErroCivil::Degenerada(Degeneracao::SuperficieVazia)
+    );
+}

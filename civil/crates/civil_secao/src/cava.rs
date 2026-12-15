@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use civil_base::{Degeneracao, ErroCivil, ForaDoDominio, Grandeza, Invalida, Ponto2, Ponto3, tol};
+use civil_base::{
+    Degeneracao, ErroCivil, ForaDoDominio, Grandeza, Invalida, Material, Ponto2, Ponto3, tol,
+};
 use civil_superficie::{AvisosEnvoltoria, Superficie, Tin, envoltoria_inferior};
 
 use crate::corredor::{afastar_degraus, ligar};
@@ -239,6 +241,39 @@ pub struct RegularizacaoDoPatamar {
     pub area_fundo: f64,
 }
 
+/// Topo (crista) ou base (pé) de um lance de talude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TipoLinhaDeLance {
+    /// Crista: vértice em que o talude fica mais plano logo depois (topo do lance).
+    Crista,
+    /// Pé: vértice em que o talude fica mais íngreme logo depois (base do lance).
+    Pe,
+}
+
+/// Linha de crista ou de pé de um lance de talude, já recortada pela envoltória.
+///
+/// Um rótulo é `(patamar, tipo, material, ordinal)`: `ordinal` conta do fundo para fora, por
+/// tipo e material. Uma linha pode ter mais de um pedaço no mesmo rótulo só quando o recorte
+/// a partiu. Ordem dos pedaços de um rótulo: a de criação das corridas, que segue o contorno (a
+/// corrida que começa no fim do contorno e absorve a do começo fica na posição dela); dentro de
+/// cada corrida, do começo para o fim. Um pedaço juntado no canto côncavo fica na posição da
+/// corrida que chega a ele.
+#[derive(Debug, Clone)]
+pub struct LinhaDeLance {
+    /// Índice do patamar (0-baseado).
+    pub patamar: usize,
+    /// Crista ou pé.
+    pub tipo: TipoLinhaDeLance,
+    /// Material do lance (`Rocha` ou `Solo`), pela inclinação do trecho do rótulo.
+    pub material: Material,
+    /// Ordem do lance no raio, 1, 2, 3…, do fundo para fora, por tipo e material.
+    pub ordinal: usize,
+    /// `true` quando o pedaço é um anel inteiro (o último ponto é o primeiro).
+    pub fechada: bool,
+    /// Pontos em coordenada local da origem do terreno (vértices originais e as pontas do recorte).
+    pub pontos: Vec<Ponto3>,
+}
+
 /// Resultado completo do cálculo da cava por contorno.
 #[derive(Debug, Clone)]
 pub struct CavaCalculada {
@@ -247,9 +282,17 @@ pub struct CavaCalculada {
     avisos_envoltoria: AvisosEnvoltoria,
     raios: Vec<RaioDaCava>,
     regularizacoes: Vec<RegularizacaoDoPatamar>,
+    linhas_de_lance: Vec<LinhaDeLance>,
 }
 
 impl CavaCalculada {
+    /// Linhas de crista e de pé de cada lance de talude, na ordem: patamar, crista antes de
+    /// pé, rocha antes de solo, ordinal e, dentro do rótulo, a ordem dos pedaços descrita em
+    /// [`LinhaDeLance`].
+    pub fn linhas_de_lance(&self) -> &[LinhaDeLance] {
+        &self.linhas_de_lance
+    }
+
     /// Superfície TIN final da escavação (envoltória inferior de todos os patamares e taludes).
     pub fn escavacao(&self) -> &Tin {
         &self.escavacao
@@ -317,6 +360,7 @@ pub fn calcular_cava(
     let mut todos_raios: Vec<RaioDaCava> = Vec::new();
     let mut avisos: Vec<AvisoCava> = Vec::new();
     let mut regularizacoes: Vec<RegularizacaoDoPatamar> = Vec::with_capacity(patamares.len());
+    let mut corridas_lances: Vec<CorridaDeLance> = Vec::new();
 
     for (idx_p, pat) in patamares.iter().enumerate() {
         if !pat.cota.is_finite() || !pat.regularizacao.is_finite() {
@@ -436,6 +480,9 @@ pub fn calcular_cava(
             });
         }
 
+        // Sequência de linhas por canto, na ordem do contorno (`None` = quebra de ligação).
+        let mut cantos_seq: Vec<Vec<Option<Vec<Ponto3>>>> = vec![Vec::new(); n];
+
         // Cantos: entre o último raio da aresta i e o primeiro raio da aresta (i + 1) % n.
         for i in 0..n {
             let j = (i + 1) % n;
@@ -451,12 +498,21 @@ pub fn calcular_cava(
             let (Some(r_ant), Some(r_prox)) = (ar_ant.raios.last(), ar_prox.raios.first()) else {
                 continue;
             };
-            if r_ant.linha.is_empty() || r_prox.linha.is_empty() {
-                continue;
-            }
             let cross = n_ant.0 * n_prox.1 - n_ant.1 * n_prox.0;
             let dot = n_ant.0 * n_prox.0 + n_ant.1 * n_prox.1;
             let giro = cross.atan2(dot);
+
+            let Some(seq_canto) = cantos_seq.get_mut(i) else {
+                continue;
+            };
+            if giro < -tol::ANGULO {
+                // Canto côncavo: o último raio da aresta i não liga ao primeiro da aresta i + 1.
+                seq_canto.push(None);
+                continue;
+            }
+            if r_ant.linha.is_empty() || r_prox.linha.is_empty() {
+                continue;
+            }
 
             if giro > tol::ANGULO {
                 let alcance = r_ant.alcance.max(r_prox.alcance);
@@ -497,6 +553,7 @@ pub fn calcular_cava(
                         regime: mont.regime,
                         linha: mont.linha.clone(),
                     });
+                    seq_canto.push(Some(mont.linha.clone()));
                     if !mont.linha.is_empty() {
                         todos_triangulos.extend(ligar(&anterior, &mont.linha, Lado::Direito));
                         anterior = mont.linha;
@@ -505,6 +562,16 @@ pub fn calcular_cava(
                 todos_triangulos.extend(ligar(&anterior, &r_prox.linha, Lado::Direito));
             }
         }
+
+        // Ordem do contorno: aresta 0, canto 0→1, aresta 1, …; base da ligação das cristas e pés.
+        let mut seq_patamar: Vec<Option<Vec<Ponto3>>> = Vec::new();
+        for (i, ar) in por_aresta.iter().enumerate() {
+            seq_patamar.extend(ar.raios.iter().map(|m| Some(m.linha.clone())));
+            if let Some(seq_canto) = cantos_seq.get(i) {
+                seq_patamar.extend(seq_canto.iter().cloned());
+            }
+        }
+        corridas_lances.extend(ligar_lances(idx_p, &seq_patamar, &parametros.talude));
     }
 
     let globais: Vec<[Ponto3; 3]> = todos_triangulos
@@ -525,13 +592,1000 @@ pub fn calcular_cava(
         });
     }
 
+    let linhas_de_lance = recortar_lances(&corridas_lances, &escavacao);
+
     Ok(CavaCalculada {
         escavacao,
         avisos,
         avisos_envoltoria,
         raios: todos_raios,
         regularizacoes,
+        linhas_de_lance,
     })
+}
+
+/// Passo de amostragem do recorte pela envoltória, em metros (regra 5). Entre duas amostras de
+/// visibilidade diferente, a fronteira é achada por bisseção.
+const PASSO_RECORTE: f64 = 0.10;
+/// Comprimento em planta mínimo de um pedaço visível; pedaço menor sai (regra 5).
+const PEDACO_MINIMO: f64 = 0.01;
+/// Precisão da bisseção da fronteira de visibilidade, em planta, em metros.
+const TOL_BISSECAO: f64 = 0.001;
+/// Passos máximos da bisseção: segurança do laço (a precisão de 1 mm é atingida antes).
+const PASSOS_BISSECAO: usize = 64;
+/// Comprimento, a partir da ponta de um pedaço, em que se procura o cruzamento no canto côncavo.
+const JANELA_CANTO: f64 = 1.0;
+/// Distância máxima, em planta, de cada ponta até o encontro `X` quando a junção é por prolongamento
+/// (retas que não se cruzam dentro dos trechos). Maior que isso, a junção cai na por proximidade.
+const JANELA_PROLONGAMENTO: f64 = 0.10;
+/// Folga, em planta, para juntar duas pontas de pedaços (e fechar o anel), em metros (três amostras).
+const FOLGA_JUNCAO: f64 = 0.03;
+/// Afastamento, em planta, usado no teste dos lados inclinados do rótulo no recorte, em metros.
+const AFASTAMENTO_LADO: f64 = 0.01;
+/// Fração do afastamento que o teste dos lados aceita de folga (0,25 δ / H:V).
+const FOLGA_LADO: f64 = 0.25;
+/// Tolerância de cota do ponto visível: a envoltória pode ficar até isto abaixo do lance.
+const TOL_COTA_LANCE: f64 = 0.001;
+
+/// Rótulo de um vértice interno de um raio, que é crista ou pé. `hv_a` e `hv_b` são o H:V dos
+/// trechos antes e depois do vértice (`None` = plano).
+#[derive(Debug, Clone, Copy)]
+struct RotuloRaio {
+    tipo: TipoLinhaDeLance,
+    material: Material,
+    ordinal: usize,
+    ponto: Ponto3,
+    hv_a: Option<f64>,
+    hv_b: Option<f64>,
+}
+
+/// Vértice de uma corrida de lance, com o H:V dos trechos vizinhos (usado pelo recorte).
+#[derive(Debug, Clone, Copy)]
+struct VerticeLance {
+    ponto: Ponto3,
+    hv_a: Option<f64>,
+    hv_b: Option<f64>,
+}
+
+/// Chave de um lance dentro do patamar: tipo, material e ordinal.
+type ChaveLance = (TipoLinhaDeLance, Material, usize);
+/// Chave de ordenação da saída: patamar, tipo, material, ordinal e posição na sequência.
+type ChaveDeSaida = (usize, u8, u8, usize, usize);
+
+/// Corrida de um rótulo: vértices seguidos ao longo do contorno, sem quebra de ligação.
+#[derive(Debug, Clone)]
+struct CorridaDeLance {
+    patamar: usize,
+    chave: ChaveLance,
+    /// Posição na sequência do contorno do raio do primeiro vértice.
+    ordem: usize,
+    /// Posição na sequência do contorno do raio do último vértice.
+    ultimo: usize,
+    vertices: Vec<VerticeLance>,
+    /// `true` se a corrida faz parte do anel do patamar (fecho ligado ou quebra côncava no fecho).
+    anel: bool,
+    /// `true` se a corrida foi absorvida por outra no fecho do anel.
+    absorvida: bool,
+    /// Marcador de canto côncavo (índice `None` na sequência) em que a corrida termina, se termina ali.
+    canto_fim: Option<usize>,
+    /// Marcador de canto côncavo (índice `None` na sequência) em que a corrida começa, se começa ali.
+    canto_ini: Option<usize>,
+}
+
+/// Pedaço visível de uma corrida, antes da junção no canto (regra 5b). `inicio_em` e `fim_em` são
+/// os cantos côncavos em que o pedaço começa e termina; `fechada` vale para anel já fechado.
+#[derive(Debug, Clone)]
+struct PedacoBruto {
+    pontos: Vec<Ponto3>,
+    inicio_em: Option<usize>,
+    fim_em: Option<usize>,
+    fechada: bool,
+}
+
+/// Distância em planta entre dois pontos, em metros.
+fn distancia_planta(a: Ponto3, b: Ponto3) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// H:V de um trecho do raio, ou `None` se o trecho é plano (`dz <= tol::COMPRIMENTO`).
+fn inclinacao_do_trecho(a: Ponto3, b: Ponto3) -> Option<f64> {
+    let dz = b.z - a.z;
+    if dz <= tol::COMPRIMENTO {
+        return None;
+    }
+    Some(distancia_planta(a, b) / dz)
+}
+
+/// Material de um lance pelo H:V: rocha só se estiver mais perto do talude de rocha; empate é solo.
+fn material_do_lance(hv: f64, talude: &ParametrosLado) -> Material {
+    let hv_rocha = talude.talude_rocha.h_por_v();
+    let hv_solo = talude.talude_solo.h_por_v();
+    if (hv - hv_rocha).abs() < (hv - hv_solo).abs() {
+        Material::Rocha
+    } else {
+        Material::Solo
+    }
+}
+
+/// Rótulos de crista e de pé de um raio (regra 3). O primeiro e o último vértice nunca são rótulo.
+fn rotulos_do_raio(linha: &[Ponto3], talude: &ParametrosLado) -> Vec<RotuloRaio> {
+    let trechos: Vec<Option<f64>> = linha
+        .windows(2)
+        .map(|par| match par {
+            [a, b] => inclinacao_do_trecho(*a, *b),
+            _ => None,
+        })
+        .collect();
+    let mut saida: Vec<RotuloRaio> = Vec::new();
+    for k in 1..linha.len().saturating_sub(1) {
+        let (Some(&hv_a), Some(&hv_b), Some(&ponto)) =
+            (trechos.get(k - 1), trechos.get(k), linha.get(k))
+        else {
+            continue;
+        };
+        let marca = match (hv_a, hv_b) {
+            (Some(ha), hb) if hb.is_none_or(|h| h > ha + tol::HV) => {
+                Some((TipoLinhaDeLance::Crista, ha))
+            }
+            (ha, Some(hb)) if ha.is_none_or(|h| h > hb + tol::HV) => {
+                Some((TipoLinhaDeLance::Pe, hb))
+            }
+            _ => None,
+        };
+        let Some((tipo, hv)) = marca else {
+            continue;
+        };
+        let material = material_do_lance(hv, talude);
+        let ordinal = saida
+            .iter()
+            .filter(|r| r.tipo == tipo && r.material == material)
+            .count()
+            + 1;
+        saida.push(RotuloRaio {
+            tipo,
+            material,
+            ordinal,
+            ponto,
+            hv_a,
+            hv_b,
+        });
+    }
+    saida
+}
+
+/// Acrescenta um vértice à corrida; um vértice repetido em planta não entra.
+fn acrescenta_vertice(c: &mut CorridaDeLance, v: VerticeLance, idx: usize) {
+    c.ultimo = idx;
+    if c.vertices
+        .last()
+        .is_some_and(|u| distancia_planta(u.ponto, v.ponto) <= tol::COMPRIMENTO)
+    {
+        return;
+    }
+    c.vertices.push(v);
+}
+
+/// Fecha a corrida que cobre o anel inteiro: repete o primeiro vértice no fim.
+fn fecha_anel(corridas: &mut [CorridaDeLance], i: usize) {
+    if let Some(c) = corridas.get_mut(i) {
+        if let Some(primeiro) = c.vertices.first().copied() {
+            let repetido = c
+                .vertices
+                .last()
+                .is_some_and(|u| distancia_planta(u.ponto, primeiro.ponto) <= tol::COMPRIMENTO);
+            if repetido {
+                if let Some(u) = c.vertices.last_mut() {
+                    *u = primeiro;
+                }
+            } else {
+                c.vertices.push(primeiro);
+            }
+        }
+        c.anel = true;
+    }
+}
+
+/// Liga a corrida que começa no primeiro raio (`x`) à que termina no último (`y`), pelo fecho
+/// do anel: a de `y` segue com os vértices de `x`, e `x` sai da lista.
+fn absorve(corridas: &mut [CorridaDeLance], x: usize, y: usize) {
+    let (vx, fim_x): (Vec<VerticeLance>, Option<usize>) = corridas
+        .get(x)
+        .map(|c| (c.vertices.clone(), c.canto_fim))
+        .unwrap_or_default();
+    if let Some(cy) = corridas.get_mut(y) {
+        for v in vx {
+            let repetido = cy
+                .vertices
+                .last()
+                .is_some_and(|u| distancia_planta(u.ponto, v.ponto) <= tol::COMPRIMENTO);
+            if !repetido {
+                cy.vertices.push(v);
+            }
+        }
+        cy.anel = true;
+        // A corrida absorvida terminava num canto côncavo: o fim da corrida junta-se a ele.
+        cy.canto_fim = fim_x;
+    }
+    if let Some(cx) = corridas.get_mut(x) {
+        cx.absorvida = true;
+    }
+}
+
+/// Marca a corrida como parte de um anel com quebra (sem fecho ligado).
+fn marca_anel(corridas: &mut [CorridaDeLance], i: usize) {
+    if let Some(c) = corridas.get_mut(i) {
+        c.anel = true;
+    }
+}
+
+/// Liga os raios de um patamar na ordem do contorno (regra 4). Um rótulo presente em dois raios
+/// ligados continua a mesma corrida; ausente, a corrida acaba; reaparecendo, começa outra.
+/// No fecho do anel: com ligação, a corrida do fim vira um anel com a do começo; com quebra
+/// côncava, as duas ficam como anel com quebra.
+fn ligar_lances(
+    patamar: usize,
+    seq: &[Option<Vec<Ponto3>>],
+    talude: &ParametrosLado,
+) -> Vec<CorridaDeLance> {
+    let mut corridas: Vec<CorridaDeLance> = Vec::new();
+    let mut abertas: Vec<(ChaveLance, usize)> = Vec::new();
+    for (idx, entrada) in seq.iter().enumerate() {
+        if entrada.is_none() {
+            // Canto côncavo: as corridas que chegavam a este marcador terminam nele.
+            for (_, i) in &abertas {
+                if let Some(c) = corridas.get_mut(*i) {
+                    c.canto_fim = Some(idx);
+                }
+            }
+        }
+        let Some(linha) = entrada.as_deref().filter(|l| !l.is_empty()) else {
+            abertas.clear();
+            continue;
+        };
+        // Depois de um marcador de canto côncavo, a corrida nova começa nele.
+        let canto_ini = if idx > 0 && seq.get(idx - 1).is_some_and(|e| e.is_none()) {
+            Some(idx - 1)
+        } else {
+            None
+        };
+        let mut novas: Vec<(ChaveLance, usize)> = Vec::new();
+        for r in rotulos_do_raio(linha, talude) {
+            let chave = (r.tipo, r.material, r.ordinal);
+            let vertice = VerticeLance {
+                ponto: r.ponto,
+                hv_a: r.hv_a,
+                hv_b: r.hv_b,
+            };
+            let aberta = abertas.iter().find(|(c, _)| *c == chave).map(|(_, i)| *i);
+            let i = match aberta {
+                Some(i) => i,
+                None => {
+                    corridas.push(CorridaDeLance {
+                        patamar,
+                        chave,
+                        ordem: idx,
+                        ultimo: idx,
+                        vertices: Vec::new(),
+                        anel: false,
+                        absorvida: false,
+                        canto_fim: None,
+                        canto_ini,
+                    });
+                    corridas.len() - 1
+                }
+            };
+            if let Some(c) = corridas.get_mut(i) {
+                acrescenta_vertice(c, vertice, idx);
+            }
+            novas.push((chave, i));
+        }
+        abertas = novas;
+    }
+
+    // Fecho do anel: ligado se o primeiro e o último raio têm linha; com quebra côncava se a
+    // sequência termina em marcador (`None`) logo depois do último raio com linha.
+    let nao_vazio = |e: Option<&Option<Vec<Ponto3>>>| {
+        e.and_then(|x| x.as_deref()).is_some_and(|l| !l.is_empty())
+    };
+    let n = seq.len();
+    let primeiro_tem = nao_vazio(seq.first());
+    let fecho = if primeiro_tem && nao_vazio(seq.last()) {
+        Some((true, n.saturating_sub(1)))
+    } else if primeiro_tem
+        && n >= 2
+        && matches!(seq.last(), Some(None))
+        && nao_vazio(seq.get(n - 2))
+    {
+        Some((false, n - 2))
+    } else {
+        None
+    };
+    if let Some((ligado, fim)) = fecho {
+        let chaves: Vec<ChaveLance> = corridas
+            .iter()
+            .filter(|c| c.ordem == 0)
+            .map(|c| c.chave)
+            .collect();
+        for chave in chaves {
+            let inicio = corridas
+                .iter()
+                .position(|c| c.ordem == 0 && c.chave == chave);
+            let termino = corridas
+                .iter()
+                .position(|c| c.ultimo == fim && c.chave == chave && !c.absorvida);
+            match (inicio, termino, ligado) {
+                (Some(x), Some(y), true) if x == y => fecha_anel(&mut corridas, y),
+                (Some(x), Some(y), true) => absorve(&mut corridas, x, y),
+                (Some(x), Some(y), false) => {
+                    // Quebra côncava no fecho: a corrida do começo também começa no marcador final.
+                    if let Some(c) = corridas.get_mut(x) {
+                        c.canto_ini = Some(n - 1);
+                    }
+                    marca_anel(&mut corridas, x);
+                    marca_anel(&mut corridas, y);
+                }
+                _ => {}
+            }
+        }
+    }
+    corridas.retain(|c| !c.absorvida);
+    corridas
+}
+
+/// Normal em planta à direita do sentido `a → b` (para fora do contorno anti-horário).
+fn normal_direita(a: Ponto3, b: Ponto3, comprimento: f64) -> (f64, f64) {
+    if comprimento <= tol::COMPRIMENTO {
+        return (0.0, 0.0);
+    }
+    ((b.y - a.y) / comprimento, -(b.x - a.x) / comprimento)
+}
+
+/// Ponto entre `a` e `b` na fração `s` (0 a 1), em 3D.
+fn interpola(a: Ponto3, b: Ponto3, s: f64) -> Ponto3 {
+    Ponto3::novo(
+        a.x + (b.x - a.x) * s,
+        a.y + (b.y - a.y) * s,
+        a.z + (b.z - a.z) * s,
+    )
+}
+
+/// Amostra do recorte: parâmetro `t` (parte inteira = trecho, fração = posição nele), ponto,
+/// visibilidade e se é um vértice original da corrida.
+#[derive(Debug, Clone, Copy)]
+struct Amostra {
+    t: f64,
+    ponto: Ponto3,
+    visivel: bool,
+    vertice: bool,
+}
+
+/// Trecho de uma corrida no recorte: vértices, normal em planta à direita e comprimento em planta.
+#[derive(Debug, Clone, Copy)]
+struct TrechoDaCorrida {
+    a: VerticeLance,
+    b: VerticeLance,
+    normal: (f64, f64),
+    dh: f64,
+}
+
+/// Um ponto da corrida é visível (regra 5) se a envoltória não está abaixo dele e, em cada lado
+/// inclinado do rótulo, a 1 cm para fora (ou para dentro) a envoltória segue o talude.
+fn visivel_no_recorte(
+    ponto: Ponto3,
+    normal: (f64, f64),
+    hv_a: Option<f64>,
+    hv_b: Option<f64>,
+    escavacao: &Tin,
+) -> bool {
+    let Some(cota) = escavacao.cota(ponto.xy()) else {
+        return false;
+    };
+    if cota < ponto.z - TOL_COTA_LANCE {
+        return false;
+    }
+    let (nx, ny) = normal;
+    if let Some(hv) = hv_b.filter(|h| *h > 0.0) {
+        let q = Ponto2::novo(
+            ponto.x + AFASTAMENTO_LADO * nx,
+            ponto.y + AFASTAMENTO_LADO * ny,
+        );
+        let Some(cota_q) = escavacao.cota(q) else {
+            return false;
+        };
+        let subida = AFASTAMENTO_LADO / hv;
+        if cota_q < ponto.z + subida - FOLGA_LADO * subida {
+            return false;
+        }
+    }
+    if let Some(hv) = hv_a.filter(|h| *h > 0.0) {
+        let q = Ponto2::novo(
+            ponto.x - AFASTAMENTO_LADO * nx,
+            ponto.y - AFASTAMENTO_LADO * ny,
+        );
+        let Some(cota_q) = escavacao.cota(q) else {
+            return false;
+        };
+        let descida = AFASTAMENTO_LADO / hv;
+        if cota_q < ponto.z - descida - FOLGA_LADO * descida {
+            return false;
+        }
+    }
+    true
+}
+
+/// Trechos da corrida; `None` se tem menos de dois vértices.
+fn trechos_da_corrida(c: &CorridaDeLance) -> Option<Vec<TrechoDaCorrida>> {
+    if c.vertices.len() < 2 {
+        return None;
+    }
+    let trechos = c
+        .vertices
+        .windows(2)
+        .filter_map(|par| match par {
+            [a, b] => {
+                let dh = distancia_planta(a.ponto, b.ponto);
+                Some(TrechoDaCorrida {
+                    a: *a,
+                    b: *b,
+                    normal: normal_direita(a.ponto, b.ponto, dh),
+                    dh,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    Some(trechos)
+}
+
+/// H:V (antes, depois) no parâmetro `t`, pela mesma regra de [`visivel_em`]: o do vértice mais
+/// próximo do trecho (`t` na metade de cima do trecho usa o vértice final dele).
+fn hv_em(trechos: &[TrechoDaCorrida], t: f64) -> (Option<f64>, Option<f64>) {
+    let Some(ultimo) = trechos.len().checked_sub(1) else {
+        return (None, None);
+    };
+    let k = (t.floor().max(0.0) as usize).min(ultimo);
+    let s = (t - k as f64).clamp(0.0, 1.0);
+    match trechos.get(k) {
+        Some(trecho) if s < 0.5 => (trecho.a.hv_a, trecho.a.hv_b),
+        Some(trecho) => (trecho.b.hv_a, trecho.b.hv_b),
+        None => (None, None),
+    }
+}
+
+/// Ponto e visibilidade no parâmetro `t`: a parte inteira é o trecho e a fração, a posição nele;
+/// `t` igual ao número de trechos é o último vértice. Vale o H:V do vértice mais próximo.
+fn visivel_em(trechos: &[TrechoDaCorrida], t: f64, escavacao: &Tin) -> Option<(Ponto3, bool)> {
+    let ultimo = trechos.len().checked_sub(1)?;
+    let k = (t.floor().max(0.0) as usize).min(ultimo);
+    let s = (t - k as f64).clamp(0.0, 1.0);
+    let trecho = trechos.get(k)?;
+    let ponto = interpola(trecho.a.ponto, trecho.b.ponto, s);
+    let (hv_a, hv_b) = hv_em(trechos, t);
+    let visivel = visivel_no_recorte(ponto, trecho.normal, hv_a, hv_b, escavacao);
+    Some((ponto, visivel))
+}
+
+/// Fronteira de visibilidade entre `t_fora` (invisível) e `t_dentro` (visível), por bisseção até as
+/// duas pontas ficarem a até [`TOL_BISSECAO`] em planta. Devolve o ponto visível do intervalo final.
+fn fronteira(
+    trechos: &[TrechoDaCorrida],
+    t_fora: f64,
+    t_dentro: f64,
+    escavacao: &Tin,
+) -> Option<Ponto3> {
+    let (mut fora, mut dentro) = (t_fora, t_dentro);
+    let mut p_fora = visivel_em(trechos, fora, escavacao)?.0;
+    let mut p_dentro = visivel_em(trechos, dentro, escavacao)?.0;
+    for _ in 0..PASSOS_BISSECAO {
+        if distancia_planta(p_fora, p_dentro) <= TOL_BISSECAO {
+            break;
+        }
+        let meio = (fora + dentro) / 2.0;
+        let (p_meio, visivel) = visivel_em(trechos, meio, escavacao)?;
+        if visivel {
+            dentro = meio;
+            p_dentro = p_meio;
+        } else {
+            fora = meio;
+            p_fora = p_meio;
+        }
+    }
+    Some(p_dentro)
+}
+
+/// Pedaço visível entre as amostras `i0` e `i1` (seguidas e visíveis). A ponta inicial é a amostra
+/// `i0` se a corrida começa ali; senão, a fronteira com a amostra anterior. O mesmo no fim. No meio
+/// saem os vértices originais visíveis.
+fn pedaco(
+    amostras: &[Amostra],
+    trechos: &[TrechoDaCorrida],
+    escavacao: &Tin,
+    i0: usize,
+    i1: usize,
+) -> Option<PedacoBruto> {
+    let ultimo = amostras.len().checked_sub(1)?;
+    let am_ini = *amostras.get(i0)?;
+    let am_fim = *amostras.get(i1)?;
+    let comeca = i0 == 0;
+    let termina = i1 == ultimo;
+    let inicio = if comeca {
+        am_ini.ponto
+    } else {
+        let antes = amostras.get(i0.saturating_sub(1))?;
+        fronteira(trechos, antes.t, am_ini.t, escavacao)?
+    };
+    let fim = if termina {
+        am_fim.ponto
+    } else {
+        let depois = amostras.get(i1 + 1)?;
+        fronteira(trechos, depois.t, am_fim.t, escavacao)?
+    };
+    let mut pontos = vec![inicio];
+    for (idx, am) in amostras.iter().enumerate().take(i1 + 1).skip(i0) {
+        let e_ponta = (comeca && idx == i0) || (termina && idx == i1);
+        if am.vertice && !e_ponta {
+            pontos.push(am.ponto);
+        }
+    }
+    pontos.push(fim);
+    Some(PedacoBruto {
+        pontos,
+        inicio_em: None,
+        fim_em: None,
+        fechada: false,
+    })
+}
+
+/// Pedaços visíveis de uma corrida (regra 5): amostras a cada [`PASSO_RECORTE`] (vértices incluídos),
+/// fronteiras por bisseção e descarte dos pedaços com menos de [`PEDACO_MINIMO`] em planta.
+fn pedacos_visiveis(c: &CorridaDeLance, escavacao: &Tin) -> Vec<PedacoBruto> {
+    let Some(trechos) = trechos_da_corrida(c) else {
+        return Vec::new();
+    };
+    let mut amostras: Vec<Amostra> = Vec::new();
+    for (k, trecho) in trechos.iter().enumerate() {
+        let passos = ((trecho.dh / PASSO_RECORTE).ceil() as usize).max(1);
+        for j in 0..passos {
+            let t = k as f64 + j as f64 / passos as f64;
+            if let Some((ponto, visivel)) = visivel_em(&trechos, t, escavacao) {
+                amostras.push(Amostra {
+                    t,
+                    ponto,
+                    visivel,
+                    vertice: j == 0,
+                });
+            }
+        }
+    }
+    let t_fim = trechos.len() as f64;
+    if let Some((ponto, visivel)) = visivel_em(&trechos, t_fim, escavacao) {
+        amostras.push(Amostra {
+            t: t_fim,
+            ponto,
+            visivel,
+            vertice: true,
+        });
+    }
+
+    let mut pedacos: Vec<PedacoBruto> = Vec::new();
+    let mut inicio: Option<usize> = None;
+    for (i, am) in amostras.iter().enumerate() {
+        match (am.visivel, inicio) {
+            (true, None) => inicio = Some(i),
+            (false, Some(ini)) => {
+                pedacos.extend(pedaco(
+                    &amostras,
+                    &trechos,
+                    escavacao,
+                    ini,
+                    i.saturating_sub(1),
+                ));
+                inicio = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(ini) = inicio {
+        pedacos.extend(pedaco(
+            &amostras,
+            &trechos,
+            escavacao,
+            ini,
+            amostras.len().saturating_sub(1),
+        ));
+    }
+    pedacos.retain(|p| comprimento_em_planta(&p.pontos) >= PEDACO_MINIMO);
+    // O primeiro e o último pedaço da corrida chegam aos cantos da corrida, mesmo que a ponta
+    // não caia no vértice (o vértice do canto pode estar oculto): é o que a junção 5b usa.
+    if let Some(primeiro) = pedacos.first_mut() {
+        primeiro.inicio_em = c.canto_ini;
+    }
+    if let Some(ultimo) = pedacos.last_mut() {
+        ultimo.fim_em = c.canto_fim;
+    }
+    pedacos
+}
+
+/// Comprimento em planta de uma polilinha, em metros.
+fn comprimento_em_planta(pontos: &[Ponto3]) -> f64 {
+    pontos
+        .windows(2)
+        .map(|par| match par {
+            [a, b] => distancia_planta(*a, *b),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// Acrescenta `novo` ao fim de `atual` e fica com UM ponto na junção: o da ponta de `atual`
+/// (o pedaço que vem antes); a ponta inicial de `novo` sai.
+fn une(atual: &mut Vec<Ponto3>, novo: Vec<Ponto3>) {
+    atual.extend(novo.into_iter().skip(1));
+}
+
+/// Junta `novo` ao último pedaço se as pontas distam até [`FOLGA_JUNCAO`]; senão, novo pedaço.
+fn junta_ou_empilha(pedacos: &mut Vec<(Vec<Ponto3>, bool)>, novo: Vec<Ponto3>) {
+    let perto = match (
+        pedacos.last().and_then(|(p, _)| p.last().copied()),
+        novo.first().copied(),
+    ) {
+        (Some(f), Some(i)) => distancia_planta(f, i) <= FOLGA_JUNCAO,
+        _ => false,
+    };
+    if perto && let Some((atual, _)) = pedacos.last_mut() {
+        une(atual, novo);
+        return;
+    }
+    pedacos.push((novo, false));
+}
+
+/// Anel: une o último pedaço ao primeiro pela ponta do fecho (até [`FOLGA_JUNCAO`]); depois,
+/// todo pedaço cujas pontas se tocam (até [`FOLGA_JUNCAO`]) vira anel fechado (último ponto = primeiro).
+fn fecha_pedacos(pedacos: &mut Vec<(Vec<Ponto3>, bool)>, anel: bool) {
+    if !anel {
+        return;
+    }
+    let ponta_inicial = pedacos.first().and_then(|(p, _)| p.first().copied());
+    let ponta_final = pedacos.last().and_then(|(p, _)| p.last().copied());
+    let abertos =
+        pedacos.first().is_some_and(|(_, f)| !f) && pedacos.last().is_some_and(|(_, f)| !f);
+    let fecha = pedacos.len() >= 2
+        && abertos
+        && ponta_inicial
+            .zip(ponta_final)
+            .is_some_and(|(a, b)| distancia_planta(a, b) <= FOLGA_JUNCAO);
+    if fecha {
+        let (primeiro, _) = pedacos.remove(0);
+        if let Some((ultimo, _)) = pedacos.last_mut() {
+            une(ultimo, primeiro);
+        }
+    }
+    for (pontos, fechada) in pedacos.iter_mut() {
+        let (Some(a), Some(b)) = (pontos.first().copied(), pontos.last().copied()) else {
+            continue;
+        };
+        if distancia_planta(a, b) <= FOLGA_JUNCAO {
+            if let Some(u) = pontos.last_mut() {
+                *u = a;
+            }
+            *fechada = true;
+        }
+    }
+}
+
+/// Ordem de tipo na saída: crista antes de pé.
+fn ordem_tipo(tipo: TipoLinhaDeLance) -> u8 {
+    match tipo {
+        TipoLinhaDeLance::Crista => 0,
+        TipoLinhaDeLance::Pe => 1,
+    }
+}
+
+/// Ordem de material na saída: rocha antes de solo.
+fn ordem_material(material: Material) -> u8 {
+    match material {
+        Material::Rocha => 0,
+        _ => 1,
+    }
+}
+
+/// Pontos de `pontos` com índice de `de` a `ate` (inclusive).
+fn parte(pontos: &[Ponto3], de: usize, ate: usize) -> Vec<Ponto3> {
+    pontos
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k >= de && *k <= ate)
+        .map(|(_, p)| *p)
+        .collect()
+}
+
+/// Tira pontos seguidos a até [`tol::COMPRIMENTO`] em planta (o primeiro de cada par fica).
+fn sem_repetidos(pontos: Vec<Ponto3>) -> Vec<Ponto3> {
+    let mut saida: Vec<Ponto3> = Vec::with_capacity(pontos.len());
+    for p in pontos {
+        if saida
+            .last()
+            .is_none_or(|u| distancia_planta(*u, p) > tol::COMPRIMENTO)
+        {
+            saida.push(p);
+        }
+    }
+    saida
+}
+
+/// Trechos de uma ponta de pedaço, até [`JANELA_CANTO`] de comprimento: índices `k` do trecho
+/// `pontos[k] → pontos[k + 1]`, da ponta final para trás (`da_fim`) ou da inicial para frente.
+fn trechos_na_janela(pontos: &[Ponto3], da_fim: bool) -> Vec<usize> {
+    let total = pontos.len().saturating_sub(1);
+    let ordem: Vec<usize> = if da_fim {
+        (0..total).rev().collect()
+    } else {
+        (0..total).collect()
+    };
+    let mut acumulado = 0.0;
+    let mut saida = Vec::new();
+    for k in ordem {
+        if acumulado >= JANELA_CANTO {
+            break;
+        }
+        if let (Some(p), Some(q)) = (pontos.get(k), pontos.get(k + 1)) {
+            acumulado += distancia_planta(*p, *q);
+        }
+        saida.push(k);
+    }
+    saida
+}
+
+/// Parâmetros (τ no trecho `p1 → p2`, σ no trecho `q1 → q2`) em que as retas se cruzam em planta.
+/// `None` se são paralelas ou se um trecho é nulo.
+fn parametros_de_cruzamento(p1: Ponto3, p2: Ponto3, q1: Ponto3, q2: Ponto3) -> Option<(f64, f64)> {
+    let (rx, ry) = (p2.x - p1.x, p2.y - p1.y);
+    let (sx, sy) = (q2.x - q1.x, q2.y - q1.y);
+    let (dx, dy) = (q1.x - p1.x, q1.y - p1.y);
+    let comp_r = rx.hypot(ry);
+    let comp_s = sx.hypot(sy);
+    let denom = rx * sy - ry * sx;
+    if comp_r <= tol::COMPRIMENTO
+        || comp_s <= tol::COMPRIMENTO
+        || denom.abs() <= tol::ANGULO * comp_r * comp_s
+    {
+        return None;
+    }
+    Some(((dx * sy - dy * sx) / denom, (dx * ry - dy * rx) / denom))
+}
+
+/// Corte de duas pontas num canto côncavo (regra 5b). `ct` é o último índice da cauda que fica,
+/// `x` é o ponto de encontro e `ch` é o primeiro índice da cabeça que fica. `prolongado` vale se a
+/// junção é por prolongamento das retas (o recorte precisa checar os trechos novos).
+#[derive(Debug, Clone, Copy)]
+struct CorteDoCanto {
+    ct: usize,
+    x: Ponto3,
+    ch: usize,
+    prolongado: bool,
+}
+
+/// Corte pelo canto côncavo (regra 5b). `a` termina no canto e `b` começa nele; `mesmo` = é o
+/// mesmo pedaço nos dois lados (anel inteiro). Procura, da ponta de `a` para trás e da de `b` para
+/// frente, até [`JANELA_CANTO`], o primeiro par de trechos que se cruza. Sem cruzamento, prolonga o
+/// último trecho de `a` e o primeiro de `b` como retas, se elas se cruzam com `X` a até
+/// [`JANELA_PROLONGAMENTO`] de cada ponta (e `X` não fica atrás da cauda nem além de `b1`). No mesmo
+/// pedaço, o trecho da cabeça tem de vir antes do da cauda.
+fn corte_do_canto(a: &[Ponto3], b: &[Ponto3], mesmo: bool) -> Option<CorteDoCanto> {
+    if a.len() < 2 || b.len() < 2 {
+        return None;
+    }
+    for i in trechos_na_janela(a, true) {
+        for j in trechos_na_janela(b, false) {
+            if mesmo && j >= i {
+                continue;
+            }
+            let (Some(&a0), Some(&a1), Some(&b0), Some(&b1)) =
+                (a.get(i), a.get(i + 1), b.get(j), b.get(j + 1))
+            else {
+                continue;
+            };
+            if let Some((tau, sigma)) = parametros_de_cruzamento(a0, a1, b0, b1)
+                && (0.0..=1.0).contains(&tau)
+                && (0.0..=1.0).contains(&sigma)
+            {
+                return Some(CorteDoCanto {
+                    ct: i,
+                    x: interpola(a0, a1, tau),
+                    ch: j + 1,
+                    prolongado: false,
+                });
+            }
+        }
+    }
+    let m = a.len().checked_sub(1)?;
+    let (Some(&a0), Some(&a1), Some(&b0)) = (a.get(m.checked_sub(1)?), a.get(m), b.first()) else {
+        return None;
+    };
+    let b1 = *b.get(1)?;
+    let (tau, sigma) = parametros_de_cruzamento(a0, a1, b0, b1)?;
+    let x = interpola(a0, a1, tau);
+    // X pode cair além da ponta da cauda (τ > 1) ou dentro do último trecho dela (τ ≤ 1), e dentro do
+    // primeiro trecho da cabeça (σ ≤ 1) ou antes de `b0` (σ ≤ 0). Espelho: `ct` e `ch`.
+    if tau >= 0.0
+        && sigma <= 1.0
+        && distancia_planta(x, a1) <= JANELA_PROLONGAMENTO
+        && distancia_planta(x, b0) <= JANELA_PROLONGAMENTO
+    {
+        let ct = if tau <= 1.0 { m - 1 } else { m };
+        let ch = usize::from(sigma > 0.0);
+        return Some(CorteDoCanto {
+            ct,
+            x,
+            ch,
+            prolongado: true,
+        });
+    }
+    None
+}
+
+/// Visibilidade de um trecho novo da junção por prolongamento (regra 5b, opção A da r5): o segmento
+/// de `u` até `v` tem a COTA da envoltória ≥ `z − 0,001` na ponta `u`, no meio e em `v`. O teste
+/// lateral (H:V do trecho) não entra: na quina côncava reprova o trecho que vai até a quina
+/// (r4, Conflito). Segmento nulo passa.
+fn segmento_visivel(u: Ponto3, v: Ponto3, escavacao: &Tin) -> bool {
+    let comprimento = distancia_planta(u, v);
+    if comprimento <= tol::COMPRIMENTO {
+        return true;
+    }
+    [u, interpola(u, v, 0.5), v].into_iter().all(|q| {
+        escavacao
+            .cota(q.xy())
+            .is_some_and(|c| c >= q.z - TOL_COTA_LANCE)
+    })
+}
+
+/// O prolongamento só vale se os dois trechos novos (da cauda até `X` e de `X` até a cabeça) passam
+/// no teste de cota da envoltória (opção A da r5). Senão a junção cai na por proximidade (5c).
+fn prolongamento_visivel(
+    a: &PedacoBruto,
+    b: &PedacoBruto,
+    corte: CorteDoCanto,
+    escavacao: &Tin,
+) -> bool {
+    let (Some(&tras), Some(&frente)) = (a.pontos.get(corte.ct), b.pontos.get(corte.ch)) else {
+        return false;
+    };
+    segmento_visivel(tras, corte.x, escavacao) && segmento_visivel(corte.x, frente, escavacao)
+}
+
+/// Junção no canto côncavo (regra 5b). Para cada canto, o pedaço que termina nele e o que começa
+/// nele (do mesmo rótulo) se juntam no ponto de encontro. O mesmo pedaço nos dois lados vira anel
+/// com o ponto de encontro no começo e no fim. Junção por prolongamento só com os trechos novos
+/// visíveis na envoltória (`escavacao`).
+fn junta_nos_cantos(pedacos: &mut Vec<PedacoBruto>, escavacao: &Tin) {
+    let mut cantos: Vec<usize> = pedacos.iter().filter_map(|p| p.fim_em).collect();
+    cantos.sort_unstable();
+    cantos.dedup();
+    for q in cantos {
+        let Some(a) = pedacos.iter().position(|p| p.fim_em == Some(q)) else {
+            continue;
+        };
+        let Some(b) = pedacos.iter().position(|p| p.inicio_em == Some(q)) else {
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (pedacos.get(a).cloned(), pedacos.get(b).cloned()) else {
+            continue;
+        };
+        let mesmo = a == b;
+        let Some(corte) = corte_do_canto(&pa.pontos, &pb.pontos, mesmo) else {
+            continue;
+        };
+        if corte.prolongado && !prolongamento_visivel(&pa, &pb, corte, escavacao) {
+            continue;
+        }
+        if mesmo {
+            if corte.ch > corte.ct {
+                continue;
+            }
+            let mut meio = sem_repetidos(parte(&pa.pontos, corte.ch, corte.ct));
+            while meio
+                .first()
+                .is_some_and(|p| distancia_planta(*p, corte.x) <= tol::COMPRIMENTO)
+            {
+                meio.remove(0);
+            }
+            while meio
+                .last()
+                .is_some_and(|p| distancia_planta(*p, corte.x) <= tol::COMPRIMENTO)
+            {
+                meio.pop();
+            }
+            let mut anel = vec![corte.x];
+            anel.extend(meio);
+            anel.push(corte.x);
+            if anel.len() < 3 {
+                continue;
+            }
+            if let Some(p) = pedacos.get_mut(a) {
+                p.pontos = anel;
+                p.inicio_em = None;
+                p.fim_em = None;
+                p.fechada = true;
+            }
+        } else {
+            let mut pontos = parte(&pa.pontos, 0, corte.ct);
+            pontos.push(corte.x);
+            pontos.extend(parte(&pb.pontos, corte.ch, usize::MAX));
+            let pontos = sem_repetidos(pontos);
+            if pontos.len() < 2 {
+                continue;
+            }
+            let novo = PedacoBruto {
+                pontos,
+                inicio_em: pa.inicio_em,
+                fim_em: pb.fim_em,
+                fechada: false,
+            };
+            if let Some(slot) = pedacos.get_mut(a) {
+                *slot = novo;
+            }
+            pedacos.remove(b);
+        }
+    }
+}
+
+/// Recorte das corridas pela envoltória (regra 5) e saída ordenada (regra 6). Por grupo (patamar e
+/// rótulo): pedaços visíveis, junção no canto côncavo (5b), junção por proximidade e anel (5c).
+fn recortar_lances(corridas: &[CorridaDeLance], escavacao: &Tin) -> Vec<LinhaDeLance> {
+    let mut grupos: Vec<(usize, ChaveLance, Vec<&CorridaDeLance>)> = Vec::new();
+    for c in corridas.iter().filter(|c| !c.absorvida) {
+        match grupos
+            .iter_mut()
+            .find(|(p, k, _)| *p == c.patamar && *k == c.chave)
+        {
+            Some((_, _, v)) => v.push(c),
+            None => grupos.push((c.patamar, c.chave, vec![c])),
+        }
+    }
+
+    let mut saida: Vec<(ChaveDeSaida, LinhaDeLance)> = Vec::new();
+    for (patamar, chave, grupo) in &grupos {
+        let (tipo, material, ordinal) = *chave;
+        let anel = grupo.iter().any(|c| c.anel);
+        let ordem = grupo.iter().map(|c| c.ordem).min().unwrap_or(0);
+        let mut brutos: Vec<PedacoBruto> = Vec::new();
+        for c in grupo {
+            brutos.extend(pedacos_visiveis(c, escavacao));
+        }
+        junta_nos_cantos(&mut brutos, escavacao);
+        let mut pedacos: Vec<(Vec<Ponto3>, bool)> = Vec::new();
+        for bruto in brutos {
+            if bruto.fechada {
+                pedacos.push((bruto.pontos, true));
+            } else {
+                junta_ou_empilha(&mut pedacos, bruto.pontos);
+            }
+        }
+        fecha_pedacos(&mut pedacos, anel);
+        for (pontos, fechada) in pedacos {
+            let chave_ordem = (
+                *patamar,
+                ordem_tipo(tipo),
+                ordem_material(material),
+                ordinal,
+                ordem,
+            );
+            saida.push((
+                chave_ordem,
+                LinhaDeLance {
+                    patamar: *patamar,
+                    tipo,
+                    material,
+                    ordinal,
+                    fechada,
+                    pontos,
+                },
+            ));
+        }
+    }
+    saida.sort_by_key(|(k, _)| *k);
+    saida.into_iter().map(|(_, l)| l).collect()
 }
 
 struct MontagemRaio {
@@ -818,4 +1872,1027 @@ fn triangular_contorno(contorno: &[Ponto2]) -> Result<Vec<[Ponto2; 3]>, ErroCivi
         return Err(ErroCivil::Degenerada(Degeneracao::Colineares));
     }
     Ok(tris)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+mod testes_lances {
+    use super::*;
+    use crate::parametros::Bermas;
+    use civil_base::{Origem, Ponto2, Talude, TipoTalude};
+
+    fn talude(hv_rocha: f64, hv_solo: f64) -> ParametrosLado {
+        ParametrosLado {
+            talude_rocha: Talude::novo(hv_rocha, TipoTalude::Corte, Material::Rocha).unwrap(),
+            bermas_rocha: Bermas::NENHUMA,
+            largura_transicao: 0.0,
+            talude_solo: Talude::novo(hv_solo, TipoTalude::Corte, Material::Solo).unwrap(),
+            bermas_solo: Bermas::NENHUMA,
+            talude_aterro: Talude::novo(1.5, TipoTalude::Aterro, Material::Solo).unwrap(),
+        }
+    }
+
+    fn p3(x: f64, y: f64, z: f64) -> Ponto3 {
+        Ponto3::novo(x, y, z)
+    }
+
+    /// (x do vértice, tipo, material, ordinal) de cada rótulo: o x identifica o vértice no teste.
+    fn rotulos(
+        pts: &[Ponto3],
+        t: &ParametrosLado,
+    ) -> Vec<(f64, TipoLinhaDeLance, Material, usize)> {
+        rotulos_do_raio(pts, t)
+            .iter()
+            .map(|r| (r.ponto.x, r.tipo, r.material, r.ordinal))
+            .collect()
+    }
+
+    fn perto(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-9
+    }
+
+    #[test]
+    fn l8a_rocha_e_solo_com_crista_e_pe() {
+        // Talude rocha 0,25 e solo 1: (0,375;1,5) é trecho de rocha; (0,875;1,5)→(4,375;5) é solo.
+        let linha = [
+            p3(0.0, 0.0, 0.0),
+            p3(0.375, 0.0, 1.5),
+            p3(0.875, 0.0, 1.5),
+            p3(4.375, 0.0, 5.0),
+        ];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        assert_eq!(r.len(), 2, "{r:?}");
+        assert!(perto(r[0].0, 0.375) && r[0].1 == TipoLinhaDeLance::Crista);
+        assert!(r[0].2 == Material::Rocha && r[0].3 == 1);
+        assert!(perto(r[1].0, 0.875) && r[1].1 == TipoLinhaDeLance::Pe);
+        assert!(r[1].2 == Material::Solo && r[1].3 == 1);
+    }
+
+    #[test]
+    fn l8b_bermas_de_solo_com_ordinais_do_fundo_para_fora() {
+        let linha = [
+            p3(0.0, 0.0, 0.0),
+            p3(2.0, 0.0, 2.0),
+            p3(3.0, 0.0, 2.0),
+            p3(5.0, 0.0, 4.0),
+            p3(6.0, 0.0, 4.0),
+            p3(7.0, 0.0, 5.0),
+        ];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        let esperado = [
+            (2.0, TipoLinhaDeLance::Crista, Material::Solo, 1),
+            (3.0, TipoLinhaDeLance::Pe, Material::Solo, 1),
+            (5.0, TipoLinhaDeLance::Crista, Material::Solo, 2),
+            (6.0, TipoLinhaDeLance::Pe, Material::Solo, 2),
+        ];
+        assert_eq!(r.len(), esperado.len(), "{r:?}");
+        for (obtido, esp) in r.iter().zip(esperado.iter()) {
+            assert!(perto(obtido.0, esp.0), "{r:?}");
+            assert!(
+                obtido.1 == esp.1 && obtido.2 == esp.2 && obtido.3 == esp.3,
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn l8c_trecho_de_rocha_seguido_de_solo_gera_so_a_crista() {
+        let linha = [p3(0.0, 0.0, 0.0), p3(0.375, 0.0, 1.5), p3(3.875, 0.0, 5.0)];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(perto(r[0].0, 0.375) && r[0].1 == TipoLinhaDeLance::Crista);
+        assert!(r[0].2 == Material::Rocha && r[0].3 == 1);
+    }
+
+    #[test]
+    fn empate_de_material_e_solo() {
+        // Talude de rocha igual ao de solo: o trecho de H:V 1 não tem material certo, vai para solo.
+        let linha = [
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 1.0),
+            p3(2.0, 0.0, 1.0),
+            p3(3.0, 0.0, 2.0),
+        ];
+        let r = rotulos(&linha, &talude(1.0, 1.0));
+        assert!(!r.is_empty(), "{r:?}");
+        assert!(r.iter().all(|x| x.2 == Material::Solo), "{r:?}");
+    }
+
+    #[test]
+    fn material_pelo_hv_mais_proximo_e_empate_em_solo() {
+        let t = talude(0.25, 1.0);
+        assert!(material_do_lance(0.3, &t) == Material::Rocha);
+        assert!(material_do_lance(0.9, &t) == Material::Solo);
+        // Ponto médio exato entre 0,25 e 1,0: empate, vai para solo.
+        assert!(material_do_lance(0.625, &t) == Material::Solo);
+    }
+
+    #[test]
+    fn interpola_na_fracao_em_3d() {
+        let m = interpola(p3(0.0, 0.0, 0.0), p3(4.0, 8.0, 2.0), 0.25);
+        assert!(
+            perto(m.x, 1.0) && perto(m.y, 2.0) && perto(m.z, 0.5),
+            "{m:?}"
+        );
+    }
+
+    #[test]
+    fn normal_fica_a_direita_do_sentido() {
+        // Trecho para +x: a direita é -y. Trecho para +y: a direita é +x.
+        let (nx, ny) = normal_direita(p3(0.0, 0.0, 0.0), p3(3.0, 0.0, 0.0), 3.0);
+        assert!(perto(nx, 0.0) && perto(ny, -1.0), "{nx} {ny}");
+        let (nx, ny) = normal_direita(p3(0.0, 0.0, 0.0), p3(0.0, 4.0, 0.0), 4.0);
+        assert!(perto(nx, 1.0) && perto(ny, 0.0), "{nx} {ny}");
+    }
+
+    #[test]
+    fn trecho_dentro_da_tolerancia_de_cota_e_plano() {
+        // Desnível de 0,05 mm (abaixo de tol::COMPRIMENTO = 0,1 mm) conta como plano: não cria rótulo.
+        let linha = [
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.00005),
+            p3(3.0, 0.0, 1.0),
+        ];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            perto(r[0].0, 2.0) && r[0].1 == TipoLinhaDeLance::Pe,
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn pe_quando_o_trecho_de_baixo_fica_mais_inclinado() {
+        // Trecho de cima com H:V 1 e o de baixo com H:V 0,25 (mais inclinado): pé de rocha no vértice.
+        let linha = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 1.0), p3(1.25, 0.0, 2.0)];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            perto(r[0].0, 1.0) && r[0].1 == TipoLinhaDeLance::Pe,
+            "{r:?}"
+        );
+        assert!(r[0].2 == Material::Rocha && r[0].3 == 1, "{r:?}");
+    }
+
+    #[test]
+    fn distancia_de_planta_ignora_a_cota() {
+        let d = distancia_planta(p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 100.0));
+        assert!(perto(d, 5.0), "{d}");
+    }
+
+    #[test]
+    fn comprimento_em_planta_ignora_a_cota() {
+        let c = comprimento_em_planta(&[p3(0.0, 0.0, 0.0), p3(3.0, 4.0, 9.0), p3(3.0, 4.0, -2.0)]);
+        assert!(perto(c, 5.0), "{c}");
+    }
+
+    #[test]
+    fn une_fica_com_um_ponto_na_junção() {
+        let mut atual = vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)];
+        une(&mut atual, vec![p3(1.02, 0.0, 0.0), p3(2.0, 0.0, 0.0)]);
+        assert_eq!(atual.len(), 3, "{atual:?}");
+        assert!(
+            perto(atual[1].x, 1.0) && perto(atual[2].x, 2.0),
+            "{atual:?}"
+        );
+    }
+
+    #[test]
+    fn ordem_de_saida_crista_antes_de_pe_e_rocha_antes_de_solo() {
+        assert!(ordem_tipo(TipoLinhaDeLance::Crista) < ordem_tipo(TipoLinhaDeLance::Pe));
+        assert!(ordem_material(Material::Rocha) < ordem_material(Material::Solo));
+    }
+
+    /// Superfície plana z = a + b·x + c·y sobre [-1; 1]² (para o recorte).
+    fn superficie(a: f64, b: f64, c: f64) -> Tin {
+        let pts: Vec<Ponto3> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .iter()
+            .map(|&(x, y)| Ponto3::novo(x, y, a + b * x + c * y))
+            .collect();
+        Tin::de_triangulos(
+            Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(),
+            &pts,
+            &[[0, 1, 2], [0, 2, 3]],
+        )
+        .unwrap()
+        .0
+    }
+
+    fn vertice(x: f64, y: f64, z: f64, hv_a: Option<f64>, hv_b: Option<f64>) -> VerticeLance {
+        VerticeLance {
+            ponto: p3(x, y, z),
+            hv_a,
+            hv_b,
+        }
+    }
+
+    fn corrida(vertices: Vec<VerticeLance>) -> CorridaDeLance {
+        CorridaDeLance {
+            patamar: 0,
+            chave: (TipoLinhaDeLance::Crista, Material::Solo, 1),
+            ordem: 0,
+            ultimo: vertices.len(),
+            vertices,
+            anel: false,
+            absorvida: false,
+            canto_fim: None,
+            canto_ini: None,
+        }
+    }
+
+    #[test]
+    fn crista_quando_o_trecho_de_baixo_fica_um_pouco_mais_plano() {
+        // H:V 1 em cima e 1,2 embaixo: crista (ganho de 0,2, abaixo de meio H:V).
+        let linha = [p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 1.0), p3(2.2, 0.0, 2.0)];
+        let r = rotulos(&linha, &talude(0.25, 1.0));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            perto(r[0].0, 1.0) && r[0].1 == TipoLinhaDeLance::Crista,
+            "{r:?}"
+        );
+        assert!(r[0].2 == Material::Solo && r[0].3 == 1, "{r:?}");
+    }
+
+    #[test]
+    fn acrescenta_vertice_ignora_mesma_planta_e_guarda_o_hv() {
+        let mut c = corrida(vec![vertice(0.0, 0.0, 0.0, None, None)]);
+        acrescenta_vertice(&mut c, vertice(0.0, 0.0, 0.5, Some(0.5), None), 3);
+        assert_eq!(c.vertices.len(), 1, "{:?}", c.vertices);
+        assert_eq!(c.ultimo, 3);
+        acrescenta_vertice(&mut c, vertice(1.0, 0.0, 1.0, Some(0.5), None), 4);
+        assert_eq!(c.vertices.len(), 2, "{:?}", c.vertices);
+        assert!(c.vertices.get(1).is_some_and(|v| v.hv_a == Some(0.5)));
+        assert!(c.vertices.first().is_some_and(|v| v.ponto.x == 0.0));
+        assert_eq!(c.ultimo, 4);
+    }
+
+    #[test]
+    fn fecha_anel_troca_o_ultimo_repetido_pelo_primeiro() {
+        let mut corridas = vec![corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(10.0, 0.0, 0.0, None, None),
+            vertice(0.00005, 0.0, 0.0, None, None),
+        ])];
+        fecha_anel(&mut corridas, 0);
+        let c = &corridas[0];
+        assert_eq!(c.vertices.len(), 3, "{:?}", c.vertices);
+        assert!(c.vertices.last().is_some_and(|v| v.ponto.x == 0.0));
+        assert!(c.anel);
+
+        let mut corridas = vec![corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(10.0, 0.0, 0.0, None, None),
+        ])];
+        fecha_anel(&mut corridas, 0);
+        assert_eq!(corridas[0].vertices.len(), 3, "{:?}", corridas[0].vertices);
+    }
+
+    #[test]
+    fn absorve_nao_repete_o_ponto_de_juncao() {
+        let x = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(5.0, 0.0, 0.0, None, None),
+        ]);
+        let y = corrida(vec![
+            vertice(4.0, 0.0, 0.0, None, None),
+            vertice(0.0, 0.0, 0.0, None, None),
+        ]);
+        let mut corridas = vec![x, y];
+        absorve(&mut corridas, 0, 1);
+        assert!(corridas[0].absorvida);
+        assert!(corridas[1].anel);
+        let xs: Vec<f64> = corridas[1].vertices.iter().map(|v| v.ponto.x).collect();
+        assert_eq!(xs, vec![4.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn junta_ou_empilha_junta_ate_tres_centimetros_e_so_isso() {
+        let mut pedacos = vec![(vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)], false)];
+        junta_ou_empilha(&mut pedacos, vec![p3(1.02, 0.0, 0.0), p3(2.0, 0.0, 0.0)]);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert_eq!(pedacos[0].0.len(), 3, "{pedacos:?}");
+
+        let mut pedacos = vec![(vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)], false)];
+        junta_ou_empilha(&mut pedacos, vec![p3(1.04, 0.0, 0.0), p3(2.0, 0.0, 0.0)]);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn pedacos_amostram_a_cada_dez_centimetros_no_trecho_curto() {
+        // Tenda com cume em x = 0,075 (cota 1,5 − |x − 0,075|). Linha em z = 1,46 de x = 0 a 0,15: visível
+        // só em |x − 0,075| ≤ 0,041, uma janela de 8,2 cm no meio do trecho. A amostragem a cada 0,10 m
+        // (trecho de 0,15 m, 2 passos, passo de 0,075 m) acha a janela; arredondar para baixo (1 passo)
+        // só olha as pontas, que estão fora, e o pedaço some.
+        let pts = [
+            p3(0.075, -1.0, 1.5),
+            p3(0.075, 1.0, 1.5),
+            p3(-1.075, -1.0, 0.0),
+            p3(-1.075, 1.0, 0.0),
+            p3(1.925, -1.0, 0.0),
+            p3(1.925, 1.0, 0.0),
+        ];
+        let tenda = Tin::de_triangulos(
+            Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(),
+            &pts,
+            &[[2, 0, 1], [2, 1, 3], [0, 4, 5], [0, 5, 1]],
+        )
+        .unwrap()
+        .0;
+        let trecho = corrida(vec![
+            vertice(0.0, 0.0, 1.46, None, None),
+            vertice(0.15, 0.0, 1.46, None, None),
+        ]);
+        let pedacos = pedacos_visiveis(&trecho, &tenda);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let comp = comprimento_em_planta(&pedacos[0].pontos);
+        assert!(comp > 0.080 && comp < 0.084, "{comp}");
+    }
+
+    #[test]
+    fn recortar_junta_corridas_do_mesmo_grupo_com_pontas_a_menos_de_tres_centimetros() {
+        // Duas corridas do mesmo rótulo, sem canto: a ponta de uma e a saída da outra a 2 cm viram
+        // um pedaço só (5c); a 4 cm ficam em dois. O comprimento em planta de 0 a 1 m é 1 m.
+        let plano = superficie(0.0, 0.0, 0.0);
+        let linha = |x0: f64, x1: f64| {
+            corrida(vec![
+                vertice(x0, 0.0, 0.0, None, None),
+                vertice(x1, 0.0, 0.0, None, None),
+            ])
+        };
+        let junto = recortar_lances(&[linha(0.0, 0.5), linha(0.52, 1.0)], &plano);
+        assert_eq!(junto.len(), 1, "{junto:?}");
+        let comp = comprimento_em_planta(&junto[0].pontos);
+        assert!((comp - 1.0).abs() < 1e-9, "{comp}");
+
+        let separado = recortar_lances(&[linha(0.0, 0.5), linha(0.54, 1.0)], &plano);
+        assert_eq!(separado.len(), 2, "{separado:?}");
+    }
+
+    #[test]
+    fn fecha_pedacos_junta_pelas_pontas_so_no_anel() {
+        let pedacos_base = || {
+            vec![
+                (vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0)], false),
+                (vec![p3(2.0, 0.0, 0.0), p3(0.02, 0.0, 0.0)], false),
+            ]
+        };
+        let mut pedacos = pedacos_base();
+        fecha_pedacos(&mut pedacos, true);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert_eq!(pedacos[0].0.len(), 3, "{pedacos:?}");
+        assert!(!pedacos[0].1, "{pedacos:?}");
+
+        let mut pedacos = pedacos_base();
+        fecha_pedacos(&mut pedacos, false);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn fecha_pedacos_fecha_e_iguala_o_ultimo_ao_primeiro() {
+        let mut pedacos = vec![(
+            vec![p3(0.0, 0.0, 0.0), p3(1.0, 0.0, 0.0), p3(0.02, 0.0, 0.0)],
+            false,
+        )];
+        fecha_pedacos(&mut pedacos, true);
+        let (pontos, fechada) = &pedacos[0];
+        assert!(*fechada);
+        assert!(pontos.last().is_some_and(|q| q.x == 0.0));
+    }
+
+    #[test]
+    fn visivel_pelo_lado_de_dentro_e_pelo_de_fora() {
+        let normal = (0.0, -1.0);
+        let p = p3(0.0, 0.0, 0.0);
+        // z = -100·y: o lado de fora (y = -0,01) sobe a 1 m; o de dentro (y = +0,01) desce a 1 m.
+        let dentro_falha = superficie(0.0, 0.0, -100.0);
+        assert!(!visivel_no_recorte(
+            p,
+            normal,
+            Some(2.0),
+            Some(2.0),
+            &dentro_falha
+        ));
+        assert!(visivel_no_recorte(
+            p,
+            normal,
+            None,
+            Some(2.0),
+            &dentro_falha
+        ));
+        // z = +100·y: o lado de fora desce; o de dentro sobe.
+        let fora_falha = superficie(0.0, 0.0, 100.0);
+        assert!(!visivel_no_recorte(
+            p,
+            normal,
+            Some(2.0),
+            Some(2.0),
+            &fora_falha
+        ));
+        assert!(visivel_no_recorte(p, normal, Some(2.0), None, &fora_falha));
+    }
+
+    #[test]
+    fn visivel_com_folga_e_subida_de_um_centimetro_por_hv() {
+        // z = -0,38·y: o lado de fora sobe 0,0038 m. Com H:V 2, a subida é 0,005 m e a folga 0,00125 m:
+        // exige 0,00375 m, e passa. Sem folga (0,005) ou com subida = 0,01·2, não passaria.
+        let tin = superficie(0.0, 0.0, -0.38);
+        assert!(visivel_no_recorte(
+            p3(0.0, 0.0, 0.0),
+            (0.0, -1.0),
+            None,
+            Some(2.0),
+            &tin
+        ));
+    }
+
+    #[test]
+    fn pedacos_de_corrida_com_dois_vertices_e_ultimo_ponto_certo() {
+        let plano = superficie(0.0, 0.0, 0.0);
+        let c = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(0.1, 0.0, 0.0, None, None),
+        ]);
+        let pedacos: Vec<Vec<Ponto3>> = pedacos_visiveis(&c, &plano)
+            .into_iter()
+            .map(|p| p.pontos)
+            .collect();
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let pontos = &pedacos[0];
+        assert_eq!(pontos.len(), 2, "{pontos:?}");
+        assert!(pontos.last().is_some_and(|q| perto(q.x, 0.1)), "{pontos:?}");
+    }
+
+    #[test]
+    fn pedacos_acham_a_fronteira_por_bissecao() {
+        // z = 1,2 - 100·x: visível até x = 0,01201 (cota ≥ z − 0,001). A amostra do fim (x = 0,025) é
+        // invisível; a fronteira sai por bisseção, a até 1 mm do limite, sempre do lado visível.
+        let tin = superficie(1.2, -100.0, 0.0);
+        let c = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(0.025, 0.0, 0.0, None, None),
+        ]);
+        let pedacos: Vec<Vec<Ponto3>> = pedacos_visiveis(&c, &tin)
+            .into_iter()
+            .map(|p| p.pontos)
+            .collect();
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert!(
+            pedacos[0]
+                .last()
+                .is_some_and(|q| q.x <= 0.01201 && q.x >= 0.01101),
+            "{pedacos:?}"
+        );
+    }
+
+    #[test]
+    fn pedacos_usam_o_hv_do_vertice_mais_proximo() {
+        // Trecho de (0;0) a (0,1;0). Primeira metade com a do vértice A (H:V 2 no lado de fora);
+        // com z = 100·y o lado de fora desce, então a metade inicial fica oculta e o pedaço começa depois.
+        let tin = superficie(0.0, 0.0, 100.0);
+        let c = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, Some(2.0)),
+            vertice(0.1, 0.0, 0.0, None, None),
+        ]);
+        let pedacos: Vec<Vec<Ponto3>> = pedacos_visiveis(&c, &tin)
+            .into_iter()
+            .map(|p| p.pontos)
+            .collect();
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert!(
+            pedacos[0].first().is_some_and(|q| q.x >= 0.04),
+            "{pedacos:?}"
+        );
+    }
+
+    fn corrida_com_canto(
+        vertices: Vec<VerticeLance>,
+        ini: Option<usize>,
+        fim: Option<usize>,
+    ) -> CorridaDeLance {
+        let mut c = corrida(vertices);
+        c.canto_ini = ini;
+        c.canto_fim = fim;
+        c
+    }
+
+    fn corte_xy(pontos: &[(f64, f64)]) -> Vec<Ponto3> {
+        pontos.iter().map(|&(x, y)| p3(x, y, 0.0)).collect()
+    }
+
+    #[test]
+    fn parametros_de_cruzamento_acha_tau_e_sigma() {
+        let (tau, sigma) = parametros_de_cruzamento(
+            p3(0.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(1.0, -1.0, 0.0),
+            p3(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        assert!(perto(tau, 0.5) && perto(sigma, 0.5), "{tau} {sigma}");
+        // Assimétrico: τ = 1/4 no primeiro trecho, σ = 1/3 no segundo.
+        let (tau, sigma) = parametros_de_cruzamento(
+            p3(0.0, 0.0, 0.0),
+            p3(4.0, 0.0, 0.0),
+            p3(1.0, -1.0, 0.0),
+            p3(1.0, 2.0, 0.0),
+        )
+        .unwrap();
+        assert!(perto(tau, 0.25) && perto(sigma, 1.0 / 3.0), "{tau} {sigma}");
+    }
+
+    #[test]
+    fn parametros_de_cruzamento_recusa_paralelas_e_trecho_nulo() {
+        assert!(
+            parametros_de_cruzamento(
+                p3(0.0, 0.0, 0.0),
+                p3(2.0, 0.0, 0.0),
+                p3(0.0, 1.0, 0.0),
+                p3(2.0, 1.0, 0.0)
+            )
+            .is_none()
+        );
+        assert!(
+            parametros_de_cruzamento(
+                p3(0.0, 0.0, 0.0),
+                p3(0.0, 0.0, 0.0),
+                p3(1.0, -1.0, 0.0),
+                p3(1.0, 1.0, 0.0)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn trechos_na_janela_para_em_um_metro_de_comprimento() {
+        let pontos = corte_xy(&[(0.0, 0.0), (0.6, 0.0), (1.2, 0.0), (1.8, 0.0)]);
+        assert_eq!(trechos_na_janela(&pontos, true), vec![2, 1]);
+        assert_eq!(trechos_na_janela(&pontos, false), vec![0, 1]);
+    }
+
+    #[test]
+    fn corte_do_canto_cruzamento_dentro_dos_dois_trechos() {
+        let a = corte_xy(&[(3.0, 0.5), (1.0, 0.5)]);
+        let b = corte_xy(&[(2.0, 0.0), (2.0, 2.0)]);
+        let corte = corte_do_canto(&a, &b, false).unwrap();
+        assert_eq!(corte.ct, 0);
+        assert_eq!(corte.ch, 1);
+        assert!(perto(corte.x.x, 2.0) && perto(corte.x.y, 0.5), "{corte:?}");
+    }
+
+    #[test]
+    fn corte_do_canto_prolonga_as_retas_com_tau_no_trecho() {
+        // X = (2; 0,5) cai dentro do último trecho de `a` (τ = 0,952, a 0,05 da ponta): a cauda fica
+        // até o trecho, sem a ponta. `b0` também está a 0,05 de X (janela de 0,10 m).
+        let a = corte_xy(&[(3.0, 0.5), (1.95, 0.5)]);
+        let b = corte_xy(&[(2.0, 0.55), (2.0, 3.0)]);
+        let corte = corte_do_canto(&a, &b, false).unwrap();
+        assert_eq!(corte.ct, 0, "{corte:?}");
+        assert_eq!(corte.ch, 0, "{corte:?}");
+        assert!(corte.prolongado, "{corte:?}");
+        assert!(perto(corte.x.x, 2.0) && perto(corte.x.y, 0.5), "{corte:?}");
+    }
+
+    #[test]
+    fn corte_do_canto_prolonga_alem_da_ponta_da_cauda() {
+        // X = (0,5; 0,5) está além da ponta de `a` (τ = 1,02, a 0,05 da ponta): a cauda inteira fica.
+        let a = corte_xy(&[(3.0, 0.5), (0.55, 0.5)]);
+        let b = corte_xy(&[(0.5, 0.55), (0.5, 3.0)]);
+        let corte = corte_do_canto(&a, &b, false).unwrap();
+        assert_eq!(corte.ct, 1, "{corte:?}");
+        assert_eq!(corte.ch, 0, "{corte:?}");
+        assert!(perto(corte.x.x, 0.5) && perto(corte.x.y, 0.5), "{corte:?}");
+    }
+
+    #[test]
+    fn corte_do_canto_prolonga_com_x_no_primeiro_trecho_da_cabeca() {
+        // X = (2; 0,5) cai além da ponta de `a` (τ = 1,05) e dentro do primeiro trecho de `b` (σ = 0,33):
+        // a cabeça começa em X e segue por `b1` (ch = 1), sem `b0`. Caso do parecer r2, M-1.
+        let a = corte_xy(&[(3.0, 0.5), (2.05, 0.5)]);
+        let b = corte_xy(&[(2.0, 0.45), (2.0, 0.6)]);
+        let corte = corte_do_canto(&a, &b, false).unwrap();
+        assert_eq!(corte.ct, 1, "{corte:?}");
+        assert_eq!(corte.ch, 1, "{corte:?}");
+        assert!(corte.prolongado, "{corte:?}");
+        assert!(perto(corte.x.x, 2.0) && perto(corte.x.y, 0.5), "{corte:?}");
+    }
+
+    #[test]
+    fn corte_do_canto_recusa_cruzamento_com_tau_negativo() {
+        // A reta de `b` cruza `a` em (3,2; 0,5), atrás da ponta inicial de `a` (τ = −0,4): nem cruzamento
+        // nem prolongamento valem.
+        let a = corte_xy(&[(3.0, 0.5), (2.5, 0.5)]);
+        let b = corte_xy(&[(3.2, 0.0), (3.2, 2.0)]);
+        assert!(corte_do_canto(&a, &b, false).is_none());
+    }
+
+    #[test]
+    fn corte_do_canto_recusa_cruzamento_fora_do_trecho_da_cabeca() {
+        // A reta de `b` cruza `a` em (2; 0,5), mas `b` (σ = 2,5) não chega lá e a reta não cabe no prolongamento.
+        let a = corte_xy(&[(3.0, 0.5), (1.0, 0.5)]);
+        let b = corte_xy(&[(2.0, 0.0), (2.0, 0.2)]);
+        assert!(corte_do_canto(&a, &b, false).is_none());
+    }
+
+    #[test]
+    fn corte_do_canto_recusa_prolongamento_alem_de_dez_centimetros() {
+        // O encontro (1,7; 0,5) está a 0,15 m da ponta de `a`: fora da janela de 0,10 m (a de 1,0 m aceitaria).
+        let a = corte_xy(&[(3.0, 0.5), (1.85, 0.5)]);
+        let b = corte_xy(&[(1.7, 0.55), (1.7, 3.0)]);
+        assert!(corte_do_canto(&a, &b, false).is_none());
+    }
+
+    #[test]
+    fn corte_do_canto_recusa_encontro_atras_do_ultimo_trecho() {
+        // A reta de `b` cruza `a` em (2,52; 0,5), atrás do começo do último trecho (τ = −0,4, a 0,07 da
+        // ponta): só o τ ≥ 0 recusa, a janela não.
+        let a = corte_xy(&[(2.5, 0.5), (2.45, 0.5)]);
+        let b = corte_xy(&[(2.52, 0.55), (2.52, 3.0)]);
+        assert!(corte_do_canto(&a, &b, false).is_none());
+    }
+
+    #[test]
+    fn corte_do_canto_mesmo_pedaco_guarda_o_trecho_entre_os_cruzamentos() {
+        // U fechado em X = (2; 0,5): a cabeça cruza no trecho 0 e a cauda no trecho 3.
+        let pedaco = corte_xy(&[(2.0, 0.0), (2.0, 2.0), (4.0, 2.0), (4.0, 0.5), (1.0, 0.5)]);
+        let corte = corte_do_canto(&pedaco, &pedaco, true).unwrap();
+        assert_eq!(corte.ct, 3, "{corte:?}");
+        assert_eq!(corte.ch, 1, "{corte:?}");
+        assert!(perto(corte.x.x, 2.0) && perto(corte.x.y, 0.5), "{corte:?}");
+    }
+
+    #[test]
+    fn junta_nos_cantos_une_dois_pedacos_pelo_encontro_uma_vez() {
+        let a = PedacoBruto {
+            pontos: corte_xy(&[(3.0, 0.5), (1.95, 0.5)]),
+            inicio_em: Some(3),
+            fim_em: Some(7),
+            fechada: false,
+        };
+        let b = PedacoBruto {
+            pontos: corte_xy(&[(2.0, 0.55), (2.0, 3.0)]),
+            inicio_em: Some(7),
+            fim_em: Some(9),
+            fechada: false,
+        };
+        let mut pedacos = vec![a, b];
+        junta_nos_cantos(&mut pedacos, &envoltoria_plana(0.0));
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let unido = &pedacos[0];
+        assert_eq!(unido.pontos.len(), 4, "{unido:?}");
+        assert!(
+            perto(unido.pontos[1].x, 2.0) && perto(unido.pontos[1].y, 0.5),
+            "{unido:?}"
+        );
+        assert!(!unido.fechada);
+        assert_eq!((unido.inicio_em, unido.fim_em), (Some(3), Some(9)));
+    }
+
+    #[test]
+    fn junta_nos_cantos_mesmo_pedaco_vira_anel_com_o_encontro_no_inicio_e_no_fim() {
+        let u = PedacoBruto {
+            pontos: corte_xy(&[(2.0, 0.0), (2.0, 2.0), (4.0, 2.0), (4.0, 0.5), (1.0, 0.5)]),
+            inicio_em: Some(5),
+            fim_em: Some(5),
+            fechada: false,
+        };
+        let mut pedacos = vec![u];
+        junta_nos_cantos(&mut pedacos, &envoltoria_plana(0.0));
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let anel = &pedacos[0];
+        assert!(anel.fechada, "{anel:?}");
+        assert_eq!(anel.pontos.len(), 5, "{anel:?}");
+        assert!(
+            perto(anel.pontos[0].x, 2.0) && perto(anel.pontos[0].y, 0.5),
+            "{anel:?}"
+        );
+        assert!(
+            anel.pontos
+                .last()
+                .is_some_and(|q| perto(q.x, 2.0) && perto(q.y, 0.5)),
+            "{anel:?}"
+        );
+    }
+
+    /// Envoltória plana na cota `z`, cobrindo (−5; 5)² em planta.
+    fn envoltoria_plana(z: f64) -> Tin {
+        let pts: Vec<Ponto3> = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)]
+            .iter()
+            .map(|&(x, y)| Ponto3::novo(x, y, z))
+            .collect();
+        Tin::de_triangulos(
+            Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(),
+            &pts,
+            &[[0, 1, 2], [0, 2, 3]],
+        )
+        .unwrap()
+        .0
+    }
+
+    fn pedaco_z(
+        pontos: &[(f64, f64)],
+        z: f64,
+        fim_em: Option<usize>,
+        inicio_em: Option<usize>,
+    ) -> PedacoBruto {
+        PedacoBruto {
+            pontos: pontos.iter().map(|&(x, y)| p3(x, y, z)).collect(),
+            inicio_em,
+            fim_em,
+            fechada: false,
+        }
+    }
+
+    #[test]
+    fn junta_nos_cantos_so_prolonga_com_os_trechos_novos_visiveis() {
+        // Mesmo caso do M-1: o prolongamento de 0,05 m de cada lado (Y = (2; 0,5)). Com a envoltória em
+        // 1,5, os trechos novos estão em cima dela e a junção vale; com a envoltória em 0, ficam escondidos
+        // e os dois pedaços continuam separados (a junção cai na por proximidade, 5c).
+        let a = || pedaco_z(&[(3.0, 0.5), (2.05, 0.5)], 1.5, Some(7), None);
+        let b = || pedaco_z(&[(2.0, 0.45), (2.0, 0.6)], 1.5, None, Some(7));
+        let mut visivel = vec![a(), b()];
+        junta_nos_cantos(&mut visivel, &envoltoria_plana(1.5));
+        assert_eq!(visivel.len(), 1, "{visivel:?}");
+
+        let mut escondido = vec![a(), b()];
+        junta_nos_cantos(&mut escondido, &envoltoria_plana(0.0));
+        assert_eq!(escondido.len(), 2, "{escondido:?}");
+    }
+
+    /// Envoltória triangulada por `pts` (x; y; z) e `tris`.
+    fn envoltoria_de(pts: &[(f64, f64, f64)], tris: &[[u32; 3]]) -> Tin {
+        let pontos: Vec<Ponto3> = pts.iter().map(|&(x, y, z)| Ponto3::novo(x, y, z)).collect();
+        Tin::de_triangulos(Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(), &pontos, tris)
+            .unwrap()
+            .0
+    }
+
+    /// Par do canto do teste de prolongamento: cauda em (2,05; 0,5), cabeça de (2; 0,45) a (2; 0,6), cota 1,5.
+    fn par_do_canto_com_cauda() -> Vec<PedacoBruto> {
+        vec![
+            pedaco_z(&[(3.0, 0.5), (2.05, 0.5)], 1.5, Some(7), None),
+            pedaco_z(&[(2.0, 0.45), (2.0, 0.6)], 1.5, None, Some(7)),
+        ]
+    }
+
+    #[test]
+    fn junta_nos_cantos_nao_une_se_so_o_trecho_da_cauda_esta_escondido() {
+        // Envoltória z = 3,5 − x: em X (x = 2) a cota é 1,5 e em (2,05; 0,5) é 1,45 (escondido). Só o
+        // trecho tras→X está escondido; o X→cabeça (todo em x = 2) passa. Sem olhar o 1º trecho, une.
+        let envoltoria = envoltoria_de(
+            &[
+                (-5.0, -5.0, 8.5),
+                (5.0, -5.0, -1.5),
+                (5.0, 5.0, -1.5),
+                (-5.0, 5.0, 8.5),
+            ],
+            &[[0, 1, 2], [0, 2, 3]],
+        );
+        let mut pedacos = par_do_canto_com_cauda();
+        junta_nos_cantos(&mut pedacos, &envoltoria);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn junta_nos_cantos_nao_une_se_so_o_trecho_da_cabeca_esta_escondido() {
+        // Envoltória z = 2 − y: o trecho tras→X fica em y = 0,5 (cota 1,5) e passa; o X→cabeça vai até
+        // y = 0,6 (cotas 1,45 e 1,4, escondidas). Sem olhar o 2º trecho, une.
+        let envoltoria = envoltoria_de(
+            &[
+                (-5.0, -5.0, 7.0),
+                (5.0, -5.0, 7.0),
+                (5.0, 5.0, -3.0),
+                (-5.0, 5.0, -3.0),
+            ],
+            &[[0, 1, 2], [0, 2, 3]],
+        );
+        let mut pedacos = par_do_canto_com_cauda();
+        junta_nos_cantos(&mut pedacos, &envoltoria);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn junta_nos_cantos_nao_une_se_o_meio_do_trecho_novo_esta_escondido() {
+        // Vale pontual em (2,025; 0,5), cota 1,0, no meio do trecho tras→X; as pontas (2,05; 0,5) e X
+        // têm cota 1,5. Sem o ponto do meio, o trecho novo passaria e a junção sairia.
+        let envoltoria = envoltoria_de(
+            &[
+                (1.9, 0.4, 1.5),
+                (2.1, 0.4, 1.5),
+                (2.1, 0.5, 1.5),
+                (2.05, 0.5, 1.5),
+                (2.025, 0.5, 1.0),
+                (2.0, 0.5, 1.5),
+                (1.9, 0.5, 1.5),
+                (2.1, 0.7, 1.5),
+                (1.9, 0.7, 1.5),
+            ],
+            &[
+                [0, 1, 2],
+                [0, 2, 3],
+                [0, 3, 4],
+                [0, 4, 5],
+                [0, 5, 6],
+                [8, 6, 5],
+                [8, 5, 4],
+                [8, 4, 3],
+                [8, 3, 2],
+                [8, 2, 7],
+            ],
+        );
+        let mut pedacos = par_do_canto_com_cauda();
+        junta_nos_cantos(&mut pedacos, &envoltoria);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn junta_nos_cantos_nao_une_com_encontro_fora_da_envoltoria() {
+        // Envoltória só até x = 1,99: X (x = 2) está fora dela, sem cota. A junção por prolongamento
+        // não vale e os pedaços ficam separados.
+        let envoltoria = envoltoria_de(
+            &[
+                (-5.0, -5.0, 1.5),
+                (1.99, -5.0, 1.5),
+                (1.99, 5.0, 1.5),
+                (-5.0, 5.0, 1.5),
+            ],
+            &[[0, 1, 2], [0, 2, 3]],
+        );
+        let mut pedacos = par_do_canto_com_cauda();
+        junta_nos_cantos(&mut pedacos, &envoltoria);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+    }
+
+    #[test]
+    fn junta_nos_cantos_tira_repetido_no_encontro_no_vertice() {
+        // O cruzamento cai exatamente no vértice (2; 0,5) da cauda (τ = 0): sem tirar o repetido, o
+        // pedaço unido teria dois pontos iguais em X.
+        let a = PedacoBruto {
+            pontos: corte_xy(&[(4.0, 0.5), (2.0, 0.5), (1.0, 0.5)]),
+            inicio_em: Some(1),
+            fim_em: Some(3),
+            fechada: false,
+        };
+        let b = PedacoBruto {
+            pontos: corte_xy(&[(2.0, 0.0), (2.0, 2.0)]),
+            inicio_em: Some(3),
+            fim_em: Some(4),
+            fechada: false,
+        };
+        let mut pedacos = vec![a, b];
+        junta_nos_cantos(&mut pedacos, &envoltoria_plana(0.0));
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let unido = &pedacos[0];
+        assert_eq!(unido.pontos.len(), 3, "{unido:?}");
+        assert!(
+            unido
+                .pontos
+                .windows(2)
+                .all(|w| distancia_planta(w[0], w[1]) > tol::COMPRIMENTO),
+            "{unido:?}"
+        );
+    }
+
+    #[test]
+    fn sem_repetidos_tira_ponto_a_menos_de_um_decimo_de_milimetro() {
+        let pontos = corte_xy(&[(0.0, 0.0), (0.0, 0.00005), (1.0, 0.0)]);
+        let limpos = sem_repetidos(pontos);
+        assert_eq!(limpos.len(), 2, "{limpos:?}");
+    }
+
+    #[test]
+    fn fecha_pedacos_nao_junta_anel_ja_fechado_a_pedaco_aberto() {
+        let anel = corte_xy(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)]);
+        let aberto = corte_xy(&[(0.5, 0.0), (0.01, 0.0)]);
+        let mut pedacos = vec![(anel, true), (aberto, false)];
+        fecha_pedacos(&mut pedacos, true);
+        assert_eq!(pedacos.len(), 2, "{pedacos:?}");
+        assert!(pedacos[0].1, "{pedacos:?}");
+        assert!(!pedacos[1].1, "{pedacos:?}");
+    }
+
+    #[test]
+    fn bissecao_acha_a_fronteira_a_um_milimetro_do_lado_visivel() {
+        // z = 1,2 − 100·x: visível até x = 0,01201. A bisseção devolve o ponto visível do fim do intervalo.
+        let tin = superficie(1.2, -100.0, 0.0);
+        let c = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(0.025, 0.0, 0.0, None, None),
+        ]);
+        let trechos = trechos_da_corrida(&c).unwrap();
+        let ponto = fronteira(&trechos, 1.0, 0.0, &tin).unwrap();
+        assert!(ponto.x <= 0.01201 + 1e-12, "{ponto:?}");
+        assert!(ponto.x >= 0.01201 - TOL_BISSECAO - 1e-12, "{ponto:?}");
+    }
+
+    #[test]
+    fn pedaco_leva_o_vertice_original_do_meio() {
+        let plano = superficie(0.0, 0.0, 0.0);
+        let c = corrida(vec![
+            vertice(0.0, 0.0, 0.0, None, None),
+            vertice(0.1, 0.0, 0.0, None, None),
+            vertice(0.2, 0.0, 0.0, None, None),
+        ]);
+        let pedacos = pedacos_visiveis(&c, &plano);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert_eq!(pedacos[0].pontos.len(), 3, "{pedacos:?}");
+        assert!(perto(pedacos[0].pontos[1].x, 0.1), "{pedacos:?}");
+    }
+
+    #[test]
+    fn pedacos_visiveis_passam_os_cantos_da_corrida_ao_primeiro_e_ao_ultimo() {
+        let plano = superficie(0.0, 0.0, 0.0);
+        let c = corrida_com_canto(
+            vec![
+                vertice(0.0, 0.0, 0.0, None, None),
+                vertice(0.1, 0.0, 0.0, None, None),
+                vertice(0.2, 0.0, 0.0, None, None),
+            ],
+            Some(4),
+            Some(6),
+        );
+        let pedacos = pedacos_visiveis(&c, &plano);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        assert_eq!(pedacos[0].inicio_em, Some(4));
+        assert_eq!(pedacos[0].fim_em, Some(6));
+    }
+
+    #[test]
+    fn pedaco_menor_que_um_centimetro_sai_e_o_de_um_centimetro_e_meio_fica() {
+        // Superfície em tenda: cota = 1,5 − |x − 0,5| ao longo de y = 0 (talude 1:1 dos dois lados).
+        let pts = [
+            p3(0.5, -1.0, 1.5),
+            p3(0.5, 1.0, 1.5),
+            p3(-1.0, -1.0, 0.0),
+            p3(-1.0, 1.0, 0.0),
+            p3(2.0, -1.0, 0.0),
+            p3(2.0, 1.0, 0.0),
+        ];
+        let tenda = Tin::de_triangulos(
+            Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(),
+            &pts,
+            &[[2, 0, 1], [2, 1, 3], [0, 4, 5], [0, 5, 1]],
+        )
+        .unwrap()
+        .0;
+        // z = 1,5: só |x − 0,5| ≤ 0,001 é visível (pedaço de 2 mm, sai).
+        let fino = corrida(vec![
+            vertice(0.0, 0.0, 1.5, None, None),
+            vertice(1.0, 0.0, 1.5, None, None),
+        ]);
+        assert!(pedacos_visiveis(&fino, &tenda).is_empty());
+        // z = 1,49: |x − 0,5| ≤ 0,011 é visível (pedaço de 2,2 cm, fica).
+        let largo = corrida(vec![
+            vertice(0.0, 0.0, 1.49, None, None),
+            vertice(1.0, 0.0, 1.49, None, None),
+        ]);
+        let pedacos = pedacos_visiveis(&largo, &tenda);
+        assert_eq!(pedacos.len(), 1, "{pedacos:?}");
+        let comp = comprimento_em_planta(&pedacos[0].pontos);
+        assert!(comp > 0.021 && comp < 0.023, "{comp}");
+    }
+
+    #[test]
+    fn ligar_lances_quebra_a_ligacao_com_raio_vazio_no_meio() {
+        let talude = talude(0.25, 1.0);
+        let l = vec![p3(0.0, 0.0, 0.0), p3(0.375, 0.0, 1.5), p3(0.875, 0.0, 1.5)];
+        // Dois raios cheios com o mesmo rótulo, separados por raio vazio: duas corridas.
+        let separados = vec![
+            Some(l.clone()),
+            Some(Vec::new()),
+            Some(l.clone()),
+            Some(Vec::new()),
+        ];
+        assert_eq!(ligar_lances(0, &separados, &talude).len(), 2);
+        // Sem o vazio no meio, o rótulo segue: uma corrida.
+        let seguidos = vec![Some(l.clone()), Some(l.clone()), Some(Vec::new())];
+        assert_eq!(ligar_lances(0, &seguidos, &talude).len(), 1);
+    }
+
+    #[test]
+    fn ligar_lances_marca_o_canto_concavo_nas_duas_corridas() {
+        let talude = talude(0.25, 1.0);
+        let l = vec![p3(0.0, 0.0, 0.0), p3(0.375, 0.0, 1.5), p3(0.875, 0.0, 1.5)];
+        // Marcador de canto côncavo (None) no índice 1: a corrida que chega termina em 1; a que sai começa em 1.
+        let seq = vec![Some(l.clone()), None, Some(l.clone()), Some(Vec::new())];
+        let corridas = ligar_lances(0, &seq, &talude);
+        assert_eq!(corridas.len(), 2, "{corridas:?}");
+        assert_eq!(corridas[0].canto_fim, Some(1), "{corridas:?}");
+        assert_eq!(corridas[0].canto_ini, None, "{corridas:?}");
+        assert_eq!(corridas[1].canto_ini, Some(1), "{corridas:?}");
+        assert_eq!(corridas[1].canto_fim, None, "{corridas:?}");
+    }
+
+    #[test]
+    fn absorve_no_fecho_repassa_o_canto_do_fim_da_corrida_absorvida() {
+        let talude = talude(0.25, 1.0);
+        let l = vec![p3(0.0, 0.0, 0.0), p3(0.375, 0.0, 1.5), p3(0.875, 0.0, 1.5)];
+        // Anel: a corrida do começo (sem canto antes) termina no marcador 1; a do fim começa ali.
+        let seq = vec![Some(l.clone()), None, Some(l.clone()), Some(l.clone())];
+        let corridas = ligar_lances(0, &seq, &talude);
+        assert_eq!(corridas.len(), 1, "{corridas:?}");
+        assert!(corridas[0].anel, "{corridas:?}");
+        assert_eq!(corridas[0].canto_ini, Some(1), "{corridas:?}");
+        assert_eq!(corridas[0].canto_fim, Some(1), "{corridas:?}");
+    }
 }

@@ -9,6 +9,12 @@
 pub const COMPRIMENTO: f64 = 1e-4;
 /// Tolerância de área, em metros quadrados.
 pub const AREA: f64 = 1e-6;
+/// Área, em metros quadrados, acima da qual a interseção de dois polígonos de planta conta
+/// como "há interseção" na envoltória inferior (`AREA · 1e-6`, 1e-12 m²). Um pedaço de
+/// recorte com área até [`AREA`] continua sendo descartado; o limiar de interseção é menor
+/// porque um triângulo já picotado tem pedaços pequenos, e uma sobreposição de 1e-7 a 1e-6 m²
+/// entre eles não pode passar despercebida.
+pub const AREA_INTERSECAO: f64 = AREA * 1e-6;
 /// Tolerância de volume, em metros cúbicos.
 pub const VOLUME: f64 = 1e-6;
 /// Tolerância de ângulo, em radianos.
@@ -44,6 +50,9 @@ pub const JUNTA_EIXO: f64 = 1e-3;
 /// semissoma): `5e-3` (0,5%, igual à tolerância da semissoma contra o gabarito, D5). Acima
 /// disso o relatório avisa que os métodos divergem.
 pub const RELATIVA_METODOS: f64 = 5e-3;
+/// Tolerância de inclinação (H:V, adimensional e absoluta): dois trechos de lance com H:V diferindo
+/// até isto contam como o mesmo talude na classificação de crista e pé (`civil_secao::cava`).
+pub const HV: f64 = 1e-6;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
