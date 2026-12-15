@@ -20,6 +20,13 @@ fi
 cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')
 cargo clippy --workspace --all-targets --locked -j "$JOBS" -- -D warnings
 cargo test   --workspace --locked -j "$JOBS"
+if python3 -I -c 'import ifcopenshell, _pytest' 2>/dev/null; then
+  python3 -I scripts/validar_ifc.py "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/*.ifc
+elif [ -n "${CI:-}" ]; then
+  echo "ERRO: IfcOpenShell ausente no CI (pip install ifcopenshell==0.9.0.post1 pytest; o pytest é exigido pelas regras EXPRESS)"; exit 1
+else
+  echo "IFC: validação pulada (pip install ifcopenshell==0.9.0.post1 pytest; o pytest é exigido pelas regras EXPRESS)"
+fi
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked -j "$JOBS"
 python3 -I scripts/regras.py autoteste
 python3 -I scripts/regras.py isolamento

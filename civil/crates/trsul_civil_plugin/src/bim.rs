@@ -21,8 +21,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use civil_base::tol;
 use civil_bim::{
-    ElementoBim, MalhaBim, MaterialConcreto, ProjetoBim, QuantitativoElemento, ResumoProjetoBim,
-    VersaoIfc, exportar_ifc_com_armaduras, gerar_malha, resumir_projeto,
+    ElementoBim, MalhaBim, MaterialConcreto, OpcoesIfc, ProjetoBim, QuantitativoElemento,
+    ResumoProjetoBim, VersaoIfc, exportar_ifc_com_opcoes, gerar_malha, normalizar_epsg,
+    resumir_projeto,
 };
 use civil_xlsx::{Aba, Celula, Formato};
 use ocs_plugin_api::dialog::{
@@ -47,6 +48,9 @@ pub(crate) const APP_XDATA_BIM: &str = "TRSBIM";
 pub(crate) const XRECORD_BIM_PROJETO: &str = "TRS_BIM_PROJETO";
 /// Nome do XRecord opcional para caminho/versão de exportação IFC automatizada.
 pub(crate) const XRECORD_BIM_EXPORTAR: &str = "TRS_BIM_EXPORTAR";
+
+/// Esquema e sistema de coordenadas (EPSG) lembrados pela janela de exportação IFC.
+pub(crate) const XRECORD_BIM_GEORREF: &str = "TRS_BIM_GEORREF";
 /// Camada padrão onde os elementos 3D BIM são criados.
 pub(crate) const CAMADA_BIM: &str = "TRSul-BIM";
 /// Id do painel lateral de quantitativos BIM.
@@ -77,7 +81,7 @@ pub(crate) const COMANDO_EXPORTAR_IFC: &str = "TRS_EXPORTARIFC";
 /// Comando interno que grava o `.ifc` após submissão do diálogo `TRS_EXPORTARIFC`.
 pub(crate) const COMANDO_EXPORTAR_IFC_EXECUTAR: &str = "TRS_EXPORTARIFC_EXECUTAR";
 
-type PedidoIfc = (PathBuf, VersaoIfc);
+type PedidoIfc = (PathBuf, VersaoIfc, String);
 type Pendente<T> = Mutex<Option<(Instant, Result<T, String>)>>;
 
 static PENDENTE_ELEMENTO: Pendente<ElementoBim> = Mutex::new(None);
@@ -211,15 +215,19 @@ pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
         return;
     }
 
-    if let Some((caminho, versao)) = ler_config_exportacao_xrecord(host) {
-        if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao) {
+    if let Some((caminho, versao, epsg)) = ler_config_exportacao_xrecord(host) {
+        if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao, &epsg) {
             host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
         }
         return;
     }
 
     let padrao = caminho_sugerido_ifc(caminho_do_desenho(host).as_deref());
-    host.start_interactive(Box::new(JanelaExportarIfc { padrao }));
+    let epsg_padrao = ler_georref_xrecord(host);
+    host.start_interactive(Box::new(JanelaExportarIfc {
+        padrao,
+        epsg_padrao,
+    }));
 }
 
 pub(crate) fn executar_exportar_ifc(host: &mut dyn HostApi) {
@@ -232,7 +240,7 @@ pub(crate) fn executar_exportar_ifc(host: &mut dyn HostApi) {
             return;
         }
     };
-    let (caminho, versao) = match pendente {
+    let (caminho, versao, epsg) = match pendente {
         None => {
             host.push_error(&format!(
                 "{COMANDO_EXPORTAR_IFC_EXECUTAR} é interno; use {COMANDO_EXPORTAR_IFC}"
@@ -253,8 +261,16 @@ pub(crate) fn executar_exportar_ifc(host: &mut dyn HostApi) {
             return;
         }
     };
-    if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao) {
-        host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+    match exportar_ifc_para_arquivo(host, &projeto, &caminho, versao, &epsg) {
+        Err(erro) => host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}")),
+        Ok(()) => {
+            let lembrado = normalizar_epsg(&epsg).unwrap_or_default();
+            if let Err(erro) = gravar_georref_xrecord(host, &lembrado) {
+                host.push_error(&format!(
+                    "{COMANDO_EXPORTAR_IFC}: sistema de coordenadas não foi lembrado: {erro}"
+                ));
+            }
+        }
     }
 }
 
@@ -919,19 +935,37 @@ pub(crate) fn exportar_ifc_para_arquivo(
     projeto: &ProjetoBim,
     caminho: &Path,
     versao: VersaoIfc,
+    epsg: &str,
 ) -> Result<(), String> {
     let barras = crate::bim_prancha::barras_do_desenho(host);
-    let conteudo =
-        exportar_ifc_com_armaduras(projeto, &barras, versao).map_err(|e| e.to_string())?;
+    let opcoes = OpcoesIfc {
+        versao,
+        carimbo_unix: agora_unix(),
+        codigo_epsg: epsg.to_owned(),
+    };
+    let conteudo = exportar_ifc_com_opcoes(projeto, &barras, &opcoes).map_err(|e| e.to_string())?;
     gravar_arquivo_atomico(caminho, conteudo.as_bytes())?;
+    let sistema = match normalizar_epsg(epsg) {
+        Ok(codigo) if !codigo.is_empty() => format!("sistema de coordenadas {codigo}"),
+        _ => "sem sistema de coordenadas".to_owned(),
+    };
     host.push_info(&format!(
-        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s), {} grupo(s) de armadura)",
+        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s), {} grupo(s) de armadura; {sistema})",
         versao.schema(),
         caminho.display(),
         projeto.elementos.len(),
         barras.len()
     ));
     Ok(())
+}
+
+/// Segundos desde 1970-01-01 UTC agora; relógio anterior à época vira `0`.
+fn agora_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 fn gravar_arquivo_atomico(caminho: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -982,10 +1016,11 @@ fn caminho_sugerido_ifc(dwg: Option<&Path>) -> String {
     pasta.join(arq).display().to_string()
 }
 
-fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoIfc)> {
+fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoIfc, String)> {
     let entradas = host.read_xrecord(DICIONARIO, XRECORD_BIM_EXPORTAR).ok()?;
     let mut caminho: Option<PathBuf> = None;
     let mut versao = VersaoIfc::Ifc4;
+    let mut epsg: Option<String> = None;
     for e in entradas {
         if let XRecordValue::String(s) = e.value {
             let t = s.trim();
@@ -993,12 +1028,59 @@ fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoI
                 versao = VersaoIfc::Ifc2x3;
             } else if t.eq_ignore_ascii_case("IFC4") {
                 versao = VersaoIfc::Ifc4;
+            } else if t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("EPSG:")) {
+                epsg = Some(t.to_owned());
             } else if !t.is_empty() && caminho.is_none() {
                 caminho = Some(PathBuf::from(t));
             }
         }
     }
-    caminho.map(|c| (c, versao))
+    let epsg = epsg.unwrap_or_else(|| ler_georref_xrecord(host));
+    caminho.map(|c| (c, versao, epsg))
+}
+
+/// Sistema de coordenadas lembrado (`TRS_BIM_GEORREF`: esquema `"1"` e depois o EPSG normalizado).
+/// Conteúdo ilegível ou ausente vira texto vazio, sem erro.
+fn ler_georref_xrecord(host: &dyn HostApi) -> String {
+    let Ok(entradas) = host.read_xrecord(DICIONARIO, XRECORD_BIM_GEORREF) else {
+        return String::new();
+    };
+    let textos: Vec<String> = entradas
+        .into_iter()
+        .filter_map(|e| match e.value {
+            XRecordValue::String(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    match textos.as_slice() {
+        [esquema, epsg] if esquema == "1" => normalizar_epsg(epsg).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Grava (cria ou atualiza) o sistema de coordenadas lembrado; `epsg` já vem normalizado.
+fn gravar_georref_xrecord(host: &mut dyn HostApi, epsg: &str) -> Result<(), String> {
+    let entradas = vec![
+        XRecordEntry {
+            code: 1,
+            value: XRecordValue::String("1".to_owned()),
+        },
+        XRecordEntry {
+            code: 1,
+            value: XRecordValue::String(epsg.to_owned()),
+        },
+    ];
+    let existe = host
+        .list_xrecords(DICIONARIO)
+        .map(|nomes| nomes.iter().any(|n| n == XRECORD_BIM_GEORREF))
+        .unwrap_or(false);
+    if existe {
+        host.update_xrecord(DICIONARIO, XRECORD_BIM_GEORREF, entradas)
+            .map(|_| ())
+    } else {
+        host.create_xrecord(DICIONARIO, XRECORD_BIM_GEORREF, entradas)
+            .map(|_| ())
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -2042,6 +2124,7 @@ fn parse_bueiro(mapa: &HashMap<String, DialogValue>) -> Result<ElementoBim, Stri
 #[derive(Debug)]
 struct JanelaExportarIfc {
     padrao: String,
+    epsg_padrao: String,
 }
 
 impl InteractiveCommand for JanelaExportarIfc {
@@ -2069,6 +2152,12 @@ impl InteractiveCommand for JanelaExportarIfc {
                     default_index: 0,
                     horizontal: true,
                 }))
+                .with_row(DialogRow::single(DialogControl::Text {
+                    id: "epsg".to_owned(),
+                    label: "Sistema de coordenadas (código EPSG, ex.: 31982; vazio = sem nome)"
+                        .to_owned(),
+                    default: self.epsg_padrao.clone(),
+                }))
                 .with_row(DialogRow::single(DialogControl::FilePicker {
                     id: "arquivo".to_owned(),
                     label: "Arquivo IFC".to_owned(),
@@ -2092,7 +2181,9 @@ impl InteractiveCommand for JanelaExportarIfc {
     }
 }
 
-fn parse_exportar_ifc(mapa: &HashMap<String, DialogValue>) -> Result<(PathBuf, VersaoIfc), String> {
+fn parse_exportar_ifc(
+    mapa: &HashMap<String, DialogValue>,
+) -> Result<(PathBuf, VersaoIfc, String), String> {
     let bruto = match mapa.get("arquivo") {
         Some(DialogValue::FilePath(s) | DialogValue::Text(s)) if !s.trim().is_empty() => s.trim(),
         _ => return Err("escolha o arquivo de saída `.ifc`".to_owned()),
@@ -2110,7 +2201,11 @@ fn parse_exportar_ifc(mapa: &HashMap<String, DialogValue>) -> Result<(PathBuf, V
         Some(DialogValue::Choice { index: 1, .. }) => VersaoIfc::Ifc2x3,
         _ => VersaoIfc::Ifc4,
     };
-    Ok((caminho, versao))
+    let epsg = match mapa.get("epsg") {
+        Some(DialogValue::Text(texto)) => texto.clone(),
+        _ => String::new(),
+    };
+    Ok((caminho, versao, epsg))
 }
 
 #[cfg(test)]
@@ -2937,8 +3032,167 @@ mod testes {
         ]);
         assert_eq!(
             parse_exportar_ifc(&mapa),
-            Ok((PathBuf::from("/tmp/x.ifc"), VersaoIfc::Ifc2x3))
+            Ok((
+                PathBuf::from("/tmp/x.ifc"),
+                VersaoIfc::Ifc2x3,
+                String::new()
+            ))
         );
+    }
+
+    fn texto_xrecord(texto: &str) -> XRecordEntry {
+        XRecordEntry {
+            code: 1,
+            value: XRecordValue::String(texto.to_owned()),
+        }
+    }
+
+    #[test]
+    fn g1_georreferencia_gravada_volta_normalizada() {
+        let mut host = FakeHost::default();
+        assert_eq!(ler_georref_xrecord(&host), "");
+        gravar_georref_xrecord(&mut host, "EPSG:31982").unwrap();
+        // Dois campos, ambos de código 1: esquema e o EPSG já normalizado.
+        assert!(
+            host.xrecords
+                .get(XRECORD_BIM_GEORREF)
+                .is_some_and(|v| v.len() == 2 && v.iter().all(|e| e.code == 1))
+        );
+        assert_eq!(ler_georref_xrecord(&host), "EPSG:31982");
+        // Primeira gravação cria; as seguintes atualizam.
+        let criacao = format!("create_xrecord:{XRECORD_BIM_GEORREF}");
+        assert!(host.eventos.iter().any(|e| e == &criacao));
+        gravar_georref_xrecord(&mut host, "EPSG:31983").unwrap();
+        let atualizacao = format!("update_xrecord:{XRECORD_BIM_GEORREF}");
+        assert!(host.eventos.iter().any(|e| e == &atualizacao));
+        assert_eq!(ler_georref_xrecord(&host), "EPSG:31983");
+        gravar_georref_xrecord(&mut host, "").unwrap();
+        assert_eq!(ler_georref_xrecord(&host), "");
+    }
+
+    #[test]
+    fn g2_georreferencia_ilegivel_vira_vazio_sem_erro() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            XRECORD_BIM_GEORREF.to_owned(),
+            vec![texto_xrecord("2"), texto_xrecord("EPSG:31982")],
+        );
+        assert_eq!(ler_georref_xrecord(&host), "");
+        host.xrecords.insert(
+            XRECORD_BIM_GEORREF.to_owned(),
+            vec![texto_xrecord("1"), texto_xrecord("EPSG:abc")],
+        );
+        assert_eq!(ler_georref_xrecord(&host), "");
+        host.xrecords
+            .insert(XRECORD_BIM_GEORREF.to_owned(), vec![texto_xrecord("1")]);
+        assert_eq!(ler_georref_xrecord(&host), "");
+    }
+
+    #[test]
+    fn g3_automacao_usa_epsg_da_entrada_ou_o_lembrado() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            XRECORD_BIM_GEORREF.to_owned(),
+            vec![texto_xrecord("1"), texto_xrecord("EPSG:31982")],
+        );
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![texto_xrecord("/tmp/a.ifc"), texto_xrecord("epsg:31983")],
+        );
+        assert_eq!(
+            ler_config_exportacao_xrecord(&host),
+            Some((
+                PathBuf::from("/tmp/a.ifc"),
+                VersaoIfc::Ifc4,
+                "epsg:31983".to_owned()
+            ))
+        );
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![texto_xrecord("IFC2X3"), texto_xrecord("/tmp/a.ifc")],
+        );
+        assert_eq!(
+            ler_config_exportacao_xrecord(&host),
+            Some((
+                PathBuf::from("/tmp/a.ifc"),
+                VersaoIfc::Ifc2x3,
+                "EPSG:31982".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn g4_relogio_agora_e_depois_da_epoca() {
+        // Segundos (não milissegundos) e depois da época; antes de 2100.
+        let agora = agora_unix();
+        assert!(agora > 1_700_000_000);
+        assert!(agora < 4_102_444_800);
+    }
+
+    #[test]
+    fn h1_parse_devolve_o_epsg_cru_da_janela() {
+        let mapa = mapa_submissao(&[
+            ("arquivo", DialogValue::FilePath("/tmp/x".into())),
+            ("epsg", DialogValue::Text(" 31982 ".into())),
+        ]);
+        assert_eq!(
+            parse_exportar_ifc(&mapa),
+            Ok((
+                PathBuf::from("/tmp/x.ifc"),
+                VersaoIfc::Ifc4,
+                " 31982 ".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn h2_janela_mostra_o_epsg_lembrado_no_campo() {
+        let janela = JanelaExportarIfc {
+            padrao: "/tmp/x.ifc".to_owned(),
+            epsg_padrao: "EPSG:31982".to_owned(),
+        };
+        let def = janela.modal_dialog().expect("janela modal");
+        assert_eq!(padrao_do_texto(&def, "epsg").as_deref(), Some("EPSG:31982"));
+    }
+
+    #[test]
+    fn h3_exportar_com_epsg_grava_projected_crs_e_lembra() {
+        let _g = trava_ifc();
+        let pasta = PastaTemp::nova("h3-epsg");
+        let ifc_path = pasta.0.join("epsg.ifc");
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar_40_50("P1", 0.0)).unwrap();
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc4, "31982".to_owned())));
+        executar_exportar_ifc(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let texto = std::fs::read_to_string(&ifc_path).unwrap();
+        assert!(texto.contains("IFCPROJECTEDCRS('EPSG:31982'"), "{texto}");
+        assert_eq!(ler_georref_xrecord(&host), "EPSG:31982");
+        assert!(
+            host.infos
+                .iter()
+                .any(|i| i.contains("sistema de coordenadas EPSG:31982")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn h4_epsg_invalido_erra_sem_arquivo_e_sem_lembrar() {
+        let _g = trava_ifc();
+        let pasta = PastaTemp::nova("h4-epsg");
+        let ifc_path = pasta.0.join("ruim.ifc");
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar_40_50("P1", 0.0)).unwrap();
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc4, "abc".to_owned())));
+        executar_exportar_ifc(&mut host);
+        assert!(
+            host.erros.iter().any(|e| e.contains("abc")),
+            "{:?}",
+            host.erros
+        );
+        assert!(!ifc_path.exists());
+        assert!(!host.xrecords.contains_key(XRECORD_BIM_GEORREF));
     }
 
     #[test]
@@ -3182,7 +3436,7 @@ mod testes {
         let pasta = PastaTemp::nova("c-copia-ifc");
         let ifc_path = pasta.0.join("copia.ifc");
         let (mut host, _) = desenho_com_copia();
-        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3)));
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3, String::new())));
         executar_exportar_ifc(&mut host);
         assert!(
             host.erros.iter().any(|e| e.contains("`P1` (2 sólidos)")),
@@ -3279,7 +3533,7 @@ mod testes {
         let pasta = PastaTemp::nova("c-array-ifc");
         let ifc_path = pasta.0.join("array.ifc");
         let mut host = desenho_com_array_associativo();
-        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3)));
+        guardar_ifc(Ok((ifc_path.clone(), VersaoIfc::Ifc2x3, String::new())));
         executar_exportar_ifc(&mut host);
         assert!(
             host.erros.iter().any(|e| e.contains("dentro de bloco")),

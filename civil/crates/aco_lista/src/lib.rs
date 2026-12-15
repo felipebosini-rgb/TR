@@ -999,6 +999,94 @@ END-ISO-10303-21;
         assert_eq!(lista.posicoes[0].c_unt_cm, 500);
     }
 
+    /// IFC de uma barra (`#30`) com `itens` itens de representação (`None` = Representation `$`) e,
+    /// se houver, o `Pset_TRSulArmadura` com `Quantidade` = `quantidade` (valor cru, ex.: `IFCINTEGER(8)`).
+    fn ifc_barra_com_quantidade(itens: Option<usize>, quantidade: Option<&str>) -> String {
+        let (rep, shape) = match itens {
+            Some(n) => {
+                let refs: Vec<String> = (0..n).map(|i| format!("#{}", 22 + i)).collect();
+                (
+                    "#20".to_owned(),
+                    format!(
+                        "#20=IFCPRODUCTDEFINITIONSHAPE($,$,(#21));\n\
+                         #21=IFCSHAPEREPRESENTATION(#1,'Body','SweptSolid',({}));\n",
+                        refs.join(",")
+                    ),
+                )
+            }
+            None => ("$".to_owned(), String::new()),
+        };
+        let mut s = format!(
+            "ISO-10303-21;\nDATA;\n\
+             #10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n\
+             {shape}\
+             #30=IFCREINFORCINGBAR('g',#1,'B1',$,'CA-50',#1,{rep},$,$,1.25,$,500.0,$,$);\n"
+        );
+        if let Some(valor) = quantidade {
+            s.push_str(&format!(
+                "#40=IFCPROPERTYSINGLEVALUE('Quantidade',$,{valor},$);\n\
+                 #41=IFCPROPERTYSET('p',$,'Pset_TRSulArmadura',$,(#40));\n\
+                 #42=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#30),#41);\n"
+            ));
+        }
+        s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+        s
+    }
+
+    #[test]
+    fn quantidade_do_pset_vale_sem_representacao() {
+        // Barra sem forma (Representation $) e Pset com Quantidade 8: a quantidade é 8.
+        let ifc = ifc_barra_com_quantidade(None, Some("IFCINTEGER(8)"));
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes.len(), 1);
+        assert_eq!(lista.posicoes[0].quantidade, 8);
+    }
+
+    #[test]
+    fn sem_pset_a_quantidade_e_a_contagem_dos_itens() {
+        // Sem o Pset, três itens de representação dão três barras.
+        let ifc = ifc_barra_com_quantidade(Some(3), None);
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes[0].quantidade, 3);
+    }
+
+    #[test]
+    fn pset_manda_sobre_a_contagem_dos_itens() {
+        // Três itens, mas Quantidade 5 no Pset: o Pset manda.
+        let ifc = ifc_barra_com_quantidade(Some(3), Some("IFCINTEGER(5)"));
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes[0].quantidade, 5);
+    }
+
+    #[test]
+    fn quantidade_zero_no_pset_e_ignorada() {
+        // IFCINTEGER(0) não vale: fica a contagem de dois itens.
+        let ifc = ifc_barra_com_quantidade(Some(2), Some("IFCINTEGER(0)"));
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(lista.posicoes[0].quantidade, 2);
+    }
+
+    #[test]
+    fn quantidade_do_pset_certo_mesmo_em_segundo_pset() {
+        // Barra ligada a dois Psets, o Pset_TRSulArmadura em segundo. A ordem dos Psets da barra vem
+        // de um HashMap (muda a cada leitura), então repete a leitura: em qualquer ordem a quantidade é 7.
+        let ifc = "ISO-10303-21;\nDATA;\n\
+            #10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n\
+            #30=IFCREINFORCINGBAR('g',#1,'B1',$,'CA-50',#1,$,$,$,1.25,$,500.0,$,$);\n\
+            #40=IFCPROPERTYSINGLEVALUE('Outra',$,IFCINTEGER(3),$);\n\
+            #41=IFCPROPERTYSET('o',$,'Pset_Outro',$,(#40));\n\
+            #43=IFCPROPERTYSINGLEVALUE('Quantidade',$,IFCINTEGER(7),$);\n\
+            #44=IFCPROPERTYSET('p',$,'Pset_TRSulArmadura',$,(#43));\n\
+            #42=IFCRELDEFINESBYPROPERTIES('r',$,$,$,(#30),#41);\n\
+            #45=IFCRELDEFINESBYPROPERTIES('s',$,$,$,(#30),#44);\n\
+            ENDSEC;\nEND-ISO-10303-21;\n";
+        for _ in 0..16 {
+            let lista = ler_ifc_armaduras(ifc).expect("ifc válido");
+            assert_eq!(lista.posicoes.len(), 1);
+            assert_eq!(lista.posicoes[0].quantidade, 7);
+        }
+    }
+
     #[test]
     fn sem_diametro_no_ifc_e_erro_com_id_da_barra() {
         let ifc = ifc_sintetico(
