@@ -70,6 +70,7 @@ _CALCULO = [
     "civil_bim",
     "aco_catalogo",
     "aco_lista",
+    "civil_xlsx",
 ]
 
 #: Crates cujo ``src/`` a regra de literais varre: as de cálculo e a de aplicação.
@@ -88,6 +89,8 @@ PERMITIDO: dict[str, frozenset[str]] = {
     "civil_bim": frozenset({"civil_base"}),
     "aco_catalogo": frozenset({"civil_base"}),
     "aco_lista": frozenset({"civil_base", "aco_catalogo"}),
+    # escritor de .xlsx: não depende de nenhuma crate do workspace, só de flate2
+    "civil_xlsx": frozenset(),
     APLICACAO: frozenset(_CALCULO),
     PLUGIN: frozenset([*_CALCULO, APLICACAO]),
 }
@@ -106,9 +109,14 @@ EXTERNAS_PERMITIDAS: dict[str, frozenset[str] | None] = {
     "civil_landxml": frozenset({"roxmltree", "memchr"}),
     "aco_catalogo": frozenset(),
     "aco_lista": frozenset(),
-    # as mesmas transitivas do civil_landxml, de que o civil_cli depende; sem dependência
-    # externa direta e sem `ocs_*`
-    APLICACAO: frozenset({"roxmltree", "memchr"}),
+    # flate2 e o fecho dele (cargo metadata --all-features, que esta regra lê; zlib-rs é aresta
+    # do Cargo.lock, não entra na compilação de civil_xlsx)
+    "civil_xlsx": frozenset({"flate2", "crc32fast", "cfg-if", "miniz_oxide", "adler2",
+                             "simd-adler32", "zlib-rs"}),
+    # as transitivas do civil_landxml (roxmltree, memchr) e as do civil_xlsx (flate2 e fecho), de
+    # que o civil_cli depende; sem dependência externa direta e sem `ocs_*`
+    APLICACAO: frozenset({"roxmltree", "memchr", "flate2", "crc32fast", "cfg-if", "miniz_oxide",
+                          "adler2", "simd-adler32", "zlib-rs"}),
     PLUGIN: None,
 }
 
