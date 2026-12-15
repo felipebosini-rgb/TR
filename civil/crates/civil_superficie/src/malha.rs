@@ -291,10 +291,7 @@ fn soldar(pts: &[Ponto3], ativos: &[usize]) -> (Vec<usize>, usize) {
 /// canto `k` do triângulo `t`. Descarta faces com índice repetido ou degeneradas.
 fn faces_da_sopa(pts: &[Ponto3], rep: &[usize], avisos: &mut AvisosMalha) -> Vec<[usize; 3]> {
     let mut faces = Vec::with_capacity(rep.len() / 3);
-    for trio in rep.chunks_exact(3) {
-        let &[i, j, k] = trio else {
-            continue;
-        };
+    for &[i, j, k] in rep.as_chunks::<3>().0 {
         if i == j || j == k || i == k {
             avisos.faces_degeneradas += 1;
             continue;
