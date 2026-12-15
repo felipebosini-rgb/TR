@@ -41,6 +41,14 @@ pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Vec<BarraBim> {
                 Aco::CA60 => AcoTipoBim::Ca60,
             };
             let peso_kg = (p.c_tot_cm() as f64 / 100.0) * p.bitola.massa_nominal_kg_m();
+            // Um eixo por barra, com ao menos 2 pontos; senão a barra sai sem forma (como antes).
+            let eixos_validos = usize::try_from(p.quantidade).is_ok_and(|q| q == p.eixos.len())
+                && p.eixos.iter().all(|e| e.len() >= 2);
+            let eixos = if eixos_validos {
+                p.eixos.clone()
+            } else {
+                Vec::new()
+            };
             BarraBim {
                 id_elemento_bim: String::new(),
                 posicao: format!("N{}", p.pos),
@@ -50,7 +58,7 @@ pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Vec<BarraBim> {
                 comprimento_cm: f64::from(p.c_unt_cm),
                 peso_kg,
                 espacamento_cm: None,
-                eixos: Vec::new(),
+                eixos,
             }
         })
         .collect()
@@ -432,6 +440,7 @@ mod testes {
                 quant_modelo: None,
                 c_unt_modelo_cm: None,
                 bitola_modelo: None,
+                eixos: Vec::new(),
             }],
             avisos: Vec::new(),
         };
@@ -439,6 +448,45 @@ mod testes {
             XRECORD_ARM.to_owned(),
             crate::armaduras::lista_para_entradas(&lista),
         );
+    }
+
+    #[test]
+    fn barras_do_desenho_leva_eixo_so_quando_bate_com_a_quantidade() {
+        let posicao =
+            |pos: u32, quantidade: u32, eixos: Vec<Vec<[f64; 3]>>| aco_lista::PosicaoLista {
+                pos,
+                aco: aco_lista::Aco::CA50,
+                bitola: aco_lista::Bitola::D12_5,
+                quantidade,
+                c_unt_cm: 300,
+                formato: "00".to_owned(),
+                parametros_cm: vec![('A', 300)],
+                avulsa: false,
+                ajustada: false,
+                quant_modelo: None,
+                c_unt_modelo_cm: None,
+                bitola_modelo: None,
+                eixos,
+            };
+        let eixo = vec![[10.0, 20.0, 0.5], [10.0, 23.0, 0.5]];
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![
+                posicao(1, 2, vec![eixo.clone(), eixo.clone()]),
+                posicao(2, 2, vec![eixo.clone()]),
+                posicao(3, 1, vec![vec![[0.0, 0.0, 0.0]]]),
+            ],
+            avisos: Vec::new(),
+        };
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            XRECORD_ARM.to_owned(),
+            crate::armaduras::lista_para_entradas(&lista),
+        );
+        let barras = barras_do_desenho(&host);
+        assert_eq!(barras.len(), 3);
+        assert_eq!(barras[0].eixos.len(), 2, "N1: um eixo por barra");
+        assert!(barras[1].eixos.is_empty(), "N2: 1 eixo para 2 barras");
+        assert!(barras[2].eixos.is_empty(), "N3: eixo com 1 ponto");
     }
 
     #[test]

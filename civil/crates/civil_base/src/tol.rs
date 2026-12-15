@@ -36,6 +36,10 @@ pub const SOLDA_PLANTA: f64 = 1e-7;
 /// superfície (degrau do revestimento ou talude vertical), para não ter dois pontos na mesma
 /// planta. Só a TIN muda; as seções e as áreas, não.
 pub const DEGRAU_TIN: f64 = 1e-3;
+/// Distância, em metros, entre o fim de um trecho de diretriz de eixo 3D de barra do IFC e o
+/// início do seguinte: acima disso a curva é descontínua (a barra sai sem eixo); abaixo, é a
+/// mesma junta e o ponto repetido sai.
+pub const JUNTA_EIXO: f64 = 1e-3;
 /// Tolerância relativa (adimensional) entre os métodos de volume (entre superfícies contra
 /// semissoma): `5e-3` (0,5%, igual à tolerância da semissoma contra o gabarito, D5). Acima
 /// disso o relatório avisa que os métodos divergem.
