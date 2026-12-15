@@ -102,7 +102,26 @@ envoltória inferior (`min z`) de uma sopa de triângulos em coordenadas globais
   `juncoes_restantes` e `tin`.
 - Custo: no teste E9 (2.000 triângulos em duas camadas sobrepostas), a envoltória completa levou
   `0,010 s` em `--release` (`0,096 s` em depuração), abaixo do limite de `5 s`.
-- Testes: `tests/envoltoria.rs` (E1 a E12).
+- Dois limiares de área, e não confundi-los: `tol::AREA` (1e-6 m²) é o limiar de **pedaço**: um
+  recorte com área até ele é descartado e contado em `pedacos_descartados`, e o `resto` abaixo dele
+  encerra o laço. `tol::AREA_INTERSECAO` (1e-12 m², `AREA · 1e-6`) é o limiar de **"há interseção"**:
+  `q0`, a região `sub` dos planos cruzados, a região `regiao` depois de `limpar_poligono` e o `dentro`
+  de `subtrair_convexo` só valem como interseção acima dele; abaixo, o par é ignorado (`q0`, `sub`,
+  `regiao`) ou o pedaço volta inteiro (`dentro`).
+- Armadilha: com o limiar de pedaço (`tol::AREA`) nos testes de interseção, um triângulo já picotado
+  deixa passar a sobreposição de 1e-7 a 1e-6 m² entre um pedaço e outro, e a malha sai com triângulos
+  sobrepostos em planta, que a base recusa com «the triangles overlap: their boundary cannot be
+  filled» (caso P6, flecha 0,0005). Os testes de interseção usam `AREA_INTERSECAO`; o descarte de
+  pedaço continua em `AREA`.
+- Limites conhecidos: vértices quase coincidentes (1e-7 a 1e-4 m) e junções em T restantes ainda podem
+  fazer a base recusar a malha em cavas com patamares sobrepostos e girados. O aviso de junções
+  restantes aparece na cava.
+- Testes: `tests/envoltoria.rs` (E1 a E12, E17 e E18: cunhas de 2,5e-11 e 3,1e-12 m², e
+  `triangulo_de_entrada_entre_os_limiares_sai_da_malha`);
+  `civil_secao/tests/cava.rs` (E13 e E14: P6 e três patamares girados, sem sobreposição em planta);
+  na seção `envoltoria` de `src` há o teste de fronteira `interseccao_no_limite_devolve_a_peca_inteira`
+  e o de lasca `lasca_entre_os_dois_limiares_e_descartada_e_contada`.
+  O aceite pela base (E16) está em `trsul_civil_plugin/src/cava_testes_envoltoria.rs`.
 
 ## Borda externa (`bordas_externas`)
 `bordas_externas(tin) -> Option<Vec<Vec<Ponto3>>>` devolve os laços fechados da borda externa da malha,

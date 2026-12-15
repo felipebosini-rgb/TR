@@ -109,7 +109,7 @@ pub fn envoltoria_inferior(
             }
 
             let q0 = recortar_por_triangulo(&t_xy, u);
-            if q0.len() < 3 || area_poligono(&q0) <= tol::AREA {
+            if q0.len() < 3 || area_poligono(&q0) <= tol::AREA_INTERSECAO {
                 continue;
             }
 
@@ -137,7 +137,7 @@ pub fn envoltoria_inferior(
             } else {
                 // Planos se cruzam dentro de `q0`: `t` perde onde `d = z_t - z_u >= 0`.
                 let sub = recortar(&q0, |p| cota_no_triangulo(t, p) - cota_no_triangulo(u, p));
-                if sub.len() >= 3 && area_poligono(&sub) > tol::AREA {
+                if sub.len() >= 3 && area_poligono(&sub) > tol::AREA_INTERSECAO {
                     Some(sub)
                 } else {
                     None
@@ -148,7 +148,7 @@ pub fn envoltoria_inferior(
                 continue;
             };
             let regiao = limpar_poligono(&regiao_bruta);
-            if regiao.len() < 3 || area_poligono(&regiao) <= tol::AREA {
+            if regiao.len() < 3 || area_poligono(&regiao) <= tol::AREA_INTERSECAO {
                 continue;
             }
 
@@ -247,7 +247,8 @@ fn limpar_poligono(poli: &[Ponto2]) -> Vec<Ponto2> {
 }
 
 /// Diferença `poli` menos a região convexa anti-horária `regiao`, em pedaços convexos
-/// anti-horários. Sem interseção de área acima de `tol::AREA`, devolve `poli` sem mudança.
+/// anti-horários. Sem interseção de área acima de `tol::AREA_INTERSECAO`, devolve `poli` sem
+/// mudança. Pedaço com área até `tol::AREA` é descartado e contado em `descartados`.
 fn subtrair_convexo(
     poli: &[Ponto2],
     regiao: &[Ponto2],
@@ -265,7 +266,7 @@ fn subtrair_convexo(
             return vec![poli.to_vec()];
         }
     }
-    if area_poligono(&dentro) <= tol::AREA {
+    if area_poligono(&dentro) <= tol::AREA_INTERSECAO {
         return vec![poli.to_vec()];
     }
 
@@ -312,4 +313,55 @@ fn cotar_no_plano(t: &[Ponto3; 3], q: Ponto2) -> Ponto3 {
         .find(|v| v.x.to_bits() == q.x.to_bits() && v.y.to_bits() == q.y.to_bits())
         .map_or_else(|| cota_no_triangulo(t, q), |v| v.z);
     Ponto3::novo(q.x, q.y, z)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> Ponto2 {
+        Ponto2::novo(x, y)
+    }
+
+    /// Peça `[0, 2x] x [0, 1]` e região `[0, x] x [0, 1]`, com `x = tol::AREA_INTERSECAO`: a
+    /// interseção é `[0, x] x [0, 1]`, de área exatamente `x` em f64 (os cortes caem em `t = 0,5`
+    /// e as contas são exatas). O limite do teste de "há interseção" é inclusivo (`<=`): a peça
+    /// volta inteira, sem corte. Com `<` a subtração corta a peça e o resultado muda.
+    #[test]
+    fn interseccao_no_limite_devolve_a_peca_inteira() {
+        let x = tol::AREA_INTERSECAO;
+        let peca = vec![p(0.0, 0.0), p(2.0 * x, 0.0), p(2.0 * x, 1.0), p(0.0, 1.0)];
+        let regiao = vec![p(0.0, 0.0), p(x, 0.0), p(x, 1.0), p(0.0, 1.0)];
+        let mut descartados = 0;
+        let saida = subtrair_convexo(&peca, &regiao, &mut descartados);
+        assert_eq!(saida.len(), 1, "{saida:?}");
+        let [unica] = saida.as_slice() else {
+            return;
+        };
+        assert_eq!(unica.len(), peca.len());
+        for (a, b) in unica.iter().zip(&peca) {
+            assert_eq!(a.x.to_bits(), b.x.to_bits());
+            assert_eq!(a.y.to_bits(), b.y.to_bits());
+        }
+        assert_eq!(descartados, 0);
+    }
+
+    /// Peça `[0, 1]²` menos a região `[0, 1 - 5e-7] × [-1, 2]`: a única sobra é a lasca
+    /// `[1 - 5e-7, 1] × [0, 1]`, de área 5e-7 m², entre `tol::AREA_INTERSECAO` e `tol::AREA`.
+    /// A lasca tem de ser descartada e contada, e nenhum pedaço devolvido pode ter área até
+    /// `tol::AREA`. Com o descarte trocado para `tol::AREA_INTERSECAO`, a lasca sai como pedaço.
+    #[test]
+    fn lasca_entre_os_dois_limiares_e_descartada_e_contada() {
+        let corte = 1.0 - 5e-7;
+        let peca = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
+        let regiao = vec![p(0.0, -1.0), p(corte, -1.0), p(corte, 2.0), p(0.0, 2.0)];
+        let mut descartados = 0;
+        let saida = subtrair_convexo(&peca, &regiao, &mut descartados);
+        assert!(saida.is_empty(), "a lasca devia ser descartada: {saida:?}");
+        for pedaco in &saida {
+            assert!(area_poligono(pedaco) > tol::AREA, "{pedaco:?}");
+        }
+        assert_eq!(descartados, 1);
+    }
 }

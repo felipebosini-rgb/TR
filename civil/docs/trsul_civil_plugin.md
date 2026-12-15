@@ -593,6 +593,20 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   Recusada = as faces 3D (`CAVA_MALHA`) são desenhadas, com o aviso «a base recusou a superfície da
   cava; desenhadas as faces 3D» (e o erro da base, se houver). A linha de encontro com o terreno vem
   em `CAVA_ENCONTRO` (bordas externas da escavação).
+- Desenho em quatro camadas:
+  - `TRS-CAVA`: o contorno de cada patamar (`CAVA_CONTORNO`), a linha de encontro (`CAVA_ENCONTRO`), as
+    faces 3D se a base recusar a superfície (`CAVA_MALHA`) e as marcas dos cortes (`TRS_CAVASECAO`).
+  - `TRS-CAVA-RAIOS`: um raio por vértice do contorno (`CAVA_RAIO`), em polilinha 3D na cota real.
+  - `TRS-CAVA-CRISTA`: as cristas dos lances de talude (`CAVA_CRISTA`), em polilinha 3D na cota real. Um
+    rótulo (patamar, tipo, material e ordinal) vira uma polilinha; uma linha que outro patamar ou o terreno
+    cortou em pedaços vira várias.
+  - `TRS-CAVA-PE`: os pés dos lances (`CAVA_PE`), no mesmo formato das cristas.
+  - Crista e pé saem em polilinha 3D (`Forma::Poli3d`) com a cota real de cada vértice. Linha fechada (anel
+    inteiro) repete o primeiro ponto no fim: `Forma::Poli3d` não tem a flag de fechada do DWG. Um lance só
+    (sem bermas nem rocha) não tem linha.
+  - Regravar a cava apaga as peças dela das quatro camadas (pelo registro `CAVA_NN`, incluindo as
+    `CAVA_CRISTA` e `CAVA_PE`) e desenha de novo: não duplica. Um `CAVA_RAIO` antigo que ficou na `TRS-CAVA`
+    (desenho de versão anterior) sai no redesenho e volta na `TRS-CAVA-RAIOS`.
 - Um grupo de desfazer por gravação («TRSul: cava»): gravar, apagar o que for antigo, a superfície e
   as peças. Falha ao gravar o XRecord não deixa nada desenhado.
 - Migração: o XRecord antigo `CAVA` (esquema 1) aparece na escolha como «CAVA». Só ao editar essa

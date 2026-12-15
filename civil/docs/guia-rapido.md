@@ -44,6 +44,9 @@ Os 38 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 
 - O `TRS_CAVA` pergunta qual cava já com 1 cava no desenho (há «(nova cava)»); sem cava, a janela abre direto; `TRS_CAVAVOLUMES`, `TRS_CAVATERRENOFINAL` e `TRS_CAVASECAO` perguntam quando há 2 ou mais.
 - Regravar a cava (**Cava** de novo) apaga o terreno final dela: rode **Terreno final** de novo.
+- O desenho da cava fica em quatro camadas: `TRS-CAVA` (contorno, linha de encontro e marcas dos cortes),
+  `TRS-CAVA-RAIOS` (os raios), `TRS-CAVA-CRISTA` (as cristas dos taludes) e `TRS-CAVA-PE` (os pés). Crista e
+  pé são polilinhas 3D na cota real de cada lance; um talude simples, de um lance só (sem bermas nem troca de rocha para solo), não tem crista nem pé.
 - Salve o desenho antes de usar os botões do painel de **Volumes cava** (`civil/docs/trsul_civil_plugin.md`, seção da cava).
 - Ainda não há atalho do Civil 3D para a cava.
 

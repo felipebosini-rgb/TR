@@ -12,10 +12,11 @@ independente) quando a conta é de uma geometria que o oráculo digita (semicír
   elevação -5, bulge +1 SÓ no último vértice (60,0): o trecho de fechamento vira semicírculo para fora (até
   x = 65); P3 = retângulo (40,40)-(46,44), fechada, elevação -5. Confere elevação e bulge lidos de volta.
 - C2 ``TRS_CAVA`` por pré-seleção: P1 selecionada, ``TRS_CAVA`` e a janela enviada sem editar → «1879,410» e
-  «CAVA_01»; na camada ``TRS-CAVA`` há ``CAVA_CONTORNO``, ``CAVA_RAIO`` e ``CAVA_ENCONTRO``; superfícies AECC
-  +1 («Cava 1 - escavação»); nenhuma face 3D no desenho.
-- C3 regravar não duplica: ``TRS_CAVA`` de novo na «Cava 1» → as contagens por classe e as AECC são as de C2;
-  «1879,410».
+  «CAVA_01»; na camada ``TRS-CAVA`` há ``CAVA_CONTORNO`` e ``CAVA_ENCONTRO``; na ``TRS-CAVA-RAIOS`` há
+  ``CAVA_RAIO`` (e nenhum ``CAVA_RAIO`` na ``TRS-CAVA``); P1 tem um lance só, então não há ``CAVA_CRISTA`` nem
+  ``CAVA_PE`` em nenhuma camada; superfícies AECC +1 («Cava 1 - escavação»); nenhuma face 3D no desenho.
+- C3 regravar não duplica: ``TRS_CAVA`` de novo na «Cava 1» → as contagens por classe de cada camada da cava e
+  as AECC são as de C2; «1879,410».
 - C4 segunda cava, clique e arco: P3 selecionada, ``TRS_CAVA`` com «(nova cava)» e nome «Cava 2» → «CAVA_02».
   Depois ``TRS_CAVA`` na «Cava 2» com «escolher de novo os contornos» e o clique na P2 → volume da «Cava 2» =
   oráculo (cordas do semicírculo digitadas, patamar na cota -5), ± 0,001 m³, e maior que 1879,410. As cordas
@@ -35,6 +36,13 @@ independente) quando a conta é de uma geometria que o oráculo digita (semicír
   camadas voltam aos guardados.
 - C9 salvar e reabrir: ``save`` e ``open`` do mesmo arquivo; ``TRS_CAVAVOLUMES`` na «Cava 1» → «1879,410»;
   ``TRS_CAVASECAO`` + Enter sem seleção → «Corte A» com «125,00» e nenhum «não existe mais».
+- C10 cristas e pés (Parte 2B): P4 = retângulo 20 x 10 (0,60)-(20,70), fechada, elevação -5; ``TRS_CAVA`` com P4 selecionada, «(nova cava)», nome «Cava 3» e bermas em solo (altura 2, largura 1)
+  pela janela. A conta dá 2 ``CAVA_CRISTA`` em z = -3 e z = -1 (camada ``TRS-CAVA-CRISTA``) e 2 ``CAVA_PE`` em
+  z = -3 e z = -1 (camada ``TRS-CAVA-PE``), cada uma uma polilinha 3D fechada (o primeiro ponto repete o último:
+  ``Forma::Poli3d`` não tem a flag de fechada). Depois, a «Cava 3» é regravada pelo ``TRS_CAVA`` (mesmas bermas) e
+  as contagens por camada não mudam; um ``undo`` desfaz essa regravação e um segundo ``undo`` tira a cava nova
+  inteira (contagens por camada e AECC voltam às de antes de C10). O terreno plano (-20,-20)-(80,80) cobre a cava
+  inteira.
 
 Uso (diretório atual = ``civil/``)::
 
@@ -91,8 +99,14 @@ TITULO_ESCOLHA = "TRSul: cavas do desenho"
 OPCAO_NOVA = "(nova cava)"
 CAMADA_CAVA = "TRS-CAVA"
 CAMADA_SECOES = "TRS-CAVA-SECOES"
-CLASSES_CAVA = ("CAVA_CONTORNO", "CAVA_RAIO", "CAVA_ENCONTRO")
+CAMADA_RAIOS = "TRS-CAVA-RAIOS"  # cava.rs: CAMADA_CAVA_RAIOS (Parte 2B)
+CAMADA_CRISTA = "TRS-CAVA-CRISTA"  # cava.rs: CAMADA_CAVA_CRISTA (Parte 2B)
+CAMADA_PE = "TRS-CAVA-PE"  # cava.rs: CAMADA_CAVA_PE (Parte 2B)
+CAMADAS_DA_CAVA = (CAMADA_CAVA, CAMADA_RAIOS, CAMADA_CRISTA, CAMADA_PE)
 CLASSE_MARCA = "CAVA_SECAO_MARCA"
+PATAMAR_C10 = [(0.0, 60.0), (20.0, 60.0), (20.0, 70.0), (0.0, 70.0)]  # (E, N), elevação -5
+BERMAS_C10 = [("berma.solo.altura", "2"), ("berma.solo.largura", "1")]  # janela: altura 2, largura 1
+COTAS_LANCES_C10 = (-3.0, -1.0)  # z dos lances das bermas (talude 1, patamar -5, terreno 0)
 
 
 class Interrompido(Exception):
@@ -378,6 +392,34 @@ def contagem_por_classe(base: Base, rotulo: str, nome: str) -> dict[str, int]:
     return contagem
 
 
+def contagem_das_camadas(base: Base, rotulo: str) -> dict[str, dict[str, int]]:
+    """Contagem por classe em cada camada da cava (``CAMADAS_DA_CAVA``)."""
+    return {c: contagem_por_classe(base, f"{rotulo} ({c})", c) for c in CAMADAS_DA_CAVA}
+
+
+def registro_do_carimbo(ent: dict) -> str | None:
+    """Registro (``CAVA_NN``, terceiro valor do carimbo ``TRSUL_CIVIL``) de uma entidade com ``detail: full``."""
+    def percorre(obj) -> str | None:
+        if isinstance(obj, dict):
+            valores = obj.get("values")
+            if isinstance(valores, list) and len(valores) > 2 and isinstance(valores[0], dict) \
+                    and isinstance(valores[0].get("String"), str) \
+                    and valores[1].get("Integer16") == 1 and isinstance(valores[2].get("String"), str):
+                return valores[2]["String"]
+            for v in obj.values():
+                achado = percorre(v)
+                if achado is not None:
+                    return achado
+        elif isinstance(obj, list):
+            for v in obj:
+                achado = percorre(v)
+                if achado is not None:
+                    return achado
+        return None
+
+    return percorre(ent)
+
+
 def aecc_handles(base: Base, rotulo: str) -> list[str]:
     """Handles das superfícies AECC (``query`` por entidades estendidas). O nome não vem na ``query``."""
     time.sleep(1.0)  # o LANDXMLIMPORT pode terminar depois da resposta
@@ -520,10 +562,12 @@ def muda_vertice_x(base: Base, handle: str, indice: int, x: float) -> None:
 
 
 def cava_janela(base: Base, rotulo: str, escolhe: str | None = None, nome: str | None = None,
-                refazer: bool = False, cliques: list[tuple[str, list[float]]] | None = None) -> list[str]:
+                refazer: bool = False, cliques: list[tuple[str, list[float]]] | None = None,
+                campos: list[tuple[str, str]] | None = None) -> list[str]:
     """``TRS_CAVA`` até a gravação. Com ``escolhe``, a janela «cavas do desenho» recebe a escolha e um envio;
-    depois a janela de parâmetros recebe ``nome``, ``refazer`` e o envio. ``cliques`` são pares
-    (handle, ponto sobre a polilinha) entregues ao pedido de clique depois do envio. Devolve as mensagens novas."""
+    depois a janela de parâmetros recebe ``nome``, os ``campos`` (``id``, valor de um texto da janela), ``refazer``
+    e o envio. ``cliques`` são pares (handle, ponto sobre a polilinha) entregues ao pedido de clique depois do
+    envio. Devolve as mensagens novas."""
     antes = historico(base)
     inicia(base, "TRS_CAVA")
     if escolhe is not None:
@@ -535,6 +579,8 @@ def cava_janela(base: Base, rotulo: str, escolhe: str | None = None, nome: str |
         raise Falha(f"{rotulo}: a janela de parâmetros da cava não abriu em {PRAZO_JANELA:g} s")
     if nome is not None:
         acao(base, f"nome={nome}")
+    for campo, valor in campos or []:
+        acao(base, f"{campo}={valor}")
     if refazer:
         acao(base, "refazer=true")
     acao(base, "submit")
@@ -661,10 +707,18 @@ def c2_pre_selecao(base: Base, ctx: dict) -> str:
     texto = exige(novas_c2, "gravada em CAVA_01")
     if CORTE_ESPERADO not in texto:
         raise Falha(f"mensagem sem «{CORTE_ESPERADO}»: {texto}")
-    cls = contagem_por_classe(base, "C2", CAMADA_CAVA)
-    faltam = [c for c in CLASSES_CAVA if cls.get(c, 0) < 1]
+    cls = contagem_das_camadas(base, "C2")
+    esperadas = {CAMADA_CAVA: ("CAVA_CONTORNO", "CAVA_ENCONTRO"), CAMADA_RAIOS: ("CAVA_RAIO",)}
+    faltam = [f"{k} na {c}" for c, classes in esperadas.items() for k in classes if cls[c].get(k, 0) < 1]
     if faltam:
-        raise Falha(f"classes sem entidade na {CAMADA_CAVA}: {faltam} (contagem {cls})")
+        raise Falha(f"classes sem entidade na camada certa: {faltam} (contagem {cls})")
+    raio_fora = [c for c in CAMADAS_DA_CAVA if c != CAMADA_RAIOS and cls[c].get("CAVA_RAIO", 0)]
+    if raio_fora:
+        raise Falha(f"CAVA_RAIO fora da {CAMADA_RAIOS}: {raio_fora} (contagem {cls})")
+    # P1 tem um lance só (sem bermas nem rocha): não há linha de crista nem de pé.
+    lance = [f"{k} na {c}" for c in CAMADAS_DA_CAVA for k in ("CAVA_CRISTA", "CAVA_PE") if cls[c].get(k, 0)]
+    if lance:
+        raise Falha(f"a P1 tem um lance só, mas há {lance} (contagem {cls})")
     aecc = aecc_handles(base, "C2")
     ctx["aecc_c2"] = aecc
     ctx["cls_c2"] = cls
@@ -680,13 +734,15 @@ def c2_pre_selecao(base: Base, ctx: dict) -> str:
 
 
 def c3_regravar(base: Base, ctx: dict) -> str:
+    if "cls_c2" not in ctx:
+        raise Falha("C3 depende de C2, que não passou")
     novas_c3 = cava_janela(base, "C3", escolhe="Cava 1")
     texto = exige(novas_c3, "gravada em CAVA_01")
     if CORTE_ESPERADO not in texto:
         raise Falha(f"regravação sem «{CORTE_ESPERADO}»: {texto}")
-    cls = contagem_por_classe(base, "C3", CAMADA_CAVA)
+    cls = contagem_das_camadas(base, "C3")
     if cls != ctx["cls_c2"]:
-        raise Falha(f"contagem por classe mudou na regravação: {ctx['cls_c2']} -> {cls}")
+        raise Falha(f"contagem por classe e camada mudou na regravação: {ctx['cls_c2']} -> {cls}")
     aecc = aecc_handles(base, "C3")
     if len(aecc) != len(ctx["aecc_c2"]):
         raise Falha(f"AECC mudou na regravação: {len(ctx['aecc_c2'])} -> {len(aecc)}")
@@ -824,6 +880,65 @@ def c9_salvar_reabrir(base: Base, ctx: dict) -> str:
     return f"salvo e reaberto; {CORTE_ESPERADO} (CAD {volume:.6f}); Corte A com 125,00 sem aviso"
 
 
+def c10_cristas_e_pes(base: Base, ctx: dict) -> str:
+    """Patamar com bermas: 2 cristas e 2 pés, em polilinhas 3D na cota real, nas camadas próprias.
+
+    Regravar não duplica; dois undos (a regravação e a criação) tiram tudo.
+    """
+    antes = contagem_das_camadas(base, "C10 antes")
+    antes_aecc = aecc_handles(base, "C10 antes")
+    ctx["p4"] = cria_polilinha(base, PATAMAR_C10, -5.0)
+    seleciona(base, "C10 select P4", [ctx["p4"]])
+    novas = cava_janela(base, "C10", escolhe=OPCAO_NOVA, nome="Cava 3", campos=BERMAS_C10)
+    exige(novas, "gravada em CAVA_03")
+    depois = contagem_das_camadas(base, "C10 depois")
+    for camada_nome, classe in ((CAMADA_CRISTA, "CAVA_CRISTA"), (CAMADA_PE, "CAVA_PE")):
+        novos = depois[camada_nome].get(classe, 0) - antes[camada_nome].get(classe, 0)
+        if novos != 2:
+            raise Falha(f"{classe} na {camada_nome}: {novos} nova(s), esperado 2 (contagem {depois})")
+    resumo = []
+    for camada_nome, classe in ((CAMADA_CRISTA, "CAVA_CRISTA"), (CAMADA_PE, "CAVA_PE")):
+        ents = [e for e in camada(base, f"C10 {classe}", camada_nome, detalhe=True)
+                if registro_do_carimbo(e) == "CAVA_03"]
+        zs = []
+        for e in ents:
+            props = e.get("properties") or {}
+            pts = [v.get("position") for v in props.get("vertices", [])]
+            if len(pts) < 3 or any(p is None for p in pts):
+                raise Falha(f"{classe} sem vértices lidos: {json.dumps(e, ensure_ascii=False)[:200]}")
+            if any(abs(a - b) > 1e-6 for a, b in zip(pts[0].values(), pts[-1].values())):
+                raise Falha(f"{classe} não fecha: o último ponto não repete o primeiro ({pts[0]} x {pts[-1]})")
+            cotas = {round(float(p["z"]), 6) for p in pts}
+            if len(cotas) != 1:
+                raise Falha(f"{classe} com cota variável: {sorted(cotas)}")
+            zs.append(cotas.pop())
+            for p in pts:
+                if not (-8.0 <= float(p["x"]) <= 28.0 and 52.0 <= float(p["y"]) <= 78.0):
+                    raise Falha(f"{classe} fora da região do patamar: {p}")
+        if len(zs) != 2 or any(min(abs(z - c) for c in COTAS_LANCES_C10) > 1e-6 for z in zs) or zs[0] == zs[1]:
+            raise Falha(f"{classe} em z {sorted(zs)}, esperado {list(COTAS_LANCES_C10)} (uma de cada)")
+        resumo.append(f"{classe} z={sorted(zs)} em {camada_nome}")
+    # Regravar a «Cava 3» (mesmas bermas) não muda as contagens por classe e camada: um pé duplicado no
+    # redesenho aparece aqui, não só nos testes do FakeHost.
+    novas_regrava = cava_janela(base, "C10 regravar", escolhe="Cava 3", campos=BERMAS_C10)
+    exige(novas_regrava, "gravada em CAVA_03")
+    regravada = contagem_das_camadas(base, "C10 regravada")
+    if regravada != depois:
+        raise Falha(f"regravar a Cava 3 mudou as contagens: {depois} -> {regravada}")
+    # O primeiro undo desfaz a regravação (volta às contagens da 1ª gravação); o segundo tira a cava nova.
+    desfaz(base)
+    if contagem_das_camadas(base, "C10 undo da regravação") != depois:
+        raise Falha("o undo da regravação não voltou às contagens da 1ª gravação")
+    desfaz(base)
+    depois_undo = contagem_das_camadas(base, "C10 depois do undo")
+    if depois_undo != antes:
+        raise Falha(f"os dois undos não tiraram a cava nova inteira: antes {antes}, depois {depois_undo}")
+    aecc = aecc_handles(base, "C10 depois do undo")
+    if len(aecc) != len(antes_aecc):
+        raise Falha(f"AECC depois do undo: {len(aecc)}, esperado {len(antes_aecc)}")
+    return "; ".join(resumo) + "; regravar não muda as contagens; dois undos (regravação e gravação) voltam às contagens e AECC de antes"
+
+
 def casos(cli: Path) -> list[tuple[str, Callable[[Base, dict], str]]]:
     return [
         ("C2 TRS_CAVA por pré-seleção", c2_pre_selecao),
@@ -834,6 +949,7 @@ def casos(cli: Path) -> list[tuple[str, Callable[[Base, dict], str]]]:
         ("C7 TRS_CAVASECAO", c7_secao),
         ("C8 desfazer", c8_desfazer),
         ("C9 salvar e reabrir", lambda b, c: c9_salvar_reabrir(b, c)),
+        ("C10 cristas e pés com bermas", c10_cristas_e_pes),
     ]
 
 
