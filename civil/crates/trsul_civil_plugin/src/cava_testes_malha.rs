@@ -85,9 +85,10 @@ fn a1_c_23_1_corte_e_aceite_pela_base() {
     caso_com_corte("c_23_1", C_23_1, 1488.994);
 }
 
+// Parte 1b: leque a no máximo `passo`, +0,1012% (antes 1259,162).
 #[test]
 fn a2_c_23_15_corte_e_aceite_pela_base() {
-    caso_com_corte("c_23_15", C_23_15, 1259.162);
+    caso_com_corte("c_23_15", C_23_15, 1260.436078289209);
 }
 
 #[test]
@@ -95,9 +96,10 @@ fn a3_c_23_7_corte_e_aceite_pela_base() {
     caso_com_corte("c_23_7", C_23_7, 1905.663);
 }
 
+// Parte 1b: leque a no máximo `passo`, +0,1006% (antes 1603,972).
 #[test]
 fn a4_c_41_1_corte_e_aceite_pela_base() {
-    caso_com_corte("c_41_1", C_41_1, 1603.972);
+    caso_com_corte("c_41_1", C_41_1, 1605.5853282485396);
 }
 
 #[test]
