@@ -1,6 +1,7 @@
 //! Gabarito numérico da cava (revisão R1): casos C2 a C16 e P1, P6 com o número medido
 //! pela sonda do revisor. Cada caso confere `corte_total`, `corte_rocha` e `area_escavacao`
 //! com tolerância relativa 1e-6 (folga absoluta mínima 1e-6), salvo os casos de giro (C16).
+//! Valores medidos com o leque de 3°, 16/12/2026; antes, flecha 0,05 (ver o comentário de cada constante).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -99,7 +100,7 @@ fn girar(c: &[Ponto2]) -> Vec<Ponto2> {
         .collect()
 }
 
-/// Calcula a cava com flecha padrão (0,05) e devolve os volumes integrados.
+/// Calcula a cava com o ângulo do leque padrão (3°) e devolve os volumes integrados.
 fn volumes(
     patamares: Vec<Patamar>,
     terreno: &Tin,
@@ -128,28 +129,29 @@ fn confere(caso: &str, v: &VolumesEntreSuperficies, esperado: (f64, f64, f64)) {
     perto(caso, "area_escavacao", v.area_escavacao, esperado.2, 1e-6);
 }
 
-/// Valores medidos (main 8749e62, sonda do revisor): (corte_total, corte_rocha, area_escavacao).
-const C2: (f64, f64, f64) = (1439.1604432441004, 0.0, 503.6469132032699);
-const C4: (f64, f64, f64) = (2620.095236522409, 0.0, 772.0571419134453);
-const C5: (f64, f64, f64) = (2573.5562622300854, 0.0, 684.9385852914794);
-const C6: (f64, f64, f64) = (970.0937389370259, 0.0, 407.8115294937453);
-const C7: (f64, f64, f64) = (2231.954428855166, 0.0, 772.6493606940317);
+/// Valores medidos com o leque de 3° (16/12/2026); antes, com flecha 0,05 (main 8749e62, sonda do revisor):
+/// (corte_total, corte_rocha, area_escavacao).
+const C2: (f64, f64, f64) = (1440.6111317914367, 0.0, 504.55441443041445);
+const C4: (f64, f64, f64) = (2621.883196592533, 0.0, 773.1299179555197);
+const C5: (f64, f64, f64) = (2575.8955371068837, 0.0, 686.043572374743);
+const C6: (f64, f64, f64) = (970.6351693700607, 0.0, 408.2614163711897);
+const C7: (f64, f64, f64) = (2233.8855560921183, 0.0, 773.8677113542549);
 // C8 com ligação por lance (cava íngreme, 15/12): antigo 1891,5944280533572, oráculo 1893,087 (h 0,05).
-const C8: (f64, f64, f64) = (1891.5986508028852, 436.11097033518206, 675.8080464444348);
-const C10: (f64, f64, f64) = (2864.9710292586674, 0.0, 669.1521812960003);
-const C11: (f64, f64, f64) = (1412.5886414514362, 161.46837856930526, 553.949843221843);
-const C12: (f64, f64, f64) = (3407.9328082663324, 683.0619428539579, 1025.389999132978);
-const C13: (f64, f64, f64) = (2337.513451333055, 472.70266071163155, 705.1687492774815);
-const C14: (f64, f64, f64) = (1996.768113175101, 0.0, 595.9816037548659);
-const C15_PASSO_5: (f64, f64, f64) = (2839.063718027753, 0.0, 664.3738981173011);
-const C15_PASSO_2: (f64, f64, f64) = (2839.4529857610873, 0.0, 666.4938981173012);
-// Parte 1b: leque a no máximo `passo`, +0,0489% (corte) e +0,1039% (área) no passo 0,5 (antes 2839,4746844277547
-// e 666,8338981173011); passos 5 e 2 não mudam.
-const C15_PASSO_0_5: (f64, f64, f64) = (2840.8633702184015, 0.0, 667.526572020351);
-// Parte 1b: leque a no máximo `passo`, +0,0319% (corte) e +0,0360% (área) (antes 1650,5142657642004 e 627,3632567560863).
-const P1: (f64, f64, f64) = (1651.0412695061002, 0.0, 627.5891155026143);
+const C8: (f64, f64, f64) = (1893.034557084501, 436.124280674564, 676.8396605436966);
+const C10: (f64, f64, f64) = (2866.244748344772, 0.0, 669.7890408390524);
+const C11: (f64, f64, f64) = (1413.533436323481, 161.4707923153999, 554.6747804209119);
+const C12: (f64, f64, f64) = (3409.3622823423966, 683.0655634730999, 1026.3756121216336);
+const C13: (f64, f64, f64) = (2338.704679729775, 472.7056778942499, 705.9900934346947);
+const C14: (f64, f64, f64) = (1998.377082708157, 0.0, 596.9098554085521);
+const C15_PASSO_5: (f64, f64, f64) = (2840.551145329548, 0.0, 665.1163320698487);
+const C15_PASSO_2: (f64, f64, f64) = (2840.9404130628823, 0.0, 667.2363320698488);
+// Leque de 3°, 16/12/2026. Antes, com flecha 0,05: passo 5 2839,063718027753 (área 664,3738981173011);
+// passo 2 2839,4529857610873 (área 666,4938981173012); passo 0,5 2840,8633702184015 (área 667,526572020351).
+const C15_PASSO_0_5: (f64, f64, f64) = (2840.9621117295487, 0.0, 667.5763320698487);
+// Leque de 3°, 16/12/2026. Antes, com flecha 0,05: 1651,0412695061002 (área 627,5891155026143).
+const P1: (f64, f64, f64) = (1653.2207949904785, 0.0, 628.5231978530622);
 const P1_ATERRO: f64 = 89.99999999999994;
-const P6: (f64, f64, f64) = (1659.0650083244573, 240.0401928553341, 553.1378702467662);
+const P6: (f64, f64, f64) = (1660.3793523729653, 240.04224900941475, 554.0611968605589);
 
 #[test]
 fn c2_dois_patamares_gabarito() {

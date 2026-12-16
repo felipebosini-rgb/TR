@@ -369,8 +369,9 @@ pub(crate) fn t04_c1_pela_pre_selecao() {
     cava_a_pela_pre_selecao(&mut h);
     assert!(h.erros.is_empty(), "{:?}", h.erros);
     let corte = corte_total(&h);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,41 (faixa 1879,405..1879,415)
     assert!(
-        (1879.405..=1879.415).contains(&corte),
+        (1880.835..=1880.845).contains(&corte),
         "volume medido fora da faixa: {corte}"
     );
     assert!(
@@ -656,8 +657,9 @@ pub(crate) fn t12_polilinha_apagada() {
         h.infos
     );
     let corte = corte_total(&h);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,41 (faixa 1879,405..1879,415)
     assert!(
-        (1879.405..=1879.415).contains(&corte),
+        (1880.835..=1880.845).contains(&corte),
         "volume medido fora da faixa: {corte}"
     );
 }

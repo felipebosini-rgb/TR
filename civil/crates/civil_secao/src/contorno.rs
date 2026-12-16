@@ -1,6 +1,6 @@
-//! Polilinha com arcos (bulge do DXF) convertida em cordas. O número de cordas de um arco usa
-//! a mesma regra do leque de canto da cava (`2·acos(1 − flecha/R)` por corda), para que o
-//! arco e o polígono digitado com os mesmos pontos deem o mesmo volume.
+//! Polilinha com arcos (bulge do DXF) convertida em cordas. Os arcos do contorno viram cordas
+//! pela flecha (`2·acos(1 − flecha/R)` por corda), para que o arco e o polígono digitado com os
+//! mesmos pontos deem o mesmo volume. O leque dos cantos da cava usa ângulo e passo.
 
 use civil_base::{ErroCivil, Grandeza, Invalida, Ponto2, tol};
 

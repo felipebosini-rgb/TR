@@ -271,6 +271,7 @@ fn r10_padroes_da_cava_nova_campo_a_campo() {
         ("largura_transicao", "0"),
         ("passo", "2"),
         ("flecha", "0,05"),
+        ("angulo_leque", "3"),
         ("faixa_busca", "200"),
     ];
     let obtido: Vec<(&str, &str)> = pad.campos.iter().map(|(c, v)| (*c, v.as_str())).collect();

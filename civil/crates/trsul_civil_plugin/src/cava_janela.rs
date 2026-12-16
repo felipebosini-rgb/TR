@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use civil_cli::CavaDefinicao;
-use civil_secao::{FLECHA_PADRAO, PASSO_PADRAO};
+use civil_secao::{ANGULO_LEQUE_PADRAO, FLECHA_PADRAO, PASSO_PADRAO};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{
     CommandStep, Document, EntityType, Handle, HostApi, InteractiveCommand,
@@ -64,9 +64,10 @@ pub(crate) const TALUDES: [(&str, &str); 8] = [
     ("largura_transicao", "Largura de transição (m, opcional)"),
 ];
 /// Campos do grupo «Malha»: (chave do texto, rótulo).
-pub(crate) const MALHA: [(&str, &str); 3] = [
+pub(crate) const MALHA: [(&str, &str); 4] = [
     ("passo", "Passo da malha (m)"),
-    ("flecha", "Flecha do arco (m)"),
+    ("flecha", "Flecha dos arcos do contorno (m)"),
+    ("angulo_leque", "Ângulo do leque nos cantos (°)"),
     ("faixa_busca", "Faixa de busca (m)"),
 ];
 
@@ -269,6 +270,7 @@ pub(crate) fn padroes(ctx: &Contexto) -> Padroes {
                 ("largura_transicao", "0".to_owned()),
                 ("passo", numero_texto(PASSO_PADRAO)),
                 ("flecha", numero_texto(FLECHA_PADRAO)),
+                ("angulo_leque", numero_texto(ANGULO_LEQUE_PADRAO)),
                 ("faixa_busca", "200".to_owned()),
             ],
         };
@@ -314,6 +316,7 @@ pub(crate) fn padroes(ctx: &Contexto) -> Padroes {
             ("largura_transicao", numero_texto(t.largura_transicao)),
             ("passo", numero_texto(p.passo)),
             ("flecha", numero_texto(p.flecha)),
+            ("angulo_leque", numero_texto(p.angulo_leque)),
             ("faixa_busca", numero_texto(p.faixa_busca)),
         ],
     }

@@ -82,34 +82,40 @@ fn caso_com_corte(rotulo: &str, texto: &str, corte_esperado: f64) {
 
 #[test]
 fn a1_c_23_1_corte_e_aceite_pela_base() {
-    caso_com_corte("c_23_1", C_23_1, 1488.994);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1488,994
+    caso_com_corte("c_23_1", C_23_1, 1488.9666620839218);
 }
 
 // Parte 1b: leque a no máximo `passo`, +0,1012% (antes 1259,162).
 #[test]
 fn a2_c_23_15_corte_e_aceite_pela_base() {
-    caso_com_corte("c_23_15", C_23_15, 1260.436078289209);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1260,436078289209
+    caso_com_corte("c_23_15", C_23_15, 1260.6299795262312);
 }
 
 #[test]
 fn a3_c_23_7_corte_e_aceite_pela_base() {
-    caso_com_corte("c_23_7", C_23_7, 1905.663);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1905,663
+    caso_com_corte("c_23_7", C_23_7, 1905.8329991928044);
 }
 
 // Parte 1b: leque a no máximo `passo`, +0,1006% (antes 1603,972).
 #[test]
 fn a4_c_41_1_corte_e_aceite_pela_base() {
-    caso_com_corte("c_41_1", C_41_1, 1605.5853282485396);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1605,5853282485396
+    caso_com_corte("c_41_1", C_41_1, 1605.9029376440117);
 }
 
 #[test]
 fn a5_c_41_22_corte_e_aceite_pela_base() {
-    caso_com_corte("c_41_22", C_41_22, 2644.179);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 2644,179
+    caso_com_corte("c_41_22", C_41_22, 2644.0572470358425);
 }
 
 #[test]
 fn a6_c_41_29_corte_e_aceite_pela_base() {
-    caso_com_corte("c_41_29", C_41_29, 1296.246);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1296,246
+    caso_com_corte("c_41_29", C_41_29, 1296.1866196116446);
 }
 
 /// Sem corte de referência: o caso calcula e as duas superfícies passam. Se der erro de cálculo,

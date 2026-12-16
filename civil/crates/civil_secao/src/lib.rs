@@ -35,8 +35,9 @@ pub use barragem_aterro::{
     SecaoTipoBarragemAterro, TapeteDrenante, ZonaPolilinha,
 };
 pub use cava::{
-    AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO, LinhaDeLance, PASSO_PADRAO,
-    ParametrosCava, Patamar, RaioDaCava, RegularizacaoDoPatamar, TipoLinhaDeLance, calcular_cava,
+    ANGULO_LEQUE_MAXIMO, ANGULO_LEQUE_PADRAO, AvisoCava, CavaCalculada, ErroNaCava, FLECHA_PADRAO,
+    LinhaDeLance, PASSO_PADRAO, ParametrosCava, Patamar, RaioDaCava, RegularizacaoDoPatamar,
+    TipoLinhaDeLance, calcular_cava,
 };
 pub use contorno::{VerticePolilinha, cordas_da_polilinha};
 pub use corpo_ensecadeira::{

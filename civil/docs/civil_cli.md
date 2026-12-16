@@ -392,7 +392,10 @@ partir de um arquivo texto `.cava` (`chave = valor`, comentários com `#`):
 - Terreno e rocha (opcional): `terreno.cota` / `rocha.cota` (planos) ou `landxml` com
   `superficie.terreno` / `superficie.rocha`.
 - Taludes e discretização: `talude.solo`, `talude.rocha`, `talude.aterro`, `berma.solo.*`,
-  `berma.rocha.*`, `largura_transicao`, `passo`, `flecha` e `faixa_busca`.
+  `berma.rocha.*`, `largura_transicao`, `passo`, `flecha`, `angulo_leque` e `faixa_busca`.
+  `flecha` vale só para os arcos do contorno; o leque dos cantos convexos usa `angulo_leque`
+  (graus, em (0, 45], padrão 3; texto sem a chave lê 3). O leque tem no máximo 90 passos por canto:
+  abaixo de giro/90 o ângulo pedido não é atendido (num canto de 90°, 0,5° dá o mesmo que 1°).
 - Patamares (`1..=32`): `patamar.N.nome`, `patamar.N.cota`, `patamar.N.regularizacao` e
   múltiplas linhas `patamar.N.vertice = N, E` (ou `N; E`). Nome repetido (inclusive o automático
   «patamar N») é erro de dados; os avisos e erros de cálculo citam o nome do patamar.

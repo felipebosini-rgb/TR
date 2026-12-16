@@ -150,8 +150,10 @@ fn p1_l1_da_2a_com_rocha_e_transicao_gera_crista_e_pe_na_cota_real() {
     assert_eq!(pes[0].0, CAMADA_CAVA_PE);
 
     let comprimentos = [
-        (&cristas[0].1, 46.349_471_459_960_91),
-        (&pes[0].1, 49.482_100_073_242_18),
+        // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 46,34947145996091
+        (&cristas[0].1, 46.355_925_347_608_775),
+        // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 49,48210007324218
+        (&pes[0].1, 49.497_159_144_442_385),
     ];
     for (pontos, esperado) in comprimentos {
         // Polilinha 3D na cota real: z = 1,5 em todos os pontos (já em coordenada global).
@@ -346,8 +348,10 @@ fn p5_linhas_abertas_de_patamares_sobrepostos_saem_no_desenho() {
     assert!(pes.iter().all(|(c, _)| c == CAMADA_CAVA_PE));
 
     let medidos = [
-        (comprimento_em_planta(&cristas[0].1), 35.512_103_594_970_69),
-        (comprimento_em_planta(&pes[0].1), 36.845_950_054_931_635),
+        // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 35,51210359497069
+        (comprimento_em_planta(&cristas[0].1), 35.516_944_010_706_6),
+        // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 36,845950054931635
+        (comprimento_em_planta(&pes[0].1), 36.857_244_358_331_79),
     ];
     for (medido, esperado) in medidos {
         assert!(

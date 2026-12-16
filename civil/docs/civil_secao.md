@@ -319,13 +319,16 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
 - Entradas: `Patamar { nome, contorno, cota, regularizacao }` (`1..=32` patamares, `3..=2000`
   vértices após deduplicar pontos a até `tol::COMPRIMENTO`, área `> tol::AREA`, sem
   auto-interseção -> `Invalida::ContornoSeCruza`) e `ParametrosCava { talude, passo, flecha,
-  faixa_busca }` (padrões `PASSO_PADRAO = 2.0`, `FLECHA_PADRAO = 0.05`, `faixa_busca = 200.0`).
+  angulo_leque, faixa_busca }` (padrões `PASSO_PADRAO = 2.0`, `FLECHA_PADRAO = 0.05`, só para os arcos do
+  contorno, `ANGULO_LEQUE_PADRAO = 3.0` graus, `faixa_busca = 200.0`). `angulo_leque` tem de ser finito e
+  estar em (0, 45] graus; fora disso, `EntradaInvalida` com `Grandeza::Angulo`.
 - Geometria: cada contorno é orientado em sentido anti-horário; o fundo na cota
   `zf = cota - regularizacao` é triangulado por corte de orelha (`triangular_contorno`).
 - Raios e leques: ao longo de cada aresta são lançados raios normais externos `(dy, -dx) / L` a
   cada `passo`. Nos cantos convexos (`giro > tol::ANGULO`), o leque divide o giro em `k` partes
-  (`passos_do_leque`: o maior entre o número pela flecha e o número pelo passo, em `1..=90`),
-  reaproveitando os raios de borda. `k` é refeito com o maior alcance dos regulares montados, no máximo
+  (`passos_do_leque`: o maior entre o número pelo ângulo entre raios vizinhos, 3° por padrão
+  (`angulo_leque`), e o número pelo passo, em `1..=90`; a flecha não entra no leque), reaproveitando os raios
+  de borda. `k` é refeito com o maior alcance dos regulares montados, no máximo
   duas vezes (Parte 1b, D17).
 - Montagem e envoltória: onde `zf > terreno(q) + tol::COMPRIMENTO`, o talude não é montado e
   sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
@@ -341,8 +344,8 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   (60) passos, o que vier antes. Falha de `montar` num extra tira só aquele extra (sem erro). Os extras
   não entram em `raios()` nem nos avisos, e entram na sequência de cristas e pés. No leque, `t` é o ângulo
   em radianos e o vão em metros é Δθ · alcance. No leque, os regulares ficam a no máximo `passo` no maior
-  alcance montado, até `MAX_PASSOS_LEQUE` (90) (`passos_do_leque`: o maior entre o número de passos pela
-  flecha e pelo passo; `sequencia_do_leque` refaz `k` com o maior alcance montado, no máximo duas vezes, e
+  alcance montado, até `MAX_PASSOS_LEQUE` (90) (`passos_do_leque`: o maior entre o número de passos pelo
+  ângulo (3° padrão) e pelo passo; `sequencia_do_leque` refaz `k` com o maior alcance montado, no máximo duas vezes, e
   usa esse alcance como escala dos extras; D17). Medido antes disso: vãos de até 7,4 m no fim do raio, com
   o alcance só das bordas. Com um só critério, a troca de rótulo de um vão de 6 a 9 m em terreno ondulado passava sem raio (Parte 1b,
   D13). Não há filtro de vértice escondido. Quando o afloramento cai a menos de `tol::COMPRIMENTO` (em metros)
@@ -352,15 +355,21 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   0,375 m em I1 e sobe 0,5 m em LAGUDO). Em vez disso, fica a `tol::COMPRIMENTO` (0,1 mm) desse regular, do
   lado do rótulo, e a chave continua presente ali (D18): a lasca de 1 µm com o lado sem rótulo fazia a base
   recusar o terreno final. Medido: lasca de 480 casos (z0 de 2,9999993 a 3,0000007, dos dois lados), BASEF
-  OK em 480 de 480. Ordem de grandeza (medida, D20): em casos côncavos, a escavação não afunda contra o
-  oráculo de campo além de 0,01 m e sobe até 0,011 m com flecha 0,002 (TRI 0,5 0,1 ondulado, 0,0108 m) e até
-  0,06 m com flecha 0,05 (TRI 0,5 −0,2 ondulado, 0,058 m). Os números de L e LAGUDO valem para terreno plano
+  OK em 480 de 480. Ordem de grandeza (medida, D20; medido com a flecha, antes de 16/12/2026): em cantos côncavos
+  (L, LAGUDO) e nos leques de TRI e U, a escavação não afunda contra o oráculo de campo além de 0,01 m e sobe até
+  0,011 m com flecha 0,002 (TRI 0,5 0,1 ondulado, 0,0108 m; no leque do canto (24, 0) o valor é a corda do teto de
+  90 passos, não a flecha: o leque não chega à flecha 0,002) e até 0,06 m com flecha 0,05 (TRI 0,5 −0,2 ondulado,
+  0,058 m). Os números de L e LAGUDO valem para terreno plano
   INCLINADO (rampa gx/gy, sem ondulação), e não para terreno ondulado. Não medido com terreno mais íngreme
   que o talude: o oráculo de campo supõe um só cruzamento do raio com o terreno, e ali não vale. Em terreno
   ondulado, o caso U 0,5 0,1 com flecha 0,05 afundava 0,576 m antes da Parte 1b (D13) e, com o leque a no
   máximo `passo`, afunda 0,0001 m contra o oráculo de campo (medido com `conc.sh`, sobe 0,0453 m). Medido contra o oráculo de campo
   com contorno (L e LAGUDO, terreno plano inclinado, grade de 0,25 m): afunda 0,000 m; sobe 0,0020 m (L) e 0,0023 m (LAGUDO) com
-  flecha 0,002, e 0,046 m (L) e 0,056 m (LAGUDO) com flecha 0,05. Em I8 (rocha 1:1, igual ao solo), a troca de regime sem troca de assinatura faz uma dobra
+  flecha 0,002, e 0,046 m (L) e 0,056 m (LAGUDO) com flecha 0,05 (medido com a flecha, antes de 16/12/2026). Com o
+  ângulo de 16/12/2026 (I4-L e I4-LAGUDO, mesmo oráculo): sobe 0,0017 m (L) e 0,0018 m (LAGUDO) com ângulo 1°, e
+  0,0113 m (L) e 0,0106 m (LAGUDO) com ângulo 3° (afunda 6,785e-5 m em L e 3,6e-15 m em LAGUDO com 3°; com 1°,
+  6,785e-5 m em L e 4,2e-15 m em LAGUDO, medido em 16/12/2026). Em I8 (rocha 1:1, igual ao solo), a troca de regime sem troca de
+  assinatura faz uma dobra
   na berma que sobe até 0,13 m (revisão 1, D4): ainda não tratada. As faixas de 1 mm do afloramento ficam
   conformes porque a malha é refeita por CDT
   (`refazer_malha`). Na varredura de 120 casos (`sonda varre`), 120 de 120 são aceitos pela base, sem
@@ -368,7 +377,8 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   com canto côncavo em encosta, porque dependem da envoltória. O volume de dois patamares (DUPLO e DUPLO_L,
   em terreno ondulado e plano) é calculado sem `AreaInconsistente` (`civil_volume/tests/cava_ingreme.rs`, D8).
 - Arco em cordas (`contorno.rs`, `cordas_da_polilinha(vertices, fechada, flecha)`): cada trecho com
-  bulge `b` vira cordas pela mesma regra do leque, `n = teto(θ / (2 · acos(1 − flecha / R)) − tol::ANGULO)`,
+  bulge `b` vira cordas pela flecha (o leque usa ângulo e passo, ver `passos_do_leque`),
+  `n = teto(θ / (2 · acos(1 − flecha / R)) − tol::ANGULO)`,
   com `R = c (1 + b²) / (4 |b|)` e `θ = 4 atan |b|`, mínimo 1. Arco com sagita `b·c/2 ≤ flecha` vira uma
   corda. **O arco tem teto próprio de 720 cordas (`MAX_CORDAS_ARCO`), diferente do teto do leque (90,
   `MAX_PASSOS_LEQUE`)**; o teto do arco só barra número absurdo (flecha minúscula em arco grande), e não é

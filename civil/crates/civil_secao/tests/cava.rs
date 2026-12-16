@@ -10,8 +10,8 @@ use civil_base::{
     Talude, TipoTalude, tol,
 };
 use civil_secao::{
-    AvisoCava, Bermas, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, ParametrosLado, Patamar,
-    calcular_cava,
+    ANGULO_LEQUE_PADRAO, AvisoCava, Bermas, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava,
+    ParametrosLado, Patamar, calcular_cava,
 };
 use civil_superficie::{Superficie, Tin, integrar};
 
@@ -86,6 +86,7 @@ fn c15_passo_5_2_e_0_5_muda_quantidade_de_raios() {
     let p2 = ParametrosCava::com_talude(talude_padrao(1.0, 0.5));
     assert!((p2.passo - PASSO_PADRAO).abs() <= tol::COMPRIMENTO);
     assert!((p2.flecha - FLECHA_PADRAO).abs() <= tol::COMPRIMENTO);
+    assert!((p2.angulo_leque - ANGULO_LEQUE_PADRAO).abs() <= tol::ANGULO);
     let c2 = calcular_cava(std::slice::from_ref(&pat), &terreno, None, &p2).unwrap();
 
     let mut p05 = ParametrosCava::com_talude(talude_padrao(1.0, 0.5));
@@ -251,6 +252,62 @@ fn c18_recusas_de_entrada() {
             .erro,
         ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie)
     );
+}
+
+/// Ângulo do leque: finito e em (0, 45] graus. Fora disso, `calcular_cava` recusa com a família de
+/// ângulo (MB4: aceitar 0° faz `passos_do_leque` dividir por zero e não recusar nada).
+#[test]
+fn angulo_do_leque_fora_de_0_a_45_graus_e_recusado() {
+    let terreno = terreno_plano(-50.0, -50.0, 70.0, 60.0, 5.0);
+    let pat = Patamar::novo(
+        "ret",
+        vec![p(0.0, 0.0), p(20.0, 0.0), p(20.0, 10.0), p(0.0, 10.0)],
+        0.0,
+    );
+    let com_angulo = |angulo: f64| {
+        let mut par = ParametrosCava::com_talude(talude_padrao(1.0, 0.5));
+        par.angulo_leque = angulo;
+        par
+    };
+    let recusa = |angulo: f64| {
+        calcular_cava(
+            std::slice::from_ref(&pat),
+            &terreno,
+            None,
+            &com_angulo(angulo),
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .erro
+    };
+    assert_eq!(
+        recusa(0.0),
+        ErroCivil::EntradaInvalida(Invalida::NaoPositivo(Grandeza::Angulo))
+    );
+    assert_eq!(
+        recusa(-1.0),
+        ErroCivil::EntradaInvalida(Invalida::NaoPositivo(Grandeza::Angulo))
+    );
+    assert_eq!(
+        recusa(f64::NAN),
+        ErroCivil::EntradaInvalida(Invalida::NaoFinito(Grandeza::Angulo))
+    );
+    assert_eq!(
+        recusa(46.0),
+        ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(Grandeza::Angulo))
+    );
+    for aceito in [45.0, 0.5] {
+        assert!(
+            calcular_cava(
+                std::slice::from_ref(&pat),
+                &terreno,
+                None,
+                &com_angulo(aceito)
+            )
+            .is_ok(),
+            "{aceito}° deveria ser aceito"
+        );
+    }
 }
 
 #[test]
@@ -470,6 +527,7 @@ fn e13_p6_flecha_0_0005_sem_sobreposicao_nem_cruzamento() {
     let mut par = ParametrosCava::com_talude(talude_cava(1.0, 0.25, 0.5));
     par.passo = 2.0;
     par.flecha = 0.0005;
+    par.angulo_leque = 1.0;
     let cava = calcular_cava(&[p1, p2], &terreno, Some(&rocha), &par).unwrap();
 
     let tris = triangulos_em_planta(cava.escavacao());
@@ -479,9 +537,14 @@ fn e13_p6_flecha_0_0005_sem_sobreposicao_nem_cruzamento() {
     let corte = integrar(&terreno, None, cava.escavacao())
         .unwrap()
         .corte_total;
-    // Medido em 15/12/2026: 1660.4155798101. Oráculo de grade refinada (h = 0,005, 5 deslocamentos):
-    // 1660.4156 ± 1e-4. Com h = 0,01 o oráculo dava 1660.4166, por erro de amostragem nas dobras.
-    assert!((corte - 1660.4155798101).abs() <= 0.005, "corte = {corte}");
+    // Medido em 16/12/2026 com ângulo 1° (fino): 1660.4281706250563. O oráculo de grade antigo (h = 0,005:
+    // 1660.4156 ± 1e-4) era do leque pela flecha 0,0005 (valor antigo 1660.4155798101): a diferença +0,0126 m³
+    // é o leque novo. Com 0,5° dá o mesmo valor: os cantos de 90° já chegam ao teto de 90 passos
+    // (MAX_PASSOS_LEQUE) com 1°.
+    assert!(
+        (corte - 1660.4281706250563).abs() <= 0.005,
+        "corte = {corte}"
+    );
 }
 
 #[test]
@@ -528,6 +591,11 @@ fn e14_tres_patamares_girados_sem_sobreposicao() {
     let corte = integrar(&terreno, None, cava.escavacao())
         .unwrap()
         .corte_total;
-    // Medido em 15/12/2026: 2041.0850430730 (oráculo de grade h = 0,01: 2041.0850).
-    assert!((corte - 2041.0850430730).abs() <= 0.005, "corte = {corte}");
+    // Medido em 16/12/2026 com ângulo 3° (padrão): 2041.221381840143. Antes, com flecha 0,005 (passo 1):
+    // 2041.0850430730, que batia no oráculo de grade h = 0,01 (2041.0850). Esse oráculo era do leque pela
+    // flecha; a diferença +0,1363 m³ é o leque novo (3°).
+    assert!(
+        (corte - 2041.221381840143).abs() <= 0.005,
+        "corte = {corte}"
+    );
 }

@@ -85,13 +85,15 @@ fn c1_gabarito_csv_e_conferencia_por_fatias() {
         "não devia avisar divergência: {}",
         saida.stderr
     );
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,410
     assert!(
-        saida.stdout.contains("corte_total;1879,410\n"),
+        saida.stdout.contains("corte_total;1880,840\n"),
         "{}",
         saida.stdout
     );
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,410
     assert!(
-        saida.stdout.contains("corte_solo;1879,410\n"),
+        saida.stdout.contains("corte_solo;1880,840\n"),
         "{}",
         saida.stdout
     );
@@ -215,8 +217,9 @@ patamar.1.vertice = 10,0; 0,0
         "0,5",
     ]));
     assert_eq!(saida.codigo, 0, "stderr: {}", saida.stderr);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1996,768
     assert!(
-        saida.stdout.contains("corte_total;1996,768\n"),
+        saida.stdout.contains("corte_total;1998,377\n"),
         "{}",
         saida.stdout
     );
@@ -523,7 +526,8 @@ fn conferencia_por_fatias_no_c5_e_volume_gravado() {
     let def = CavaDefinicao::ler(&texto, dir.0.as_path()).unwrap();
     let res = calcular_cava_definicao(&def, 0.5).unwrap();
     assert!(res.conferencia.diferenca_relativa < 0.005);
-    let gravado = 2574.4021478914838;
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 2574,4021478914838
+    let gravado = 2576.3415555304;
     assert!(
         (res.conferencia.volume_fatias_m3 - gravado).abs() <= 1e-9 * gravado,
         "volume por fatias = {:.10}",

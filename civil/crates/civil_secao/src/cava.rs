@@ -16,8 +16,15 @@ use crate::parametros::{Lado, ParametrosLado};
 /// Passo padrão entre raios ao longo das arestas do contorno, em metros.
 pub const PASSO_PADRAO: f64 = 2.0;
 
-/// Flecha máxima padrão para discretização dos leques nos cantos convexos, em metros.
+/// Flecha máxima padrão para discretização dos arcos do contorno (cordas), em metros. Não vale no leque.
 pub const FLECHA_PADRAO: f64 = 0.05;
+
+/// Ângulo máximo padrão entre raios vizinhos do leque nos cantos convexos, em graus (como o cone do
+/// grading do Civil 3D).
+pub const ANGULO_LEQUE_PADRAO: f64 = 3.0;
+
+/// Maior ângulo, em graus, aceito para o raio vizinho do leque (validação de [`ParametrosCava`]).
+pub const ANGULO_LEQUE_MAXIMO: f64 = 45.0;
 
 /// Número máximo de patamares aceitos em uma cava.
 const MAX_PATAMARES: usize = 32;
@@ -70,19 +77,26 @@ pub struct ParametrosCava {
     pub talude: ParametrosLado,
     /// Passo máximo entre raios nas arestas retas do contorno, em metros.
     pub passo: f64,
-    /// Flecha máxima dos arcos em leque nos cantos convexos, em metros.
+    /// Flecha máxima das cordas que substituem os arcos do contorno, em metros (não vale no leque: ver
+    /// `angulo_leque`).
     pub flecha: f64,
+    /// Ângulo máximo entre raios vizinhos do leque nos cantos convexos, em graus. O leque tem no máximo
+    /// 90 passos por canto: abaixo de giro/90 o ângulo pedido não é atendido (num canto de 90°, 0,5° dá o
+    /// mesmo que 1°).
+    pub angulo_leque: f64,
     /// Faixa de busca ao longo de cada raio normal, em metros.
     pub faixa_busca: f64,
 }
 
 impl ParametrosCava {
-    /// Cria os parâmetros da cava com [`PASSO_PADRAO`], [`FLECHA_PADRAO`] e `faixa_busca = 200.0`.
+    /// Cria os parâmetros da cava com [`PASSO_PADRAO`], [`FLECHA_PADRAO`], [`ANGULO_LEQUE_PADRAO`] e
+    /// `faixa_busca = 200.0`.
     pub fn com_talude(talude: ParametrosLado) -> Self {
         Self {
             talude,
             passo: PASSO_PADRAO,
             flecha: FLECHA_PADRAO,
+            angulo_leque: ANGULO_LEQUE_PADRAO,
             faixa_busca: 200.0,
         }
     }
@@ -106,6 +120,21 @@ impl ParametrosCava {
         if self.flecha <= tol::COMPRIMENTO {
             return Err(ErroCivil::EntradaInvalida(Invalida::NaoPositivo(
                 Grandeza::Comprimento,
+            )));
+        }
+        if !self.angulo_leque.is_finite() {
+            return Err(ErroCivil::EntradaInvalida(Invalida::NaoFinito(
+                Grandeza::Angulo,
+            )));
+        }
+        if self.angulo_leque <= 0.0 {
+            return Err(ErroCivil::EntradaInvalida(Invalida::NaoPositivo(
+                Grandeza::Angulo,
+            )));
+        }
+        if self.angulo_leque > ANGULO_LEQUE_MAXIMO {
+            return Err(ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(
+                Grandeza::Angulo,
             )));
         }
         if !self.faixa_busca.is_finite() {
@@ -543,7 +572,9 @@ pub fn calcular_cava(
                     &canto,
                     parametros,
                     &mut |theta: f64| {
-                        montar_raio(
+                        // D21: os avisos ficam na montagem; só os dos regulares finais são registrados.
+                        let mut rascunho: Vec<AvisoCava> = Vec::new();
+                        let mut mont = montar_raio(
                             idx_p,
                             Some(j),
                             vertice,
@@ -552,8 +583,10 @@ pub fn calcular_cava(
                             terreno,
                             rocha,
                             parametros,
-                            &mut avisos,
-                        )
+                            &mut rascunho,
+                        )?;
+                        mont.avisos = rascunho;
+                        Ok(mont)
                     },
                     &mut |theta: f64| {
                         let mut rascunho: Vec<AvisoCava> = Vec::new();
@@ -574,6 +607,9 @@ pub fn calcular_cava(
                     },
                 )?;
                 for mont in regulares {
+                    for aviso in mont.avisos {
+                        registrar_aviso(&mut avisos, aviso);
+                    }
                     todos_raios.push(RaioDaCava {
                         patamar: idx_p,
                         origem: vertice,
@@ -968,12 +1004,18 @@ const VOLTAS_LEQUE: usize = 2;
 /// Número de passos (raios regulares) de um leque de canto convexo, com giro `giro` (rad) e alcance
 /// `alcance` (m). Vale o maior de dois critérios, limitado a [`MAX_PASSOS_LEQUE`]:
 ///
-/// - pela flecha: a corda entre raios vizinhos não passa de `parametros.flecha` no fim do raio;
+/// - pelo ângulo: o ângulo entre raios vizinhos não passa de `parametros.angulo_leque` (graus). O
+///   ângulo não depende do alcance, e por isso só o critério do passo precisa da refação de
+///   `sequencia_do_leque`;
 /// - pelo passo: os raios regulares ficam a no máximo `parametros.passo` metros no fim do raio, como
-///   na aresta. Sem esse critério, com flecha 0,05 e raios de 95 a 125 m, o vão entre regulares passa
-///   de 6 a 9 m, e em terreno ondulado uma chave de rótulo aparece e some mais de uma vez nesse vão.
-///   A bisseção do afloramento acha só uma troca, e o leque deixava uma corda atravessando vários
-///   lances (revisão 3, D13).
+///   na aresta. Sem esse critério, com a flecha 0,05 (antes de 16/12/2026), raios de 95 a 125 m deixavam
+///   vão de 6 a 9 m entre regulares, e em terreno ondulado uma chave de rótulo aparece e some mais de uma
+///   vez nesse vão. A bisseção do afloramento acha só uma troca, e o leque deixava uma corda atravessando
+///   vários lances (revisão 3, D13).
+///
+/// A flecha não entra aqui: ela só transforma arcos do contorno em cordas (`contorno.rs`).
+/// O resultado fica em no máximo `MAX_PASSOS_LEQUE` (90) passos. Abaixo de giro/90 o ângulo pedido não é
+/// atendido: num canto de 90°, 1° já chega ao teto.
 ///
 /// `alcance` é o maior alcance que o leque vai usar: os dois raios de borda e, depois de montados, os
 /// regulares do meio (`sequencia_do_leque`, D17). Os raios do meio podem ser bem mais longos que os de
@@ -982,21 +1024,13 @@ fn passos_do_leque(giro: f64, alcance: f64, parametros: &ParametrosCava) -> usiz
     if alcance <= tol::COMPRIMENTO {
         return 1;
     }
-    let por_flecha = if parametros.flecha < alcance {
-        let cos_arg = (1.0 - parametros.flecha / alcance).clamp(-1.0, 1.0);
-        let passo_ang = 2.0 * cos_arg.acos();
-        if passo_ang > tol::ANGULO {
-            ((giro / passo_ang) - tol::ANGULO).ceil().max(1.0)
-        } else {
-            1.0
-        }
-    } else {
-        1.0
-    };
+    let por_angulo = ((giro / parametros.angulo_leque.to_radians()) - tol::ANGULO)
+        .ceil()
+        .max(1.0);
     let por_passo = ((giro * alcance / parametros.passo) - tol::ANGULO)
         .ceil()
         .max(1.0);
-    por_flecha
+    por_angulo
         .max(por_passo)
         .clamp(1.0, MAX_PASSOS_LEQUE as f64) as usize
 }
@@ -1045,6 +1079,7 @@ fn regulares_interiores(
 /// (medido até 7,4 m). Esse mesmo alcance é a escala dos extras (`monta_sequencia`). `montar_theta(θ)`
 /// monta o raio regular do leque (erro para o chamador); `mk_extra(θ)` monta um extra e falha em silêncio.
 /// Teto: `MAX_PASSOS_LEQUE` (90). Se o teto segura o `k`, o vão pode passar de `passo`; isso é o teto.
+/// Um erro (`?`) de regular de volta descartada também aborta a cava; o revisor achou improvável (D21), e fica assim.
 pub(crate) fn sequencia_do_leque(
     canto: &CantoConvexo<'_>,
     parametros: &ParametrosCava,
@@ -2091,6 +2126,9 @@ pub(crate) struct MontagemRaio {
     linha: Vec<Ponto3>,
     alcance: f64,
     direcao: (f64, f64),
+    /// Avisos que a montagem deste raio deu, ainda não registrados no vetor da cava (D21). Só o fecho
+    /// do leque preenche (com rascunho); as arestas passam o vetor real e deixam vazio.
+    avisos: Vec<AvisoCava>,
 }
 
 /// Soma um aviso por patamar: se já há aviso do mesmo tipo para o mesmo patamar, soma os raios;
@@ -2149,6 +2187,7 @@ fn montar_raio(
             linha: Vec::new(),
             alcance: 0.0,
             direcao: dir,
+            avisos: Vec::new(),
         });
     }
 
@@ -2227,6 +2266,7 @@ fn montar_raio(
         linha,
         alcance,
         direcao: dir,
+        avisos: Vec::new(),
     })
 }
 
@@ -3748,6 +3788,7 @@ mod testes_ingreme {
                 linha: linha_em(th),
                 alcance,
                 direcao: (1.0, 0.0),
+                avisos: Vec::new(),
             })
         };
         let mut mk_extra = |th: f64| -> Option<Vec<Ponto3>> {
@@ -3845,17 +3886,33 @@ mod testes_ingreme {
     }
 
     #[test]
-    fn passos_do_leque_pega_o_maior_entre_flecha_e_passo() {
+    fn passos_do_leque_pega_o_maior_entre_angulo_e_passo() {
         let par = ParametrosCava::com_talude(lado(0.25));
-        // Flecha 0,05 e raio 100 m: o passo de 2 m no fim do raio dá 79 passos; a flecha daria 25.
         let giro = std::f64::consts::FRAC_PI_2;
+        // Giro de 90° e raio de 1 m: o passo não manda (π/2·1/2 = 0,79 → 1); o ângulo de 3° dá 30 passos.
+        assert_eq!(passos_do_leque(giro, 1.0, &par), 30);
+        // Giro de 90° e raio de 100 m: pelo passo, π/2·100/2 = 78,54 → 79; pelo ângulo, 30. Manda o passo.
         assert_eq!(passos_do_leque(giro, 100.0, &par), 79);
-        // Canto raso e raio curto: a flecha manda e o passo não passa dela.
-        assert_eq!(passos_do_leque(0.1, 10.0, &par), 1);
+        // A flecha não entra no leque: com passo 1000 m o critério do passo dá 1, e o ângulo de 3° dá 30
+        // (pela flecha de 0,002 seria o teto, 90). Pega a mutação que soma o critério da flecha ao máximo.
+        let mut grosso = ParametrosCava::com_talude(lado(0.25));
+        grosso.passo = 1000.0;
+        grosso.flecha = 0.002;
+        assert_eq!(passos_do_leque(giro, 100.0, &grosso), 30);
         // Alcance nulo ou giro nulo: um passo só.
         assert_eq!(passos_do_leque(giro, 0.0, &par), 1);
         assert_eq!(passos_do_leque(0.0, 100.0, &par), 1);
-        // Teto de MAX_PASSOS_LEQUE.
+        // Teto de MAX_PASSOS_LEQUE pelo ângulo: giro 3 rad, alcance 1 m, passo 1000 m → 1 pelo passo; o ângulo
+        // de 1° daria 172 (3 rad / 1°), e o teto segura em 90.
+        let mut fino = ParametrosCava::com_talude(lado(0.25));
+        fino.passo = 1000.0;
+        fino.angulo_leque = 1.0;
+        assert_eq!(passos_do_leque(3.0, 1.0, &fino), MAX_PASSOS_LEQUE);
+        // Teto de MAX_PASSOS_LEQUE pelo ângulo: ângulo de 1e-9° também chega a 90.
+        let mut minusculo = ParametrosCava::com_talude(lado(0.25));
+        minusculo.angulo_leque = 1e-9;
+        assert_eq!(passos_do_leque(giro, 1.0, &minusculo), MAX_PASSOS_LEQUE);
+        // Teto de MAX_PASSOS_LEQUE pelo passo: π rad com alcance 1000 m (π·1000/2 passa de 90).
         assert_eq!(
             passos_do_leque(std::f64::consts::PI, 1000.0, &par),
             MAX_PASSOS_LEQUE
@@ -3905,6 +3962,7 @@ mod testes_ingreme {
                 linha: raio_do_leque_alcance(th, meio, giro),
                 alcance: alc_do_meio(th, giro),
                 direcao: (1.0, 0.0),
+                avisos: Vec::new(),
             })
         };
         let mut mk_extra = |th: f64| -> Option<Vec<Ponto3>> {

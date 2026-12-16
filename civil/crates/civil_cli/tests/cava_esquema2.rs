@@ -139,6 +139,7 @@ fn mesma_definicao(a: &CavaDefinicao, b: &CavaDefinicao) -> bool {
         && rocha_ok
         && bits(a.parametros.passo) == bits(b.parametros.passo)
         && bits(a.parametros.flecha) == bits(b.parametros.flecha)
+        && bits(a.parametros.angulo_leque) == bits(b.parametros.angulo_leque)
         && bits(a.parametros.faixa_busca) == bits(b.parametros.faixa_busca)
         && mesmo_talude(&a.parametros.talude, &b.parametros.talude)
         && patamares_ok
@@ -408,7 +409,8 @@ fn e5_superficies_prontas_dao_o_gabarito_do_c1() {
     let def = ler(C1);
     let terreno = tin_plano(-250.0, -250.0, 270.0, 270.0, 0.0);
     let res = calcular_cava_com_superficies(&def, terreno, None, 2.0).unwrap();
-    assert!((res.relatorio.volumes.corte_total - 1879.410).abs() <= 0.001);
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,410
+    assert!((res.relatorio.volumes.corte_total - 1_880.839_890_607_359).abs() <= 0.001);
     // o mesmo caminho pela leitura do terreno plano dá o mesmo volume
     let pelo_arquivo = calcular_cava_definicao(&def, 2.0).unwrap();
     assert!(
@@ -485,8 +487,9 @@ fn b1_borda_externa_do_c1_e_um_laco_de_area_577() {
     let laços = bordas_externas(res.cava.escavacao()).expect("sem junção na borda");
     assert_eq!(laços.len(), 1);
     let area = area_planta(&laços[0]);
-    // valor medido (conta à mão em 577,6457135307562), com ±1e-6
-    assert!((area - 577.645_713_530_756_2).abs() <= 1e-6, "área {area}");
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 577,645713530756
+    // (conta à mão em 577,6457135307562), com ±1e-6
+    assert!((area - 578.503_934_364_416).abs() <= 1e-6, "área {area}");
 }
 
 #[test]
@@ -1265,12 +1268,78 @@ patamar.1.vertice = 10; 0
     let (a, b) = (&pelo_caminho.relatorio.volumes, &prontas.relatorio.volumes);
     assert!(a.corte_rocha > 0.0, "a rocha tem de cortar a escavação");
     // valor medido na rodada 3 (rocha plana, cota 1): corte de rocha 207,56490193907067
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: o valor da rodada 3
     assert!(
-        (a.corte_rocha - 207.564_901_939_070_67).abs() <= 1e-6,
+        (a.corte_rocha - 207.565_419_945_303_72).abs() <= 1e-6,
         "rocha {}",
         a.corte_rocha
     );
     assert!((a.corte_rocha - b.corte_rocha).abs() <= 1e-9 * b.corte_rocha.abs());
     assert!((a.corte_total - b.corte_total).abs() <= 1e-9 * b.corte_total.abs());
     assert_eq!(pelo_caminho.csv, prontas.csv);
+}
+
+/// Texto mínimo de uma cava com o `angulo_leque` dado (o patamar é o de `PATAMAR_BASE`).
+fn texto_com_angulo(valor: &str) -> String {
+    format!(
+        "esquema = 2\nterreno.cota = 0\ntalude.solo = 1\nangulo_leque = {valor}\n{PATAMAR_BASE}"
+    )
+}
+
+#[test]
+fn angulo_leque_ida_e_volta_preserva_os_bits() {
+    // O campo novo vai ao texto logo depois da flecha: ida e volta com 1,5 devolve o mesmo f64.
+    let texto = E1_TEXTO.replace("flecha = 0,07\n", "flecha = 0,07\nangulo_leque = 1,5\n");
+    let def = ler(&texto);
+    assert_eq!(bits(def.parametros.angulo_leque), bits(1.5));
+    let escrito = def.escrever().unwrap();
+    assert!(
+        escrito.contains("flecha = 0,07\nangulo_leque = 1,5\n"),
+        "a chave não saiu depois da flecha:\n{escrito}"
+    );
+    let volta = ler(&escrito);
+    assert!(mesma_definicao(&def, &volta));
+    assert_eq!(bits(volta.parametros.angulo_leque), bits(1.5));
+}
+
+#[test]
+fn angulo_leque_sem_a_chave_le_3_graus() {
+    // Definição antiga, sem a chave: abre com o padrão de 3 graus, e a regravação já o traz.
+    let def = ler(E1_TEXTO);
+    assert_eq!(bits(def.parametros.angulo_leque), bits(3.0));
+    assert!(def.escrever().unwrap().contains("angulo_leque = 3\n"));
+}
+
+#[test]
+fn angulo_leque_fora_de_0_a_45_graus_e_recusado_na_leitura() {
+    for valor in ["0", "-1", "46"] {
+        let m = erro_de(&texto_com_angulo(valor));
+        assert!(
+            m.contains("`angulo_leque`") && m.contains("fora de (0, 45] graus"),
+            "valor {valor}: {m}"
+        );
+        assert!(m.starts_with("linha 4:"), "valor {valor}: {m}");
+    }
+    let m = erro_de(&texto_com_angulo("NaN"));
+    assert!(m.contains("`angulo_leque` inválido"), "{m}");
+    // Os limites são aceitos: 45 (o teto) e 0,5 (fino, com vírgula decimal).
+    assert_eq!(
+        bits(ler(&texto_com_angulo("45")).parametros.angulo_leque),
+        bits(45.0)
+    );
+    assert_eq!(
+        bits(ler(&texto_com_angulo("0,5")).parametros.angulo_leque),
+        bits(0.5)
+    );
+}
+
+#[test]
+fn escrever_recusa_angulo_leque_fora_da_faixa_e_nao_finito() {
+    let mut d = def_minima();
+    d.parametros.angulo_leque = 0.0;
+    assert!(recusa(&d).contains("`angulo_leque` fora de (0, 45] graus"));
+    d.parametros.angulo_leque = 46.0;
+    assert!(recusa(&d).contains("`angulo_leque` fora de (0, 45] graus"));
+    d.parametros.angulo_leque = f64::NAN;
+    assert!(recusa(&d).contains("`angulo_leque` não é um número finito"));
 }
