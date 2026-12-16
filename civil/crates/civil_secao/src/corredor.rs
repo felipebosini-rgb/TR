@@ -242,10 +242,7 @@ impl Corredor {
             });
         }
         let (pontos, nulos) = triangular(&secoes, &extras, secao)?;
-        let tris: Vec<[Ponto3; 3]> = pontos
-            .chunks_exact(3)
-            .filter_map(|c| c.try_into().ok())
-            .collect();
+        let tris: Vec<[Ponto3; 3]> = pontos.as_chunks::<3>().0.to_vec();
         let ultima = estacas.last().copied().unwrap_or(Estaca(f64::NAN));
         let (escavacao, avisos_escavacao) =
             tin_conforme(terreno.origem(), &tris).map_err(|x| erro(ultima, None, x))?;
