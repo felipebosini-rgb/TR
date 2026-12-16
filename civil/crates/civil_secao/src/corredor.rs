@@ -4,11 +4,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 use civil_alinhamento::{Eixo, Perfil};
-use civil_base::{ErroCivil, Estaca, ForaDoDominio, Grandeza, Invalida, Ponto2, Ponto3, tol};
-use civil_superficie::{AvisosTin, Tin};
+use civil_base::{ErroCivil, Estaca, ForaDoDominio, Invalida, Ponto2, Ponto3, tol};
+use civil_superficie::{AvisosTin, Tin, tin_conforme};
 
+use crate::cava::{ChaveLance, rotulos_do_raio};
 use crate::geometria::segmentos_se_tocam;
-use crate::parametros::{Lado, SecaoTipoCanal};
+use crate::montagem::Regime;
+use crate::parametros::{Lado, ParametrosLado, SecaoTipoCanal};
 use crate::perfil::PerfilTransversal;
 use crate::secao::{ErroNaSecao, SecaoCalculada};
 
@@ -74,6 +76,25 @@ pub enum AvisoCorredor {
         /// Área da cunha, em m².
         area: f64,
     },
+    /// A busca de estacas extras entre duas seções vizinhas falhou (uma seção intermediária
+    /// não se calculou): o par ficou sem extras e a ligação é só entre as duas seções.
+    LigacaoSemSecoesExtras {
+        /// Estaca da seção inicial do par.
+        estaca: Estaca,
+        /// Estaca da seção final do par.
+        outra_estaca: Estaca,
+    },
+    /// A busca de estacas extras de um lado chegou ao limite de `LIMITE_EXTRAS_POR_PAR` trocas de
+    /// assinatura sem alcançar a assinatura da seção final: o par fica com as extras achadas até ali,
+    /// e a ligação desse lado é incompleta (a superfície pode ter um degrau).
+    LigacaoIncompleta {
+        /// Estaca da seção inicial do par.
+        estaca: Estaca,
+        /// Estaca da seção final do par.
+        outra_estaca: Estaca,
+        /// Lado da ligação incompleta.
+        lado: Lado,
+    },
 }
 
 impl fmt::Display for AvisoCorredor {
@@ -84,6 +105,27 @@ impl fmt::Display for AvisoCorredor {
                 "superfície de escavação com cunha de {area:.4} m² sobre o topo do \
                  revestimento na estaca {:.3} m ({lado})",
                 estaca.metros()
+            ),
+            Self::LigacaoSemSecoesExtras {
+                estaca,
+                outra_estaca,
+            } => write!(
+                f,
+                "ligação sem seções extras entre as estacas {:.3} m e {:.3} m (seção \
+                 intermediária não fechou)",
+                estaca.metros(),
+                outra_estaca.metros()
+            ),
+            Self::LigacaoIncompleta {
+                estaca,
+                outra_estaca,
+                lado,
+            } => write!(
+                f,
+                "ligação incompleta entre as estacas {:.3} m e {:.3} m ({lado}): limite de \
+                 seções extras atingido",
+                estaca.metros(),
+                outra_estaca.metros()
             ),
         }
     }
@@ -97,6 +139,7 @@ pub struct Corredor {
     escavacao: Tin,
     avisos_escavacao: AvisosTin,
     triangulos_nulos: usize,
+    estacas_extras: Vec<Estaca>,
 }
 
 fn erro(estaca: Estaca, lado: Option<Lado>, erro: ErroCivil) -> ErroNoCorredor {
@@ -120,10 +163,21 @@ impl Corredor {
     /// rocha pode ter outra origem (a conversão passa pela coordenada global). As estacas
     /// devem crescer estritamente e ser pelo menos duas.
     ///
-    /// A ligação entre duas seções é feita por lado, entre as duas linhas de superfície
-    /// (do eixo para fora), avançando sempre na linha cujo próximo vértice tem a menor
-    /// distância acumulada relativa (empate: avança a seção de menor estaca). Triângulo de
-    /// área em planta até [`tol::AREA`] é descartado e contado.
+    /// A ligação é feita por lado, entre as linhas de superfície (do eixo para fora), lance a
+    /// lance: os rótulos de crista e pé (com o número de vértices) dividem cada linha, e onde
+    /// as assinaturas de duas seções vizinhas diferem (berma que aflora, rocha que surge), a
+    /// busca insere estacas extras, nos dois lados, até as assinaturas baterem. A assinatura de
+    /// um lado inclui o regime com que o lado começa na borda do fundo
+    /// ([`SecaoCalculada::regime`]): a berma de transição aparece de uma vez quando a borda entra
+    /// na rocha, e com a mesma assinatura a seção muda de forma. A linha não volta em afastamento
+    /// (`x_i = max(x_i, x_{i−1})`, só na TIN): o terreno corta o talude a ~1e-5 m do revestimento
+    /// e a montagem volta a linha até 1e-4 m. As extras valem para os dois lados do par. Se a
+    /// busca de um lado bate em `LIMITE_EXTRAS_POR_PAR` (64 trocas de assinatura por lado, até 128
+    /// estacas extras) sem alcançar a estaca seguinte, o par fica com as extras achadas e sai
+    /// [`AvisoCorredor::LigacaoIncompleta`]. A superfície é
+    /// conforme: a malha passa por [`civil_superficie::tin_conforme`]. Triângulo de área em planta
+    /// até [`tol::AREA`] é descartado e contado. As estacas extras ficam só na superfície
+    /// ([`Corredor::estacas_extras`]); as seções de [`Corredor::secoes`] são só as pedidas.
     ///
     /// # Erros (com estaca e lado)
     /// - `EntradaInvalida(ElementosInsuficientes)`: menos de duas estacas;
@@ -134,7 +188,7 @@ impl Corredor {
     /// - `SecoesSeCruzam` (com as duas estacas e o lado da primeira): duas seções se tocam
     ///   em planta (qualquer par, inclusive de lados opostos), duas faixas da TIN não
     ///   vizinhas se sobrepõem em planta, ou um triângulo da ligação sai invertido;
-    /// - os de [`Tin::de_triangulos`].
+    /// - os de [`tin_conforme`] (malha da superfície de escavação).
     pub fn calcular<E: Eixo + ?Sized, P: Perfil + ?Sized>(
         eixo: &E,
         perfil: &P,
@@ -164,64 +218,34 @@ impl Corredor {
                 ));
             }
         }
-        let faixa = secao.faixa_busca();
-        let origem = terreno.origem();
         let mut secoes = Vec::with_capacity(estacas.len());
         for &e in estacas {
-            let pe = eixo.ponto(e).map_err(|x| erro(e, None, x))?;
-            let cota_fundo = perfil.cota(e).ok_or(erro(
-                e,
-                None,
-                ErroCivil::ForaDoDominio(ForaDoDominio::EstacaForaDoEixo),
-            ))?;
-            let n = direita(pe.azimute);
-            let a = Ponto2::novo(pe.ponto.x - faixa * n.0, pe.ponto.y - faixa * n.1);
-            let b = Ponto2::novo(pe.ponto.x + faixa * n.0, pe.ponto.y + faixa * n.1);
-            let para_afastamento = |l: Vec<Ponto2>| {
-                l.into_iter()
-                    .map(|p| Ponto2::novo(p.x - faixa, p.y))
-                    .collect::<Vec<_>>()
-            };
-            let trechos = terreno.cortar(a, b).map_err(|x| erro(e, None, x))?;
-            let t = trechos
-                .into_iter()
-                .map(para_afastamento)
-                .find(|l| {
-                    l.first().is_some_and(|p| p.x <= tol::COMPRIMENTO)
-                        && l.last().is_some_and(|p| p.x >= -tol::COMPRIMENTO)
-                })
-                .ok_or(erro(
-                    e,
-                    None,
-                    ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
-                ))?;
-            let r: Vec<Vec<Ponto2>> = match rocha {
-                Some(rocha) => {
-                    let conv = |p: Ponto2| rocha.origem().para_local2(origem.para_global2(p));
-                    rocha
-                        .cortar(conv(a), conv(b))
-                        .map_err(|x| erro(e, None, x))?
-                        .into_iter()
-                        .map(para_afastamento)
-                        .collect()
-                }
-                None => Vec::new(),
-            };
-            let perfil_t = PerfilTransversal::novo(t, r).map_err(|x| erro(e, None, x))?;
-            let s = secao
-                .montar(&perfil_t, cota_fundo)
-                .map_err(|ErroNaSecao { lado, erro: x }| erro(e, lado, x))?;
-            secoes.push(SecaoNoCorredor {
-                estaca: e,
-                ponto: pe.ponto,
-                azimute: pe.azimute,
-                cota_fundo,
-                secao: s,
-            });
+            secoes.push(secao_na_estaca(eixo, perfil, terreno, rocha, secao, e)?);
         }
         conferir_cruzamentos(&secoes)?;
-        let (pontos, nulos) = triangular(&secoes)?;
         let mut avisos = Vec::new();
+        let mut extras: Vec<Vec<SecaoNoCorredor>> = Vec::with_capacity(secoes.len());
+        for par in secoes.windows(2) {
+            let [s0, s1] = par else { continue };
+            let achadas = extras_do_par(s0, s1, secao, &mut |m| {
+                secao_na_estaca(eixo, perfil, terreno, rocha, secao, Estaca(m)).ok()
+            });
+            extras.push(match achadas {
+                Ok((v, incompletas)) => {
+                    avisos.extend(incompletas);
+                    v
+                }
+                Err(aviso) => {
+                    avisos.push(aviso);
+                    Vec::new()
+                }
+            });
+        }
+        let (pontos, nulos) = triangular(&secoes, &extras, secao)?;
+        let tris: Vec<[Ponto3; 3]> = pontos.as_chunks::<3>().0.to_vec();
+        let ultima = estacas.last().copied().unwrap_or(Estaca(f64::NAN));
+        let (escavacao, avisos_escavacao) =
+            tin_conforme(terreno.origem(), &tris).map_err(|x| erro(ultima, None, x))?;
         for s in &secoes {
             for lado in [Lado::Esquerdo, Lado::Direito] {
                 let area = s.secao.area_cunha_tin(lado);
@@ -234,29 +258,14 @@ impl Corredor {
                 }
             }
         }
-        let globais: Vec<Ponto3> = pontos.iter().map(|&p| origem.para_global(p)).collect();
-        let ultima = estacas.last().copied().unwrap_or(Estaca(f64::NAN));
-        let grande = || {
-            erro(
-                ultima,
-                None,
-                ErroCivil::EntradaInvalida(Invalida::ForaDaFaixa(Grandeza::Comprimento)),
-            )
-        };
-        let mut faces: Vec<[u32; 3]> = Vec::with_capacity(globais.len() / 3);
-        for i in 0..globais.len() / 3 {
-            let i = u32::try_from(3 * i).map_err(|_| grande())?;
-            let fim = i.checked_add(2).ok_or_else(grande)?;
-            faces.push([i, i + 1, fim]);
-        }
-        let (escavacao, avisos_escavacao) =
-            Tin::de_triangulos(origem, &globais, &faces).map_err(|x| erro(ultima, None, x))?;
+        let estacas_extras: Vec<Estaca> = extras.iter().flatten().map(|s| s.estaca).collect();
         Ok(Corredor {
             secoes,
             avisos,
             escavacao,
             avisos_escavacao,
             triangulos_nulos: nulos,
+            estacas_extras,
         })
     }
 
@@ -283,9 +292,17 @@ impl Corredor {
         self.avisos_escavacao
     }
 
-    /// Triângulos nulos (área em planta até [`tol::AREA`]) descartados na ligação.
+    /// Triângulos nulos (área em planta até [`tol::AREA`]) descartados na ligação. Inclui as faixas
+    /// de 1e-9 m entre R- e R+ (e o R- colado em `e1`), que a malha conforme também descarta.
     pub fn triangulos_nulos(&self) -> usize {
         self.triangulos_nulos
+    }
+
+    /// Estacas extras usadas na ligação, ordenadas e sem repetição. Ficam SÓ na superfície de
+    /// escavação: não entram em [`Corredor::secoes`], na semissoma, no desenho das seções nem
+    /// no relatório.
+    pub fn estacas_extras(&self) -> &[Estaca] {
+        &self.estacas_extras
     }
 }
 
@@ -329,21 +346,306 @@ pub(crate) fn afastar_degraus(linha: &[Ponto2]) -> Vec<Ponto2> {
     saida
 }
 
+/// Força o afastamento a não voltar: `x_i = max(x_i, x_{i−1})`, com `x` em ordem do eixo para
+/// fora. O terreno pode cortar o talude a ~1e-5 m abaixo do topo do revestimento, e a montagem
+/// então volta a linha até 1e-4 m; a bissecção das estacas extras cai nesses pontos de propósito,
+/// e o triângulo da ligação saía invertido (`SecoesSeCruzam`). Só a TIN do corredor usa isto; as
+/// seções não mudam.
+fn monotona(linha: Vec<Ponto2>) -> Vec<Ponto2> {
+    let mut maior = f64::NEG_INFINITY;
+    linha
+        .into_iter()
+        .map(|p| {
+            maior = maior.max(p.x);
+            Ponto2::novo(maior, p.y)
+        })
+        .collect()
+}
+
 /// Linha de superfície do lado em 3D (coordenada local), com os trechos verticais afastados
-/// em planta por [`afastar_degraus`] (só na TIN de escavação; as seções não mudam).
+/// em planta por [`afastar_degraus`] e depois forçada a não voltar por [`monotona`] (só na TIN de
+/// escavação; as seções não mudam).
 fn linha_3d(s: &SecaoNoCorredor, lado: Lado) -> Vec<Ponto3> {
     let n = direita(s.azimute);
     let sinal = match lado {
         Lado::Esquerdo => -1.0,
         Lado::Direito => 1.0,
     };
-    afastar_degraus(s.secao.linha_de_superficie(lado))
+    monotona(afastar_degraus(s.secao.linha_de_superficie(lado)))
         .iter()
         .map(|p| {
             let u = sinal * p.x;
             Ponto3::novo(s.ponto.x + u * n.0, s.ponto.y + u * n.1, p.y)
         })
         .collect()
+}
+
+/// Seção do corredor na estaca `e`: ponto e azimute do eixo, cota do fundo, corte do terreno e
+/// da rocha pela normal ao eixo, e montagem da seção-tipo. Erros com a estaca e o lado.
+fn secao_na_estaca<E: Eixo + ?Sized, P: Perfil + ?Sized>(
+    eixo: &E,
+    perfil: &P,
+    terreno: &Tin,
+    rocha: Option<&Tin>,
+    secao: &SecaoTipoCanal,
+    e: Estaca,
+) -> Result<SecaoNoCorredor, ErroNoCorredor> {
+    let faixa = secao.faixa_busca();
+    let origem = terreno.origem();
+    let pe = eixo.ponto(e).map_err(|x| erro(e, None, x))?;
+    let cota_fundo = perfil.cota(e).ok_or(erro(
+        e,
+        None,
+        ErroCivil::ForaDoDominio(ForaDoDominio::EstacaForaDoEixo),
+    ))?;
+    let n = direita(pe.azimute);
+    let a = Ponto2::novo(pe.ponto.x - faixa * n.0, pe.ponto.y - faixa * n.1);
+    let b = Ponto2::novo(pe.ponto.x + faixa * n.0, pe.ponto.y + faixa * n.1);
+    let para_afastamento = |l: Vec<Ponto2>| {
+        l.into_iter()
+            .map(|p| Ponto2::novo(p.x - faixa, p.y))
+            .collect::<Vec<_>>()
+    };
+    let trechos = terreno.cortar(a, b).map_err(|x| erro(e, None, x))?;
+    let t = trechos
+        .into_iter()
+        .map(para_afastamento)
+        .find(|l| {
+            l.first().is_some_and(|p| p.x <= tol::COMPRIMENTO)
+                && l.last().is_some_and(|p| p.x >= -tol::COMPRIMENTO)
+        })
+        .ok_or(erro(
+            e,
+            None,
+            ErroCivil::ForaDoDominio(ForaDoDominio::PontoForaDaSuperficie),
+        ))?;
+    let r: Vec<Vec<Ponto2>> = match rocha {
+        Some(rocha) => {
+            let conv = |p: Ponto2| rocha.origem().para_local2(origem.para_global2(p));
+            rocha
+                .cortar(conv(a), conv(b))
+                .map_err(|x| erro(e, None, x))?
+                .into_iter()
+                .map(para_afastamento)
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let perfil_t = PerfilTransversal::novo(t, r).map_err(|x| erro(e, None, x))?;
+    let s = secao
+        .montar(&perfil_t, cota_fundo)
+        .map_err(|ErroNaSecao { lado, erro: x }| erro(e, lado, x))?;
+    Ok(SecaoNoCorredor {
+        estaca: e,
+        ponto: pe.ponto,
+        azimute: pe.azimute,
+        cota_fundo,
+        secao: s,
+    })
+}
+
+/// Maior número de trocas de assinatura buscadas entre duas seções vizinhas, por lado. Cada troca
+/// põe duas estacas extras (R- e R+): são até 128 por lado e 256 por par. Ao chegar a ele sem
+/// alcançar a seção final, o par sai com as extras achadas e o aviso `LigacaoIncompleta`.
+const LIMITE_EXTRAS_POR_PAR: usize = 64;
+/// Passos de bissecção de cada estaca extra.
+const PASSOS_EXTRA: usize = 60;
+
+/// Assinatura de uma linha para a ligação: as chaves dos rótulos de crista e pé, na ordem, e o
+/// número de vértices. Sem o número, a rocha que surge no fundo e a berma de rocha que encosta no
+/// topo da rocha passam sem extra e a superfície afunda até 1,95 m.
+fn assinatura(linha: &[Ponto3], talude: &ParametrosLado) -> (Vec<ChaveLance>, usize) {
+    let chaves = rotulos_do_raio(linha, talude)
+        .iter()
+        .map(|r| (r.tipo, r.material, r.ordinal))
+        .collect();
+    (chaves, linha.len())
+}
+
+/// Assinatura completa de um lado na ligação: a de [`assinatura`] mais o regime com que o lado
+/// começa na borda do fundo ([`SecaoCalculada::regime`]). O regime entra porque, com a mesma
+/// assinatura, a seção pode mudar de forma: a berma de transição de 2 m aparece de uma vez quando a
+/// borda do fundo entra na rocha, e é exatamente quando o regime vira `Rocha` (no caso "C4 com
+/// revestimento" a troca de assinatura vinha 0,15 mm depois, e o desvio local chegava a 2,0 m).
+type Assinatura = ((Vec<ChaveLance>, usize), Regime);
+
+/// Assinatura completa de um lado: [`assinatura`] da linha e o regime dado.
+fn assinatura_completa(linha: &[Ponto3], talude: &ParametrosLado, regime: Regime) -> Assinatura {
+    (assinatura(linha, talude), regime)
+}
+
+/// Resultado da busca de extras de um lado: as estacas achadas, em ordem, e se a busca chegou ao
+/// alvo ou ao fim do par (`false` só quando parou no limite `LIMITE_EXTRAS_POR_PAR`).
+struct BuscaExtras {
+    extras: Vec<f64>,
+    completa: bool,
+}
+
+/// Estacas extras de um lado entre `e0` e `e1`. `inicio` é a linha e o regime do lado em `e0`, e
+/// `alvo` a assinatura completa em `e1`. A cada troca de assinatura, bissecção até
+/// `tol::PRECISAO_ESTACA_EXTRA` (R-, a última estaca com a assinatura antiga) e um degrau à frente
+/// (R+, a primeira com a nova). Para quando a assinatura de `e1` é alcançada, quando o R+ chega
+/// perto de `e1`, ou no limite de `LIMITE_EXTRAS_POR_PAR`. `sonda` devolve a linha e o regime do
+/// lado na estaca pedida; se alguma sondagem falha (`None`), a busca inteira falha.
+fn busca_extras_lado(
+    e0: f64,
+    e1: f64,
+    inicio: (Vec<Ponto3>, Regime),
+    alvo: &Assinatura,
+    talude: &ParametrosLado,
+    sonda: &mut dyn FnMut(f64) -> Option<(Vec<Ponto3>, Regime)>,
+) -> Option<BuscaExtras> {
+    let mut extras = Vec::new();
+    let mut cur_e = e0;
+    let (mut cur, mut cur_regime) = inicio;
+    let mut completa = false;
+    for _ in 0..LIMITE_EXTRAS_POR_PAR {
+        let sc = assinatura_completa(&cur, talude, cur_regime);
+        if sc == *alvo {
+            completa = true;
+            break;
+        }
+        let (mut lo, mut hi) = (cur_e, e1);
+        for _ in 0..PASSOS_EXTRA {
+            if hi - lo <= tol::PRECISAO_ESTACA_EXTRA {
+                break;
+            }
+            let m = 0.5 * (lo + hi);
+            let (linha_m, regime_m) = sonda(m)?;
+            if assinatura_completa(&linha_m, talude, regime_m) == sc {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        extras.push(lo);
+        let t_mais = hi.max(lo + tol::DEGRAU_TIN);
+        if t_mais >= e1 - tol::DEGRAU_TIN {
+            completa = true;
+            break;
+        }
+        extras.push(t_mais);
+        (cur, cur_regime) = sonda(t_mais)?;
+        cur_e = t_mais;
+    }
+    if !completa {
+        // o laço pode ter saído pelo limite já na assinatura de `e1`
+        completa = assinatura_completa(&cur, talude, cur_regime) == *alvo;
+    }
+    Some(BuscaExtras { extras, completa })
+}
+
+/// Seções extras do par de seções vizinhas `s0` e `s1`, com os dois lados juntos. A busca roda em
+/// cada lado; as estacas achadas são unidas e ordenadas. Saem só as repetidas exatas (mesmos bits)
+/// entre si e as iguais a `s0` ou `s1`.
+///
+/// Não se descarta por proximidade. Um R- perto de `s1` é o último ponto antes da mudança de
+/// assinatura; sem ele, o trecho anterior liga assinaturas diferentes, e no C3 (terreno descendo)
+/// o volume perde 2,6 m³. Os pontos muito próximos que sobram (a 1e-7 m ou menos) são soldados
+/// pela malha conforme ([`civil_superficie::tin_conforme`]).
+///
+/// `sec_em` calcula a seção na estaca pedida (`None` se não se calcula). Se qualquer sondagem
+/// falha, o par inteiro fica sem extras e o resultado é o aviso `LigacaoSemSecoesExtras` com as
+/// duas estacas. Se a busca de um lado bate no limite sem alcançar `s1`, o par fica com as extras
+/// achadas e sai um aviso `LigacaoIncompleta` para esse lado (junto, na saída).
+fn extras_do_par(
+    s0: &SecaoNoCorredor,
+    s1: &SecaoNoCorredor,
+    secao: &SecaoTipoCanal,
+    sec_em: &mut dyn FnMut(f64) -> Option<SecaoNoCorredor>,
+) -> Result<(Vec<SecaoNoCorredor>, Vec<AvisoCorredor>), AvisoCorredor> {
+    let aviso = AvisoCorredor::LigacaoSemSecoesExtras {
+        estaca: s0.estaca,
+        outra_estaca: s1.estaca,
+    };
+    let (e0, e1) = (s0.estaca.metros(), s1.estaca.metros());
+    let mut achadas: Vec<f64> = Vec::new();
+    let mut incompletas: Vec<AvisoCorredor> = Vec::new();
+    for lado in [Lado::Esquerdo, Lado::Direito] {
+        let talude = secao.lado(lado);
+        let alvo = assinatura_completa(&linha_3d(s1, lado), talude, s1.secao.regime(lado));
+        let inicio = (linha_3d(s0, lado), s0.secao.regime(lado));
+        let busca = busca_extras_lado(e0, e1, inicio, &alvo, talude, &mut |m| {
+            sec_em(m).map(|s| (linha_3d(&s, lado), s.secao.regime(lado)))
+        })
+        .ok_or(aviso)?;
+        if !busca.completa {
+            incompletas.push(AvisoCorredor::LigacaoIncompleta {
+                estaca: s0.estaca,
+                outra_estaca: s1.estaca,
+                lado,
+            });
+        }
+        achadas.extend(busca.extras);
+    }
+    achadas.sort_by(f64::total_cmp);
+    let mut aceitas: Vec<f64> = Vec::new();
+    for e in achadas {
+        if e.to_bits() == e0.to_bits() || e.to_bits() == e1.to_bits() {
+            continue;
+        }
+        if aceitas.last().is_some_and(|&u| u.to_bits() == e.to_bits()) {
+            continue;
+        }
+        aceitas.push(e);
+    }
+    let mut saida = Vec::with_capacity(aceitas.len());
+    for e in aceitas {
+        saida.push(sec_em(e).ok_or(aviso)?);
+    }
+    Ok((saida, incompletas))
+}
+
+/// Liga dois raios vizinhos lance a lance: cada lance vai do rótulo comum anterior ao seguinte, e
+/// [`ligar`] emenda cada par de pedaços pela fração do próprio pedaço. Depois do último rótulo
+/// comum, o lance seguinte e as sobras viram leque. Raio vazio de um dos lados não liga nada.
+pub(crate) fn ligar_por_lance_lado(
+    a: &[Ponto3],
+    b: &[Ponto3],
+    talude: &ParametrosLado,
+    lado: Lado,
+) -> Vec<[Ponto3; 3]> {
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    let ra = rotulos_do_raio(a, talude);
+    let rb = rotulos_do_raio(b, talude);
+    let comuns = ra
+        .iter()
+        .zip(rb.iter())
+        .take_while(|(x, y)| (x.tipo, x.material, x.ordinal) == (y.tipo, y.material, y.ordinal))
+        .count();
+    let mut tris = Vec::new();
+    let (mut ia, mut ib) = (0_usize, 0_usize);
+    for c in 0..comuns {
+        let (Some(x), Some(y)) = (ra.get(c), rb.get(c)) else {
+            break;
+        };
+        tris.extend(ligar(
+            a.get(ia..=x.indice).unwrap_or_default(),
+            b.get(ib..=y.indice).unwrap_or_default(),
+            lado,
+        ));
+        ia = x.indice;
+        ib = y.indice;
+    }
+    let ka = ra
+        .get(comuns)
+        .map_or(a.len().saturating_sub(1), |r| r.indice);
+    let kb = rb
+        .get(comuns)
+        .map_or(b.len().saturating_sub(1), |r| r.indice);
+    tris.extend(ligar(
+        a.get(ia..=ka).unwrap_or_default(),
+        b.get(ib..=kb).unwrap_or_default(),
+        lado,
+    ));
+    tris.extend(ligar(
+        a.get(ka..).unwrap_or_default(),
+        b.get(kb..).unwrap_or_default(),
+        lado,
+    ));
+    tris
 }
 
 /// Distâncias acumuladas relativas (0 a 1) em planta e no espaço.
@@ -411,32 +713,44 @@ fn dobro_area_planta(t: &[Ponto3; 3]) -> f64 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-/// Pontos (de três em três) dos triângulos da ligação entre seções vizinhas, e o número
-/// de triângulos nulos descartados. Triângulo invertido (seção seguinte atrás da anterior)
-/// é `SecoesSeCruzam`.
-fn triangular(secoes: &[SecaoNoCorredor]) -> Result<(Vec<Ponto3>, usize), ErroNoCorredor> {
+/// Pontos (de três em três) dos triângulos da ligação entre seções vizinhas, e o número de
+/// triângulos nulos descartados. Para cada par e cada lado, a sequência é `[s0, extras do par,
+/// s1]` (`extras[i]` é o do par `i`) e cada par consecutivo da sequência é ligado por lance.
+/// Triângulo invertido é `SecoesSeCruzam` com as estacas regulares do par e o lado.
+fn triangular(
+    secoes: &[SecaoNoCorredor],
+    extras: &[Vec<SecaoNoCorredor>],
+    secao: &SecaoTipoCanal,
+) -> Result<(Vec<Ponto3>, usize), ErroNoCorredor> {
     let mut pontos: Vec<Ponto3> = Vec::new();
     let mut nulos = 0;
-    for par in secoes.windows(2) {
+    for (i, par) in secoes.windows(2).enumerate() {
         let [s0, s1] = par else { continue };
+        let ext: &[SecaoNoCorredor] = extras.get(i).map_or(&[][..], Vec::as_slice);
         for lado in [Lado::Esquerdo, Lado::Direito] {
-            let a = linha_3d(s0, lado);
-            let b = linha_3d(s1, lado);
-            for tri in ligar(&a, &b, lado) {
-                let dobro = dobro_area_planta(&tri);
-                if dobro.abs() * 0.5 <= tol::AREA {
-                    nulos += 1;
-                    continue;
+            let talude = secao.lado(lado);
+            let mut sequencia: Vec<Vec<Ponto3>> = Vec::with_capacity(ext.len() + 2);
+            sequencia.push(linha_3d(s0, lado));
+            sequencia.extend(ext.iter().map(|x| linha_3d(x, lado)));
+            sequencia.push(linha_3d(s1, lado));
+            for ab in sequencia.windows(2) {
+                let [a, b] = ab else { continue };
+                for tri in ligar_por_lance_lado(a, b, talude, lado) {
+                    let dobro = dobro_area_planta(&tri);
+                    if dobro.abs() * 0.5 <= tol::AREA {
+                        nulos += 1;
+                        continue;
+                    }
+                    if dobro < 0.0 {
+                        return Err(ErroNoCorredor {
+                            estaca: Some(s0.estaca),
+                            outra_estaca: Some(s1.estaca),
+                            lado: Some(lado),
+                            erro: ErroCivil::SecoesSeCruzam,
+                        });
+                    }
+                    pontos.extend(tri);
                 }
-                if dobro < 0.0 {
-                    return Err(ErroNoCorredor {
-                        estaca: Some(s0.estaca),
-                        outra_estaca: Some(s1.estaca),
-                        lado: Some(lado),
-                        erro: ErroCivil::SecoesSeCruzam,
-                    });
-                }
-                pontos.extend(tri);
             }
         }
     }
@@ -796,13 +1110,89 @@ mod testes {
         // e não se tocam, mas a ligação sai com área em planta negativa.
         let s = [secao_em(0.0, 0.0, 10.0, 0.0), secao_em(10.0, 0.0, 0.0, 0.0)];
         assert!(conferir_cruzamentos(&s).is_ok());
-        let e = triangular(&s).unwrap_err();
+        let tipo = tipo_de_teste();
+        let e = triangular(&s, &[], &tipo).unwrap_err();
         assert_eq!(e.erro, ErroCivil::SecoesSeCruzam);
         assert!((e.outra_estaca.unwrap().metros() - 10.0).abs() < 1e-12);
         // na ordem certa, nenhum triângulo invertido: 2 lados × 2 segmentos × 2 = 8
         let s = [secao_em(0.0, 0.0, 0.0, 0.0), secao_em(10.0, 0.0, 10.0, 0.0)];
-        let (pts, nulos) = triangular(&s).unwrap();
+        let (pts, nulos) = triangular(&s, &[], &tipo).unwrap();
         assert_eq!(pts.len() / 3 + nulos, 8);
+    }
+
+    /// Seção-tipo de `secao_em` (sem bermas, talude 1 no solo): os mesmos taludes dos testes.
+    fn tipo_de_teste() -> SecaoTipoCanal {
+        let lado = ParametrosLado {
+            talude_rocha: Talude::novo(0.5, TipoTalude::Corte, Material::Rocha).unwrap(),
+            bermas_rocha: Bermas::NENHUMA,
+            largura_transicao: 0.0,
+            talude_solo: Talude::novo(1.0, TipoTalude::Corte, Material::Solo).unwrap(),
+            bermas_solo: Bermas::NENHUMA,
+            talude_aterro: Talude::novo(2.0, TipoTalude::Aterro, Material::Solo).unwrap(),
+        };
+        SecaoTipoCanal::nova(4.0, lado, lado, None, 200.0).unwrap()
+    }
+
+    #[test]
+    fn busca_de_extras_que_falha_na_1a_sondagem_deixa_o_par_sem_extras() {
+        // F1: a closure falha logo na 1ª sondagem: o par fica sem extras e o aviso leva as duas
+        // estacas do par (0 e 10).
+        // s1 tem berma de solo (rótulos diferentes de s0): a busca precisa sondar.
+        let s0 = secao_em(0.0, 0.0, 0.0, 0.0);
+        let l = ParametrosLado {
+            talude_rocha: Talude::novo(0.5, TipoTalude::Corte, Material::Rocha).unwrap(),
+            bermas_rocha: Bermas::NENHUMA,
+            largura_transicao: 0.0,
+            talude_solo: Talude::novo(1.0, TipoTalude::Corte, Material::Solo).unwrap(),
+            bermas_solo: Bermas {
+                altura: 2.0,
+                largura: 1.0,
+            },
+            talude_aterro: Talude::novo(2.0, TipoTalude::Aterro, Material::Solo).unwrap(),
+        };
+        let com_berma = SecaoTipoCanal::nova(4.0, l, l, None, 200.0).unwrap();
+        let perfil_plano = PerfilTransversal::novo(
+            vec![Ponto2::novo(-300.0, 5.0), Ponto2::novo(300.0, 5.0)],
+            vec![],
+        )
+        .unwrap();
+        let s1 = SecaoNoCorredor {
+            estaca: Estaca(10.0),
+            ponto: Ponto2::novo(0.0, 10.0),
+            azimute: 0.0,
+            cota_fundo: 0.0,
+            secao: com_berma.montar(&perfil_plano, 0.0).unwrap(),
+        };
+        let tipo = tipo_de_teste();
+        let mut falha = |_m: f64| -> Option<SecaoNoCorredor> { None };
+        let r = extras_do_par(&s0, &s1, &tipo, &mut falha);
+        let (e, o) = match r {
+            Err(AvisoCorredor::LigacaoSemSecoesExtras {
+                estaca,
+                outra_estaca,
+            }) => (estaca.metros(), outra_estaca.metros()),
+            _ => (f64::NAN, f64::NAN),
+        };
+        assert!(
+            (e - 0.0).abs() <= 1e-12 && (o - 10.0).abs() <= 1e-12,
+            "{e} {o}"
+        );
+    }
+
+    #[test]
+    fn assinatura_leva_o_numero_de_vertices() {
+        // Mesma sequência de rótulos, uma linha com um vértice a mais no meio de um trecho
+        // reto: as assinaturas diferem só pelo número de vértices (o defeito do briefing).
+        let tipo = tipo_de_teste();
+        let reta = |pts: &[(f64, f64)]| -> Vec<Ponto3> {
+            pts.iter().map(|&(x, z)| Ponto3::novo(x, 0.0, z)).collect()
+        };
+        let curta = reta(&[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]);
+        let longa = reta(&[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (2.0, 2.0)]);
+        let (ca, na) = assinatura(&curta, tipo.lado(Lado::Direito));
+        let (cb, nb) = assinatura(&longa, tipo.lado(Lado::Direito));
+        assert!(ca == cb, "rótulos iguais");
+        assert!(na != nb, "o número de vértices entra na assinatura");
     }
 
     #[test]
@@ -927,5 +1317,102 @@ mod testes {
         assert!(quadrilateros_se_tocam(&q(0.0, 0.0), &q(1.0, 1.0)));
         assert!(!quadrilateros_se_tocam(&q(0.0, 0.0), &q(3.0, 0.0)));
         assert!(!dentro(Ponto2::novo(5.0, 1.0), &q(0.0, 0.0)));
+    }
+
+    #[test]
+    fn busca_que_nao_alcanca_o_alvo_sai_pelo_limite_e_marca_incompleta() {
+        // D2: a assinatura muda a cada milímetro de estaca (a linha ganha um vértice por milímetro,
+        // até 500), e o alvo tem um número de vértices que nunca aparece. Cada passo avança pelo
+        // menos 1 mm, então a busca não chega a `e1` e tem de sair pelo limite, dizendo que não
+        // completou, com duas estacas por passo (lo e R+).
+        let tipo = tipo_de_teste();
+        let talude = tipo.lado(Lado::Direito);
+        let reta = |n: usize| -> Vec<Ponto3> {
+            (0..n).map(|i| Ponto3::novo(0.0, 0.0, i as f64)).collect()
+        };
+        let e0 = 10.0;
+        let mut sonda = |m: f64| -> Option<(Vec<Ponto3>, Regime)> {
+            let degraus = ((m - e0) / tol::DEGRAU_TIN).floor().clamp(0.0, 500.0) as usize;
+            Some((reta(3 + degraus), Regime::Solo))
+        };
+        let alvo: Assinatura = ((Vec::new(), usize::MAX), Regime::Solo);
+        let busca = busca_extras_lado(
+            e0,
+            210.0,
+            (reta(3), Regime::Solo),
+            &alvo,
+            talude,
+            &mut sonda,
+        )
+        .unwrap();
+        assert!(!busca.completa, "a busca devia parar no limite");
+        assert_eq!(busca.extras.len(), 2 * LIMITE_EXTRAS_POR_PAR);
+    }
+
+    #[test]
+    fn busca_que_chega_perto_de_e1_sem_alcancar_o_alvo_conta_como_completa() {
+        // A assinatura só muda a 0,5 mm do fim do par (e1 = 210). O R- fica ali e o R+ passa de
+        // e1 − tol::DEGRAU_TIN: a busca termina aí, e a ligação é completa (a seção de e1 cabe no
+        // último lance, a 1 mm). Sai uma só extra (o R-), e nenhum aviso de incompleta.
+        let tipo = tipo_de_teste();
+        let talude = tipo.lado(Lado::Direito);
+        let reta = |n: usize| -> Vec<Ponto3> {
+            (0..n).map(|i| Ponto3::novo(0.0, 0.0, i as f64)).collect()
+        };
+        let (e0, e1) = (10.0, 210.0);
+        let mut sonda = |m: f64| -> Option<(Vec<Ponto3>, Regime)> {
+            let n = if m >= e1 - 0.0005 { 4 } else { 3 };
+            Some((reta(n), Regime::Solo))
+        };
+        let alvo: Assinatura = ((Vec::new(), 4), Regime::Solo);
+        let busca =
+            busca_extras_lado(e0, e1, (reta(3), Regime::Solo), &alvo, talude, &mut sonda).unwrap();
+        assert!(
+            busca.completa,
+            "a busca perto de e1 devia contar como completa"
+        );
+        assert_eq!(busca.extras.len(), 1, "extras: {:?}", busca.extras);
+        assert!(
+            (busca.extras[0] - (e1 - 0.0005)).abs() <= 2.0 * tol::DEGRAU_TIN,
+            "{:?}",
+            busca.extras
+        );
+    }
+
+    #[test]
+    fn limite_fixa_64_trocas_por_lado() {
+        // E8: a assinatura do lado (número de vértices) muda a cada 2 m a partir de e0 e para de
+        // mudar depois de `trocas` trocas, quando fica igual à de `alvo`. Com 64 trocas a busca
+        // chega ao alvo logo depois do laço e não avisa; com 65 o laço sai pelo limite com a
+        // assinatura ainda diferente, e a busca fica incompleta (é o que vira `LigacaoIncompleta`).
+        let tipo = tipo_de_teste();
+        let talude = tipo.lado(Lado::Direito);
+        let reta = |n: usize| -> Vec<Ponto3> {
+            (0..n).map(|i| Ponto3::novo(0.0, 0.0, i as f64)).collect()
+        };
+        let e0 = 10.0;
+        let rodar = |trocas: usize| -> BuscaExtras {
+            let mut sonda = |m: f64| -> Option<(Vec<Ponto3>, Regime)> {
+                let degraus = ((m - e0) / 2.0).floor().clamp(0.0, trocas as f64) as usize;
+                Some((reta(3 + degraus), Regime::Solo))
+            };
+            let alvo = assinatura_completa(&reta(3 + trocas), talude, Regime::Solo);
+            busca_extras_lado(
+                e0,
+                210.0,
+                (reta(3), Regime::Solo),
+                &alvo,
+                talude,
+                &mut sonda,
+            )
+            .unwrap()
+        };
+        // Os números são literais de propósito: com a constante trocada, o teste tem de falhar.
+        let com_64 = rodar(64);
+        assert!(com_64.completa, "64 trocas devem chegar ao alvo, sem aviso");
+        assert_eq!(com_64.extras.len(), 2 * 64);
+        let com_65 = rodar(65);
+        assert!(!com_65.completa, "65 trocas devem sair pelo limite");
+        assert_eq!(com_65.extras.len(), 2 * 64);
     }
 }

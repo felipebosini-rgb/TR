@@ -394,17 +394,12 @@ fn corredor_com_revestimento_cunha_na_superficie() {
 
 #[test]
 fn ligacao_entre_secoes_com_numero_de_bermas_diferente() {
-    // Terreno z = 3 + 0,4·y. Bermas a cada 4 m com 2 m. Lado direito:
-    // estaca 0 (T = 3): A = a0 (0;0;0), a1 (2;0;0), a2 (5;0;3); comprimentos 2 e 3√2,
-    //   relativas 0; 0,32037; 1.
-    // estaca 10 (T = 7): B = b0 (0;10;0), b1 (2;10;0), b2 (6;10;4), b3 (8;10;4), b4 (11;10;7);
-    //   comprimentos 2, 4√2, 2, 3√2 (total 13,8995), relativas 0; 0,14389; 0,55087;
-    //   0,69477; 1.
-    // Avanço pela menor relativa: B (a0 b1 b0), A (a0 a1 b1), B (a1 b2 b1), B (a1 b3 b2),
-    // empate 1 = 1 → A (a1 a2 b3), B (a2 b4 b3).
-    // O ponto (6,5; 9,5) cai no triângulo a1 b2 b3, plano z = 0,4·y → cota 3,8.
-    // (Com distâncias absolutas, A acaba em 6,24 < 7,66 e B faz leque em a2: o ponto cairia
-    // em a2 b2 b3, plano z = 3 + 0,1·y → 3,95.)
+    // Terreno z = 3 + 0,4·y, bermas de solo de 4 m de altura e 2 m de largura, talude 1 (H:V),
+    // fundo de 4 m. Na estaca 9,5 o terreno está na cota 6,8 (T = 6,8). Pelo talude, a berma de
+    // cota 4 vai de x = 6 a 8 m do eixo, e a superfície do talude sobe de 8 a 10,8 m (T = 6,8
+    // aflora em x = 10,8 m). O ponto (6,5; 9,5) cai nessa berma: cota 4,0. (Antes, ligando pela
+    // fração do comprimento, a seção da estaca 0 com 3 vértices fazia o ponto cair no talude,
+    // 3,8.) A ligação lance a lance põe o ponto na berma, que é a cota certa.
     let terreno = grade(&[-300.0, 300.0], &[-50.0, 150.0], |_, y| 3.0 + 0.4 * y);
     let mut l = lado(1.0);
     l.bermas_solo = Bermas {
@@ -430,7 +425,7 @@ fn ligacao_entre_secoes_com_numero_de_bermas_diferente() {
         5
     );
     let z = c.escavacao().cota(Ponto2::novo(6.5, 9.5)).unwrap();
-    assert!((z - 3.8).abs() < 1e-9, "cota {z}");
+    assert!((z - 4.0).abs() < 1e-9, "cota {z}");
 }
 
 #[test]

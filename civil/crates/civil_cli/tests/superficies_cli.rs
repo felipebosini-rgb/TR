@@ -59,13 +59,25 @@ fn sintetico_superficies_csv_e_avisos_fixos() {
     let saida = executar(&["superficies".to_owned(), caminho_dados("sintetico.txt")]);
     assert_eq!(saida.codigo, 0, "{}", saida.stderr);
     conferir_ou_gravar("esperado_superficies.csv", &saida.stdout);
-    // Os dois avisos de diferença entre métodos, com vírgula decimal.
+    // Rodada 2 (ligação lance a lance do canal). Oráculo do main, com estacas a cada 0,2 m: corte
+    // total 18009,519 e rocha 5604,136. Agora: corte total TIN bruto 17987,623 (−0,12%, pelas cordas
+    // da curva; antes 18400,037, +2,17%), rocha 5596,017 (−0,145%), aterro 0,142 (antes 0,416).
+    assert_eq!(linha(&saida.stdout, "corte_total")[2], "17987,623");
+    assert_eq!(linha(&saida.stdout, "corte_rocha")[2], "5596,017");
+    assert_eq!(linha(&saida.stdout, "aterro")[2], "0,142");
+    // Os avisos de diferença entre métodos, com vírgula decimal. Com o limite de 0,5%
+    // (`tol::RELATIVA_METODOS`), a rocha (−0,464%) não avisa mais; o solo (−2,306%) avisa.
     for aviso in [
-        "aviso: corte total: entre superfícies (descontado) difere da semissoma em 0,513%",
-        "aviso: corte em rocha: entre superfícies (descontado) difere da semissoma em 1,591%",
+        "aviso: corte total: entre superfícies (descontado) difere da semissoma em -1,741%",
+        "aviso: corte em solo: entre superfícies (descontado) difere da semissoma em -2,306%",
     ] {
         assert!(saida.stderr.lines().any(|l| l == aviso), "{}", saida.stderr);
     }
+    assert!(
+        !saida.stderr.contains("corte em rocha: entre superfícies"),
+        "{}",
+        saida.stderr
+    );
     // Semissoma nula em aterro não avisa mais por 0,416 m³ (regra do limite, item 5).
     assert!(
         !saida.stderr.contains("aterro: semissoma nula"),
@@ -80,6 +92,9 @@ fn aterro_sem_rocha_um_so_aviso_e_corte_exato() {
     // (1/0,08)·∫₀⁶ (4h + h²) dh = 12,5·144 = 1800 m³, exato, e o tin_bruto do corte total é
     // esse. O stderr inteiro é conferido, texto por texto: nove avisos, e o de falta de rocha
     // sai uma vez só (vem do corredor, não do volume).
+    // Aterro: a TIN dá 166,667 m³ e a semissoma 198,400 m³: (166,667 − 198,400)/198,400 = −15,995%.
+    // O valor antigo, 169,067 m³ (−14,785%), era o defeito da ligação entre seções com número de
+    // bermas diferente; com estacas a cada 1 m o main dá 166,667. Faixa aceita: −15,995 ±0,002.
     let saida = executar(&["superficies".to_owned(), caminho_dados("aterro.txt")]);
     assert_eq!(saida.codigo, 0, "{}", saida.stderr);
     assert_eq!(
@@ -92,7 +107,7 @@ aviso: estaca E 5+0,000: margem sem contenção (lado direito)\n\
 aviso: sem revestimento: área de revestimento nula\n\
 aviso: corte total: entre superfícies (descontado) difere da semissoma em -2,089%\n\
 aviso: corte em solo: entre superfícies (descontado) difere da semissoma em -2,089%\n\
-aviso: aterro: entre superfícies (descontado) difere da semissoma em -14,785%\n"
+aviso: aterro: entre superfícies (descontado) difere da semissoma em -15,995%\n"
     );
     assert_eq!(linha(&saida.stdout, "corte_total")[2], "1800,000");
 }

@@ -65,6 +65,9 @@ pub const FORMA_TRIANGULO: f64 = 1e-12;
 /// Folga adimensional das coordenadas baricêntricas ao localizar um ponto num triângulo da sopa
 /// (cota de vértice novo de cruzamento e centróide das faces da malha refeita).
 pub const FOLGA_BARICENTRICA: f64 = 1e-9;
+/// Precisão da bissecção de uma estaca extra da ligação lance a lance do corredor, em metros de
+/// estaca: o R- e o R+ de uma troca de assinatura ficam a até 1e-9 m um do outro.
+pub const PRECISAO_ESTACA_EXTRA: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

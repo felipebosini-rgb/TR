@@ -8,7 +8,9 @@ use civil_base::{
 };
 use civil_superficie::{AvisosEnvoltoria, Superficie, Tin, envoltoria_inferior};
 
-use crate::corredor::{afastar_degraus, ligar};
+#[cfg(test)]
+use crate::corredor::ligar;
+use crate::corredor::{afastar_degraus, ligar_por_lance_lado};
 use crate::geometria::{Curva, area_orientada, minimo, segmentos_se_tocam};
 use crate::montagem::{AvisoLado, Regime, montar_lado};
 use crate::parametros::{Lado, ParametrosLado};
@@ -693,12 +695,12 @@ const TOL_COTA_LANCE: f64 = 0.001;
 /// Rótulo de um vértice interno de um raio, que é crista ou pé. `hv_a` e `hv_b` são o H:V dos
 /// trechos antes e depois do vértice (`None` = plano).
 #[derive(Debug, Clone, Copy)]
-struct RotuloRaio {
-    tipo: TipoLinhaDeLance,
-    material: Material,
-    ordinal: usize,
+pub(crate) struct RotuloRaio {
+    pub(crate) tipo: TipoLinhaDeLance,
+    pub(crate) material: Material,
+    pub(crate) ordinal: usize,
     /// Posição do vértice na linha do raio.
-    indice: usize,
+    pub(crate) indice: usize,
     ponto: Ponto3,
     hv_a: Option<f64>,
     hv_b: Option<f64>,
@@ -713,7 +715,7 @@ struct VerticeLance {
 }
 
 /// Chave de um lance dentro do patamar: tipo, material e ordinal.
-type ChaveLance = (TipoLinhaDeLance, Material, usize);
+pub(crate) type ChaveLance = (TipoLinhaDeLance, Material, usize);
 /// Chave de ordenação da saída: patamar, tipo, material, ordinal e posição na sequência.
 type ChaveDeSaida = (usize, u8, u8, usize, usize);
 
@@ -773,7 +775,7 @@ fn material_do_lance(hv: f64, talude: &ParametrosLado) -> Material {
 }
 
 /// Rótulos de crista e de pé de um raio (regra 3). O primeiro e o último vértice nunca são rótulo.
-fn rotulos_do_raio(linha: &[Ponto3], talude: &ParametrosLado) -> Vec<RotuloRaio> {
+pub(crate) fn rotulos_do_raio(linha: &[Ponto3], talude: &ParametrosLado) -> Vec<RotuloRaio> {
     let trechos: Vec<Option<f64>> = linha
         .windows(2)
         .map(|par| match par {
@@ -1167,47 +1169,7 @@ fn pode_podar(a: &[Ponto3], b: &[Ponto3], talude: &ParametrosLado) -> bool {
 /// pedaço. Depois do último rótulo comum, o lance seguinte e as sobras viram leque. Raio vazio
 /// de um dos lados não liga nada.
 fn ligar_por_lance(a: &[Ponto3], b: &[Ponto3], talude: &ParametrosLado) -> Vec<[Ponto3; 3]> {
-    if a.is_empty() || b.is_empty() {
-        return Vec::new();
-    }
-    let ra = rotulos_do_raio(a, talude);
-    let rb = rotulos_do_raio(b, talude);
-    let comuns = ra
-        .iter()
-        .zip(rb.iter())
-        .take_while(|(x, y)| (x.tipo, x.material, x.ordinal) == (y.tipo, y.material, y.ordinal))
-        .count();
-    let mut tris = Vec::new();
-    let (mut ia, mut ib) = (0_usize, 0_usize);
-    for c in 0..comuns {
-        let (Some(x), Some(y)) = (ra.get(c), rb.get(c)) else {
-            break;
-        };
-        tris.extend(ligar(
-            a.get(ia..=x.indice).unwrap_or_default(),
-            b.get(ib..=y.indice).unwrap_or_default(),
-            Lado::Direito,
-        ));
-        ia = x.indice;
-        ib = y.indice;
-    }
-    let ka = ra
-        .get(comuns)
-        .map_or(a.len().saturating_sub(1), |r| r.indice);
-    let kb = rb
-        .get(comuns)
-        .map_or(b.len().saturating_sub(1), |r| r.indice);
-    tris.extend(ligar(
-        a.get(ia..=ka).unwrap_or_default(),
-        b.get(ib..=kb).unwrap_or_default(),
-        Lado::Direito,
-    ));
-    tris.extend(ligar(
-        a.get(ka..).unwrap_or_default(),
-        b.get(kb..).unwrap_or_default(),
-        Lado::Direito,
-    ));
-    tris
+    ligar_por_lance_lado(a, b, talude, Lado::Direito)
 }
 
 /// Parâmetro em que a chave `chave` aflora ou some entre `t0` e `t1` (bisseção que para quando o

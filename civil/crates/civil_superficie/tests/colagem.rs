@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use civil_base::{ErroCivil, Origem, Ponto2, Ponto3, tol};
-use civil_superficie::{AvisosTin, Superficie, Tin, colar, integrar};
+use civil_superficie::{AvisosTin, Superficie, Tin, colar, integrar, tin_conforme};
 
 fn origem(x: f64, y: f64) -> Origem {
     Origem::nova(Ponto2::novo(x, y)).unwrap()
@@ -559,4 +559,56 @@ fn x7_base_sobreposta_conta_cruzamentos_alem_das_particoes() {
     let (esc, _) = Tin::de_triangulos(o, &e, &[[0, 1, 2]]).unwrap();
     let (_tf, av) = colar(&base, &esc).unwrap();
     assert_eq!(av.juncoes_resolvidas, 4, "{av:?}");
+}
+
+/// `tin_conforme` (sem degrau) mantém a cota de um vértice que cai no interior de uma aresta de
+/// outro triângulo (junção em T). Aqui o vértice V = (5; 0) tem cota 3 e a aresta AB, em y = 0,
+/// tem cota 0: V continua com 3. Com o degrau da envoltória, V tomaria a cota da aresta.
+#[test]
+fn tin_conforme_junção_em_t_mantem_a_cota_do_vertice() {
+    let tri = [
+        [
+            Ponto3::novo(0.0, 0.0, 0.0),
+            Ponto3::novo(10.0, 0.0, 0.0),
+            Ponto3::novo(0.0, 10.0, 0.0),
+        ],
+        [
+            Ponto3::novo(5.0, 0.0, 3.0),
+            Ponto3::novo(5.0, -5.0, 3.0),
+            Ponto3::novo(8.0, -5.0, 3.0),
+        ],
+    ];
+    let (t, _) = tin_conforme(origem(0.0, 0.0), &tri).unwrap();
+    let cotas: Vec<f64> = t
+        .triangulos()
+        .flatten()
+        .filter(|p| (p.x - 5.0).abs() < 1e-9 && p.y.abs() < 1e-9)
+        .map(|p| p.z)
+        .collect();
+    assert!(!cotas.is_empty(), "o vértice de junção sumiu");
+    assert!(
+        cotas.iter().all(|z| (z - 3.0).abs() < 1e-9),
+        "cotas do vértice: {cotas:?}"
+    );
+}
+
+/// `tin_conforme` conta como degenerado (em `AvisosTin::triangulos_degenerados`) o triângulo
+/// colinear, que tem área nula; o outro triângulo fica.
+#[test]
+fn tin_conforme_conta_triangulo_colinear_como_degenerado() {
+    let tri = [
+        [
+            Ponto3::novo(0.0, 0.0, 0.0),
+            Ponto3::novo(10.0, 0.0, 0.0),
+            Ponto3::novo(0.0, 10.0, 0.0),
+        ],
+        [
+            Ponto3::novo(20.0, 0.0, 0.0),
+            Ponto3::novo(30.0, 0.0, 0.0),
+            Ponto3::novo(40.0, 0.0, 0.0),
+        ],
+    ];
+    let (t, avisos) = tin_conforme(origem(0.0, 0.0), &tri).unwrap();
+    assert_eq!(avisos.triangulos_degenerados, 1);
+    assert_eq!(t.numero_de_triangulos(), 1);
 }
