@@ -150,6 +150,22 @@ pub fn colar(base: &Tin, sobre: &Tin) -> Result<(Tin, AvisosColagem), ErroCivil>
     Ok((tin, avisos))
 }
 
+/// Malha conforme de uma sopa de triângulos (o corredor de escavação): refaz a malha com
+/// `soldar_e_conformar`, sem o degrau da envoltória, e devolve a [`Tin`] com os avisos de
+/// descarte. A carga comum ([`Tin::de_triangulos`]) recusa dois pontos na mesma planta e a malha
+/// não conforme (junção em T); as estacas extras do corredor deixam pontos a 1e-10 m, então a
+/// sopa passa por aqui.
+///
+/// Os triângulos `tri` devem estar em coordenada local relativa a `origem`, que é a origem da TIN.
+/// A malha pode ter faixas de 1 mm (gradiente até ~8e5) e triângulos abaixo de `tol::AREA`, que o
+/// leitor de LandXML do civil descarta (`Tin::de_triangulos`, área < `tol::AREA`); a base aceita,
+/// pela regra relativa. Quem reimporta a superfície pelo civil perde esses triângulos.
+/// Erros: os de `soldar_e_conformar` (vértice não finito, sopa vazia ou degenerada).
+pub fn tin_conforme(origem: Origem, tri: &[[Ponto3; 3]]) -> Result<(Tin, AvisosTin), ErroCivil> {
+    let (tin, avisos, _malha) = soldar_e_conformar(origem, tri, false)?;
+    Ok((tin, avisos))
+}
+
 /// Refaz a malha da sopa (`malha::refazer_malha`) e a devolve como [`Tin`], com os avisos da malha
 /// para quem monta os contadores. Os contadores que a exportação lê são calculados por quem chama:
 /// `juncoes_resolvidas` são as quebras partidas mais os vértices de cruzamento; `juncoes_restantes`

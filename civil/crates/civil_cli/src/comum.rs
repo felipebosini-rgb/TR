@@ -410,6 +410,37 @@ pub(crate) fn aviso_do_eixo(a: &AvisoEixo, comprimento: f64) -> String {
     }
 }
 
+/// Texto de um aviso do corredor, com as estacas no formato do projeto (`E 12+7,350`), como os
+/// demais avisos com estaca (`ligar` e os de superfície, sem `Display` com metros).
+pub(crate) fn aviso_do_corredor(a: &AvisoCorredor, comprimento: f64) -> String {
+    match a {
+        AvisoCorredor::CunhaNaSuperficie { estaca, lado, area } => format!(
+            "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do \
+             revestimento ({lado}); a semissoma usa a área da seção",
+            estaca_texto(*estaca, comprimento),
+            fixo(*area, CASAS_FINAS)
+        ),
+        AvisoCorredor::LigacaoSemSecoesExtras {
+            estaca,
+            outra_estaca,
+        } => format!(
+            "ligação sem seções extras entre as estacas {} e {} (seção intermediária não fechou)",
+            estaca_texto(*estaca, comprimento),
+            estaca_texto(*outra_estaca, comprimento)
+        ),
+        AvisoCorredor::LigacaoIncompleta {
+            estaca,
+            outra_estaca,
+            lado,
+        } => format!(
+            "ligação incompleta entre as estacas {} e {} ({lado}): limite de seções extras atingido",
+            estaca_texto(*estaca, comprimento),
+            estaca_texto(*outra_estaca, comprimento)
+        ),
+        _ => a.to_string(),
+    }
+}
+
 pub(crate) fn aviso_da_superficie(nome: &str, a: &AvisosTin) -> Option<String> {
     let total = a.faces_com_indice_inexistente + a.triangulos_degenerados + a.faces_reorientadas;
     (total > 0).then(|| {
@@ -677,15 +708,7 @@ pub(crate) fn calcular_com(projeto: &Projeto, entrada: &Entrada) -> Result<Calcu
         avisos_de_acesso(projeto, &entrada.eixo, &entrada.perfil, &mut avisos);
     }
     for a in corredor.avisos() {
-        avisos.push(match a {
-            AvisoCorredor::CunhaNaSuperficie { estaca, lado, area } => format!(
-                "estaca {}: superfície de escavação com cunha de {} m² sobre o topo do \
-                 revestimento ({lado}); a semissoma usa a área da seção",
-                estaca_texto(*estaca, projeto.comprimento_estaca),
-                fixo(*area, CASAS_FINAS)
-            ),
-            _ => a.to_string(),
-        });
+        avisos.push(aviso_do_corredor(a, projeto.comprimento_estaca));
     }
     Ok(Calculo {
         corredor,
@@ -736,5 +759,36 @@ fn avisos_de_acesso(
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use civil_secao::Lado;
+
+    #[test]
+    fn avisos_de_ligacao_saem_com_as_estacas_no_formato_do_projeto() {
+        // Comprimento de 20 m: 10 m é `E 0+10,000` e 510 m é `E 25+10,000`.
+        let (e, o) = (Estaca(10.0), Estaca(510.0));
+        let incompleta = AvisoCorredor::LigacaoIncompleta {
+            estaca: e,
+            outra_estaca: o,
+            lado: Lado::Esquerdo,
+        };
+        assert_eq!(
+            aviso_do_corredor(&incompleta, 20.0),
+            "ligação incompleta entre as estacas E 0+10,000 e E 25+10,000 (lado esquerdo): \
+             limite de seções extras atingido"
+        );
+        let sem_secoes = AvisoCorredor::LigacaoSemSecoesExtras {
+            estaca: e,
+            outra_estaca: o,
+        };
+        assert_eq!(
+            aviso_do_corredor(&sem_secoes, 20.0),
+            "ligação sem seções extras entre as estacas E 0+10,000 e E 25+10,000 \
+             (seção intermediária não fechou)"
+        );
     }
 }

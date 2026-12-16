@@ -137,10 +137,84 @@ medindo pelo laço:
 - Para cada estaca: ponto e azimute do eixo, cota do perfil, corte do terreno (o trecho
   que contém o eixo) e da rocha (todos os trechos; a rocha pode ter outra origem) na
   normal ao eixo, de −faixa a +faixa.
-- Ligação entre seções vizinhas por lado, entre as linhas de superfície (do eixo para
-  fora), **avançando sempre na linha cujo próximo vértice tem a menor distância acumulada
-  relativa** (empate: a seção de menor estaca). Triângulo com área em planta até
+- **Ligação lance a lance** entre seções vizinhas, por lado, entre as linhas de superfície
+  (do eixo para fora). Cada linha é dividida em lances pelos **rótulos de crista e pé**
+  (`cava::rotulos_do_raio`, o mesmo da cava); os rótulos comuns às duas seções fecham os lances,
+  e depois do último rótulo comum o lance seguinte e as sobras viram leque
+  (`corredor::ligar_por_lance_lado`). Dentro de um lance, `ligar` avança pela distância
+  acumulada relativa (empate: a seção de menor estaca). Triângulo com área em planta até
   `tol::AREA` (paredes verticais) é descartado e contado.
+- **Assinatura** de um lado na ligação: as chaves (tipo, material, ordinal) dos rótulos, o
+  **número de vértices** da linha e o **regime** com que o lado começa na borda do fundo
+  (`SecaoCalculada::regime`). Sem o número, a rocha que surge no fundo e a berma de rocha que
+  encosta no topo da rocha passam sem extra e a superfície afunda até 1,95 m. Sem o regime, a
+  seção pode mudar de forma com a mesma assinatura: a berma de transição de 2 m aparece de uma vez
+  quando a borda do fundo entra na rocha, e é exatamente quando o regime vira `Rocha`. No C4 com
+  revestimento a troca de assinatura vinha 0,15 mm depois dessa mudança, e o desvio local chegava a
+  2,0 m; com o regime na assinatura, o mesmo caso dá 0,0037 m contra as seções densas.
+- **Linha monótona** (`corredor::monotona`, só na TIN do corredor): depois de `afastar_degraus`, o
+  afastamento não volta, `x_i = max(x_i, x_{i−1})`. O terreno pode cortar o talude a ~1e-5 m abaixo
+  do topo do revestimento, e a montagem então volta a linha até 1e-4 m; a bissecção cai nesses
+  pontos de propósito, e o triângulo saía invertido (`SecoesSeCruzam` com o main calculando). Caso
+  de regressão: o 108 da revisão (eixo reto, estacas 185 e 210, revestimento).
+- **Estacas extras** (`corredor::busca_extras_lado`): onde a assinatura de duas seções vizinhas
+  difere, uma bissecção (precisão `tol::PRECISAO_ESTACA_EXTRA` = 1e-9 m de estaca, até
+  `LIMITE_EXTRAS_POR_PAR` = 64 **trocas** por par e lado) acha a estaca em que a assinatura muda (R-, a última
+  com a assinatura antiga) e um degrau à frente (R+, a primeira com a nova), até as assinaturas
+  baterem. As extras valem para os **dois lados** do par: sem isso, em curva, os eixos dos lados
+  divergem e a TIN se sobrepõe. Se uma sondagem falha (a seção não se calcula), o par inteiro fica
+  sem extras e sai `AvisoCorredor::LigacaoSemSecoesExtras { estaca, outra_estaca }`; o aviso não
+  impede o cálculo.
+- **Limite de extras**: `LIMITE_EXTRAS_POR_PAR` conta **trocas de assinatura por lado**, não
+  estacas: cada troca põe duas extras (R- e R+), então são até 64 trocas, 128 estacas extras por lado
+  e 256 por par. Se a busca de um lado chega a esse limite sem alcançar a assinatura da estaca
+  seguinte, o par fica com as extras achadas até ali e sai
+  `AvisoCorredor::LigacaoIncompleta { estaca, outra_estaca, lado }` (Display: "ligação incompleta
+  entre as estacas … ({lado}): limite de seções extras atingido"). Com 64 trocas, a busca que chega
+  ao alvo logo depois do laço não avisa; com 65, avisa (teste unitário `limite_fixa_64_trocas_por_lado`).
+  Com o limite antigo de 32, o C7 (rocha e revestimento) só com as estacas 10 e 210 perdia 2,7 m³
+  sem aviso; com 64, o mesmo caso dá 25662,910 contra 25662,912 do passo de 20 m, sem aviso. Um par
+  de 500 m (estacas 10 e 510; rocha em onda com revestimento sobre terreno ondulado, grade de 10 m)
+  bate no limite nos dois lados e sai um aviso por lado (teste `e2_ligacao_que_bate_no_limite…`).
+  Na CLI os avisos de ligação saem com as estacas no formato do projeto (`E 0+10,000`).
+- **Limitações conhecidas**:
+  - (a) **A→B→A não é pego.** A bissecção acha uma troca de assinatura por vez, e a busca para quando
+    a assinatura atual já é a da estaca seguinte. Um padrão que vai e volta dentro de um par (topo da
+    rocha oscilando em torno do fundo) pode passar sem extra. Medido pelo revisor: desvio de 0,30 a
+    0,44 m em 5 de 177 casos retos com rocha sob revestimento; num eixo de 2 km com o topo da rocha
+    oscilando em torno do fundo e estacas de 20 m, volume +0,19% (o main +0,15%). Assinatura igual não
+    quer dizer geometria igual: uma lombada de rocha muda a forma da seção sem trocar a assinatura. Em
+    lombadas de rocha que cabem dentro de um par, o desvio local chega a 3 m, da ordem do erro sem
+    estacas extras. Nesses pares o resultado pode ficar pior que o da ligação antiga (medido: 2 de 54
+    lombadas, até +1,06 m), e o volume da TIN tende a sair para mais (até +2,4% num trecho de 40 m).
+    Onde a ligação antiga acerta (≤ 6 cm), esta também acerta. Estacas regulares mais curtas na região
+    resolvem. Uma varredura de 1 m (rodada 4) reduz a maioria dos desvios, mas não fecha a classe
+    (máximo de 0,93 m), piora alguns pares, custa +66% de tempo e mudou a escavação em curva (testes
+    c5 e c7 da CLI); não está no fonte e ficou para uma parte de refinamento adaptativo.
+  - (b) **Corda em curva** com talude de rocha íngreme: 1,4 a 4 m no exemplo da revisão 1 (já existia).
+  - (c) **Canto do fundo em aterro com revestimento**: ~6 cm, até 13 cm, igual ao main (a borda do
+    fundo e o canto do revestimento não são rótulos fixos do lance; já existia).
+  - (d) **Pares longos** ficam imprecisos mesmo sem aviso: 2 km com passo de 100 m dá +2% de volume (rocha rasa e ruidosa com o topo perto do fundo).
+  - (e) **Agulhas e leitor de LandXML**: ver "Faixas de 1 mm" abaixo.
+- **Não se descarta extra por proximidade** (`extras_do_par`): sai só a repetida exata (mesmos
+  bits) entre si ou igual à estaca do par. Um R- perto da estaca seguinte é o último ponto antes da
+  mudança de assinatura; sem ele, o trecho anterior liga assinaturas diferentes (no C3 o volume
+  perde 2,6 m³). Os pontos a até 1e-7 m que sobram são soldados pela malha conforme.
+- **Estacas extras ficam só na superfície**: `Corredor::estacas_extras()` as lista (ordenadas, sem
+  repetição); não entram em `secoes()`, na semissoma, no desenho das seções nem no relatório.
+- **Faixas de 1 mm na superfície de escavação**: a costura entre duas assinaturas (e a berma de
+  transição que nasce) sai como faixa de 1 mm em planta, e o gradiente dessas faixas chega a ~8e5.
+  Elas geram também triângulos abaixo de `tol::AREA` (no exemplo, 273 de 3744, com área mínima
+  4,7e-9 m²). A base (regra relativa a 1e-12 · L²) aceita todos. O leitor de LandXML do civil
+  (`Tin::de_triangulos`, área < `tol::AREA`, `civil_superficie/src/tin.rs:167`) descarta esses
+  triângulos: a superfície relida tem menos faces que a exportada (3471 de 3744 no exemplo), com
+  buracos onde a cota fica sem valor. A superfície de escavação do corredor não deve voltar pelo
+  civil como terreno sem essa ressalva. `triangulos_nulos()` conta também as faixas de 1e-9 m que a
+  malha conforme descarta.
+- **Malha conforme**: a sopa de triângulos passa por `civil_superficie::tin_conforme` (solda de
+  planta `tol::SOLDA_PLANTA` = 1e-7 m e partição das junções em T; sem degrau, como na colagem),
+  e não por `Tin::de_triangulos`, que recusa dois pontos na mesma planta (as extras deixam pontos
+  a 1e-10 m).
 - A linha de superfície é a envoltória inferior de E (a TIN tem uma cota por ponto e não
   representa a reentrância do topo do revestimento). Se E termina dentro da reentrância, a
   linha sobe na vertical no ponto mais externo até o terreno nesse ponto (a superfície
@@ -171,6 +245,22 @@ medindo pelo laço:
   atrás da anterior). (a) e (b) usam grade uniforme sobre as caixas envolventes (célula =
   mediana do tamanho das peças, no mínimo 1/64 da maior): custo ~ n·(peças por célula), não
   n² (10 km a cada 1 m: milhões de testes de caixa, não 5e7 pares).
+
+- Testes do canal (`tests/canal_ligacao.rs`): C1 a C8 (volumes da tabela, com faixa de ±0,05 m³),
+  D1 (oráculo de campo: seções densas a 0,25 m como verdade, com filtro de parede: C1, C2 e C4 a
+  1e-3 m; C6 a 2e-3 m; C7 e C4R a 1e-2 m), D2 (curva, 0,20 a 0,25 m), a regressão do caso 108 da
+  revisão, o estresse curto de 30 casos fixos (os que o main calcula), D2 da ligação com duas
+  estacas (C7 sem aviso, 25662,910 contra 25662,912), M1 (malha conforme, sem junção em T nem pares a
+  menos de `SOLDA_PLANTA`; a junção em T usa grade de 1 m), E1 (40 extras no C1, ordenadas e sem
+  repetidas; E1 simétrico, gx = 0), S1 (sem bermas), F2 (falha da busca vira aviso) e E2 (o par de
+  500 m que bate no limite nos dois lados: dois avisos, com estaca, outra estaca, lado e texto).
+  Unitários de `corredor.rs`: uma busca que não alcança o alvo sai pelo limite e marca incompleta;
+  o limite fixa 64 trocas (64 não avisa, 65 avisa). Na CLI (`civil_cli/src/comum.rs`), o texto dos
+  avisos de ligação com a estaca no formato do projeto. Mutantes do canal: `ligar_por_lance_lado`
+  por `ligar`, assinatura sem vértices, extras só de um lado, `tin_conforme` por
+  `Tin::de_triangulos`, linha sem `monotona`, assinatura sem regime, limite de 32 sem aviso, aviso
+  nunca emitido, lado do aviso trocado, `calcular` descartando o aviso, limite de 40, texto da CLI
+  sem `estaca_texto`.
 
 ## O que só quem mexe aqui precisa saber
 - `ErroCivil` não carrega posição: `SecaoTipo::aplicar` devolve `ErroCivil`; o lado vem

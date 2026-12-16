@@ -44,7 +44,7 @@ mod tin;
 use civil_base::{Ponto2, Ponto3, Retangulo};
 
 pub use borda::bordas_externas;
-pub use colagem::{AvisosColagem, colar};
+pub use colagem::{AvisosColagem, colar, tin_conforme};
 pub use corte::Polilinha2;
 pub use envoltoria::{AvisosEnvoltoria, envoltoria_inferior};
 pub use integracao::{VolumesEntreSuperficies, integrar};
