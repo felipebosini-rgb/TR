@@ -17,7 +17,7 @@ use ocs_plugin_api::host::{
 use crate::cava_contorno::{PedidoCava, PegaContornos, contorno_da_polilinha};
 use crate::cava_desenho::{executar_pedido, tins_do_pedido};
 use crate::cava_janela::{
-    PENDENTE_CONTORNOS, contexto_da_janela, contornos, executar, pre_selecao,
+    PENDENTE_CONTORNOS, contexto_da_janela, contornos, executar, padroes, pre_selecao,
 };
 use crate::cava_registro::ler_cava;
 use crate::cava_testes::*;
@@ -396,6 +396,121 @@ fn i3_duas_rodadas_com_a_mesma_janela_sao_iguais() {
         .0
         .len();
     assert_eq!(n2, esperado, "a rodada não usou a flecha da janela");
+}
+
+// ───────────────────────────── Ângulo do leque pela janela ─────────────────────────────
+
+/// Como `grava_com`, mas com o ângulo do leque digitado no grupo «Malha».
+fn grava_com_angulo(h: &mut FakeHost, c: Cfg<'_>, angulo: &str) {
+    let ctx = contexto_da_janela(&*h, c.registro.map(str::to_owned), c.selecao).unwrap();
+    let pos = |n: &str| ctx.superficies.iter().position(|s| s == n).unwrap();
+    let t = pos(c.terreno);
+    let r = c.rocha.map_or(0, |n| pos(n) + 1);
+    let mut vals = com_taludes(
+        valores(c.nome, t, r, c.linhas, false),
+        c.talude_rocha,
+        c.flecha,
+    );
+    if let Some(DialogValue::Fields(m)) = vals.get_mut("malha") {
+        m.insert(
+            "angulo_leque".to_owned(),
+            DialogValue::Text(angulo.to_owned()),
+        );
+    }
+    guardar(&PENDENTE_CONTORNOS, Ok((vals, ctx)));
+    contornos(h);
+}
+
+/// O ângulo digitado na janela vai ao texto e volta na leitura da cava gravada.
+#[test]
+fn angulo_do_leque_digitado_na_janela_vai_ao_registro() {
+    let _t = trava();
+    let mut h = FakeHost::default();
+    terreno(&mut h);
+    let p = retangulo_com_arco(&mut h);
+    h.importa_superficie = true;
+    grava_com_angulo(&mut h, Cfg::nova("Cava 1", &[p]), "1,5");
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let def = ler_cava(&h, "CAVA_01").unwrap();
+    assert_eq!(def.parametros.angulo_leque.to_bits(), 1.5_f64.to_bits());
+    // Reabrir a cava gravada mostra 1,5 no campo (e não o padrão 3).
+    let ctx = contexto_da_janela(&h, Some("CAVA_01".to_owned()), &[]).unwrap();
+    let pad = padroes(&ctx);
+    let angulo = pad
+        .campos
+        .iter()
+        .find(|(c, _)| *c == "angulo_leque")
+        .map(|(_, v)| v.clone());
+    assert_eq!(angulo.as_deref(), Some("1,5"));
+}
+
+/// A flecha digitada na janela (0,2, não o padrão 0,05) volta ao campo ao reabrir a cava gravada.
+#[test]
+fn flecha_digitada_na_janela_volta_na_reabertura() {
+    let _t = trava();
+    let mut h = FakeHost::default();
+    terreno(&mut h);
+    let p = retangulo_com_arco(&mut h);
+    h.importa_superficie = true;
+    grava_com(
+        &mut h,
+        Cfg {
+            flecha: "0,2",
+            ..Cfg::nova("Cava 1", &[p])
+        },
+    );
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let ctx = contexto_da_janela(&h, Some("CAVA_01".to_owned()), &[]).unwrap();
+    let pad = padroes(&ctx);
+    let flecha = pad
+        .campos
+        .iter()
+        .find(|(c, _)| *c == "flecha")
+        .map(|(_, v)| v.clone());
+    assert_eq!(flecha.as_deref(), Some("0,2"));
+}
+
+/// Ângulo fora de (0, 45] graus é recusado pela janela, com o rótulo do campo na mensagem.
+#[test]
+fn angulo_do_leque_zero_na_janela_e_recusado_com_o_rotulo() {
+    let _t = trava();
+    let mut h = FakeHost::default();
+    terreno(&mut h);
+    let p = retangulo_com_arco(&mut h);
+    h.importa_superficie = true;
+    grava_com_angulo(&mut h, Cfg::nova("Cava 1", &[p]), "0");
+    assert!(
+        h.erros
+            .iter()
+            .any(|e| e.contains("Ângulo do leque nos cantos (°) fora de (0, 45]")),
+        "{:?}",
+        h.erros
+    );
+    assert!(h.xrecords.is_empty(), "a cava não devia ser gravada");
+}
+
+/// Definição gravada sem a chave (antes da B2) abre com 3 graus, e a janela mostra 3.
+#[test]
+fn definicao_sem_a_chave_do_angulo_abre_com_3_graus() {
+    let _t = trava();
+    let mut h = FakeHost::default();
+    terreno(&mut h);
+    let texto = "esquema = 2\nnome = Antiga\nfonte = desenho\nsuperficie.terreno = TN\n\
+        talude.solo = 1\npatamar.1.nome = a\npatamar.1.cota = -5\n\
+        patamar.1.vertice = 0; 0\npatamar.1.vertice = 0; 6\n\
+        patamar.1.vertice = 4; 6\npatamar.1.vertice = 4; 0\n";
+    h.xrecords
+        .insert("CAVA_01".to_owned(), texto_para_entradas(texto).unwrap());
+    let def = ler_cava(&h, "CAVA_01").unwrap();
+    assert_eq!(def.parametros.angulo_leque.to_bits(), 3.0_f64.to_bits());
+    let ctx = contexto_da_janela(&h, Some("CAVA_01".to_owned()), &[]).unwrap();
+    let pad = padroes(&ctx);
+    let angulo = pad
+        .campos
+        .iter()
+        .find(|(c, _)| *c == "angulo_leque")
+        .map(|(_, v)| v.clone());
+    assert_eq!(angulo.as_deref(), Some("3"));
 }
 
 // ───────────────────────────── I-6: rocha de ponta a ponta ─────────────────────────────

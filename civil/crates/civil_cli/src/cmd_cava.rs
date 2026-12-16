@@ -11,8 +11,8 @@ use civil_base::{
 };
 use civil_landxml::{Carimbo, Exportacao, SuperficieExportada, escrever};
 use civil_secao::{
-    AvisoCava, Bermas, CavaCalculada, ErroNaCava, FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava,
-    ParametrosLado, Patamar, calcular_cava,
+    ANGULO_LEQUE_MAXIMO, ANGULO_LEQUE_PADRAO, AvisoCava, Bermas, CavaCalculada, ErroNaCava,
+    FLECHA_PADRAO, PASSO_PADRAO, ParametrosCava, ParametrosLado, Patamar, calcular_cava,
 };
 use civil_superficie::{AvisosColagem, Polilinha2, Superficie, Tin, colar};
 use civil_volume::{AvisoVolumeCava, RelatorioCava, volume_da_cava};
@@ -68,7 +68,7 @@ pub struct CavaDefinicao {
     pub terreno: FonteSuperficieCava,
     /// Fonte opcional da superfície do topo da rocha.
     pub rocha: Option<FonteSuperficieCava>,
-    /// Parâmetros de taludes, bermas, passo, flecha e faixa de busca.
+    /// Parâmetros de taludes, bermas, passo, flecha, ângulo do leque e faixa de busca.
     pub parametros: ParametrosCava,
     /// Patamares fechados da cava (vértices em `(E, N)` no sistema do terreno).
     pub patamares: Vec<Patamar>,
@@ -398,6 +398,7 @@ impl CavaDefinicao {
                     | "largura_transicao"
                     | "passo"
                     | "flecha"
+                    | "angulo_leque"
                     | "faixa_busca" => {
                         if simples.contains_key(chave) {
                             return Err(ErroCli::dados(format!(
@@ -579,6 +580,15 @@ impl CavaDefinicao {
         let largura_transicao = opt_num("largura_transicao")?.unwrap_or(0.0);
         let passo = opt_num("passo")?.unwrap_or(PASSO_PADRAO);
         let flecha = opt_num("flecha")?.unwrap_or(FLECHA_PADRAO);
+        let angulo_leque = match simples.get("angulo_leque") {
+            Some((ln, v)) => {
+                let angulo = ler_num_linha(*ln, "angulo_leque", v)?;
+                validar_angulo_leque("angulo_leque", angulo)
+                    .map_err(|e| ErroCli::dados(format!("linha {ln}: {}", e.mensagem)))?;
+                angulo
+            }
+            None => ANGULO_LEQUE_PADRAO,
+        };
         let faixa_busca = opt_num("faixa_busca")?.unwrap_or(200.0);
 
         let talude = ParametrosLado {
@@ -603,6 +613,7 @@ impl CavaDefinicao {
             talude,
             passo,
             flecha,
+            angulo_leque,
             faixa_busca,
         };
 
@@ -685,7 +696,8 @@ impl CavaDefinicao {
     /// espaço nas pontas (inclusive o nome da superfície do LandXML); caminho do LandXML vazio,
     /// com quebra de linha, com espaço nas pontas ou não UTF-8; handles que não são 1 a 16 dígitos
     /// hexadecimais maiúsculos; handles de polilinha em número diferente do de patamares; cortes
-    /// com menos de 2 vértices ou nome repetido; número não finito; cava sem patamar; e taludes
+    /// com menos de 2 vértices ou nome repetido; número não finito; ângulo do leque fora de
+    /// (0, 45] graus; cava sem patamar; e taludes
     /// com tipo ou material diferentes dos que `ler` monta (`talude.solo` corte em solo,
     /// `talude.rocha` corte em rocha, `talude.aterro` aterro em solo).
     ///
@@ -753,6 +765,10 @@ impl CavaDefinicao {
         s.push_str(&format!("passo = {}\n", numero_do_texto(p.passo)));
         s.push_str(&format!("flecha = {}\n", numero_do_texto(p.flecha)));
         s.push_str(&format!(
+            "angulo_leque = {}\n",
+            numero_do_texto(p.angulo_leque)
+        ));
+        s.push_str(&format!(
             "faixa_busca = {}\n",
             numero_do_texto(p.faixa_busca)
         ));
@@ -806,6 +822,7 @@ impl CavaDefinicao {
         let t = &p.talude;
         finito("passo", p.passo)?;
         finito("flecha", p.flecha)?;
+        validar_angulo_leque("angulo_leque", p.angulo_leque)?;
         finito("faixa_busca", p.faixa_busca)?;
         finito("largura_transicao", t.largura_transicao)?;
         finito("talude.solo", t.talude_solo.h_por_v())?;
@@ -935,6 +952,19 @@ fn validar_handle(campo: &str, h: &str) -> Result<(), ErroCli> {
     } else {
         Err(ErroCli::dados(format!(
             "{campo} deve ser um handle hexadecimal de 1 a 16 dígitos, em maiúsculas: «{h}»"
+        )))
+    }
+}
+
+/// Ângulo do leque em (0, 45] graus e finito. `ler` e `escrever` usam a mesma faixa, para que o
+/// texto que um recusa o outro também recuse.
+fn validar_angulo_leque(campo: &str, valor: f64) -> Result<(), ErroCli> {
+    finito(campo, valor)?;
+    if valor > 0.0 && valor <= ANGULO_LEQUE_MAXIMO {
+        Ok(())
+    } else {
+        Err(ErroCli::dados(format!(
+            "`{campo}` fora de (0, 45] graus: «{valor}»"
         )))
     }
 }

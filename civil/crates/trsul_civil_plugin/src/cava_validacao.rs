@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use civil_cli::CavaDefinicao;
 use civil_cli::formato::ler_numero;
-use civil_secao::FLECHA_PADRAO;
+use civil_secao::{ANGULO_LEQUE_MAXIMO, FLECHA_PADRAO};
 use ocs_plugin_api::dialog::DialogValue;
 
 use crate::cava::COMANDO_CAVA;
@@ -222,10 +222,17 @@ pub(crate) fn montar_pedido(
     }
     let mut flecha = FLECHA_PADRAO;
     for &(chave, rotulo) in &MALHA {
-        if let Some(valor) = campo_numerico(malha, chave, rotulo, &mut chaves)?
-            && chave == "flecha"
-        {
-            flecha = valor;
+        if let Some(valor) = campo_numerico(malha, chave, rotulo, &mut chaves)? {
+            if chave == "flecha" {
+                flecha = valor;
+            }
+            // Mesma faixa de `CavaDefinicao::ler`: (0, 45] graus. Recusa aqui, com o rótulo do campo.
+            if chave == "angulo_leque" && !(valor > 0.0 && valor <= ANGULO_LEQUE_MAXIMO) {
+                return Err(format!(
+                    "{rotulo} fora de (0, 45]: «{}»",
+                    texto_de(malha, chave)
+                ));
+            }
         }
     }
 

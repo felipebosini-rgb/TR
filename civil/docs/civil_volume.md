@@ -109,5 +109,5 @@ a conversão pela coordenada global é feita em `civil_superficie::integrar`.
 usando `civil_superficie::integrar`.
 - Avisos (`AvisoVolumeCava`): `SemRocha`, `EscavacaoForaDoTerreno`, `AreaSemRocha`,
   `PatamarAcimaDoTerreno` e `JuncoesRestantes`.
-- Testes: `tests/cava.rs` (C1 a C14; gabaritos C1 `1.879,409523 m³`, C1b `1.880,882529 m³`,
-  C14 `1.996,768113 m³`; C11 em debug `<= 10 s`).
+- Testes: `tests/cava.rs` (C1 a C14; gabaritos C1 `1.880,839891 m³`, C1b `1.880,893048 m³`,
+  C14 `1.998,377083 m³` (leque de 3°; C1b com 1°; 16/12/2026); C11 em debug `<= 10 s`).

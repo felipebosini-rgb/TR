@@ -170,13 +170,16 @@ fn l1_um_patamar_rocha_duas_linhas_fechadas() {
     let (crista, pe) = (crista[0], pe[0]);
     assert!(crista.fechada && pe.fechada, "{linhas:?}");
 
-    // Comprimentos à mão: 44 + 4·6·2r·sen(7,5°), r = 0,375 e 0,875 (batem a 1e-13 com os medidos).
-    assert!(perto(comprimento(&crista.pontos), 46.34947145996091, 1e-6));
-    assert!(perto(comprimento(&pe.pontos), 49.48210007324218, 1e-6));
+    // Comprimentos à mão (ângulo 3°, 30 cordas por canto): 44 + 4·30·2r·sen(1,5°), r = 0,375 e 0,875.
+    // Dá 44 + 2,355925 e 44 + 5,497159 (batem a 1e-13 com os medidos). Antes, com flecha 0,05: 6 cordas de 15°.
+    assert!(perto(comprimento(&crista.pontos), 46.35592534770859, 1e-6));
+    assert!(perto(comprimento(&pe.pontos), 49.49715914465324, 1e-6));
 
     // Pontos dos vértices originais (não as amostras de 10 cm), sem repetição e com fecho certo.
     for l in [crista, pe] {
-        assert!(l.pontos.len() <= 60, "{} pontos", l.pontos.len());
+        // Ângulo 3°: 30 cordas por canto (29 regulares interiores × 4 cantos = 116) mais os raios de aresta e o
+        // fecho dão 143. Antes, com 6 cordas por canto, o teste aceitava até 60 pontos.
+        assert_eq!(l.pontos.len(), 143, "{} pontos", l.pontos.len());
         assert!(sem_pontos_repetidos(l) && fecho_do_anel_ok(l), "{l:?}");
     }
 
@@ -210,22 +213,22 @@ fn l2_dois_patamares_com_recorte_pela_envoltoria() {
     };
     assert!(perto(
         visivel(0, TipoLinhaDeLance::Crista, Material::Rocha),
-        35.51210359497069,
+        35.51694401078144,
         1e-6
     ));
     assert!(perto(
         visivel(0, TipoLinhaDeLance::Pe, Material::Solo),
-        36.845950054931635,
+        36.85724435848999,
         1e-6
     ));
     assert!(perto(
         visivel(1, TipoLinhaDeLance::Crista, Material::Rocha),
-        33.83736786499023,
+        33.83898133692716,
         1e-6
     ));
     assert!(perto(
         visivel(1, TipoLinhaDeLance::Pe, Material::Solo),
-        35.17121432495116,
+        35.1792816846357,
         1e-6
     ));
     assert!(linhas.iter().all(|l| !l.fechada), "{linhas:?}");
@@ -269,12 +272,12 @@ fn l3_bermas_em_solo_seis_aneis_fechados() {
     );
 
     let esperados = [
-        (TipoLinhaDeLance::Crista, 1, 2.0, 72.54619396218371),
-        (TipoLinhaDeLance::Crista, 2, 4.0, 91.36548490545928),
-        (TipoLinhaDeLance::Crista, 3, 6.0, 110.18477584873509),
-        (TipoLinhaDeLance::Pe, 1, 2.0, 78.8192909432756),
-        (TipoLinhaDeLance::Pe, 2, 4.0, 97.63858188655131),
-        (TipoLinhaDeLance::Pe, 3, 6.0, 116.45787282982697),
+        (TipoLinhaDeLance::Crista, 1, 2.0, 72.56493518777918),
+        (TipoLinhaDeLance::Crista, 2, 4.0, 91.41233796944806),
+        (TipoLinhaDeLance::Crista, 3, 6.0, 110.25974075111667),
+        (TipoLinhaDeLance::Pe, 1, 2.0, 78.8474027816687),
+        (TipoLinhaDeLance::Pe, 2, 4.0, 97.69480556333744),
+        (TipoLinhaDeLance::Pe, 3, 6.0, 116.54220834500615),
     ];
     for (tipo, ordinal, z, comp) in esperados {
         let do_r = do_rotulo(linhas, tipo, Material::Solo, ordinal);
@@ -308,14 +311,14 @@ fn l4_canto_concavo_uma_polilinha_fechada_por_rotulo() {
             .iter()
             .all(|l| sem_pontos_repetidos(l) && fecho_do_anel_ok(l))
     );
-    // T1: medido a 1e-6; a conta ideal é 82,1868393 e 85,1026251 (quina exata, junção 5b).
+    // T1: medido a 1e-6 (ângulo 3°); a conta ideal é 82,1868393 e 85,1026251 (quina exata, junção 5b).
     assert!(
-        perto(comprimento(&crista[0].pontos), 82.18683932495114, 1e-6),
+        perto(comprimento(&crista[0].pontos), 82.19490668463573, 1e-6),
         "crista {}",
         comprimento(&crista[0].pontos)
     );
     assert!(
-        perto(comprimento(&pe[0].pontos), 85.10262509155268, 1e-6),
+        perto(comprimento(&pe[0].pontos), 85.12144893081653, 1e-6),
         "pé {}",
         comprimento(&pe[0].pontos)
     );
@@ -350,12 +353,12 @@ fn l4b_canto_concavo_no_fecho_do_anel_fecha_o_pe() {
             .all(|l| sem_pontos_repetidos(l) && fecho_do_anel_ok(l))
     );
     assert!(
-        perto(comprimento(&crista[0].pontos), 82.18683932495114, 1e-6),
+        perto(comprimento(&crista[0].pontos), 82.19490668463573, 1e-6),
         "crista {}",
         comprimento(&crista[0].pontos)
     );
     assert!(
-        perto(comprimento(&pe[0].pontos), 85.10262509155268, 1e-6),
+        perto(comprimento(&pe[0].pontos), 85.12144893081653, 1e-6),
         "pé {}",
         comprimento(&pe[0].pontos)
     );
@@ -402,12 +405,12 @@ fn l7_giro_e_deslocamento_mantem_comprimentos_e_contagens() {
     assert_eq!(linhas1.len(), 2, "{linhas1:?}");
     assert!(perto(
         comprimento_do_rotulo(linhas1, TipoLinhaDeLance::Crista, Material::Rocha, 1),
-        46.34947145996092,
+        46.35592534770858,
         1e-6
     ));
     assert!(perto(
         comprimento_do_rotulo(linhas1, TipoLinhaDeLance::Pe, Material::Solo, 1),
-        49.48210007324217,
+        49.49715914465324,
         1e-6
     ));
 
@@ -423,12 +426,12 @@ fn l7_giro_e_deslocamento_mantem_comprimentos_e_contagens() {
     assert!(linhasf.iter().all(|l| l.fechada), "{linhasf:?}");
     assert!(perto(
         comprimento_do_rotulo(linhasf, TipoLinhaDeLance::Crista, Material::Rocha, 1),
-        82.18683932495114,
+        82.1949066846357,
         1e-6
     ));
     assert!(perto(
         comprimento_do_rotulo(linhasf, TipoLinhaDeLance::Pe, Material::Solo, 1),
-        85.1026250915527,
+        85.12144893081651,
         1e-6
     ));
 }
@@ -562,15 +565,16 @@ fn t5_cruz_com_quatro_cantos_concavos_dois_aneis() {
         perto_planta(linhas[1].pontos[0], 9.125, 9.125, 1e-6),
         "{linhas:?}"
     );
-    // Medidos na r4 (opção A, r5): crista 121,69894291992182; pé 123,96420014648425.
+    // Medidos (ângulo 3°, 16/12/2026): crista 121,71185069541710; pé 123,99431828930639. Antes (flecha 0,05):
+    // crista 121,69894291992182; pé 123,96420014648425.
     assert!(perto(
         comprimento(&linhas[0].pontos),
-        121.69894291992182,
+        121.7118506954171,
         1e-6
     ));
     assert!(perto(
         comprimento(&linhas[1].pontos),
-        123.96420014648425,
+        123.99431828930639,
         1e-6
     ));
 }
@@ -607,11 +611,11 @@ fn l4c_entalhe_raso_um_anel_por_rotulo() {
     assert_eq!(crista.len(), 1, "{linhas:?}");
     assert_eq!(pe.len(), 1, "{linhas:?}");
     assert!(
-        perto(comprimento(&crista[0].pontos), 62.37409381281124, 1e-6),
+        perto(comprimento(&crista[0].pontos), 62.38087466957604, 1e-6),
         "{linhas:?}"
     );
     assert!(
-        perto(comprimento(&pe[0].pontos), 65.50623970389188, 1e-6),
+        perto(comprimento(&pe[0].pontos), 65.52206170300965, 1e-6),
         "{linhas:?}"
     );
 }
@@ -650,12 +654,12 @@ fn l4c_entalhe_raso_com_bermas_seis_aneis() {
         "{linhas:?}"
     );
     let esperados = [
-        (TipoLinhaDeLance::Crista, 1, 72.54889351793875),
-        (TipoLinhaDeLance::Crista, 2, 91.36766395352966),
-        (TipoLinhaDeLance::Crista, 3, 110.18643438912054),
-        (TipoLinhaDeLance::Pe, 1, 78.821816996469),
-        (TipoLinhaDeLance::Pe, 2, 97.6405874320599),
-        (TipoLinhaDeLance::Pe, 3, 116.45935786765081),
+        (TipoLinhaDeLance::Crista, 1, 72.56799756018395),
+        (TipoLinhaDeLance::Crista, 2, 91.41542405914247),
+        (TipoLinhaDeLance::Crista, 3, 110.26285055810158),
+        (TipoLinhaDeLance::Pe, 1, 78.85047305983676),
+        (TipoLinhaDeLance::Pe, 2, 97.69789955879574),
+        (TipoLinhaDeLance::Pe, 3, 116.54532605775432),
     ];
     for (tipo, ordinal, comp_esp) in esperados {
         let do_r = do_rotulo(linhas, tipo, Material::Solo, ordinal);
@@ -738,7 +742,7 @@ fn t5b_cruz_com_bermas_seis_aneis_e_pe_3_pela_conta() {
     assert!(
         perto(
             comprimento_do_rotulo(linhas, TipoLinhaDeLance::Pe, Material::Solo, 3),
-            160.91574565965377,
+            161.0844166900123,
             1e-6
         ),
         "{linhas:?}"

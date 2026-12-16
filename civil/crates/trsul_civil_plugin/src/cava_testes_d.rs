@@ -86,8 +86,9 @@ pub(crate) fn cava_2_pela_pre_selecao(h: &mut FakeHost) {
 fn conferir_csv(arquivo: &Path) {
     let texto = std::fs::read_to_string(arquivo).unwrap();
     assert!(texto.starts_with('\u{feff}'), "sem BOM: {texto:?}");
+    // medido com o leque de 3° (16/12/2026); antes, leque pela flecha 0,05: 1879,410
     assert!(
-        texto.lines().any(|l| l == "corte_total;1879,410"),
+        texto.lines().any(|l| l == "corte_total;1880,840"),
         "{texto}"
     );
 }
@@ -167,7 +168,7 @@ pub(crate) fn v1_volumes_de_uma_cava_abre_o_painel_com_o_gabarito() {
     assert!(
         h.infos
             .iter()
-            .any(|i| i.starts_with("TRS_CAVAVOLUMES: cava «Cava 1»: corte total 1879,410 m³")),
+            .any(|i| i.starts_with("TRS_CAVAVOLUMES: cava «Cava 1»: corte total 1880,840 m³")),
         "{:?}",
         h.infos
     );
@@ -444,7 +445,7 @@ pub(crate) fn v7_registro_antigo_volumes_funcionam_e_terreno_e_secao_dao_a_versa
     assert!(
         h.infos
             .iter()
-            .any(|i| i.contains("corte total 1879,410 m³")),
+            .any(|i| i.contains("corte total 1880,840 m³")),
         "{:?}",
         h.infos
     );

@@ -48,6 +48,7 @@ fn ret(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Ponto2> {
     vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]
 }
 
+/// Leque de 3° (padrão), 16/12/2026; antes, com flecha 0,05: 1879,409523.
 #[test]
 fn c1_gabarito_20_10_5_talude_1_para_1() {
     let terreno = terreno_plano(-50.0, -50.0, 70.0, 60.0, 0.0);
@@ -57,7 +58,7 @@ fn c1_gabarito_20_10_5_talude_1_para_1() {
     let rel = volume_da_cava(&cava, &terreno, None).unwrap();
 
     assert!(
-        (rel.volumes.corte_total - 1879.409523).abs() <= 1e-5,
+        (rel.volumes.corte_total - 1880.8398906073596).abs() <= 1e-5,
         "C1 = {:.6}",
         rel.volumes.corte_total
     );
@@ -70,11 +71,12 @@ fn c1b_gabarito_leque_fino() {
     let pat = Patamar::novo("cava", ret(0.0, 0.0, 20.0, 10.0), -5.0);
     let mut par = ParametrosCava::com_talude(talude_padrao(1.0, 1.0));
     par.flecha = 0.0005;
+    par.angulo_leque = 1.0;
     let cava = calcular_cava(&[pat], &terreno, None, &par).unwrap();
     let rel = volume_da_cava(&cava, &terreno, None).unwrap();
 
     assert!(
-        (rel.volumes.corte_total - 1880.882529).abs() <= 1e-5,
+        (rel.volumes.corte_total - 1880.8930482796263).abs() <= 1e-5,
         "C1b = {:.6}",
         rel.volumes.corte_total
     );
@@ -331,6 +333,7 @@ fn c13_contorno_em_l_com_rocha() {
     );
 }
 
+/// Leque de 3° (padrão), 16/12/2026; antes, com flecha 0,05: 1996,768113.
 #[test]
 fn c14_regularizacao_do_patamar() {
     let terreno = terreno_plano(-50.0, -50.0, 70.0, 60.0, 0.0);
@@ -340,7 +343,7 @@ fn c14_regularizacao_do_patamar() {
     let rel = volume_da_cava(&cava, &terreno, None).unwrap();
 
     assert!(
-        (rel.volumes.corte_total - 1996.768113).abs() <= 1e-5,
+        (rel.volumes.corte_total - 1998.377082708157).abs() <= 1e-5,
         "C14 = {:.6}",
         rel.volumes.corte_total
     );
