@@ -323,9 +323,10 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
 - Geometria: cada contorno é orientado em sentido anti-horário; o fundo na cota
   `zf = cota - regularizacao` é triangulado por corte de orelha (`triangular_contorno`).
 - Raios e leques: ao longo de cada aresta são lançados raios normais externos `(dy, -dx) / L` a
-  cada `passo`. Nos cantos convexos (`giro > tol::ANGULO`), o leque divide o giro em
-  `k = teto(giro / (2 · acos(1 − flecha / alcance)) − tol::ANGULO)` em `1..=90`, reaproveitando
-  os raios de borda.
+  cada `passo`. Nos cantos convexos (`giro > tol::ANGULO`), o leque divide o giro em `k` partes
+  (`passos_do_leque`: o maior entre o número pela flecha e o número pelo passo, em `1..=90`),
+  reaproveitando os raios de borda. `k` é refeito com o maior alcance dos regulares montados, no máximo
+  duas vezes (Parte 1b, D17).
 - Montagem e envoltória: onde `zf > terreno(q) + tol::COMPRIMENTO`, o talude não é montado e
   sai `AvisoCava::PatamarAcimaDoTerreno`. Nos demais raios, `montar_lado` + `afastar_degraus` +
   ligação por lance geram os triângulos laterais; todo o conjunto (fundos + taludes) passa por
@@ -339,11 +340,27 @@ gera a superfície TIN da escavação de múltiplos patamares fechados.
   `PRECISAO_AFLORAMENTO` (1e-9 m de planta, abaixo de `tol::SOLDA_PLANTA`) ou após `PASSOS_AFLORAMENTO`
   (60) passos, o que vier antes. Falha de `montar` num extra tira só aquele extra (sem erro). Os extras
   não entram em `raios()` nem nos avisos, e entram na sequência de cristas e pés. No leque, `t` é o ângulo
-  em radianos e o vão em metros é Δθ · alcance. Não há filtro de vértice escondido: a escavação não afunda
-  abaixo do modelo de raios e sobe até 0,003 m com flecha 0,002 (até 0,06 m com flecha 0,05, corda do leque).
-  Medido contra o oráculo de campo com contorno (L e LAGUDO, terreno inclinado, grade de 0,25 m): afunda
-  0,000 m; sobe 0,0020 m (L) e 0,0023 m (LAGUDO) com flecha 0,002, e 0,046 m (L) e 0,056 m (LAGUDO) com
-  flecha 0,05. Em I8 (rocha 1:1, igual ao solo), a troca de regime sem troca de assinatura faz uma dobra
+  em radianos e o vão em metros é Δθ · alcance. No leque, os regulares ficam a no máximo `passo` no maior
+  alcance montado, até `MAX_PASSOS_LEQUE` (90) (`passos_do_leque`: o maior entre o número de passos pela
+  flecha e pelo passo; `sequencia_do_leque` refaz `k` com o maior alcance montado, no máximo duas vezes, e
+  usa esse alcance como escala dos extras; D17). Medido antes disso: vãos de até 7,4 m no fim do raio, com
+  o alcance só das bordas. Com um só critério, a troca de rótulo de um vão de 6 a 9 m em terreno ondulado passava sem raio (Parte 1b,
+  D13). Não há filtro de vértice escondido. Quando o afloramento cai a menos de `tol::COMPRIMENTO` (em metros)
+  do regular que tem o rótulo, o R- toma a origem desse regular (`encosta_no_regular`), e não um raio de
+  origem nova a 1e-6 m dele: a aresta de 2,5e-6 a 5e-6 m entre os dois fazia a colagem do terreno final
+  acusar sobreposição (Parte 1b, D14). Do lado sem o rótulo o R- não encosta no regular, porque o rótulo sumiria da ligação (medido: afunda
+  0,375 m em I1 e sobe 0,5 m em LAGUDO). Em vez disso, fica a `tol::COMPRIMENTO` (0,1 mm) desse regular, do
+  lado do rótulo, e a chave continua presente ali (D18): a lasca de 1 µm com o lado sem rótulo fazia a base
+  recusar o terreno final. Medido: lasca de 480 casos (z0 de 2,9999993 a 3,0000007, dos dois lados), BASEF
+  OK em 480 de 480. Ordem de grandeza (medida, D20): em casos côncavos, a escavação não afunda contra o
+  oráculo de campo além de 0,01 m e sobe até 0,011 m com flecha 0,002 (TRI 0,5 0,1 ondulado, 0,0108 m) e até
+  0,06 m com flecha 0,05 (TRI 0,5 −0,2 ondulado, 0,058 m). Os números de L e LAGUDO valem para terreno plano
+  INCLINADO (rampa gx/gy, sem ondulação), e não para terreno ondulado. Não medido com terreno mais íngreme
+  que o talude: o oráculo de campo supõe um só cruzamento do raio com o terreno, e ali não vale. Em terreno
+  ondulado, o caso U 0,5 0,1 com flecha 0,05 afundava 0,576 m antes da Parte 1b (D13) e, com o leque a no
+  máximo `passo`, afunda 0,0001 m contra o oráculo de campo (medido com `conc.sh`, sobe 0,0453 m). Medido contra o oráculo de campo
+  com contorno (L e LAGUDO, terreno plano inclinado, grade de 0,25 m): afunda 0,000 m; sobe 0,0020 m (L) e 0,0023 m (LAGUDO) com
+  flecha 0,002, e 0,046 m (L) e 0,056 m (LAGUDO) com flecha 0,05. Em I8 (rocha 1:1, igual ao solo), a troca de regime sem troca de assinatura faz uma dobra
   na berma que sobe até 0,13 m (revisão 1, D4): ainda não tratada. As faixas de 1 mm do afloramento ficam
   conformes porque a malha é refeita por CDT
   (`refazer_malha`). Na varredura de 120 casos (`sonda varre`), 120 de 120 são aceitos pela base, sem

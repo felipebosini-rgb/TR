@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use civil_base::{Material, Origem, Ponto2, Ponto3, Talude, TipoTalude};
+use civil_cli::terreno_final_da_cava;
 use civil_secao::{Bermas, ParametrosCava, ParametrosLado, Patamar, calcular_cava};
 use civil_superficie::{Superficie, Tin};
 use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
@@ -60,7 +61,12 @@ fn lado_i() -> ParametrosLado {
 
 /// TIN plano de dois triângulos sobre (−150, −150)-(250, 250) com z = 3 + gx·x + gy·y (`Terr::tin`).
 fn tin_plano(gx: f64, gy: f64) -> Tin {
-    let f = |x: f64, y: f64| Ponto3::novo(x, y, 3.0 + gx * x + gy * y);
+    tin_plano_z0(3.0, gx, gy)
+}
+
+/// Como `tin_plano`, com a cota de base `z0` (a sonda usa `SONDA_Z0`).
+fn tin_plano_z0(z0: f64, gx: f64, gy: f64) -> Tin {
+    let f = |x: f64, y: f64| Ponto3::novo(x, y, z0 + gx * x + gy * y);
     let pts = [
         f(-150.0, -150.0),
         f(250.0, -150.0),
@@ -192,5 +198,78 @@ fn ingreme_duplo_l_plano_0_45_0_15_aceita_pela_base() {
         &pats,
         &tin_plano(0.45, 0.15),
         0.002,
+    );
+}
+
+/// Terreno final na base real (D14, revisão 3): I1 0,1 −0,2, flecha 0,05, terreno plano com z0 =
+/// 3,0000005 (o afloramento cai a menos de `tol::COMPRIMENTO` de um raio regular). A escavação e o
+/// terreno final colado têm de ser aceitos pela base. A r4 recusava o final («triangles overlap»);
+/// a versão antiga aceitava.
+#[test]
+fn ingreme_i1_terreno_final_z0_quase_redondo_aceito_pela_base() {
+    let terreno = tin_plano_z0(3.000_000_5, 0.1, -0.2);
+    let pats = [Patamar::novo("i1", ret(0.0, 0.0, 20.0, 10.0), 0.0)];
+    let mut par = ParametrosCava::com_talude(lado_i());
+    par.passo = 2.0;
+    par.flecha = 0.05;
+    let cava = calcular_cava(&pats, &terreno, None, &par).unwrap();
+    aceita_pela_base(cava.escavacao(), "I1 0,1 -0,2 fl 0,05 escavação");
+    let (final_colado, _) = terreno_final_da_cava(&terreno, &cava).unwrap();
+    aceita_pela_base(&final_colado, "I1 0,1 -0,2 fl 0,05 terreno final");
+}
+
+/// Contorno do U da sonda (`casos()` de `main.rs`): 30 × 20 m, com o entalhe de (10, 10) a (20, 20).
+fn u_contorno() -> Vec<Ponto2> {
+    [
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 20.0),
+        (20.0, 20.0),
+        (20.0, 10.0),
+        (10.0, 10.0),
+        (10.0, 20.0),
+        (0.0, 20.0),
+    ]
+    .iter()
+    .map(|&(x, y)| Ponto2::novo(x, y))
+    .collect()
+}
+
+/// Terreno final na base real, lado SEM o rótulo (D18, revisão 4): U 0,5 0,1, flecha 0,05, terreno plano
+/// com z0 = 2,9999997 (o afloramento cai a menos de `tol::COMPRIMENTO` do regular que não tem o rótulo).
+/// Escavação e terreno final colado têm de ser aceitos pela base. Antes do D18 o R- ficava a 1 µm do
+/// regular de fora e a base recusava o final («triangles overlap»), em 3 de 240 casos da lasca.
+#[test]
+fn ingreme_u_terreno_final_z0_lado_sem_rotulo_aceito_pela_base() {
+    let terreno = tin_plano_z0(2.999_999_7, 0.5, 0.1);
+    let pats = [Patamar::novo("u", u_contorno(), 0.0)];
+    let mut par = ParametrosCava::com_talude(lado_i());
+    par.passo = 2.0;
+    par.flecha = 0.05;
+    let cava = calcular_cava(&pats, &terreno, None, &par).unwrap();
+    aceita_pela_base(cava.escavacao(), "U 0,5 0,1 fl 0,05 escavação");
+    let (final_colado, _) = terreno_final_da_cava(&terreno, &cava).unwrap();
+    aceita_pela_base(&final_colado, "U 0,5 0,1 fl 0,05 terreno final");
+}
+
+/// Terreno final na base real, lado SEM o rótulo, caso que a sonda recusa sem o D18 (`lasca.sh`, Parte 1b
+/// rodada 4): I1 0,5 −0,2, flecha 0,05, terreno plano com z0 = 2,9999993. Sem o afastamento de
+/// `encosta_no_regular`, a colagem do terreno final tem arestas de 1 µm e a base recusa («triangles overlap»).
+#[test]
+fn ingreme_i1_0_5_menos_0_2_z0_2_9999993_lado_sem_rotulo_aceito_pela_base() {
+    let terreno = tin_plano_z0(2.999_999_3, 0.5, -0.2);
+    let pats = [Patamar::novo("i1", ret(0.0, 0.0, 20.0, 10.0), 0.0)];
+    let mut par = ParametrosCava::com_talude(lado_i());
+    par.passo = 2.0;
+    par.flecha = 0.05;
+    let cava = calcular_cava(&pats, &terreno, None, &par).unwrap();
+    aceita_pela_base(
+        cava.escavacao(),
+        "I1 0,5 -0,2 fl 0,05 z0 2,9999993 escavação",
+    );
+    let (final_colado, _) = terreno_final_da_cava(&terreno, &cava).unwrap();
+    aceita_pela_base(
+        &final_colado,
+        "I1 0,5 -0,2 fl 0,05 z0 2,9999993 terreno final",
     );
 }

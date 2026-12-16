@@ -533,69 +533,56 @@ pub fn calcular_cava(
             }
 
             if giro > tol::ANGULO {
-                let alcance = r_ant.alcance.max(r_prox.alcance);
-                let k = if alcance > tol::COMPRIMENTO && parametros.flecha < alcance {
-                    let cos_arg = (1.0 - parametros.flecha / alcance).clamp(-1.0, 1.0);
-                    let passo_ang = 2.0 * cos_arg.acos();
-                    if passo_ang > tol::ANGULO {
-                        ((giro / passo_ang) - tol::ANGULO)
-                            .ceil()
-                            .clamp(1.0, MAX_PASSOS_LEQUE as f64) as usize
-                    } else {
-                        1
-                    }
-                } else {
-                    1
+                let canto = CantoConvexo {
+                    giro,
+                    alcance: r_ant.alcance.max(r_prox.alcance),
+                    linha_ant: &r_ant.linha,
+                    linha_prox: &r_prox.linha,
                 };
-                // Raios regulares do leque: o de θ = 0 (último da aresta i), os do leque e o de
-                // θ = giro (primeiro da aresta i + 1). θ é o parâmetro do canto.
-                let mut regulares: Vec<(f64, Vec<Ponto3>)> = vec![(0.0, r_ant.linha.clone())];
-                for step in 1..k {
-                    let theta = giro * (step as f64 / k as f64);
-                    let (s, c) = theta.sin_cos();
-                    let dir = (n_ant.0 * c - n_ant.1 * s, n_ant.0 * s + n_ant.1 * c);
-                    let mont = montar_raio(
-                        idx_p,
-                        Some(j),
-                        vertice,
-                        dir,
-                        zf,
-                        terreno,
-                        rocha,
-                        parametros,
-                        &mut avisos,
-                    )?;
+                let LequeCalculado { regulares, seq } = sequencia_do_leque(
+                    &canto,
+                    parametros,
+                    &mut |theta: f64| {
+                        montar_raio(
+                            idx_p,
+                            Some(j),
+                            vertice,
+                            dir_do_leque(n_ant, theta),
+                            zf,
+                            terreno,
+                            rocha,
+                            parametros,
+                            &mut avisos,
+                        )
+                    },
+                    &mut |theta: f64| {
+                        let mut rascunho: Vec<AvisoCava> = Vec::new();
+                        montar_raio(
+                            idx_p,
+                            Some(j),
+                            vertice,
+                            dir_do_leque(n_ant, theta),
+                            zf,
+                            terreno,
+                            rocha,
+                            parametros,
+                            &mut rascunho,
+                        )
+                        .ok()
+                        .map(|m| m.linha)
+                        .filter(|l| !l.is_empty())
+                    },
+                )?;
+                for mont in regulares {
                     todos_raios.push(RaioDaCava {
                         patamar: idx_p,
                         origem: vertice,
-                        direcao: dir,
+                        direcao: mont.direcao,
                         em_leque: true,
                         regime: mont.regime,
-                        linha: mont.linha.clone(),
+                        linha: mont.linha,
                     });
-                    regulares.push((theta, mont.linha));
                 }
-                regulares.push((giro, r_prox.linha.clone()));
-                let mut mk_leque = |theta: f64| -> Option<Vec<Ponto3>> {
-                    let (s, c) = theta.sin_cos();
-                    let dir = (n_ant.0 * c - n_ant.1 * s, n_ant.0 * s + n_ant.1 * c);
-                    let mut rascunho: Vec<AvisoCava> = Vec::new();
-                    montar_raio(
-                        idx_p,
-                        Some(j),
-                        vertice,
-                        dir,
-                        zf,
-                        terreno,
-                        rocha,
-                        parametros,
-                        &mut rascunho,
-                    )
-                    .ok()
-                    .map(|m| m.linha)
-                    .filter(|l| !l.is_empty())
-                };
-                let seq = monta_sequencia(&regulares, &mut mk_leque, alcance, &parametros.talude);
                 todos_triangulos.extend(liga_sequencia(&seq, &parametros.talude, true));
                 // Só os raios entre os dois regulares do canto vão para a sequência das cristas e pés.
                 let fim = seq.len().saturating_sub(1);
@@ -975,6 +962,129 @@ fn ligar_lances(
     corridas
 }
 
+/// Voltas máximas de refazer `k` com o maior alcance montado (D17, Parte 1b rodada 4).
+const VOLTAS_LEQUE: usize = 2;
+
+/// Número de passos (raios regulares) de um leque de canto convexo, com giro `giro` (rad) e alcance
+/// `alcance` (m). Vale o maior de dois critérios, limitado a [`MAX_PASSOS_LEQUE`]:
+///
+/// - pela flecha: a corda entre raios vizinhos não passa de `parametros.flecha` no fim do raio;
+/// - pelo passo: os raios regulares ficam a no máximo `parametros.passo` metros no fim do raio, como
+///   na aresta. Sem esse critério, com flecha 0,05 e raios de 95 a 125 m, o vão entre regulares passa
+///   de 6 a 9 m, e em terreno ondulado uma chave de rótulo aparece e some mais de uma vez nesse vão.
+///   A bisseção do afloramento acha só uma troca, e o leque deixava uma corda atravessando vários
+///   lances (revisão 3, D13).
+///
+/// `alcance` é o maior alcance que o leque vai usar: os dois raios de borda e, depois de montados, os
+/// regulares do meio (`sequencia_do_leque`, D17). Os raios do meio podem ser bem mais longos que os de
+/// borda, e então o `k` tem de sair do maior deles, não só das bordas.
+fn passos_do_leque(giro: f64, alcance: f64, parametros: &ParametrosCava) -> usize {
+    if alcance <= tol::COMPRIMENTO {
+        return 1;
+    }
+    let por_flecha = if parametros.flecha < alcance {
+        let cos_arg = (1.0 - parametros.flecha / alcance).clamp(-1.0, 1.0);
+        let passo_ang = 2.0 * cos_arg.acos();
+        if passo_ang > tol::ANGULO {
+            ((giro / passo_ang) - tol::ANGULO).ceil().max(1.0)
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+    let por_passo = ((giro * alcance / parametros.passo) - tol::ANGULO)
+        .ceil()
+        .max(1.0);
+    por_flecha
+        .max(por_passo)
+        .clamp(1.0, MAX_PASSOS_LEQUE as f64) as usize
+}
+
+/// Direção do raio do leque em `theta` (rad) a partir da normal `n_ant` da aresta de origem.
+fn dir_do_leque(n_ant: (f64, f64), theta: f64) -> (f64, f64) {
+    let (s, c) = theta.sin_cos();
+    (n_ant.0 * c - n_ant.1 * s, n_ant.0 * s + n_ant.1 * c)
+}
+
+/// Canto convexo de dois raios de borda: o leque vai de θ = 0 (último raio da aresta i, `linha_ant`)
+/// a θ = `giro` (primeiro raio da aresta i + 1, `linha_prox`). `alcance` é o maior alcance dos dois.
+pub(crate) struct CantoConvexo<'a> {
+    giro: f64,
+    alcance: f64,
+    linha_ant: &'a [Ponto3],
+    linha_prox: &'a [Ponto3],
+}
+
+/// Saída de `sequencia_do_leque`: os regulares novos do leque (θ interior, com a montagem, que traz a
+/// direção) e a sequência de linhas do canto, com os extras entre os regulares.
+pub(crate) struct LequeCalculado {
+    regulares: Vec<MontagemRaio>,
+    seq: Vec<Option<Vec<Ponto3>>>,
+}
+
+/// Regulares interiores do leque, θ = `giro·i/k` para i de 1 a k − 1, com a montagem de cada um.
+fn regulares_interiores(
+    giro: f64,
+    k: usize,
+    montar_theta: &mut dyn FnMut(f64) -> Result<MontagemRaio, ErroNaCava>,
+) -> Result<Vec<(f64, MontagemRaio)>, ErroNaCava> {
+    (1..k)
+        .map(|passo| {
+            let theta = giro * (passo as f64 / k as f64);
+            Ok((theta, montar_theta(theta)?))
+        })
+        .collect()
+}
+
+/// Bloco do leque de um canto convexo, extraído de `calcular_cava` (D13, D16 da revisão 3; D17 da
+/// revisão 4). O número de passos `k` sai de `passos_do_leque`. Depois de montar os regulares, se
+/// `giro·maior_alcance/k` passa de `parametros.passo`, refaz `k` com o maior alcance montado (dos
+/// regulares do meio e das bordas), no máximo `VOLTAS_LEQUE` vezes. Os regulares do meio podem ser
+/// bem mais longos que os de borda: sem isso, o vão entre regulares no fim do raio passa de `passo`
+/// (medido até 7,4 m). Esse mesmo alcance é a escala dos extras (`monta_sequencia`). `montar_theta(θ)`
+/// monta o raio regular do leque (erro para o chamador); `mk_extra(θ)` monta um extra e falha em silêncio.
+/// Teto: `MAX_PASSOS_LEQUE` (90). Se o teto segura o `k`, o vão pode passar de `passo`; isso é o teto.
+pub(crate) fn sequencia_do_leque(
+    canto: &CantoConvexo<'_>,
+    parametros: &ParametrosCava,
+    montar_theta: &mut dyn FnMut(f64) -> Result<MontagemRaio, ErroNaCava>,
+    mk_extra: &mut dyn FnMut(f64) -> Option<Vec<Ponto3>>,
+) -> Result<LequeCalculado, ErroNaCava> {
+    let giro = canto.giro;
+    let mut k = passos_do_leque(giro, canto.alcance, parametros);
+    let mut novos = regulares_interiores(giro, k, montar_theta)?;
+    let mut alcance = canto.alcance;
+    let mut voltas = 0_usize;
+    loop {
+        alcance = novos
+            .iter()
+            .fold(alcance, |maior, (_, mont)| maior.max(mont.alcance));
+        if giro * alcance / k as f64 <= parametros.passo {
+            break;
+        }
+        let k_novo = passos_do_leque(giro, alcance, parametros);
+        if k_novo <= k || voltas == VOLTAS_LEQUE {
+            break;
+        }
+        k = k_novo;
+        novos = regulares_interiores(giro, k, montar_theta)?;
+        voltas += 1;
+    }
+    let mut regulares: Vec<(f64, Vec<Ponto3>)> = vec![(0.0, canto.linha_ant.to_vec())];
+    regulares.extend(
+        novos
+            .iter()
+            .map(|(theta, mont)| (*theta, mont.linha.clone())),
+    );
+    regulares.push((giro, canto.linha_prox.to_vec()));
+    let seq = monta_sequencia(&regulares, mk_extra, alcance, &parametros.talude);
+    Ok(LequeCalculado {
+        regulares: novos.into_iter().map(|(_, mont)| mont).collect(),
+        seq,
+    })
+}
+
 /// Vão mínimo, em metros, abaixo do qual uma mudança de assinatura sem prefixo não ganha raio no meio.
 const VAO_MINIMO_RAIOS: f64 = 0.05;
 /// Profundidade máxima da recursão de raios no meio de uma mudança de assinatura.
@@ -1008,6 +1118,13 @@ fn quase_iguais(a: &[Ponto3], b: &[Ponto3]) -> bool {
         && a.iter()
             .zip(b)
             .all(|(p, q)| distancia_planta(*p, *q) <= tol::COMPRIMENTO)
+}
+
+/// Poda de raio extra contra um vizinho: só vale se os dois são quase iguais em geometria (`quase_iguais`)
+/// E têm a mesma assinatura de rótulos. Um extra com a geometria do vizinho e outro rótulo é justamente
+/// o R- de um afloramento que a poda não pode apagar (Parte 1b, D14): sem o rótulo, a ligação perde o lance.
+fn pode_podar(a: &[Ponto3], b: &[Ponto3], talude: &ParametrosLado) -> bool {
+    quase_iguais(a, b) && assinatura_do_raio(a, talude) == assinatura_do_raio(b, talude)
 }
 
 /// Liga dois raios vizinhos lance a lance (regra 1 do briefing). Cada lance vai do rótulo comum
@@ -1085,6 +1202,39 @@ fn acha_afloramento(
     Some(if tem_em_t0 { lo } else { hi })
 }
 
+/// Afloramento encostado nos regulares (D14 da revisão 3; D18 da revisão 4). `tem_em_t0` diz de que lado
+/// está o rótulo: o regular t0 o tem se `tem_em_t0`, senão é t1. Duas regras, nesta ordem:
+///
+/// - se `tk` fica a menos de `tol::COMPRIMENTO` em planta do regular que tem o rótulo, devolve esse
+///   extremo: o R- passa a ter a origem do regular, e não um raio de origem nova a 1e-6 m dele. A aresta
+///   de 2,5e-6 a 5e-6 m entre os dois, acima de `tol::SOLDA_PLANTA` e abaixo de `tol::COMPRIMENTO`, faz a
+///   colagem do terreno final acusar sobreposição de triângulos (a base recusa);
+/// - se `tk` fica a menos de `tol::COMPRIMENTO` do regular que NÃO tem o rótulo, leva `tk` para um ponto
+///   a `tol::COMPRIMENTO` dele, do lado do rótulo. O R- fica a 0,1 mm do regular de fora, e a chave
+///   continua presente no raio (o afloramento estava do lado do rótulo, então o ponto a 0,1 mm também
+///   está). Não se encosta no regular de fora: ali o R- sumiria e a ligação dos lances perderia o rótulo
+///   (forma A, medida: I1 afunda 0,375 m e LAGUDO sobe 0,5 m com flecha 0,002).
+///
+/// Se o afastamento sai do intervalo (t0, t1), que só acontece com vão menor que `tol::COMPRIMENTO`,
+/// devolve `tk` sem mexer.
+fn encosta_no_regular(tk: f64, t0: f64, t1: f64, tem_em_t0: bool, escala: f64) -> f64 {
+    let (t_reg, t_outro, lado) = if tem_em_t0 {
+        (t0, t1, -1.0)
+    } else {
+        (t1, t0, 1.0)
+    };
+    if (tk - t_reg).abs() * escala < tol::COMPRIMENTO {
+        return t_reg;
+    }
+    if (tk - t_outro).abs() * escala < tol::COMPRIMENTO {
+        let afastado = t_outro + lado * tol::COMPRIMENTO / escala;
+        if afastado > t0 && afastado < t1 {
+            return afastado;
+        }
+    }
+    tk
+}
+
 /// Contexto fixo dos raios extras: escala do trecho (para o vão mínimo) e talude.
 struct ContextoExtras<'a> {
     escala: f64,
@@ -1149,9 +1299,10 @@ fn extras_entre(
         if tem_em_t0 == sb.contains(chave) {
             continue;
         }
-        let Some(tk) = acha_afloramento(t0, t1, tem_em_t0, chave, montar, ctx) else {
+        let Some(tk0) = acha_afloramento(t0, t1, tem_em_t0, chave, montar, ctx) else {
             continue;
         };
+        let tk = encosta_no_regular(tk0, t0, t1, tem_em_t0, ctx.escala);
         let Some(mais) = montar(tk) else {
             continue;
         };
@@ -1231,11 +1382,14 @@ fn monta_sequencia(
                 for (te, extra) in raios_extras(ta, la, t, linha, montar, &ctx) {
                     let ultimo: &[Ponto3] =
                         meio.last().map_or(la.as_slice(), |(_, v)| v.as_slice());
-                    if !quase_iguais(&extra, ultimo) {
+                    if !pode_podar(&extra, ultimo, talude) {
                         meio.push((te, extra));
                     }
                 }
-                if meio.last().is_some_and(|(_, v)| quase_iguais(v, linha)) {
+                if meio
+                    .last()
+                    .is_some_and(|(_, v)| pode_podar(v, linha, talude))
+                {
                     meio.pop();
                 }
                 seq.extend(meio.into_iter().map(|(_, v)| Some(v)));
@@ -1929,10 +2083,14 @@ fn recortar_lances(corridas: &[CorridaDeLance], escavacao: &Tin) -> Vec<LinhaDeL
     saida.into_iter().map(|(_, l)| l).collect()
 }
 
-struct MontagemRaio {
+/// Um raio montado: o regime, a linha 3D, o alcance (x do último ponto da face, em metros) e a direção
+/// com que foi montado. A direção sai da mesma conta da linha: `RaioDaCava` a copia daqui, e não a
+/// calcula de novo (Parte 1b, D19a: com duas contas, uma poderia errar sem que nada acusasse).
+pub(crate) struct MontagemRaio {
     regime: Option<Regime>,
     linha: Vec<Ponto3>,
     alcance: f64,
+    direcao: (f64, f64),
 }
 
 /// Soma um aviso por patamar: se já há aviso do mesmo tipo para o mesmo patamar, soma os raios;
@@ -1990,6 +2148,7 @@ fn montar_raio(
             regime: None,
             linha: Vec::new(),
             alcance: 0.0,
+            direcao: dir,
         });
     }
 
@@ -2067,6 +2226,7 @@ fn montar_raio(
         regime: Some(montado.regime),
         linha,
         alcance,
+        direcao: dir,
     })
 }
 
@@ -3244,6 +3404,7 @@ mod testes_ingreme {
     use super::*;
     use crate::parametros::Bermas;
     use civil_base::{Origem, Talude, TipoTalude, tol};
+    use std::cell::RefCell;
 
     /// Talude de I: solo H:V 1, rocha com `hv_rocha`, bermas de solo 2 x 1 (só o H:V importa aqui).
     fn lado(hv_rocha: f64) -> ParametrosLado {
@@ -3436,6 +3597,491 @@ mod testes_ingreme {
                 );
             }
         }
+    }
+
+    /// Leque (D13/D16): na faixa de mudança do leque, raio extra a cada no máximo 0,05 m em
+    /// Δθ·alcance. Os regulares do leque vêm de `passos_do_leque`, com θ em radianos e escala
+    /// `alcance`. A mudança fica entre dois regulares, fora da grade (o que é o caso de terreno
+    /// ondulado com regulares a no máximo `passo`).
+    #[test]
+    fn leque_com_mudanca_no_meio_tem_raio_a_cada_no_maximo_cinco_centimetros_de_arco() {
+        let talude = lado(0.25);
+        let par = ParametrosCava::com_talude(lado(0.25));
+        for (giro, alcance) in [(std::f64::consts::FRAC_PI_2, 100.0), (1.0, 125.0)] {
+            let k = passos_do_leque(giro, alcance, &par);
+            assert!(k > 1, "k {k}");
+            // Mudança em θ = giro·(0,5 + 0,3/k): entre o regular k/2 e o seguinte.
+            let meio = giro * (0.5 + 0.3 / k as f64);
+            let linha_em = |th: f64| raio_troca(th - meio);
+            let regulares: Vec<(f64, Vec<Ponto3>)> = (0..=k)
+                .map(|i| {
+                    let th = giro * i as f64 / k as f64;
+                    (th, linha_em(th))
+                })
+                .collect();
+            let mut montar = |th: f64| -> Option<Vec<Ponto3>> { Some(linha_em(th)) };
+            let ctx_leque = ctx(alcance, &talude);
+            let mut vaos_com_mudanca = 0_usize;
+            for w in regulares.windows(2) {
+                let extras =
+                    raios_extras(w[0].0, &w[0].1, w[1].0, &w[1].1, &mut montar, &ctx_leque);
+                let mut ts = vec![w[0].0];
+                ts.extend(extras.iter().map(|e| e.0));
+                ts.push(w[1].0);
+                assert!(ts.windows(2).all(|p| p[0] <= p[1]), "{ts:?}");
+                for p in ts.windows(2) {
+                    let sa = assinatura_do_raio(&linha_em(p[0]), &talude);
+                    let sb = assinatura_do_raio(&linha_em(p[1]), &talude);
+                    if sa != sb {
+                        vaos_com_mudanca += 1;
+                        assert!(
+                            (p[1] - p[0]) * alcance <= 0.05 + 1e-12,
+                            "giro {giro} alcance {alcance}: vão {} em {} e {}",
+                            (p[1] - p[0]) * alcance,
+                            p[0],
+                            p[1]
+                        );
+                    }
+                }
+            }
+            assert!(vaos_com_mudanca > 0, "giro {giro}: sem mudança na faixa");
+        }
+    }
+
+    /// Raio do leque para `sequencia_do_leque` (D13/D16, rodada 3): (0,0,0), (2,0,0), (bx,0,2),
+    /// (bx+3,0,2). bx vai de 4 (solo, H:V 1) a 2,5 (rocha, H:V 0,25) numa rampa de `meio − 0,05` a
+    /// `meio + 0,05` rad: a mudança de talude no meio do canto, sem prefixo. Com `θ >= s` o raio ganha o
+    /// ponto (bx+4, 0, 3): o trecho de subida na ponta faz aparecer o rótulo de (bx+3, 0, 2), um prefixo.
+    fn raio_do_leque(theta: f64, meio: f64, s: f64) -> Vec<Ponto3> {
+        let u = ((theta - (meio - 0.05)) / 0.1).clamp(0.0, 1.0);
+        let bx = 4.0 - 1.5 * u;
+        let mut v = vec![
+            p3(0.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(bx, 0.0, 2.0),
+            p3(bx + 3.0, 0.0, 2.0),
+        ];
+        if theta >= s {
+            v.push(p3(bx + 4.0, 0.0, 3.0));
+        }
+        v
+    }
+
+    /// Igualdade bit a bit (a linha do mesmo `t` é a mesma conta, então tem de sair idêntica).
+    fn iguais_bit(a: &[Ponto3], b: &[Ponto3]) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(p, q)| {
+                p.x.to_bits() == q.x.to_bits()
+                    && p.y.to_bits() == q.y.to_bits()
+                    && p.z.to_bits() == q.z.to_bits()
+            })
+    }
+
+    /// `sequencia_do_leque` (D13/D16, rodada 3): o bloco do leque de `calcular_cava` com a mudança de
+    /// talude no meio do canto e um prefixo em `s`, nas duas posições que pedem os mutantes. Na borda da
+    /// rampa (kink: a derivada do lado errado dá vel 0 e mata C11; aí o R- coincide com o regular de trás
+    /// e `pode_podar` o tira, então só o R+ é conferido) e 1e-5 rad antes de um regular (td passa do
+    /// regular e mata C21; aí o R- é conferido, e o R+ não deve sair). Confere: (a) a sequência sai em
+    /// ordem de θ; (b) entre dois raios de assinatura diferente, sem prefixo, há no máximo 0,05 m de arco
+    /// (Δθ·alcance) (M3, C05); (c) o R- sai em `s`, a `2·PRECISAO_AFLORAMENTO` em metros (C01); (d) o R+
+    /// sai só quando `td` cai no vão, e então a distância mínima positiva em planta entre ele e o raio de
+    /// trás é `DEGRAU_TIN` (C11).
+    #[test]
+    fn sequencia_do_leque_com_mudanca_no_meio_e_prefixo_respeita_a_escala() {
+        let par = ParametrosCava::com_talude(lado(0.25));
+        let (giro, alcance) = (0.3_f64, 100.0_f64);
+        let k = passos_do_leque(giro, alcance, &par);
+        assert!(k > 10, "k {k}");
+        let meio = giro * (0.5 + 0.3 / k as f64);
+        let regs: Vec<f64> = (0..=k).map(|i| giro * (i as f64 / k as f64)).collect();
+        let (borda_da_rampa, antes_do_regular) = (meio - 0.05, regs[10] - 1e-5);
+        confere_leque_com_prefixo(
+            borda_da_rampa,
+            meio,
+            giro,
+            alcance,
+            &regs,
+            &par,
+            false,
+            true,
+        );
+        confere_leque_com_prefixo(
+            antes_do_regular,
+            meio,
+            giro,
+            alcance,
+            &regs,
+            &par,
+            true,
+            false,
+        );
+    }
+
+    /// Confere a sequência de `sequencia_do_leque` para um prefixo em `s` (ver o teste acima).
+    /// `r_menos` e `r_mais`: se o R- e o R+ têm de sair (o R- pode ser podado quando coincide com o
+    /// regular de trás).
+    #[allow(clippy::too_many_arguments)]
+    fn confere_leque_com_prefixo(
+        s: f64,
+        meio: f64,
+        giro: f64,
+        alcance: f64,
+        regs: &[f64],
+        par: &ParametrosCava,
+        r_menos: bool,
+        r_mais: bool,
+    ) {
+        let talude = lado(0.25);
+        let linha_em = |th: f64| raio_do_leque(th, meio, s);
+        let ant = linha_em(0.0);
+        let prox = linha_em(giro);
+        let canto = CantoConvexo {
+            giro,
+            alcance,
+            linha_ant: &ant,
+            linha_prox: &prox,
+        };
+        let gravados: RefCell<Vec<(f64, Vec<Ponto3>)>> = RefCell::new(Vec::new());
+        let mut montar_theta = |th: f64| -> Result<MontagemRaio, ErroNaCava> {
+            Ok(MontagemRaio {
+                regime: None,
+                linha: linha_em(th),
+                alcance,
+                direcao: (1.0, 0.0),
+            })
+        };
+        let mut mk_extra = |th: f64| -> Option<Vec<Ponto3>> {
+            let l = linha_em(th);
+            gravados.borrow_mut().push((th, l.clone()));
+            Some(l)
+        };
+        let leque = sequencia_do_leque(&canto, par, &mut montar_theta, &mut mk_extra).unwrap();
+        let gr = gravados.borrow();
+        let e_regular = |l: &[Ponto3]| regs.iter().any(|r| iguais_bit(&linha_em(*r), l));
+        // R-: prefixo estrito de um raio montado a 2·PRECISAO_AFLORAMENTO de s em metros.
+        let e_r_menos = |l: &[Ponto3]| {
+            gr.iter().any(|(t, g)| {
+                l.len() < g.len()
+                    && (t - s).abs() * alcance <= 2.0 * PRECISAO_AFLORAMENTO
+                    && g.get(..l.len()).is_some_and(|c| iguais_bit(l, c))
+            })
+        };
+        // θ de cada linha: regular pela igualdade com `linha_em(θ_i)`; extra pela primeira montagem cuja
+        // linha começa por ela (o R- é o raio cortado no rótulo, um prefixo do raio montado em tk).
+        let mut ts: Vec<Option<f64>> = Vec::new();
+        let mut linhas: Vec<Vec<Ponto3>> = Vec::new();
+        for entrada in &leque.seq {
+            let linha = entrada.clone().unwrap_or_default();
+            let t = regs
+                .iter()
+                .copied()
+                .find(|r| iguais_bit(&linha_em(*r), &linha))
+                .or_else(|| {
+                    gr.iter()
+                        .find(|(_, g)| g.get(..linha.len()).is_some_and(|c| iguais_bit(&linha, c)))
+                        .map(|(t, _)| *t)
+                });
+            ts.push(t);
+            linhas.push(linha);
+        }
+        assert!(ts.iter().all(Option::is_some), "s {s}: linha sem θ: {ts:?}");
+        let ts: Vec<f64> = ts.iter().map(|t| t.unwrap_or(f64::NAN)).collect();
+        assert!(
+            ts.windows(2).all(|p| p[0] <= p[1]),
+            "s {s}: fora de ordem: {ts:?}"
+        );
+        let mut vaos_com_mudanca = 0_usize;
+        for (w, lw) in ts.windows(2).zip(linhas.windows(2)) {
+            // Só a mudança sem prefixo tem o vão de 0,05 m; com prefixo, um raio é prefixo do vizinho.
+            let (sa, sb) = (
+                assinatura_do_raio(&lw[0], &talude),
+                assinatura_do_raio(&lw[1], &talude),
+            );
+            if sa != sb && !(e_prefixo(&sa, &sb) || e_prefixo(&sb, &sa)) {
+                vaos_com_mudanca += 1;
+                assert!(
+                    (w[1] - w[0]) * alcance <= 0.05 + 1e-12,
+                    "s {s}: vão {} m em {} e {}",
+                    (w[1] - w[0]) * alcance,
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+        assert!(vaos_com_mudanca > 0, "s {s}: sem mudança de assinatura");
+        // (c) R-.
+        if r_menos {
+            assert!(
+                linhas.iter().any(|l| e_r_menos(l)),
+                "s {s}: nenhum R- de prefixo a 2e-9 m de s"
+            );
+        }
+        // (d) R+: não regular, não R-, com t em [s − 1e-9, s + 1e-3): td sai a DEGRAU_TIN de tk.
+        let r_mais_j = (0..linhas.len()).find(|&j| {
+            let l = &linhas[j];
+            !e_regular(l) && !e_r_menos(l) && ts[j] >= s - 1e-9 && ts[j] < s + 1e-3
+        });
+        assert_eq!(
+            r_mais_j.is_some(),
+            r_mais,
+            "s {s}: R+ {} (linhas {:?})",
+            if r_mais_j.is_some() { "saiu" } else { "faltou" },
+            r_mais_j
+        );
+        if let Some(j) = r_mais_j.filter(|&j| j > 0) {
+            let dmin = linhas[j - 1]
+                .iter()
+                .zip(linhas[j].iter())
+                .skip(1)
+                .map(|(p, q)| distancia_planta(*p, *q))
+                .filter(|d| *d > 0.0)
+                .reduce(f64::min);
+            let degrau = tol::DEGRAU_TIN;
+            assert!(
+                dmin.is_some_and(|d| (d - degrau).abs() <= 1e-6 * degrau),
+                "s {s}: distância R+/anterior {dmin:?}, esperado {degrau}"
+            );
+        }
+    }
+
+    #[test]
+    fn passos_do_leque_pega_o_maior_entre_flecha_e_passo() {
+        let par = ParametrosCava::com_talude(lado(0.25));
+        // Flecha 0,05 e raio 100 m: o passo de 2 m no fim do raio dá 79 passos; a flecha daria 25.
+        let giro = std::f64::consts::FRAC_PI_2;
+        assert_eq!(passos_do_leque(giro, 100.0, &par), 79);
+        // Canto raso e raio curto: a flecha manda e o passo não passa dela.
+        assert_eq!(passos_do_leque(0.1, 10.0, &par), 1);
+        // Alcance nulo ou giro nulo: um passo só.
+        assert_eq!(passos_do_leque(giro, 0.0, &par), 1);
+        assert_eq!(passos_do_leque(0.0, 100.0, &par), 1);
+        // Teto de MAX_PASSOS_LEQUE.
+        assert_eq!(
+            passos_do_leque(std::f64::consts::PI, 1000.0, &par),
+            MAX_PASSOS_LEQUE
+        );
+    }
+
+    /// Alcance do raio do leque de meio longo (D17, rodada 4): 10 m nas bordas e até 40 m no meio.
+    fn alc_do_meio(theta: f64, giro: f64) -> f64 {
+        10.0 + 30.0 * (std::f64::consts::PI * theta / giro).sin()
+    }
+
+    /// Raio do leque com alcance `alc_do_meio` e a mudança de talude de `raio_do_leque` na rampa `meio ± 0,05`.
+    fn raio_do_leque_alcance(theta: f64, meio: f64, giro: f64) -> Vec<Ponto3> {
+        let u = ((theta - (meio - 0.05)) / 0.1).clamp(0.0, 1.0);
+        let bx = 4.0 - 1.5 * u;
+        vec![
+            p3(0.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(bx, 0.0, 2.0),
+            p3(alc_do_meio(theta, giro), 0.0, 2.0),
+        ]
+    }
+
+    /// D17 (revisão 4): o `k` do leque sai do maior alcance MONTADO, não só das bordas. Bordas de 10 m e
+    /// meio de até 40 m: a 1ª conta (k = 3) dá vão de 6 m; a 2ª (k = 9) ainda passa de `passo`; a 3ª
+    /// (k = 10) fecha. Confere (a) giro·alc_max/k ≤ passo (P2 mata: sem a 2ª volta, k fica em 9, vão 2,19 m);
+    /// (b) em mudança sem prefixo, arco ≤ 0,05 m em Δθ·alc_max (P3 mata: escala das bordas, 10 m, deixa
+    /// vãos de 0,2 m).
+    #[test]
+    fn sequencia_do_leque_vale_o_maior_alcance_montado_e_nao_so_o_das_bordas() {
+        let talude = lado(0.25);
+        let par = ParametrosCava::com_talude(lado(0.25));
+        let giro = 0.5_f64;
+        let meio = giro * 0.55;
+        let ant = raio_do_leque_alcance(0.0, meio, giro);
+        let prox = raio_do_leque_alcance(giro, meio, giro);
+        let canto = CantoConvexo {
+            giro,
+            alcance: 10.0,
+            linha_ant: &ant,
+            linha_prox: &prox,
+        };
+        let gravados: RefCell<Vec<(f64, Vec<Ponto3>)>> = RefCell::new(Vec::new());
+        let mut montar_theta = |th: f64| -> Result<MontagemRaio, ErroNaCava> {
+            Ok(MontagemRaio {
+                regime: None,
+                linha: raio_do_leque_alcance(th, meio, giro),
+                alcance: alc_do_meio(th, giro),
+                direcao: (1.0, 0.0),
+            })
+        };
+        let mut mk_extra = |th: f64| -> Option<Vec<Ponto3>> {
+            let l = raio_do_leque_alcance(th, meio, giro);
+            gravados.borrow_mut().push((th, l.clone()));
+            Some(l)
+        };
+        let leque = sequencia_do_leque(&canto, &par, &mut montar_theta, &mut mk_extra).unwrap();
+        let k = leque.regulares.len() + 1;
+        let alc_max = leque
+            .regulares
+            .iter()
+            .fold(canto.alcance, |m, r| m.max(r.alcance));
+        assert!(
+            giro * alc_max / k as f64 <= par.passo + 1e-9,
+            "k {k}, alc_max {alc_max}: vão {} m",
+            giro * alc_max / k as f64
+        );
+        let gr = gravados.borrow();
+        let regs: Vec<f64> = (0..=k).map(|i| giro * i as f64 / k as f64).collect();
+        let mut ts: Vec<f64> = Vec::new();
+        let mut linhas: Vec<Vec<Ponto3>> = Vec::new();
+        for entrada in &leque.seq {
+            let linha = entrada.clone().unwrap_or_default();
+            let t = regs
+                .iter()
+                .copied()
+                .find(|r| iguais_bit(&raio_do_leque_alcance(*r, meio, giro), &linha))
+                .or_else(|| {
+                    gr.iter()
+                        .find(|(_, g)| g.get(..linha.len()).is_some_and(|c| iguais_bit(&linha, c)))
+                        .map(|(t, _)| *t)
+                })
+                .unwrap();
+            ts.push(t);
+            linhas.push(linha);
+        }
+        assert!(ts.windows(2).all(|p| p[0] <= p[1]), "fora de ordem: {ts:?}");
+        let mut vaos_com_mudanca = 0_usize;
+        for (w, lw) in ts.windows(2).zip(linhas.windows(2)) {
+            let (sa, sb) = (
+                assinatura_do_raio(&lw[0], &talude),
+                assinatura_do_raio(&lw[1], &talude),
+            );
+            if sa != sb && !(e_prefixo(&sa, &sb) || e_prefixo(&sb, &sa)) {
+                vaos_com_mudanca += 1;
+                assert!(
+                    (w[1] - w[0]) * alc_max <= 0.05 + 1e-12,
+                    "vão {} m em {} e {} (alc_max {alc_max})",
+                    (w[1] - w[0]) * alc_max,
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+        assert!(vaos_com_mudanca > 0, "sem mudança de assinatura");
+    }
+
+    /// Raio de 4 vértices com um pé em `k = 1` só se o trecho 2 for mais íngreme que o 1 por mais de
+    /// `tol::HV` (`hb = 2 − 2e-6` tem o pé; `hb = 2 − 0,5e-6` não tem). Os dois ficam a 1,5e-6 m em planta.
+    #[test]
+    fn pode_podar_nao_apaga_extra_com_outro_rotulo_mesmo_quase_igual() {
+        let talude = lado(0.25);
+        let raio = |hb: f64| {
+            vec![
+                p3(0.0, 0.0, 0.0),
+                p3(2.0, 0.0, 1.0),
+                p3(2.0 + hb, 0.0, 2.0),
+                p3(3.0 + hb, 0.0, 3.0),
+            ]
+        };
+        let com_pe = raio(2.0 - 2e-6);
+        let sem_pe = raio(2.0 - 0.5e-6);
+        assert!(quase_iguais(&com_pe, &sem_pe));
+        assert_ne!(
+            assinatura_do_raio(&com_pe, &talude),
+            assinatura_do_raio(&sem_pe, &talude)
+        );
+        assert!(!pode_podar(&com_pe, &sem_pe, &talude));
+        assert!(pode_podar(&com_pe, &com_pe, &talude));
+    }
+
+    #[test]
+    fn encosta_no_regular_nos_dois_lados_a_menos_de_tol_comprimento() {
+        let perto = |a: f64, b: f64| (a - b).abs() <= 1e-12;
+        // Rótulo em t0, tk a 1e-6 de t0: encosta em t0 (lado com rótulo).
+        assert_eq!(encosta_no_regular(1e-6, 0.0, 1.0, true, 1.0), 0.0);
+        // Rótulo em t1, tk a 1e-6 de t1: encosta em t1.
+        assert_eq!(encosta_no_regular(1.0 - 1e-6, 0.0, 1.0, false, 1.0), 1.0);
+        // D18: rótulo em t0, tk a 1e-6 de t1 (regular sem rótulo): afasta para t1 − 1e-4, do lado do rótulo.
+        assert!(perto(
+            encosta_no_regular(1.0 - 1e-6, 0.0, 1.0, true, 1.0),
+            1.0 - 1e-4
+        ));
+        // D18, simétrico: rótulo em t1, tk a 1e-6 de t0: afasta para t0 + 1e-4.
+        assert!(perto(encosta_no_regular(1e-6, 0.0, 1.0, false, 1.0), 1e-4));
+        // 2e-4 m de t0 (rótulo em t0): longe o bastante, não mexe.
+        assert_eq!(encosta_no_regular(2e-4, 0.0, 1.0, true, 1.0), 2e-4);
+        // Escala 200: 1e-6 de t0 são 2e-4 m, não encosta; tk a 1e-6 de t1 também não.
+        assert_eq!(encosta_no_regular(1e-6, 0.0, 1.0, true, 200.0), 1e-6);
+        assert_eq!(
+            encosta_no_regular(1.0 - 1e-6, 0.0, 1.0, true, 200.0),
+            1.0 - 1e-6
+        );
+        // Escala 200, tk a 1e-7 de t1 (2e-5 m): afasta para t1 − 1e-4/200.
+        assert!(perto(
+            encosta_no_regular(1.0 - 1e-7, 0.0, 1.0, true, 200.0),
+            1.0 - 5e-7
+        ));
+        // Meio do intervalo: fica.
+        assert_eq!(encosta_no_regular(0.5, 0.0, 1.0, true, 1.0), 0.5);
+    }
+
+    /// Par do `pode_podar_…`: o mesmo raio com e sem o rótulo de pé (1,5e-6 m em planta).
+    fn raio_com_pe(hb: f64) -> Vec<Ponto3> {
+        vec![
+            p3(0.0, 0.0, 0.0),
+            p3(2.0, 0.0, 1.0),
+            p3(2.0 + hb, 0.0, 2.0),
+            p3(3.0 + hb, 0.0, 3.0),
+        ]
+    }
+
+    /// Trio do par de `pode_podar_…` (hb = 2 − 2e-6, 2, 2 + 2e-6): `ra` até t = −0,5, `rm` até 0,25 e `rb`
+    /// depois. Os extras que saem são quase iguais entre si (1e-6 m em planta) e o rótulo de pé muda de um
+    /// para o outro (D19b, rodada 4).
+    fn montar_trio_pe(
+        ra: &[Ponto3],
+        rm: &[Ponto3],
+        rb: &[Ponto3],
+    ) -> impl FnMut(f64) -> Option<Vec<Ponto3>> {
+        let (ra, rm, rb) = (ra.to_vec(), rm.to_vec(), rb.to_vec());
+        move |t: f64| {
+            Some(if t < -0.5 {
+                ra.clone()
+            } else if t < 0.25 {
+                rm.clone()
+            } else {
+                rb.clone()
+            })
+        }
+    }
+
+    /// R8 (D19b, rodada 4): o extra quase igual ao anterior, com outro rótulo, não pode sair. O primeiro
+    /// ponto de chamada de `monta_sequencia` usa `pode_podar`; com `quase_iguais` no lugar, o trio perde um
+    /// extra (5 raios viram 4). Confere também a precondição: `ra` e `rm` são quase iguais e têm assinaturas
+    /// diferentes.
+    #[test]
+    fn monta_sequencia_nao_poda_extra_quase_igual_ao_anterior_com_outro_rotulo() {
+        let talude = lado(0.25);
+        let (ra, rm, rb) = (
+            raio_com_pe(2.0 - 2e-6),
+            raio_com_pe(2.0),
+            raio_com_pe(2.0 + 2e-6),
+        );
+        assert!(quase_iguais(&ra, &rm));
+        assert_ne!(
+            assinatura_do_raio(&ra, &talude),
+            assinatura_do_raio(&rm, &talude)
+        );
+        let regulares = vec![(-1.0, ra.clone()), (1.0, rb.clone())];
+        let mut montar = montar_trio_pe(&ra, &rm, &rb);
+        let seq = monta_sequencia(&regulares, &mut montar, 10.0, &talude);
+        assert_eq!(seq.len(), 5, "{seq:?}");
+    }
+
+    /// R9 (D19b, rodada 4): o extra quase igual ao regular SEGUINTE, com outro rótulo, não pode sair. O
+    /// segundo ponto de chamada de `monta_sequencia` usa `pode_podar`; com `quase_iguais` no lugar, o último
+    /// extra (com o rótulo de pé) some e o trio fica com 3 raios em vez de 4.
+    #[test]
+    fn monta_sequencia_nao_tira_extra_quase_igual_ao_seguinte_com_outro_rotulo() {
+        let talude = lado(0.25);
+        let (ra, rm, rb) = (raio_com_pe(2.0 - 2e-6), raio_com_pe(2.0), raio_com_pe(2.0));
+        let regulares = vec![(-1.0, ra.clone()), (1.0, rb.clone())];
+        let mut montar = montar_trio_pe(&ra, &rm, &rb);
+        let seq = monta_sequencia(&regulares, &mut montar, 10.0, &talude);
+        assert_eq!(seq.len(), 4, "{seq:?}");
     }
 
     #[test]

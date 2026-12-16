@@ -356,6 +356,84 @@ fn i4_lagudo_escavacao_nao_afunda_e_sobe_pouco() {
     assert!(sobe_padrao <= 0.06, "sobe {sobe_padrao} com flecha 0,05");
 }
 
+/// Terreno ondulado em TIN regular de 0,5 m, como `Terr::tin` da sonda: z = z0 + gx·x + gy·y +
+/// amp·sen(x/4)·cos(y/5), na grade da sonda: x ∈ [−80, 160], y ∈ [−80, 130] (os raios da faixa de
+/// 200 m saem do TIN menor e a cava recusa com `ForaDoDominio`).
+fn terreno_ondulado(z0: f64, gx: f64, gy: f64, amp: f64) -> Tin {
+    let h = 0.5_f64;
+    let (nx, ny) = (481_usize, 421_usize);
+    let mut pts = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        for i in 0..nx {
+            let x = -80.0 + h * i as f64;
+            let y = -80.0 + h * j as f64;
+            let z = z0 + gx * x + gy * y + amp * (x / 4.0).sin() * (y / 5.0).cos();
+            pts.push(Ponto3::novo(x, y, z));
+        }
+    }
+    let mut faces: Vec<[u32; 3]> = Vec::with_capacity(2 * (nx - 1) * (ny - 1));
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let a = (j * nx + i) as u32;
+            let b = a + 1;
+            let c = a + nx as u32 + 1;
+            let d = a + nx as u32;
+            faces.push([a, b, c]);
+            faces.push([a, c, d]);
+        }
+    }
+    Tin::de_triangulos(Origem::nova(Ponto2::novo(0.0, 0.0)).unwrap(), &pts, &faces)
+        .unwrap()
+        .0
+}
+
+/// I4-TRI (D13, revisão 3): triângulo (0,0)-(24,0)-(4,8) em terreno ondulado (Onda z0 3, gx 0,5, gy 0,1,
+/// amp 1; TIN de 0,5 m), talude `lado_i()`, flecha 0,05. A r4 afundava 0,565 m em 10,27 m² (ponto
+/// (117,95; 13,95) da sonda). O revisor mede 0,0000 com a correção de regulares a no máximo `passo`.
+/// Oráculo sem campo: a própria cava com flecha 0,002 no mesmo terreno: a flecha grossa não pode baixar
+/// mais de 0,02 m que a fina nos pontos de grade de 0,25 m onde as duas têm cota. Por que 0,02 e não
+/// 0,01: a fina sobe até 0,0108 m acima do oráculo de campo (medido com o TIN exato na revisão 4, e com
+/// o TIN de 0,5 m na rodada 4), e a grossa herda esse erro quando o leque tem regulares a no máximo
+/// `passo` no alcance montado. Medido na rodada 4: no pior ponto (111; 25,75) o campo dá 60,730714; a
+/// fina dá 60,741107 (sobe 0,0104) e a grossa, que na rodada 3 ficava no campo (60,731038), também dá
+/// 60,741107. Então a diferença entre as duas cavas é o erro da fina, e não um afundamento da grossa.
+/// Medido: 0,000636 m na rodada 4 (0,010069 m na rodada 3, com a grossa no campo e a fina acima). A r4 dá
+/// 0,55 m, então o limite de 0,02 continua matando a r4.
+#[test]
+fn i4_tri_ondulado_escavacao_nao_afunda_contra_flecha_fina() {
+    let t = terreno_ondulado(3.0, 0.5, 0.1, 1.0);
+    let tri = vec![
+        Ponto2::novo(0.0, 0.0),
+        Ponto2::novo(24.0, 0.0),
+        Ponto2::novo(4.0, 8.0),
+    ];
+    let pats = [Patamar::novo("tri", tri, 0.0)];
+    let mut par = ParametrosCava::com_talude(lado_i());
+    par.passo = 2.0;
+    par.flecha = 0.05;
+    let grossa = calcular_cava(&pats, &t, None, &par).unwrap();
+    par.flecha = 0.002;
+    let fina = calcular_cava(&pats, &t, None, &par).unwrap();
+    let (mut pior, mut pontos) = (0.0_f64, 0_usize);
+    // Grade de x −30 a 150 e y −30 a 70: o afunda da r4 fica em x ≈ 118, longe do triângulo.
+    for i in 0..=720 {
+        let x = -30.0 + 0.25 * f64::from(i);
+        for j in 0..=400 {
+            let y = -30.0 + 0.25 * f64::from(j);
+            let p = Ponto2::novo(x, y);
+            let (Some(cg), Some(cf)) = (grossa.escavacao().cota(p), fina.escavacao().cota(p))
+            else {
+                continue;
+            };
+            pontos += 1;
+            pior = pior.max(cf - cg);
+        }
+    }
+    eprintln!("I4-TRI: afunda {pior} m contra flecha 0,002, {pontos} pontos");
+    assert!(pontos > 5_000, "pontos verificados {pontos}");
+    assert!(pior <= 0.02, "afunda {pior} m contra a flecha 0,002");
+}
+
 /// TIN plano com a caixa da sonda do diretor, (−150, −150)-(250, 250), z = z0 + gx·x + gy·y.
 fn tin_caixa_sonda(z0: f64, gx: f64, gy: f64) -> Tin {
     let f = |x: f64, y: f64| Ponto3::novo(x, y, z0 + gx * x + gy * y);
@@ -374,10 +452,11 @@ fn tin_caixa_sonda(z0: f64, gx: f64, gy: f64) -> Tin {
     .0
 }
 
-/// M3 (mutante, escala do leque = `giro·alcance`): cava em L com terreno z = 3 + 0,45·x + 0,1·y e
-/// rocha z = −2 − 0,3·x (talude 1:1, sem transição), caixa da sonda. Há mudança de assinatura sem
-/// prefixo dentro de um leque de canto convexo; o vão de cada raio extra é Δθ·alcance. Medido: 16330
-/// triângulos na escavação (com o mutante M3, 16332).
+/// Leque (M3, D13, D16): cava em L com terreno z = 3 + 0,45·x + 0,1·y e rocha z = −2 − 0,3·x (talude
+/// 1:1, sem transição), caixa da sonda. Propriedade, não contagem: os raios regulares de cada leque de
+/// canto convexo ficam a no máximo `passo` no fim do raio (Δθ·alcance). Os extras da mudança no meio
+/// (vão de 0,05 m em Δθ·alcance) são medidos na unidade `leque_com_mudanca_no_meio_tem_raio_a_cada_no_maximo_cinco_centimetros_de_arco`,
+/// onde mora a sequência dos raios.
 #[test]
 fn leque_com_mudanca_no_meio_usa_vao_de_alcance() {
     let t = tin_caixa_sonda(3.0, 0.45, 0.1);
@@ -395,5 +474,78 @@ fn leque_com_mudanca_no_meio_usa_vao_de_alcance() {
     par.passo = 2.0;
     par.flecha = 0.002;
     let cava = calcular_cava(&pats, &t, Some(&r), &par).unwrap();
-    assert_eq!(cava.escavacao().triangulos().count(), 16330);
+    let comprimento_no_fim = |x: &civil_secao::RaioDaCava| {
+        x.linha
+            .last()
+            .map_or(0.0, |p| (p.x - x.origem.x).hypot(p.y - x.origem.y))
+    };
+    let mut pior = 0.0_f64;
+    let mut pares = 0_usize;
+    for w in cava.raios().windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if !(a.em_leque && b.em_leque) || a.origem.distancia(b.origem) > 1e-9 {
+            continue;
+        }
+        let (da, db) = (a.direcao, b.direcao);
+        let dtheta = (da.0 * db.1 - da.1 * db.0)
+            .atan2(da.0 * db.0 + da.1 * db.1)
+            .abs();
+        let alcance = comprimento_no_fim(a).max(comprimento_no_fim(b));
+        pares += 1;
+        pior = pior.max(dtheta * alcance);
+    }
+    eprintln!(
+        "leque: {pares} pares, maior Δθ·alcance {pior} m (passo {})",
+        par.passo
+    );
+    assert!(pares > 40, "pares {pares}");
+    assert!(pior <= par.passo + 1e-9, "Δθ·alcance {pior} m");
+}
+
+/// Direção do raio do leque (D19a, Parte 1b rodada 4). `RaioDaCava.direcao` é a direção com que a linha foi
+/// montada: cada ponto da linha, depois da origem, fica sobre a semirreta da origem nessa direção. Se a
+/// direção guardada vier de outra normal (com `n_prox` no lugar de `n_ant`, a linha sai girada de `giro`),
+/// o produto vetorial entre o ponto e a direção não dá zero e o teste falha. Δθ entre vizinhos não pega isso.
+#[test]
+fn raio_do_leque_tem_a_direcao_da_linha_que_montou() {
+    let t = tin_caixa_sonda(3.0, 0.45, 0.1);
+    let r = tin_caixa_sonda(-2.0, -0.3, 0.0);
+    let contorno = vec![
+        Ponto2::novo(0.0, 0.0),
+        Ponto2::novo(20.0, 0.0),
+        Ponto2::novo(20.0, 10.0),
+        Ponto2::novo(10.0, 10.0),
+        Ponto2::novo(10.0, 20.0),
+        Ponto2::novo(0.0, 20.0),
+    ];
+    let pats = [Patamar::novo("l", contorno, 0.0)];
+    let mut par = ParametrosCava::com_talude(lado_i());
+    par.passo = 2.0;
+    par.flecha = 0.002;
+    let cava = calcular_cava(&pats, &t, Some(&r), &par).unwrap();
+    let mut conferidos = 0_usize;
+    for x in cava.raios().iter().filter(|x| x.em_leque) {
+        let (ux, uy) = x.direcao;
+        assert!(
+            (ux.hypot(uy) - 1.0).abs() <= 1e-12,
+            "direção não unitária: {:?}",
+            x.direcao
+        );
+        for p in &x.linha {
+            let (dx, dy) = (p.x - x.origem.x, p.y - x.origem.y);
+            let d = dx.hypot(dy);
+            if d <= 1e-9 {
+                continue;
+            }
+            conferidos += 1;
+            assert!(
+                (dx * uy - dy * ux).abs() <= 1e-9 * d,
+                "ponto {p:?} fora da semirreta {:?} da origem {:?}",
+                x.direcao,
+                x.origem
+            );
+            assert!(dx * ux + dy * uy > 0.0, "ponto {p:?} atrás da origem");
+        }
+    }
+    assert!(conferidos > 200, "pontos conferidos {conferidos}");
 }
