@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chamadas;
+pub mod corte;
 mod ifc;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,6 +166,9 @@ pub struct PosicaoLista {
     /// coordenadas do IFC (mundo, depois da cadeia de placements e da unidade). Vazio = sem eixo
     /// legível.
     pub eixos: Vec<Vec<[f64; 3]>>,
+    /// Tamanho (nº de barras) de cada conjunto do eixo, na ordem de `eixos`; a soma é `eixos.len()`.
+    /// Vazio = divisão desconhecida (a posição inteira é um conjunto só).
+    pub conjuntos: Vec<u32>,
 }
 
 impl PosicaoLista {
@@ -356,6 +360,7 @@ fn mesclar_par(
         c_unt_modelo_cm,
         bitola_modelo,
         eixos: nova.eixos.clone(),
+        conjuntos: nova.conjuntos.clone(),
     }
 }
 
@@ -417,6 +422,7 @@ impl ListaDeFerros {
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
         });
         Ok(prox)
     }
@@ -695,6 +701,7 @@ impl ListaDeFerros {
                         c_unt_modelo_cm: None,
                         bitola_modelo: None,
                         eixos: n.eixos.clone(),
+                        conjuntos: n.conjuntos.clone(),
                     });
                 }
             }
@@ -730,6 +737,7 @@ mod testes {
                     c_unt_modelo_cm: None,
                     bitola_modelo: None,
                     eixos: Vec::new(),
+                    conjuntos: Vec::new(),
                 },
                 PosicaoLista {
                     pos: 2,
@@ -745,6 +753,7 @@ mod testes {
                     c_unt_modelo_cm: None,
                     bitola_modelo: None,
                     eixos: Vec::new(),
+                    conjuntos: Vec::new(),
                 },
             ],
             avisos: Vec::new(),
@@ -1423,6 +1432,7 @@ END-ISO-10303-21;
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
         }
     }
 
@@ -1609,6 +1619,7 @@ END-ISO-10303-21;
             bitola: Bitola::D10,
             bitola_modelo: Some(Bitola::D12_5),
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
             ..p_mescla(7, Bitola::D10, 300, "17", 20, &[('A', 50), ('B', 100)])
         }]);
         let nova = nova_de(vec![p_mescla(
@@ -1639,6 +1650,7 @@ END-ISO-10303-21;
             bitola: Bitola::D8,
             bitola_modelo: Some(Bitola::D10),
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
             ..p_mescla(3, Bitola::D8, 190, "16", 40, &[('A', 56), ('B', 78)])
         }]);
         let nova = nova_de(vec![p_mescla(
@@ -1742,6 +1754,29 @@ END-ISO-10303-21;
         assert_eq!(
             m.posicoes[2].eixos, eixo_nova_pos,
             "posição nova leva o seu"
+        );
+    }
+
+    #[test]
+    fn mescla_leva_os_conjuntos_da_lista_nova() {
+        let antiga = nova_de(vec![p_mescla(1, Bitola::D10, 200, "00", 3, &[('A', 200)])]);
+        let mut casada_nova = p_mescla(1, Bitola::D10, 200, "00", 12, &[('A', 200)]);
+        casada_nova.eixos = vec![vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]; 2];
+        casada_nova.conjuntos = vec![1, 1];
+        let mut sem_par = p_mescla(2, Bitola::D16, 50, "00", 2, &[]);
+        sem_par.eixos = vec![vec![[0.5, 0.5, 0.5], [0.6, 0.6, 0.6]]; 2];
+        sem_par.conjuntos = vec![2];
+        let nova = nova_de(vec![casada_nova, sem_par]);
+        let (m, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(
+            m.posicoes[0].conjuntos,
+            vec![1, 1],
+            "casada leva os conjuntos novos"
+        );
+        assert_eq!(
+            m.posicoes[1].conjuntos,
+            vec![2],
+            "posição nova leva os seus"
         );
     }
 }

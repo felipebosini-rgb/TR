@@ -860,6 +860,7 @@ mod testes {
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
         }
     }
 

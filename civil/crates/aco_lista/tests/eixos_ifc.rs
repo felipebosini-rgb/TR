@@ -237,6 +237,20 @@ fn sintetico_com_cadeia(n: u64) -> String {
     )
 }
 
+/// Dois conjuntos com a mesma bitola, comprimento e formato caem na mesma posição; os tamanhos
+/// saem na ordem do id STEP (o `#29` do B1 vem antes do duplicado `#200`).
+#[test]
+fn dois_conjuntos_na_mesma_posicao_guardam_os_tamanhos_na_ordem() {
+    let texto = sintetico_com(
+        "#29=IFCREINFORCINGBAR(",
+        "#200=IFCREINFORCINGBAR('2_DUP',$,'B1',$,'CA-50',#18,#28,$,'CA-50',1.25,0.0001227184630308513,300.,.MAIN.,.TEXTURED.);\n#29=IFCREINFORCINGBAR(",
+    );
+    let lista = ler_ifc_armaduras(&texto).expect("leitura do sintético com dois conjuntos");
+    let p = posicao(&lista, Bitola::D12_5, 300);
+    assert_eq!(p.eixos.len(), 4, "dois conjuntos de duas barras");
+    assert_eq!(p.conjuntos, vec![2, 2], "tamanhos na ordem do arquivo");
+}
+
 fn assert_b1_coordenadas(lista: &ListaDeFerros) {
     let eixos = &posicao(lista, Bitola::D12_5, 300).eixos;
     assert_eq!(eixos.len(), 2);
@@ -522,6 +536,43 @@ fn dois_conjuntos_no_mesmo_grupo_concatenam_na_ordem_do_id() {
     assert_eq!(ultimo.len(), 2);
     assert_ponto(ultimo, 0, [10.1, 20.0, 0.5]);
     assert_ponto(ultimo, 1, [10.3, 23.0, 0.5]);
+}
+
+/// Mesmo texto de `dois_conjuntos_no_mesmo_grupo_concatenam_na_ordem_do_id`: B1 (2 barras, id 29)
+/// e B1b (1 barra, id 200). Com tamanhos iguais, [2, 2], a ordem não se distinguia; aqui é [2, 1].
+#[test]
+fn conjuntos_com_tamanhos_diferentes_seguem_a_ordem_do_id() {
+    let texto = sintetico_com(
+        "#8=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#200=IFCREINFORCINGBAR('B1bxxxxxxxxxxxxxxxxxxx',$,'B1b',$,'CA-50',#18,#204,$,'CA-50',1.25,0.0001227184630308513,300.,.MAIN.,.TEXTURED.);\n\
+        #201=IFCPOLYLINE((#19,#202));\n\
+        #202=IFCCARTESIANPOINT((300.,-20.,0.));\n\
+        #203=IFCSWEPTDISKSOLID(#201,0.625,$,0.,100.);\n\
+        #204=IFCPRODUCTDEFINITIONSHAPE($,$,(#205));\n\
+        #205=IFCSHAPEREPRESENTATION(#10,'Body','AdvancedSweptSolid',(#203));\n\
+        #8=IFCCARTESIANPOINT((0.,0.,0.));",
+    );
+    let lista = lista_sintetica_de(&texto);
+    let p = posicao(&lista, Bitola::D12_5, 300);
+    assert_eq!(p.conjuntos, vec![2, 1], "tamanhos na ordem do id STEP");
+}
+
+/// Grupo com um conjunto sem eixo legível (o mesmo texto de
+/// `grupo_com_um_conjunto_sem_eixo_fica_sem_eixo`): o outro conjunto tem eixo, mas a divisão some.
+#[test]
+fn conjunto_sem_eixo_legivel_zera_a_divisao_do_grupo() {
+    let texto = sintetico_com(
+        "#108=IFCREINFORCINGBAR",
+        "#200=IFCREINFORCINGBAR('6Bx',$,'B6',$,'CA-50',#13,#107,$,'CA-50',1.,7.853981633974483E-05,150.,.MAIN.,.TEXTURED.);\n#108=IFCREINFORCINGBAR",
+    );
+    let lista = ler_ifc_armaduras(&texto).expect("leitura com grupo misto");
+    let grupo = posicao(&lista, Bitola::D10, 150);
+    assert!(grupo.eixos.is_empty());
+    assert!(
+        grupo.conjuntos.is_empty(),
+        "sem eixo_ok a divisão não vale: {:?}",
+        grupo.conjuntos
+    );
 }
 
 #[test]

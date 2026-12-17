@@ -441,6 +441,7 @@ mod testes {
                 c_unt_modelo_cm: None,
                 bitola_modelo: None,
                 eixos: Vec::new(),
+                conjuntos: Vec::new(),
             }],
             avisos: Vec::new(),
         };
@@ -467,6 +468,7 @@ mod testes {
                 c_unt_modelo_cm: None,
                 bitola_modelo: None,
                 eixos,
+                conjuntos: Vec::new(),
             };
         let eixo = vec![[10.0, 20.0, 0.5], [10.0, 23.0, 0.5]];
         let lista = aco_lista::ListaDeFerros {

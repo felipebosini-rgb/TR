@@ -46,9 +46,12 @@ pub(crate) const COMANDO_CHAMADAS: &str = "TRS_CHAMADAS";
 
 /// Nome do XRecord dentro do dicionário `TRSUL_CIVIL`.
 pub(crate) const NOME_XRECORD: &str = "ARMADURAS";
-/// Esquema atual: `E|` (eixo 3D das barras) logo depois de cada `P|` com eixo.
-const VERSAO_ESQUEMA: i16 = 2;
-/// Esquema anterior, ainda lido (sem linhas `E|`).
+/// Esquema atual: `C|` (tamanhos dos conjuntos de barras) logo depois do `P|`, e `E|` (eixo 3D das
+/// barras) logo depois de cada `P|` com eixo. Só é gravado quando alguma posição tem conjuntos.
+const VERSAO_ESQUEMA: i16 = 3;
+/// Esquema gravado quando nenhuma posição tem conjuntos: o mesmo que versões anteriores leem.
+const VERSAO_ESQUEMA_SEM_CONJUNTOS: i16 = 2;
+/// Esquema mais antigo ainda lido (sem linhas `E|` nem `C|`).
 const VERSAO_ESQUEMA_ANTIGO: i16 = 1;
 
 /// Camada do quadro da lista de ferros.
@@ -280,7 +283,12 @@ fn parsear_eixo(texto: &str) -> Result<Vec<[f64; 3]>, String> {
 /// Converte uma [`ListaDeFerros`] para entradas do XRecord `ARMADURAS`.
 pub(crate) fn lista_para_entradas(lista: &ListaDeFerros) -> Vec<XRecordEntry> {
     let mut entradas = Vec::with_capacity(1 + lista.posicoes.len() + lista.avisos.len());
-    entradas.push(XRecordEntry::int16(70, VERSAO_ESQUEMA));
+    let esquema = if lista.posicoes.iter().any(|p| !p.conjuntos.is_empty()) {
+        VERSAO_ESQUEMA
+    } else {
+        VERSAO_ESQUEMA_SEM_CONJUNTOS
+    };
+    entradas.push(XRecordEntry::int16(70, esquema));
     for p in &lista.posicoes {
         let linha = format!(
             "P|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -298,6 +306,13 @@ pub(crate) fn lista_para_entradas(lista: &ListaDeFerros) -> Vec<XRecordEntry> {
             opt_bitola_str(p.bitola_modelo),
         );
         entradas.push(XRecordEntry::string(1, linha));
+        if !p.conjuntos.is_empty() {
+            let tamanhos: Vec<String> = p.conjuntos.iter().map(u32::to_string).collect();
+            entradas.push(XRecordEntry::string(
+                1,
+                format!("C|{}|{}", p.pos, tamanhos.join(",")),
+            ));
+        }
         for eixo in &p.eixos {
             let pontos: Vec<String> = eixo
                 .iter()
@@ -321,15 +336,15 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
     let Some(primeira) = entradas.first() else {
         return Err("XRecord de armaduras vazio".to_owned());
     };
-    match (primeira.code, &primeira.value) {
-        (70, XRecordValue::Int16(v)) if *v == VERSAO_ESQUEMA || *v == VERSAO_ESQUEMA_ANTIGO => {}
+    let esquema = match (primeira.code, &primeira.value) {
+        (70, XRecordValue::Int16(v)) if (VERSAO_ESQUEMA_ANTIGO..=VERSAO_ESQUEMA).contains(v) => *v,
         (70, XRecordValue::Int16(v)) => {
             return Err(format!(
-                "esquema de armaduras {v} desconhecido (esperado {VERSAO_ESQUEMA_ANTIGO} ou {VERSAO_ESQUEMA})"
+                "esquema de armaduras {v} desconhecido (esperado de {VERSAO_ESQUEMA_ANTIGO} a {VERSAO_ESQUEMA})"
             ));
         }
         _ => return Err("XRecord de armaduras sem versão (código 70)".to_owned()),
-    }
+    };
 
     let mut lista = ListaDeFerros::default();
     for entrada in entradas.iter().skip(1) {
@@ -338,6 +353,33 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
         };
         if let Some(aviso) = texto.strip_prefix("A|") {
             lista.avisos.push(aviso.to_owned());
+            continue;
+        }
+        if let Some(conjuntos) = texto.strip_prefix("C|") {
+            if esquema < VERSAO_ESQUEMA {
+                return Err(format!(
+                    "linha de conjuntos num esquema {esquema} (só a partir do esquema {VERSAO_ESQUEMA}): «{texto}»"
+                ));
+            }
+            let (pos_txt, lista_txt) = conjuntos
+                .split_once('|')
+                .ok_or_else(|| format!("registro de conjuntos inválido: «{texto}»"))?;
+            let pos = pos_txt
+                .parse::<u32>()
+                .map_err(|_| format!("posição inválida nos conjuntos: «{texto}»"))?;
+            let posicao = lista
+                .posicoes
+                .last_mut()
+                .filter(|p| p.pos == pos)
+                .ok_or_else(|| {
+                    format!(
+                        "conjuntos de N{pos} fora da própria posição (não é a última P|): «{texto}»"
+                    )
+                })?;
+            if !posicao.conjuntos.is_empty() {
+                return Err(format!("conjuntos de N{pos} repetidos: «{texto}»"));
+            }
+            posicao.conjuntos = parsear_conjuntos(lista_txt)?;
             continue;
         }
         if let Some(eixo) = texto.strip_prefix("E|") {
@@ -405,9 +447,34 @@ pub(crate) fn entradas_para_lista(entradas: &[XRecordEntry]) -> Result<ListaDeFe
             c_unt_modelo_cm,
             bitola_modelo,
             eixos: Vec::new(),
+            conjuntos: Vec::new(),
         });
     }
+    for posicao in &lista.posicoes {
+        if posicao.conjuntos.is_empty() {
+            continue;
+        }
+        let soma: u64 = posicao.conjuntos.iter().map(|&n| u64::from(n)).sum();
+        if usize::try_from(soma).ok() != Some(posicao.eixos.len()) {
+            return Err(format!(
+                "conjuntos não batem com os eixos da posição N{}: {soma} barras em conjuntos, {} eixos lidos",
+                posicao.pos,
+                posicao.eixos.len()
+            ));
+        }
+    }
     Ok(lista)
+}
+
+/// Lê `n1,n2,...` de uma linha `C|`: inteiros maiores que zero.
+fn parsear_conjuntos(texto: &str) -> Result<Vec<u32>, String> {
+    texto
+        .split(',')
+        .map(|t| match t.parse::<u32>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("número de barras inválido no conjunto: «{t}»")),
+        })
+        .collect()
 }
 
 fn gravar_lista_dwg(host: &mut dyn HostApi, lista: &ListaDeFerros) -> Result<(), String> {
@@ -1727,6 +1794,7 @@ END-ISO-10303-21;
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos,
+            conjuntos: Vec::new(),
         }
     }
 
@@ -1823,6 +1891,140 @@ END-ISO-10303-21;
         let pos_ruim = entradas_com(&[&p1, "E|x|1.0,2.0,3.0;4.0,5.0,6.0"]);
         let erro = entradas_para_lista(&pos_ruim).expect_err("posição não numérica");
         assert!(erro.contains("posição inválida"), "{erro}");
+    }
+
+    #[test]
+    fn xrecord_conjuntos_vai_e_volta_no_esquema_3() {
+        let eixos = vec![
+            vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            vec![[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+            vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+            vec![[0.5, 0.5, 0.5], [0.6, 0.6, 0.6]],
+            vec![[2.0, 2.0, 2.0], [3.0, 3.0, 3.0]],
+        ];
+        let mut p = posicao_com_eixos(1, eixos);
+        p.conjuntos = vec![2, 3];
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![p],
+            avisos: Vec::new(),
+        };
+        let entradas = lista_para_entradas(&lista);
+        assert!(matches!(entradas[0].value, XRecordValue::Int16(3)));
+        let linha_c = entradas
+            .iter()
+            .find(|e| matches!(&e.value, XRecordValue::String(t) if t.starts_with("C|")))
+            .expect("linha C|");
+        assert!(matches!(&linha_c.value, XRecordValue::String(t) if t.as_str() == "C|1|2,3"));
+        let volta = entradas_para_lista(&entradas).expect("ida e volta");
+        assert_eq!(volta.posicoes[0].conjuntos, vec![2, 3]);
+        assert_eq!(volta.posicoes[0].eixos.len(), 5);
+    }
+
+    #[test]
+    fn xrecord_sem_conjuntos_grava_esquema_2() {
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![posicao_com_eixos(
+                1,
+                vec![vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]],
+            )],
+            avisos: Vec::new(),
+        };
+        let entradas = lista_para_entradas(&lista);
+        assert!(matches!(entradas[0].value, XRecordValue::Int16(2)));
+        assert!(
+            !entradas
+                .iter()
+                .any(|e| matches!(&e.value, XRecordValue::String(t) if t.starts_with("C|")))
+        );
+    }
+
+    #[test]
+    fn xrecord_esquema_4_e_recusado_com_mensagem() {
+        let mut entradas = entradas_com(&[&linha_p(1)]);
+        entradas[0] = XRecordEntry::int16(70, VERSAO_ESQUEMA + 1);
+        let erro = entradas_para_lista(&entradas).expect_err("esquema 4 ainda não existe");
+        assert!(erro.contains("desconhecido"), "{erro}");
+    }
+
+    #[test]
+    fn xrecord_esquema_0_e_recusado_com_mensagem() {
+        let mut entradas = entradas_com(&[&linha_p(1)]);
+        entradas[0] = XRecordEntry::int16(70, 0);
+        let erro = entradas_para_lista(&entradas).expect_err("esquema 0 não existe");
+        assert!(erro.contains("desconhecido"), "{erro}");
+    }
+
+    #[test]
+    fn xrecord_conjuntos_so_na_segunda_posicao_grava_esquema_3() {
+        // A decisão do esquema olha TODAS as posições: só a 2ª com conjuntos já manda gravar o 3, e
+        // a linha C| da 2ª posição tem de ir junto (com o 2 o desenho não abre).
+        let p1 = posicao_com_eixos(1, vec![vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]]);
+        let mut p2 = posicao_com_eixos(
+            2,
+            vec![
+                vec![[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]],
+                vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+            ],
+        );
+        p2.conjuntos = vec![1, 1];
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![p1, p2],
+            avisos: Vec::new(),
+        };
+        let entradas = lista_para_entradas(&lista);
+        assert!(matches!(entradas[0].value, XRecordValue::Int16(3)));
+        assert!(
+            entradas
+                .iter()
+                .any(|e| matches!(&e.value, XRecordValue::String(t) if t.as_str() == "C|2|1,1"))
+        );
+        let volta = entradas_para_lista(&entradas).expect("ida e volta");
+        assert!(volta.posicoes[0].conjuntos.is_empty());
+        assert_eq!(volta.posicoes[1].conjuntos, vec![1, 1]);
+    }
+
+    #[test]
+    fn xrecord_esquema_2_com_eixo_le_sem_conjuntos() {
+        let mut entradas = entradas_com(&[&linha_p(1), "E|1|1.0,2.0,3.0;4.0,5.0,6.0"]);
+        entradas[0] = XRecordEntry::int16(70, 2);
+        let lista = entradas_para_lista(&entradas).expect("esquema 2 ainda lido");
+        assert_eq!(lista.posicoes[0].eixos.len(), 1);
+        assert!(lista.posicoes[0].conjuntos.is_empty());
+    }
+
+    #[test]
+    fn xrecord_conjuntos_com_erro_dao_mensagem() {
+        let p1 = linha_p(1);
+
+        let soma_errada = entradas_com(&[&p1, "C|1|2", "E|1|1.0,2.0,3.0;4.0,5.0,6.0"]);
+        let erro = entradas_para_lista(&soma_errada).expect_err("soma diferente dos eixos");
+        assert!(
+            erro.contains("conjuntos não batem com os eixos da posição N1"),
+            "{erro}"
+        );
+
+        let outra_posicao = entradas_com(&[&p1, "C|2|1"]);
+        let erro = entradas_para_lista(&outra_posicao).expect_err("C| de outra posição");
+        assert!(erro.contains("fora da própria posição"), "{erro}");
+
+        let mut velho = entradas_com(&[&p1, "C|1|1"]);
+        velho[0] = XRecordEntry::int16(70, 2);
+        let erro = entradas_para_lista(&velho).expect_err("C| no esquema 2");
+        assert!(erro.contains("esquema 2"), "{erro}");
+
+        for ruim in ["C|1|0,1", "C|1|x", "C|1|1,,1"] {
+            let entradas = entradas_com(&[&p1, ruim]);
+            let erro = entradas_para_lista(&entradas).expect_err("número inválido ou zero");
+            assert!(erro.contains("número de barras inválido"), "{ruim}: {erro}");
+        }
+
+        let sem_barra = entradas_com(&[&p1, "C|1"]);
+        let erro = entradas_para_lista(&sem_barra).expect_err("C| sem separador");
+        assert!(erro.contains("registro de conjuntos inválido"), "{erro}");
+
+        let repetida = entradas_com(&[&p1, "C|1|1", "C|1|1"]);
+        let erro = entradas_para_lista(&repetida).expect_err("C| repetida");
+        assert!(erro.contains("repetidos"), "{erro}");
     }
 
     #[test]

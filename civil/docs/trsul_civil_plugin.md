@@ -381,7 +381,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `armaduras`: comandos `TRS_ARMADURAIFC` (e interno `TRS_ARMADURAIFC_EXECUTAR`),
   `TRS_POSICAOAVULSA` (e interno `TRS_POSICAOAVULSA_EXECUTAR`), `TRS_LISTAFERROS` e `TRS_CHAMADAS`.
 - Aba `"Usina"` (`faixa.rs`): grupo `"Armaduras"` com botões e ícones SVG em `assets/icons/`.
-- XRecord `ARMADURAS` no dicionário `TRSUL_CIVIL` (esquema `2` (lê o `1`); linha `E|<pos>|x,y,z;…` em metros, `{:.4}`, uma por barra, logo depois do `P|`): persiste `ListaDeFerros`
+- XRecord `ARMADURAS` no dicionário `TRSUL_CIVIL` (grava esquema `3` se alguma posição tem conjuntos, senão `2`; lê `1`, `2` e `3` e recusa os outros; linha `C|<pos>|n1,n2,…` com o nº de barras de cada conjunto, logo depois do `P|`, só no esquema 3 (e erro se vier em esquema 1 ou 2); linha `E|<pos>|x,y,z;…` em metros, `{:.4}`, uma por barra, logo depois do `P|` (e da `C|`, se houver)): persiste `ListaDeFerros`
   completa (posições, flags `avulsa`/`ajustada`, valores originais do modelo e avisos).
 - `TRS_LISTAFERROS`: desenha o quadro gráfico na camada `TRS-ARMADURA-QUADRO` (carimbo XDATA
   `ARMADURA_QUADRO`) com `POS. | BIT. | QUANT. | C.UNT. | C.Tot. | OBS.` + `RESUMO +10%` e
