@@ -191,7 +191,7 @@ fn executar_com(host: &mut dyn HostApi, texto: &str, instante: Instant, agora: I
     let lista_completa = pede_todas(texto).then_some(existentes.as_slice());
 
     host.begin_undo_group(ROTULO_DESFAZER);
-    let (apagadas, orfas) = match apagar_anteriores(host, &escolhidas, lista_completa) {
+    let (apagadas, orfas) = match apagar_anteriores(host, &escolhidas, lista_completa, &com_eixo) {
         Ok(n) => n,
         Err(motivo) => {
             host.end_undo_group();
@@ -362,11 +362,13 @@ fn pos_da_barra(host: &dyn HostApi, handle: Handle) -> Option<u32> {
 }
 
 /// Apaga as barras 3D das posições escolhidas e, quando `lista_completa` é `Some` (pedido com `*`),
-/// as órfãs: barras cuja posição não está em `lista_completa`. Devolve (apagadas no total, órfãs).
+/// também as que sobraram de posições sem eixo (`com_eixo` não as tem: perderam o eixo numa
+/// reimportação) e as órfãs (posição fora de `lista_completa`). Devolve (apagadas no total, órfãs).
 fn apagar_anteriores(
     host: &mut dyn HostApi,
     posicoes: &[u32],
     lista_completa: Option<&[u32]>,
+    com_eixo: &BTreeSet<u32>,
 ) -> Result<(usize, usize), String> {
     let mut velhas: Vec<Handle> = Vec::new();
     let mut orfas = 0usize;
@@ -376,9 +378,13 @@ fn apagar_anteriores(
         };
         if posicoes.contains(&pos) {
             velhas.push(handle);
-        } else if lista_completa.is_some_and(|lista| !lista.contains(&pos)) {
-            velhas.push(handle);
-            orfas += 1;
+        } else if let Some(lista) = lista_completa {
+            if !lista.contains(&pos) {
+                velhas.push(handle);
+                orfas += 1;
+            } else if !com_eixo.contains(&pos) {
+                velhas.push(handle);
+            }
         }
     }
     let mut apagadas = 0usize;
@@ -396,7 +402,7 @@ fn apagar_anteriores(
 
 /// Cria as entidades em lotes de `LOTE`, garantindo antes a camada de cada bitola. Devolve quantas
 /// a base aceitou (handle não nulo).
-fn criar_em_lotes(host: &mut dyn HostApi, entidades: Vec<EntityType>) -> usize {
+pub(crate) fn criar_em_lotes(host: &mut dyn HostApi, entidades: Vec<EntityType>) -> usize {
     let mut camadas: BTreeSet<String> = BTreeSet::new();
     for e in &entidades {
         camadas.insert(e.common().layer.clone());
@@ -423,6 +429,10 @@ fn criar_em_lotes(host: &mut dyn HostApi, entidades: Vec<EntityType>) -> usize {
 mod testes {
     use std::collections::HashMap;
     use std::time::Duration;
+
+    /// `PENDENTE` é estado global: os dois testes que o usam (a janela grava, o fluxo tira) rodam
+    /// um de cada vez, senão um pega o pedido do outro.
+    static TRAVA_PENDENTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     use aco_lista::{Aco, Bitola, ListaDeFerros, PosicaoLista};
 
@@ -619,6 +629,9 @@ mod testes {
 
     #[test]
     fn janela_despacha_o_executor_e_cancelar_nao() {
+        let _trava = TRAVA_PENDENTE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut janela = JanelaArmadura3d { linhas: Vec::new() };
         let mut mapa = HashMap::new();
         mapa.insert(ID_POSICOES.to_owned(), DialogValue::Text("N1".to_owned()));
@@ -632,6 +645,9 @@ mod testes {
 
     #[test]
     fn fluxo_da_janela_ate_o_desenho() {
+        let _trava = TRAVA_PENDENTE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut host = host_com(&lista_de_teste());
         despachar(&mut host);
         assert_eq!(host.janelas, 1);
@@ -640,7 +656,7 @@ mod testes {
         mapa.insert(ID_POSICOES.to_owned(), DialogValue::Text("N3".to_owned()));
         let passo = janela.on_dialog_response(DialogResponse::Submitted(mapa));
         assert!(matches!(passo, CommandStep::Dispatch(ref c) if c.as_str() == COMANDO_EXECUTAR));
-        // O executor lê o pedido guardado pela janela (estado global, por isso só este teste usa).
+        // O executor lê o pedido guardado pela janela (estado global: o teste segura a trava).
         executar(&mut host);
         assert!(host.erros.is_empty(), "{:?}", host.erros);
         let b = barras(&host);
@@ -842,6 +858,44 @@ mod testes {
         assert_eq!(barras(&host).len(), total);
         assert!(!host.sequencia.iter().any(|s| s == "add"));
         assert!(host.infos.is_empty(), "{:?}", host.infos);
+        // O grupo de desfazer abriu e fechou, mesmo com a falha (um grupo aberto contamina o próximo).
+        assert!(
+            host.sequencia
+                .first()
+                .is_some_and(|s| s.starts_with("begin:"))
+        );
+        assert_eq!(host.sequencia.last().map(String::as_str), Some("end"));
+    }
+
+    #[test]
+    fn remocao_que_devolve_menos_respostas_da_erro_e_nao_cria() {
+        let mut host = host_com(&lista_de_teste());
+        executa(&mut host, "*");
+        let total = barras(&host).len();
+        host.remocao_vazia = true;
+        host.sequencia.clear();
+        executa(&mut host, "N1");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("não foi possível apagar")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(barras(&host).len(), total);
+        assert!(!host.sequencia.iter().any(|s| s == "add"));
+        assert_eq!(host.sequencia.last().map(String::as_str), Some("end"));
+    }
+
+    #[test]
+    fn camada_de_cada_bitola_e_garantida_e_desenho_marca_sujo() {
+        let mut host = host_com(&lista_de_teste());
+        host.cria_camadas = true;
+        executa(&mut host, "N1, N3");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(host.camadas.iter().any(|(nome, _)| nome == "ARM_8.0"));
+        assert!(host.camadas.iter().any(|(nome, _)| nome == "ARM_10.0"));
+        assert!(host.sujo, "criar barras marca o desenho como alterado");
     }
 
     #[test]
@@ -910,6 +964,41 @@ mod testes {
         assert!(barras(&host).is_empty());
         executar_com(&mut host, "N3", t, t);
         assert_eq!(barras(&host).len(), 1);
+    }
+
+    #[test]
+    fn com_asterisco_sai_a_barra_de_posicao_que_perdeu_o_eixo() {
+        let mut host = host_com(&lista_de_teste());
+        executa(&mut host, "*");
+        // N2 continua na lista, mas sem eixo: a barra 3D que sobrou dela (de uma importação antiga).
+        let mut sobra = EntityType::Polyline3D(Polyline3D::from_points(vec![
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        ]));
+        sobra.common_mut().layer = "ARM_8.0".to_owned();
+        sobra.common_mut().extended_data.add_record(carimbo(2));
+        host.add_entities(vec![sobra]);
+        assert!(barras(&host).iter().any(|x| x.pos == "2"));
+
+        // Sem `*`, a sobra fica (é posição escolhida que não tem eixo, não órfã).
+        executa(&mut host, "N1");
+        assert!(
+            barras(&host).iter().any(|x| x.pos == "2"),
+            "sem * a sobra fica"
+        );
+
+        // Com `*`, ela sai, e N2 segue sem eixo na mensagem.
+        host.infos.clear();
+        executa(&mut host, "*");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(barras(&host).iter().all(|x| x.pos != "2"));
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m == "TRS_ARMADURA3D: 4 barras de 3 posições desenhadas (5 apagadas)"),
+            "{:?}",
+            host.infos
+        );
     }
 
     #[test]

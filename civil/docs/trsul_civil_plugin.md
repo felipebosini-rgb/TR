@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 38 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 4; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 41 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 7; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 38 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 41 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -371,7 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 38 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 41 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -390,6 +390,52 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   com carimbo `ARMADURA_CHAMADA_TEXTO` (guarda `id_chamada` e posição padrão para preservar a
   posição de textos movidos pelo usuário ao redesenhar), e detalhes dobrados na camada
   `TRS-ARMADURA-DETALHES` (`ARMADURA_DETALHE`) com etiqueta `N96 Ø12.5 mm C/15 cm C=500 cm`.
+
+## Corte de armaduras (`TRS_ARMADURACORTE`, `TRS_ARMADURACORTEREFAZER`, Parte 2B-2)
+- `armadura_corte` (função pura: planos, cortes, chamadas, desenho e XRecord) e `armadura_corte_comando`
+  (comandos). `TRS_ARMADURA3D` (Parte 2B-1) mostra as barras em 3D; o corte usa as mesmas barras.
+- Fluxo de `TRS_ARMADURACORTE`: ponto A → ponto B → janela (nome, tipo, profundidade, cota da planta, cotas
+  mín./máx., escala, chamada curta ou completa) → ponto de inserção. Nome repetido, janela sem área (A e B a
+  menos de 1 mm em x ou em y) e só uma das duas cotas dão erro e não mudam o desenho.
+- Tipo `Vertical` (padrão): a linha A→B é o plano de corte e o corte olha para a ESQUERDA de A→B.
+  Tipo `Planta`: a janela é o retângulo A–B no plano z da cota; o corte olha para baixo.
+- Ponto cortado: barra que cruza o plano a 30° ou mais. Cada ponto vira uma hachura sólida (`Hatch`); cada
+  fileira de pontos ganha uma chamada (`ARMADURA_CORTE_TEXTO`, com linha de ligação e, se for o caso, a
+  sequência). O título do corte é o texto `CORTE <nome>` com o carimbo `ARMADURA_CORTE`.
+- O corte fica gravado no XRecord `ARMADURA_CORTES` (esquema 1): uma linha por corte com o nome, o plano, as
+  cotas, a escala, o estilo (`C` curta, `L` completa) e a inserção.
+- `TRS_ARMADURACORTEREFAZER` refaz um corte gravado (ou `Todos`) depois de reimportar o IFC. Os textos de
+  chamada que o usuário moveu são mantidos na posição (a diferença para a posição original vem do XDATA;
+  conta como movido só o que sai da posição a mais de 0,1 mm e também do deslocamento do corte; textos que você não moveu acompanham o corte); as chamadas são recriadas. A linha de
+  chamada de um texto movido vai até o canto do texto mais perto da âncora, na meia altura. Se um texto
+  movido não tiver mais chamada correspondente, a mensagem avisa.
+- Corte movido inteiro: mover o corte inteiro (título e textos juntos) é aceito no refazer. O título
+  (`CORTE <nome>`) dá o deslocamento, medido contra a posição padrão (`inserção + (0; −2,5·h)`), e só vale
+  com mais de 0,1 mm. Se o corte não tem textos, ou se pelo menos a metade deles saiu do mesmo jeito, a
+  inserção nova é a gravada mais esse deslocamento; ela vai para o XRecord, e todos os textos acompanham,
+  sem contar como movidos. Mover só o título não move o corte: o título volta ao lugar, e as barras e os
+  textos ficam onde estão. Sem título (apagado), nada se desloca.
+- Camada travada: se alguma das camadas do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`,
+  `ARM_CORTE_CHAMADAS`) estiver travada, o refazer desse corte recusa com «camada <nome> travada; destrave e
+  refaça», sem mudar o XRecord nem as entidades.
+- Título: no refazer ele volta à posição padrão, salvo no caso do corte inteiro movido, em que tudo acompanha.
+  Não há comando para apagar um corte do registro (fica para depois): um corte cujas entidades o usuário
+  apagou volta no refazer.
+- Números: a janela aceita vírgula ou ponto; lixo, `inf` e `NaN` dão erro com o nome do campo. O desenho e o
+  refazer usam os números arredondados a 6 casas, os mesmos que o XRecord grava.
+- XRecord: `ARMADURA_CORTES` é gravado antes das entidades. Se o desenho recusar parte delas, o XRecord volta
+  à lista anterior, e a mensagem diz quantas foram recusadas.
+- Passos internos (`TRS_ARMADURACORTE_JANELA`, `_INSERIR`, `_EXECUTAR`) só valem encadeados pelo comando:
+  digitados à mão sem pedido válido, dão «use TRS_ARMADURACORTE» e nada mais. O pedido vale 5 min nos passos
+  `_JANELA` e `_INSERIR` e 10 s no `_EXECUTAR`; é consumido ao usar. (O passo interno do refazer tem mensagem
+  própria, «use TRS_ARMADURACORTEREFAZER».)
+- Nome `Todos` é reservado (sem diferença de maiúsculas nem de acento): a opção `Todos` do refazer não tem
+  conflito com um corte.
+- Gancho para o fluxo do Revit (nomes do Revit a confirmar): «No Revit: vista de Corte + Identificar por
+  categoria + Anotação de vários vergalhões. No TRSul: TRS_ARMADURA3D para ver as barras, TRS_ARMADURACORTE
+  para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
+- Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
+  tirar um corte do registro.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

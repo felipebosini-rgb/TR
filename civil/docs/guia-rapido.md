@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 38 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 41 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -22,7 +22,7 @@ Os 38 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -49,6 +49,22 @@ Os 38 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   pé são polilinhas 3D na cota real de cada lance; um talude simples, de um lance só (sem bermas nem troca de rocha para solo), não tem crista nem pé.
 - Salve o desenho antes de usar os botões do painel de **Volumes cava** (`civil/docs/trsul_civil_plugin.md`, seção da cava).
 - Ainda não há atalho do Civil 3D para a cava.
+
+## Corte de armaduras (`TRS_ARMADURACORTE`)
+
+- Comandos: `TRS_ARMADURACORTE` (novo corte), `TRS_ARMADURACORTEREFAZER` (refaz um corte gravado, ou `Todos`,
+  depois de reimportar o IFC). As barras em 3D vêm antes, com `TRS_ARMADURA3D`.
+- Para mudar o corte de lugar, mova o corte inteiro (título e textos juntos) e refaça: ele fica na posição
+  nova e os textos acompanham. Mover só o título não move o corte: o título volta ao lugar, e as barras e os
+  textos ficam onde estão. Textos que você não moveu acompanham o corte; só conta como movido o texto mexido além do corte. Se uma camada do corte estiver
+  travada, o refazer recusa e não muda nada.
+- Fluxo: ponto A → ponto B → janela (nome, tipo, profundidade, cota, escala, chamada) → ponto de inserção.
+- Regras de leitura: o tipo Vertical olha para a ESQUERDA de A→B; o tipo Planta olha para baixo. Ponto cortado
+  é a barra que cruza o plano a 30° ou mais. Cada fileira de pontos vira uma chamada.
+- Texto de chamada movido à mão é preservado quando o corte é refeito.
+- Gancho para o fluxo do Revit (nomes do Revit a confirmar): «No Revit: vista de Corte + Identificar por
+  categoria + Anotação de vários vergalhões. No TRSul: TRS_ARMADURA3D para ver as barras, TRS_ARMADURACORTE
+  para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
 
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 

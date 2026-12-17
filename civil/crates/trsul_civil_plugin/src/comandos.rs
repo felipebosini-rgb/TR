@@ -4,6 +4,7 @@ use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
 use crate::armadura_3d;
+use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -77,6 +78,8 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
     armadura_3d::COMANDO,
+    armadura_corte_comando::COMANDO,
+    armadura_corte_comando::COMANDO_REFAZER,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -394,6 +397,30 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armadura_3d::COMANDO_EXECUTAR) {
         armadura_3d::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO) {
+        armadura_corte_comando::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_JANELA) {
+        armadura_corte_comando::despachar_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_INSERIR) {
+        armadura_corte_comando::despachar_inserir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_EXECUTAR) {
+        armadura_corte_comando::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_REFAZER) {
+        armadura_corte_comando::despachar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_REFAZER_EXECUTAR) {
+        armadura_corte_comando::executar_refazer(host);
         return true;
     }
     #[cfg(feature = "sondas")]

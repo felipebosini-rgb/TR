@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
 use crate::armadura_3d;
+use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -366,6 +367,20 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../assets/icons/armadura_3d.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_CORTE",
+                rotulo: "Corte",
+                comando: armadura_corte_comando::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_corte.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_CORTE_REFAZER",
+                rotulo: "Refazer corte",
+                comando: armadura_corte_comando::COMANDO_REFAZER,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_corte_refazer.svg"),
+            },
         ],
     },
 ];
@@ -466,8 +481,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 5]);
-        assert_eq!(contagens.iter().sum::<usize>(), 39);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 7]);
+        assert_eq!(contagens.iter().sum::<usize>(), 41);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -571,6 +586,8 @@ mod tests {
                     ("Lista de Ferros", armaduras::COMANDO_LISTA),
                     ("Detalhes", armaduras::COMANDO_CHAMADAS),
                     ("Barras 3D", armadura_3d::COMANDO),
+                    ("Corte", armadura_corte_comando::COMANDO),
+                    ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
                 ],
             ),
         ];
