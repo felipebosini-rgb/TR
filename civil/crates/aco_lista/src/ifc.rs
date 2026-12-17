@@ -28,6 +28,8 @@ struct GrupoAcumulado {
     quantidade: u32,
     /// Eixos dos conjuntos do grupo, na ordem crescente do id STEP do `IFCREINFORCINGBAR`.
     eixos: Vec<Vec<[f64; 3]>>,
+    /// Número de barras de cada conjunto com eixo, na mesma ordem dos `eixos` do grupo.
+    tamanhos: Vec<u32>,
     /// Falso se algum conjunto do grupo não tem eixo legível.
     eixo_ok: bool,
     /// Quantos conjuntos (`IFCREINFORCINGBAR`) caíram no grupo.
@@ -432,6 +434,7 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
                 c_unt_cm: len_cm_int,
                 quantidade: qty,
                 eixos: Vec::new(),
+                tamanhos: Vec::new(),
                 eixo_ok: true,
                 conjuntos: 0,
                 falhas: 0,
@@ -488,6 +491,12 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos: if g.eixo_ok { g.eixos } else { Vec::new() },
+            // Um conjunto de tamanho zero (sem barra) não tem como ser gravado: sem divisão.
+            conjuntos: if g.eixo_ok && g.tamanhos.iter().all(|&t| t > 0) {
+                g.tamanhos
+            } else {
+                Vec::new()
+            },
         })
         .collect();
 
@@ -497,7 +506,11 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
 fn registrar_eixo(g: &mut GrupoAcumulado, parte: Option<Vec<Vec<[f64; 3]>>>) {
     g.conjuntos = g.conjuntos.saturating_add(1);
     match parte {
-        Some(eixos) => g.eixos.extend(eixos),
+        Some(eixos) => {
+            g.tamanhos
+                .push(u32::try_from(eixos.len()).unwrap_or(u32::MAX));
+            g.eixos.extend(eixos);
+        }
         None => {
             g.eixo_ok = false;
             g.falhas = g.falhas.saturating_add(1);

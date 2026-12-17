@@ -68,6 +68,16 @@ pub const FOLGA_BARICENTRICA: f64 = 1e-9;
 /// Precisão da bissecção de uma estaca extra da ligação lance a lance do corredor, em metros de
 /// estaca: o R- e o R+ de uma troca de assinatura ficam a até 1e-9 m um do outro.
 pub const PRECISAO_ESTACA_EXTRA: f64 = 1e-9;
+/// Folga da fatia de corte de armadura, em metros: ponto até esta distância atrás do plano de corte
+/// ainda conta como visível (`aco_lista::corte`).
+pub const FOLGA_FATIA_CORTE: f64 = 1e-3;
+/// Grade, em metros, das ordenações e dos desempates do corte de armadura: 1 micrômetro. Duas
+/// coordenadas que caem na mesma casa da grade empatam (`aco_lista::corte`).
+pub const QUANTUM_ORDEM_CORTE: f64 = 1e-6;
+/// Folga de arredondamento contra erro de ponto flutuante nas contas do espaçamento nominal de
+/// corte de armadura. Sem unidade: vale tanto em centímetros quanto em número de passos
+/// (`aco_lista::corte`).
+pub const FOLGA_ARREDONDAMENTO_CORTE: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
