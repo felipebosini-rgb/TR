@@ -6,15 +6,15 @@ JOBS="${CIVIL_JOBS:-3}"
 BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
-# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B e .github/workflows/civil-ci.yml) difere da base fixada (D6)
-if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'; then
+# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B, .github/workflows/civil-ci.yml e src/app/tool_windows.rs, exceção aprovada pelo Felipe em 17/12/2026: janela de diálogo limitada à área útil da tela) difere da base fixada (D6)
+if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs'; then
   echo "ERRO: arquivos fora de civil/ mudaram"
-  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'
+  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs'
   exit 1
 fi
-if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml')" ]; then
+if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs')" ]; then
   echo "ERRO: arquivos novos fora de civil/"
-  git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml'
+  git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs'
   exit 1
 fi
 cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')

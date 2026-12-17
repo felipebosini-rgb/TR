@@ -18,7 +18,8 @@ externa: `flate2` (deflate). Sem biblioteca de planilha.
   `_x005F_`, porque o Excel e o LibreOffice decodificam esse padrão (`_x0041_` apareceria como `A`); `\r` sai como
   `_x000D_` (o XML normaliza o fim de linha). Só `x` minúsculo conta: `_X0041_` sai igual (o ECMA-376 só define o
   minúsculo, e o Excel e o LibreOffice não decodificam o maiúsculo). Atributos não levam texto do usuário.
-- Número pelo `Display` do Rust; `-0.0` grava `0`.
+- Número pelo `Display` do Rust, depois de arredondado a 15 algarismos significativos, a precisão que o Excel mostra:
+  a conta tem resto binário (0,40 × 0,40 × 3 dá `0.4800000000000001`) e o arquivo grava `0.48`. `-0.0` grava `0`.
 - Nome de aba: sem `[ ] : * ? / \` nem controles; aparado de espaços e apóstrofos; no máximo 31 caracteres;
   vazio vira `Planilha<posição>`; dois iguais sem diferenciar maiúsculas são erro; `History` (reservado pelo
   Excel, sem diferenciar maiúsculas) é erro.
@@ -45,4 +46,4 @@ compilação de `civil_xlsx`).
 `civil/scripts/conferir_xlsx.py` confere, com `openpyxl`, as amostras da lista de ferros e dos
 quantitativos BIM contra os `.csv` do mesmo par e contra a conta refeita no próprio script (por bitola: J e K,
 e a soma das linhas contra o TOTAL; no BIM, a soma das linhas contra o TOTAL), além de tipos, negrito e
-formatos. No `ci.sh`, junto com o teste `amostras_xlsx_para_conferencia`; `--autoteste` prova que pega erros.
+formatos, e confere que todo número do XML de toda aba tem no máximo 15 algarismos significativos. No `ci.sh`, junto com o teste `amostras_xlsx_para_conferencia`; `--autoteste` prova que pega erros.
