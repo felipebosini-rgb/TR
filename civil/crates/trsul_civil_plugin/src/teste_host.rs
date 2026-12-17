@@ -63,6 +63,8 @@ pub(crate) struct FakeHost {
     pub(crate) remocao_vazia: bool,
     /// Tamanho de cada chamada de `remove_entities`, na ordem.
     pub(crate) lotes_removidos: Vec<usize>,
+    /// Tamanho de cada chamada de `add_entities`, na ordem.
+    pub(crate) lotes_adicionados: Vec<usize>,
     /// Depois de quantas chamadas de `remove_entities` as próximas voltam vazias.
     pub(crate) remocao_vazia_depois_de: Option<usize>,
     /// Entidades pedidas a `add_entity` até agora, contando a atual.
@@ -207,6 +209,7 @@ impl HostApi for FakeHost {
     }
 
     fn add_entities(&mut self, entities: Vec<EntityType>) -> Vec<Handle> {
+        self.lotes_adicionados.push(entities.len());
         if self.lote_vazio {
             return Vec::new();
         }

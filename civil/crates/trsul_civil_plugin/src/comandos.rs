@@ -3,6 +3,7 @@
 use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
+use crate::armadura_3d;
 use crate::armaduras;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -75,6 +76,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_AVULSA,
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
+    armadura_3d::COMANDO,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -384,6 +386,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armaduras::COMANDO_CHAMADAS) {
         armaduras::executar_chamadas(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_3d::COMANDO) {
+        armadura_3d::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_3d::COMANDO_EXECUTAR) {
+        armadura_3d::executar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

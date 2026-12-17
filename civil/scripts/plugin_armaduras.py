@@ -2,7 +2,7 @@
 """Integração do ``TRS_ARMADURAIFC`` e da exportação IFC das armaduras no CAD (IFC confiável, Parte 2, item 5).
 
 Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a biblioteca do plugin embarcada, como
-``plugin_exportar.py``, e roda os casos A1 a A3 num ``tempfile.TemporaryDirectory``:
+``plugin_exportar.py``, e roda os casos A1 a A5 num ``tempfile.TemporaryDirectory``:
 
 - A1: ``TRS_ARMADURAIFC`` com ``crates/aco_lista/tests/dados/eixos_sintetico.ifc`` num desenho novo.
 - A2: o desenho da A1 é salvo em .dwg, o desenho novo é trocado pelo ``open`` do .dwg, recebe um pilar BIM
@@ -12,6 +12,12 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   ``TRS_ARMADURAIFC`` (tempo medido, tem de ficar abaixo de 20 s), exporta, salva em .dwg, reabre, exporta de
   novo e compara as duas exportações linha a linha (sem o carimbo de ``FILE_NAME``, os GUIDs e os números
   ``#``). O esperado é 7694 ``IFCSWEPTDISKSOLID(`` nas duas. O caminho do arquivo do cliente nunca é impresso.
+- A4 (Parte 2B-1, ``TRS_ARMADURA3D``): num desenho novo, ``TRS_ARMADURAIFC`` com o sintético e ``TRS_ARMADURA3D *``:
+  uma ``Polyline3D`` por barra com eixo, em camadas ``ARM_<bitola>``; a da N4 tem os vértices do eixo (x, y, z na
+  ordem certa) e o XDATA completo (``ARMADURA_3D``, versão 1, posição ``4``). Depois ``TRS_ARMADURA3D N1``: o total não
+  muda (as de N1 foram trocadas, não somadas) e as entidades são outras; um ``undo`` volta às da 1ª rodada.
+- A5 (Parte 2B-1): só com ``TR_GABARITO_SFQ_IFC`` (senão "pulado"). Importa o SFQ e ``TRS_ARMADURA3D *``: 7694
+  ``Polyline3D`` e tempo do comando abaixo de 20 s.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -480,10 +486,178 @@ def a3(base: Base, tmp: Path, ctx: dict) -> str:
             f"0 linhas diferentes (sem FILE_NAME, GUIDs e números #)")
 
 
+TITULO_3D = "TRSul: barras 3D das armaduras"
+COMANDO_3D = "TRS_ARMADURA3D"
+LIMITE_3D_S = 20.0
+RESUMO_3D = re.compile(r"TRS_ARMADURA3D: (\d+) barras? de (\d+) posiç(?:ão|ões) desenhadas? \((\d+) apagadas?(?:; [^)]*)?\)")
+# Eixos das duas barras da N4 no sintético (as mesmas de tests/eixos_ifc.rs, B1); o XRecord grava 4 casas.
+N4_EIXOS = [[[10.1, 20.0, 0.5], [10.1, 23.0, 0.5]], [[9.9, 20.0, 0.5], [9.9, 23.0, 0.5]]]
+TOL_EIXO = 1e-3
+CAMADA_BITOLA = re.compile(r"ARM_\d+\.\d")
+
+
+def desenha_3d(base: Base, posicoes: str) -> tuple[list[str], float]:
+    """``TRS_ARMADURA3D`` com ``posicoes`` pela janela. Devolve as linhas novas e o tempo até a mensagem final."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_3D)
+    if not espera_titulo(base, TITULO_3D, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_3D}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"posicoes={posicoes}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    final = espera_texto(base, antes, f"{COMANDO_3D}: ", PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    fecha_janela_se_aberta(base)
+    if not RESUMO_3D.search(final):
+        raise Falha(f"o TRS_ARMADURA3D não deu certo: {final[:300]}")
+    return novas(antes, historico(base)), decorrido
+
+
+def resumo_3d(textos: list[str]) -> tuple[int, int, int]:
+    """(barras, posições, apagadas) da mensagem final do ``TRS_ARMADURA3D``."""
+    for texto in textos:
+        m = RESUMO_3D.search(texto)
+        if m:
+            return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    raise Falha(f"o history não trouxe o resumo do {COMANDO_3D}")
+
+
+def entidades_3d(base: Base) -> list[dict]:
+    """Cada ``Polyline3D`` do desenho, como a ``query`` com ``detail: full`` devolve (handle, layer, vértices, XDATA)."""
+    resposta = base.pede("query Polyline3D", {"op": "query", "type": "Polyline3D", "detail": "full",
+                                             "limit": 100000}) or {}
+    lista = procura_chave(resposta, "entities")
+    if not isinstance(lista, list):
+        raise Falha(f"o query não trouxe entidades: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e for e in lista if isinstance(e, dict)]
+
+
+def barras_3d(base: Base) -> dict[str, str]:
+    """Handle -> camada de cada ``Polyline3D`` do desenho (``query`` com ``detail: full``)."""
+    return {str(e.get("handle")): str(e.get("layer", "")) for e in entidades_3d(base)}
+
+
+def acha_listas(obj, chave: str):
+    """Todas as listas que estão na chave ``chave``, em profundidade."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == chave and isinstance(v, list):
+                yield v
+            yield from acha_listas(v, chave)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from acha_listas(v, chave)
+
+
+def xdata_da_barra(entidade: dict) -> list | None:
+    """Valores do XDATA ``ARMADURA_3D`` da barra (``[{"String": ...}, {"Integer16": ...}, {"String": pos}]``)."""
+    for valores in acha_listas(entidade, "values"):
+        if valores and valores[0] == {"String": "ARMADURA_3D"}:
+            return valores
+    return None
+
+
+def _numero(valor) -> float:
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        raise Falha(f"coordenada de vértice ilegível: {valor!r}")
+
+
+def confere_n4(entidades: list[dict]) -> str:
+    """Confere as barras da N4: são as ``Polyline3D`` com XDATA ``ARMADURA_3D``, versão 1 e posição ``4``. Cada
+    uma tem camada ``ARM_12.5`` e os vértices de uma das duas barras do eixo (x, y, z na ordem certa). Levanta
+    ``Falha`` se algo não bate."""
+    n4 = [e for e in entidades if xdata_da_barra(e) == [{"String": "ARMADURA_3D"}, {"Integer16": 1}, {"String": "4"}]]
+    if len(n4) != len(N4_EIXOS):
+        raise Falha(f"{len(n4)} Polyline3D da N4 com XDATA ARMADURA_3D/1/4 (esperadas {len(N4_EIXOS)})")
+    obtidas = []
+    for barra in n4:
+        if barra.get("layer") != "ARM_12.5":
+            raise Falha(f"barra da N4 na camada {barra.get('layer')!r} (esperado ARM_12.5)")
+        vertices = next(acha_listas(barra, "vertices"), None)
+        if not vertices:
+            raise Falha("barra da N4 sem vértices no query")
+        pontos = []
+        for v in vertices:
+            pos = v.get("position", {}) if isinstance(v, dict) else {}
+            pontos.append([_numero(pos.get("x")), _numero(pos.get("y")), _numero(pos.get("z"))])
+        obtidas.append(pontos)
+    for esperado in N4_EIXOS:
+        achou = any(
+            len(o) == len(esperado) and all(abs(a - b) <= TOL_EIXO for p, q in zip(o, esperado) for a, b in zip(p, q))
+            for o in obtidas
+        )
+        if not achou:
+            raise Falha(f"nenhuma barra da N4 tem o eixo {esperado}; obtidas {obtidas}")
+    return f"N4 com {len(n4)} barras em ARM_12.5, vértices de x 10,1 e 9,9 conferidos, XDATA ARMADURA_3D/1/4"
+
+
+def a4(base: Base, tmp: Path, ctx: dict) -> str:
+    novo(base)
+    pasta = tmp / "a4"
+    pasta.mkdir()
+    ifc = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, ifc)
+    importa_ifc(base, ifc)
+    textos, t1 = desenha_3d(base, "*")
+    barras, posicoes, apagadas = resumo_3d(textos)
+    if barras == 0 or apagadas != 0:
+        raise Falha(f"1ª rodada: {barras} barras e {apagadas} apagadas (esperado mais de 0 e nenhuma apagada)")
+    entidades = entidades_3d(base)
+    primeira = {str(e.get("handle")): str(e.get("layer", "")) for e in entidades}
+    if len(primeira) != barras:
+        raise Falha(f"o desenho tem {len(primeira)} Polyline3D, a mensagem diz {barras} barras")
+    conferencia_n4 = confere_n4(entidades)
+    fora = sorted({c for c in primeira.values() if not CAMADA_BITOLA.fullmatch(c)})
+    if fora:
+        raise Falha(f"camadas fora do padrão ARM_<bitola>: {fora[:3]}")
+    camadas = sorted(set(primeira.values()))
+    textos2, t2 = desenha_3d(base, "N1")
+    barras2, pos2, apagadas2 = resumo_3d(textos2)
+    if apagadas2 != barras2 or apagadas2 == 0:
+        raise Falha(f"2ª rodada (N1): {apagadas2} apagadas para {barras2} barras (esperado iguais e mais de 0)")
+    segunda = barras_3d(base)
+    if len(segunda) != barras:
+        raise Falha(f"o total mudou de {barras} para {len(segunda)} com N1 (esperado igual: troca, não soma)")
+    if set(segunda) == set(primeira):
+        raise Falha("a 2ª rodada não trocou as barras de N1")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    depois_undo = barras_3d(base)
+    if set(depois_undo) != set(primeira):
+        raise Falha("o undo não desfez a 2ª rodada")
+    return (f"{barras} Polyline3D em {posicoes} posições, camadas {', '.join(camadas)}; {conferencia_n4}; 2ª rodada (N1) "
+            f"trocou {apagadas2} e manteve o total ({len(segunda)}); undo volta às da 1ª; "
+            f"tempos {t1:.2f} s e {t2:.2f} s")
+
+
+def a5(base: Base, tmp: Path, ctx: dict) -> str:
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    importa_ifc(base, sfq)
+    textos, t3d = desenha_3d(base, "*")
+    barras, posicoes, apagadas = resumo_3d(textos)
+    if t3d >= LIMITE_3D_S:
+        raise Falha(f"TRS_ARMADURA3D levou {t3d:.2f} s (limite {LIMITE_3D_S:g} s)")
+    total = len(barras_3d(base))
+    if barras != SFQ_BARRAS or total != SFQ_BARRAS:
+        raise Falha(f"{barras} barras na mensagem e {total} Polyline3D no desenho (esperado {SFQ_BARRAS} nos dois)")
+    return f"{total} Polyline3D (posições {posicoes}); TRS_ARMADURA3D {t3d:.2f} s"
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
     ("A3", "SFQ: importar em menos de 20 s, exportar, salvar, reabrir e exportar de novo: 7694 nas duas, sem perda", a3),
+    ("A4", "TRS_ARMADURA3D * no sintético: uma Polyline3D por barra em ARM_<bitola>, vértices e XDATA da N4 "
+           "conferidos; N1 troca (não soma); undo", a4),
+    ("A5", "SFQ: TRS_ARMADURA3D * com 7694 Polyline3D em menos de 20 s", a5),
 ]
 
 
