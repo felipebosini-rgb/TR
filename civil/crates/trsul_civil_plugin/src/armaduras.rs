@@ -122,7 +122,7 @@ fn apagar_classes(host: &mut dyn HostApi, classes: &[&str]) -> Result<bool, Stri
     Ok(mudou)
 }
 
-fn garantir_camada(host: &mut dyn HostApi, nome: &str) {
+pub(crate) fn garantir_camada(host: &mut dyn HostApi, nome: &str) {
     let cfg = LayerConfig {
         name: nome.into(),
         ..Default::default()
