@@ -1042,7 +1042,15 @@ impl OpenCADStudio {
             return Task::none();
         }
         let at = Point::new(window.placement.x / scale, window.placement.y / scale);
-        iced::window::move_to(id, at)
+        let dialog = matches!(window.content, Detached::Tool(_));
+        let moved = iced::window::move_to(id, at);
+        // The move may put a dialog past the work area's edge again: fit it
+        // after the move (`keep_in_work_area`). Panels are not fitted.
+        if dialog {
+            moved.chain(keep_in_work_area(id))
+        } else {
+            moved
+        }
     }
 
     pub(crate) fn remember_placement(
@@ -1222,7 +1230,15 @@ impl OpenCADStudio {
             let own = own_window(id, self.windows.main_window)
                 .chain(float_os_windows(&self.windows.os_windows, true, Some(id)))
                 .chain(bring_forward(self.windows.main_window, id));
-            tasks.push(if kind.message_box() { open.chain(own).chain(close_button_only(id)) } else { open.chain(own) });
+            // Last of all, the work area: a dialog remembered past the monitor's
+            // edge, or taller than the work area, is fitted into it
+            // (`keep_in_work_area`), so its OK button is on screen.
+            let fit = keep_in_work_area(id);
+            tasks.push(if kind.message_box() {
+                open.chain(own).chain(close_button_only(id)).chain(fit)
+            } else {
+                open.chain(own).chain(fit)
+            });
         }
         let panels: Vec<(crate::ui::dock::PanelId, WindowPlacement)> = self
             .dock_ui.dock
@@ -1563,6 +1579,102 @@ fn centred_over_main(
     }
 }
 
+/// Fits the window `(left, top, right, bottom)` inside the work area `area`
+/// of its monitor (the monitor less the taskbar), in physical pixels: it is
+/// shrunk to the area's size, slid back in from the right and bottom edges,
+/// and set against the left and top edges where it starts before the area.
+/// A window that fits comes back as it is; a degenerate area changes nothing.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn fit_into_work_area(
+    window: (i32, i32, i32, i32),
+    area: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (left, top, right, bottom) = window;
+    let (area_left, area_top, area_right, area_bottom) = area;
+    let area_w = area_right - area_left;
+    let area_h = area_bottom - area_top;
+    if area_w <= 0 || area_h <= 0 {
+        return window;
+    }
+    let w = (right - left).min(area_w);
+    let h = (bottom - top).min(area_h);
+    let mut x = left;
+    let mut y = top;
+    if x + w > area_right {
+        x = area_right - w;
+    }
+    if x < area_left {
+        x = area_left;
+    }
+    if y + h > area_bottom {
+        y = area_bottom - h;
+    }
+    if y < area_top {
+        y = area_top;
+    }
+    (x, y, x + w, y + h)
+}
+
+/// Keeps dialog window `id` inside the work area of its monitor (Windows):
+/// a dialog placed past the monitor's edge, or taller than the screen, would
+/// open with its OK button off screen. Everything is in physical pixels, as
+/// `GetWindowRect` and the work area are, so no scale is mixed in. The window
+/// is moved only when it sticks out.
+#[cfg(target_os = "windows")]
+fn keep_in_work_area(id: iced::window::Id) -> Task<Message> {
+    use iced::window::raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    iced::window::run(id, |window| {
+        let Ok(handle) = window.window_handle() else { return };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        let hwnd = handle.hwnd.get() as _;
+        // SAFETY: `hwnd` is a live window of this process; the structs are
+        // plain data, zeroed here and filled by the calls that take them.
+        unsafe {
+            // A minimised window sits off screen, and a maximised one reaches
+            // past the work area by its invisible border: neither is a place to
+            // fit. Moving a maximised window would leave it maximised but wrong.
+            if wm::IsIconic(hwnd) != 0 || wm::IsZoomed(hwnd) != 0 {
+                return;
+            }
+            let mut rect: RECT = std::mem::zeroed();
+            if wm::GetWindowRect(hwnd, &mut rect) == 0 {
+                return;
+            }
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return;
+            }
+            let work = info.rcWork;
+            let now = (rect.left, rect.top, rect.right, rect.bottom);
+            let fitted = fit_into_work_area(now, (work.left, work.top, work.right, work.bottom));
+            if fitted != now {
+                wm::SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    fitted.0,
+                    fitted.1,
+                    fitted.2 - fitted.0,
+                    fitted.3 - fitted.1,
+                    wm::SWP_NOZORDER | wm::SWP_NOACTIVATE,
+                );
+            }
+        }
+    })
+    .discard()
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+fn keep_in_work_area(_id: iced::window::Id) -> Task<Message> {
+    Task::none()
+}
+
 /// Make window `id` an owned window of `owner` (Windows): it stays above
 /// its owner, goes behind other apps with it and leaves the taskbar to it.
 #[cfg(target_os = "windows")]
@@ -1808,6 +1920,86 @@ pub(in crate::app) mod tests {
         assert_eq!((placed.w, placed.h), (400.0, 200.0));
         let unknown = centred_over_main(prompt, None, (1600.0, 900.0), 1.5);
         assert!(unknown.x.is_nan() && unknown.y.is_nan());
+    }
+
+    /// Work area of a 2184 x 1229 screen with a 72 px taskbar at the bottom.
+    const WORK: (i32, i32, i32, i32) = (0, 0, 2184, 1157);
+
+    /// A window that fits stays where it is.
+    #[test]
+    fn work_area_keeps_a_window_that_fits() {
+        let window = (100, 100, 800, 700);
+        assert_eq!(fit_into_work_area(window, WORK), window);
+    }
+
+    /// Past the bottom edge (under the taskbar): it rises to the area's edge.
+    #[test]
+    fn work_area_raises_a_window_past_the_bottom() {
+        assert_eq!(
+            fit_into_work_area((300, 600, 1000, 1400), WORK),
+            (300, 357, 1000, 1157)
+        );
+    }
+
+    /// Taller than the area: it shrinks to the area's height, then sits on the top.
+    #[test]
+    fn work_area_shrinks_a_window_taller_than_the_area() {
+        assert_eq!(
+            fit_into_work_area((300, 200, 1000, 1500), WORK),
+            (300, 0, 1000, 1157)
+        );
+    }
+
+    /// Wider than the room on the right: it slides left to the right edge.
+    #[test]
+    fn work_area_slides_a_window_past_the_right_edge_left() {
+        assert_eq!(
+            fit_into_work_area((500, 100, 2500, 600), WORK),
+            (184, 100, 2184, 600)
+        );
+    }
+
+    /// Bigger than the area on both axes: it fills the area exactly.
+    #[test]
+    fn work_area_fills_from_a_window_bigger_on_both_axes() {
+        assert_eq!(
+            fit_into_work_area((-50, -50, 3000, 2000), WORK),
+            (0, 0, 2184, 1157)
+        );
+    }
+
+    /// Above and left of the area: it is set against the top-left corner.
+    #[test]
+    fn work_area_moves_a_window_above_and_left_into_the_corner() {
+        assert_eq!(
+            fit_into_work_area((-200, -100, 400, 500), WORK),
+            (0, 0, 600, 600)
+        );
+    }
+
+    /// On a second monitor the area is that monitor's, not the primary's.
+    #[test]
+    fn work_area_fits_the_monitor_the_window_is_on() {
+        let second = (2184, 0, 4104, 1080);
+        assert_eq!(
+            fit_into_work_area((3800, 900, 4300, 1300), second),
+            (3604, 680, 4104, 1080)
+        );
+    }
+
+    /// A degenerate area (no width or height) changes nothing.
+    #[test]
+    fn work_area_leaves_the_window_alone_when_the_area_is_empty() {
+        let window = (100, 100, 800, 700);
+        assert_eq!(fit_into_work_area(window, (0, 0, 0, 0)), window);
+    }
+
+    /// Empty on one axis only (no width, or no height): still changes nothing.
+    #[test]
+    fn work_area_leaves_the_window_alone_when_one_side_of_the_area_is_empty() {
+        let window = (100, 100, 800, 700);
+        assert_eq!(fit_into_work_area(window, (0, 0, 0, 1157)), window);
+        assert_eq!(fit_into_work_area(window, (0, 0, 2184, 0)), window);
     }
 
     /// An unplaced window must not make the whole settings file unreadable.

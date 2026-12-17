@@ -32,7 +32,9 @@ use crate::folhas::{
     RECUO_VIEWPORT_MM, SOBREPOSICAO_PADRAO_M, TrechoFolha, exagero_que_cabe, folhas_de_planta,
     formato, grade_de_secoes,
 };
-use crate::importar_landxml::{Guarda, avisar_aecc, guardar, tirar};
+use crate::importar_landxml::{
+    CAMADA_PERFIL as CAMADA_PERFIL_IMPORTADO, Guarda, avisar_aecc, guardar, tirar,
+};
 use crate::projeto::vencido;
 use crate::projeto_calculo::{entrada_da_fonte, projeto_para_calcular};
 use crate::projeto_dwg::{DICIONARIO, entradas_para_texto, texto_para_entradas};
@@ -1036,8 +1038,20 @@ fn block_record_do_layout(host: &dyn HostApi, nome: &str) -> Option<Handle> {
     })
 }
 
+/// Handle da camada do perfil que o `TRS_IMPORTARLANDXML` desenha (`TRS-DESVIO-PERFIL`). O nome é
+/// comparado sem diferenciar maiúsculas, como a base. Sem a camada no desenho, devolve `None`.
+fn camada_do_perfil_importado(host: &dyn HostApi) -> Option<Handle> {
+    host.document()
+        .layers
+        .iter()
+        .find(|camada| camada.name.eq_ignore_ascii_case(CAMADA_PERFIL_IMPORTADO))
+        .map(|camada| camada.handle)
+}
+
 /// Viewport no papel. `alvo_modelo` é o ponto do modelo (WCS/UTM) no centro da vista: vai em
 /// `view_target`, como faz o ALIGNSPACE da base (`view_center` fica zerado, é deslocamento no DCS).
+/// `camadas_congeladas` vai em `frozen_layers` (a base esconde essas camadas só neste viewport).
+#[allow(clippy::too_many_arguments)]
 fn criar_viewport(
     center: [f64; 2],
     width: f64,
@@ -1046,6 +1060,7 @@ fn criar_viewport(
     view_height: f64,
     twist_angle: f64,
     dono: Option<Handle>,
+    camadas_congeladas: &[Handle],
 ) -> EntityType {
     let mut vp = Viewport::new();
     vp.center = Vector3::new(center[0], center[1], 0.0);
@@ -1056,6 +1071,7 @@ fn criar_viewport(
     vp.view_direction = Vector3::new(0.0, 0.0, 1.0);
     vp.view_height = view_height.max(1.0);
     vp.twist_angle = twist_angle;
+    vp.frozen_layers = camadas_congeladas.to_vec();
     entidade_com_dono(
         EntityType::Viewport(Box::new(vp)),
         CAMADA_CARIMBO,
@@ -1398,6 +1414,9 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
     let x_vp = MARGEM_ESQUERDA_MM + RECUO_VIEWPORT_MM;
     let y_vp_perfil = MARGEM_PADRAO_MM + FAIXA_CARIMBO_MM + RECUO_VIEWPORT_MM;
     let y_vp_planta = y_vp_perfil + fmt.perfil_mm.1 + INTERVALO_PLANTA_PERFIL_MM;
+    // Só a planta esconde o quadro do perfil importado (ele fica no MODELO abaixo da planta e cai
+    // na faixa do viewport da planta). Sem a camada no desenho, a lista fica vazia.
+    let congelar_planta: Vec<Handle> = camada_do_perfil_importado(host).into_iter().collect();
 
     for (i, (trecho, pm)) in trechos.iter().zip(perfis_modelo.iter()).enumerate() {
         let nome = format!("TRS-PP-{:02}", i + 1);
@@ -1432,6 +1451,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             vh_planta,
             giro,
             dono,
+            &congelar_planta,
         ));
         entidades_papel.push(criar_viewport(
             [
@@ -1444,6 +1464,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             vh_perfil,
             0.0,
             dono,
+            &[],
         ));
         let esc_txt = format!("1:{}", fixo(escala_planta, 0));
         entidades_papel.extend(desenhar_carimbo(
@@ -1487,6 +1508,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
             vh_secoes,
             0.0,
             dono,
+            &[],
         ));
         let esc_txt = format!("1:{}", fixo(escala_secoes, 0));
         entidades_papel.extend(desenhar_carimbo(
@@ -1598,6 +1620,7 @@ mod testes {
     use super::*;
     use crate::teste_host::{FakeHost, host_com_projeto, host_com_texto};
     use ocs_plugin_api::host::CommandOutcome;
+    use ocs_plugin_api::host::document::Layer;
 
     fn contar_layouts(h: &FakeHost, prefixo: &str) -> usize {
         h.doc
@@ -1756,6 +1779,7 @@ mod testes {
             144.5,
             0.0,
             None,
+            &[],
         );
         match e {
             EntityType::Viewport(vp) => {
@@ -2673,5 +2697,101 @@ mod testes {
             h2.erros
         );
         assert_eq!(contar_layouts(&h2, "TRS-"), 0);
+    }
+
+    /// Acrescenta ao desenho de teste uma camada `nome` com o handle `handle` e devolve o handle.
+    fn adicionar_camada(h: &mut FakeHost, nome: &str, handle: u64) -> Handle {
+        let handle = Handle::new(handle);
+        let mut camada = Layer::new(nome);
+        camada.handle = handle;
+        h.doc.layers.add(camada).unwrap();
+        handle
+    }
+
+    /// Host de teste com as camadas de nomes parecidos com o quadro do perfil (`TRS-DESVIO-PERFIL-2`,
+    /// `TRS-DESVIO-EIXO`). Entram antes da camada real: uma comparação por prefixo pegaria a 1ª.
+    fn host_com_vizinhas() -> FakeHost {
+        let mut h = host_com_projeto("50", "");
+        adicionar_camada(&mut h, "TRS-DESVIO-PERFIL-2", 0x2A5);
+        adicionar_camada(&mut h, "TRS-DESVIO-EIXO", 0x2A6);
+        h
+    }
+
+    /// Host de teste com as camadas vizinhas e o quadro do perfil `nome` (por último, como o
+    /// `TRS_IMPORTARLANDXML` o deixa). Devolve o handle dele.
+    fn host_com_camada_do_perfil(nome: &str) -> (FakeHost, Handle) {
+        let mut h = host_com_vizinhas();
+        let handle = adicionar_camada(&mut h, nome, 0x2A7);
+        (h, handle)
+    }
+
+    /// Planta 1:100 (duas folhas TRS-PP, como em `x3_…`).
+    fn dados_duas_folhas() -> DadosPranchas {
+        DadosPranchas {
+            escala_planta: "100".to_owned(),
+            ..DadosPranchas::default()
+        }
+    }
+
+    #[test]
+    fn p1_planta_de_cada_folha_congela_a_camada_do_perfil_importado() {
+        let (mut h, handle) = host_com_camada_do_perfil("TRS-DESVIO-PERFIL");
+        executar_com(&mut h, dados_duas_folhas());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert_eq!(contar_layouts(&h, "TRS-PP-"), 2);
+        let vps = viewports(&h);
+        let plantas: Vec<&Viewport> = vps
+            .iter()
+            .copied()
+            .filter(|v| (v.height - 289.0).abs() < TOL)
+            .collect();
+        assert_eq!(plantas.len(), 2, "uma planta por folha TRS-PP");
+        for planta in &plantas {
+            assert_eq!(planta.frozen_layers, vec![handle]);
+        }
+    }
+
+    #[test]
+    fn p2_perfil_e_secoes_de_cada_folha_ficam_sem_camada_congelada() {
+        let (mut h, _) = host_com_camada_do_perfil("TRS-DESVIO-PERFIL");
+        executar_com(&mut h, dados_duas_folhas());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let demais: Vec<&&Viewport> = vps
+            .iter()
+            .filter(|v| (v.height - 289.0).abs() > TOL)
+            .collect();
+        // Um perfil por folha TRS-PP e uma seção por folha TRS-SE.
+        assert_eq!(
+            demais.len(),
+            contar_layouts(&h, "TRS-PP-") + contar_layouts(&h, "TRS-SE-")
+        );
+        assert!(demais.iter().all(|v| v.frozen_layers.is_empty()));
+    }
+
+    #[test]
+    fn p3_sem_a_camada_nenhum_viewport_congela_e_nao_ha_aviso_novo() {
+        let mut limpo = host_com_projeto("50", "");
+        executar_com(&mut limpo, DadosPranchas::default());
+        assert!(limpo.erros.is_empty(), "{:?}", limpo.erros);
+        // Só as vizinhas no desenho: nenhuma é o quadro do perfil, então nada congela.
+        let mut sem = host_com_vizinhas();
+        executar_com(&mut sem, DadosPranchas::default());
+        assert!(sem.erros.is_empty(), "{:?}", sem.erros);
+        assert!(viewports(&sem).iter().all(|v| v.frozen_layers.is_empty()));
+        assert_eq!(limpo.infos, sem.infos, "as vizinhas não mudam os avisos");
+        let (mut com, _) = host_com_camada_do_perfil("TRS-DESVIO-PERFIL");
+        executar_com(&mut com, DadosPranchas::default());
+        assert_eq!(sem.infos, com.infos, "a camada não muda os avisos");
+    }
+
+    #[test]
+    fn p4_nome_da_camada_nao_diferencia_maiusculas() {
+        let (mut h, handle) = host_com_camada_do_perfil("trs-desvio-perfil");
+        executar_com(&mut h, DadosPranchas::default());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let vps = viewports(&h);
+        let planta = vp_com_altura(&vps, 289.0);
+        assert_eq!(planta.frozen_layers, vec![handle]);
     }
 }

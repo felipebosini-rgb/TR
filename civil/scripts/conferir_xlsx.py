@@ -16,6 +16,10 @@ soma das linhas de K tem de dar o TOTAL. As posições não trazem o aço, entã
 mesma bitola (dois aços) são conferidas pela soma delas, e não uma a uma. No BIM, a soma das linhas de
 Elementos (e de Pavimentos) tem de dar a linha TOTAL.
 
+Em todo .xlsx da pasta, todo `<v>` numérico de toda aba (o XML cru) tem no máximo 15 algarismos
+significativos: é o arredondamento de `numero_texto` (civil_xlsx). Sem ele, o resto binário da conta
+aparece no arquivo (0,40 × 0,40 × 3 gravaria 0.4800000000000001).
+
 Saída: código 0 se tudo confere; 1 com uma mensagem em português por falha, em caso contrário.
 """
 
@@ -28,6 +32,8 @@ sys.dont_write_bytecode = True  # não deixa `__pycache__` em civil/scripts
 
 import pathlib
 import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 
 try:
     import openpyxl
@@ -39,6 +45,11 @@ except ImportError:  # sem openpyxl não há como conferir: é uma falha como ou
 TOL_CSV_LISTA = 0.005 + 1e-9
 #: Tolerância relativa da conta independente: 1e-9 × max(1, |valor esperado|).
 TOL_EXATA = 1e-9
+#: Algarismos significativos máximos de um `<v>` numérico (o que o Excel mostra; `numero_texto` arredonda a isso).
+MAX_ALGARISMOS = 15
+#: Número como o XML o escreve: sinal opcional, dígitos com ponto opcional, expoente opcional.
+RE_NUMERO_XML = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+NS_PLANILHA = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 #: Massa linear nominal em kg/m por bitola em mm (NBR 7480), a mesma de `Bitola::massa_nominal_kg_m`
 #: em `aco_catalogo/src/lib.rs`, conferida número a número.
@@ -81,6 +92,66 @@ def tolerancia_relativa(esperado: float) -> float:
 def inteiro_igual(valor, esperado: str) -> bool:
     """Célula com o inteiro do .csv (o Excel guarda 5000 como número; aceita 5000.0)."""
     return isinstance(valor, (int, float)) and float(valor) == float(int(esperado))
+
+
+def algarismos_significativos(texto: str) -> int:
+    """Algarismos de um número como o XML o guarda: sem sinal, ponto, zeros à esquerda e expoente.
+
+    ``0.48`` tem 2; ``0.4800000000000001`` tem 16; ``5000`` tem 1 (zeros do fim de inteiro sem ponto não
+    são resto binário: o ``Display`` escreve 1e16 como 1 seguido de 16 zeros); ``0`` tem 0.
+    """
+    mantissa = re.split(r"[eE]", texto, maxsplit=1)[0].lstrip("+-")
+    if "." in mantissa:
+        return len(mantissa.replace(".", "").lstrip("0"))
+    return len(mantissa.strip("0"))
+
+
+def conferir_algarismos(caminho: pathlib.Path) -> list[str]:
+    """Todo `<v>` numérico de todas as abas do .xlsx (XML cru) tem no máximo 15 algarismos significativos."""
+    falhas: list[str] = []
+    with zipfile.ZipFile(caminho) as zf:
+        abas = sorted(n for n in zf.namelist() if re.fullmatch(r"xl/worksheets/[^/]+\.xml", n))
+        for aba in abas:
+            raiz = ET.fromstring(zf.read(aba))
+            for celula in raiz.iter(NS_PLANILHA + "c"):
+                if celula.get("t", "n") != "n":
+                    continue  # texto, booleano ou erro: não é número
+                valor = celula.find(NS_PLANILHA + "v")
+                if valor is None or valor.text is None:
+                    continue
+                texto = valor.text.strip()
+                onde = f"{caminho.name} {aba} {celula.get('r', '?')}"
+                if RE_NUMERO_XML.fullmatch(texto) is None:
+                    falhas.append(f"{onde}: <v> {texto!r} não é número")
+                    continue
+                n = algarismos_significativos(texto)
+                if n > MAX_ALGARISMOS:
+                    falhas.append(
+                        f"{onde}: <v>{texto}</v> tem {n} algarismos significativos "
+                        f"(o limite é {MAX_ALGARISMOS} algarismos)"
+                    )
+    return falhas
+
+
+def conferir_todas_as_abas(pasta: pathlib.Path) -> list[str]:
+    """Aplica ``conferir_algarismos`` a todo .xlsx da pasta."""
+    falhas: list[str] = []
+    for xlsx in sorted(pasta.glob("*.xlsx")):
+        falhas += conferir_algarismos(xlsx)
+    return falhas
+
+
+def arredondar_como_o_codigo(wb) -> None:
+    """Grava cada número do workbook a 15 algarismos significativos, como ``numero_texto`` (civil_xlsx).
+
+    Sem isso, um valor como 55 × 0,617 entraria com o resto binário e a conferência de algarismos
+    recusaria o par certo.
+    """
+    for ws in wb.worksheets:
+        for linha in ws.iter_rows():
+            for celula in linha:
+                if isinstance(celula.value, float):
+                    celula.value = float(f"{celula.value:.14e}")
 
 
 def linhas_csv(caminho: pathlib.Path) -> list[str]:
@@ -384,7 +455,7 @@ def conferir_pasta(pasta: pathlib.Path) -> list[str]:
     if not pasta.is_dir():
         return [f"{pasta} não é uma pasta"]
     try:
-        return conferir_ferros(pasta) + conferir_bim(pasta)
+        return conferir_ferros(pasta) + conferir_bim(pasta) + conferir_todas_as_abas(pasta)
     except Exception as erro:  # arquivo corrompido, zip inválido, etc.: falha com mensagem
         return [f"não foi possível ler os arquivos: {erro}"]
 
@@ -396,7 +467,10 @@ def escrever_par_ferros(pasta: pathlib.Path, variante: str | None) -> None:
     J3 (o .csv arredondado diz 55,00, então só a conta independente pega); ``"dois_acos"`` põe CA-50 e
     CA-60 em Ø10 (32 m e 23 m, que somam os 55 m da bitola), que está certo e tem de passar;
     ``"i3_texto"`` grava o diâmetro da primeira linha do resumo (I3) como texto; ``"total_sem_negrito"``
-    tira o negrito de J(TOTAL).
+    tira o negrito de J(TOTAL); ``"algarismos"`` grava 55,00000000000001 (16 algarismos, o resto binário
+    do defeito) em M1, fora das colunas conferidas, e só a regra de algarismos pode pegar. (O openpyxl
+    escreve no máximo 16 algarismos: um valor de 17 não chegaria ao arquivo como tal.) ``"inteiro_1e15"``
+    põe o inteiro 1000000000000000 em M2 (16 algarismos, zeros do fim: aceito).
     """
     if variante == "dois_acos":
         resumo_csv = ["CA-50;10;32,00;19,74", "CA-60;10;23,00;14,19", "CA-50;12,5;7,76;7,47"]
@@ -459,6 +533,11 @@ def escrever_par_ferros(pasta: pathlib.Path, variante: str | None) -> None:
     if variante != "total_sem_negrito":
         ws.cell(linha_total, 10).font = negrito
     ws.cell(linha_total, 11, sum(massa for _aco, _bit, _comp, massa in aços)).number_format = "0.00"
+    arredondar_como_o_codigo(wb)
+    if variante == "algarismos":
+        ws["M1"] = 55.00000000000001
+    if variante == "inteiro_1e15":
+        ws["M2"] = 1000000000000000  # inteiro de 16 algarismos, zeros do fim: tem de passar
     wb.save(pasta / "amostra-ferros.xlsx")
 
 
@@ -467,7 +546,8 @@ def escrever_par_bim(pasta: pathlib.Path, variante: str | None) -> None:
     volume de P1 (o .csv diz 0,6000); a soma das linhas também deixa de bater com o TOTAL.
     ``variante="formato_f2"`` põe ``0.000`` na F2 de Elementos (o certo é ``0.00``);
     ``variante="pav_total"`` soma 1e-6 ao TOTAL de Pavimentos em C (dentro da tolerância do .csv, mas
-    fora da soma das linhas)."""
+    fora da soma das linhas); ``variante="algarismos"`` grava 55,00000000000001 (16 algarismos) em H1 de
+    Pavimentos, fora das colunas conferidas."""
     elementos = [
         ("P1", "Pilar Retangular", "Térreo", 0.6, 5.4, 15.0),
         ("V1", "Viga Retangular", "Térreo", 0.5, 6.0, 12.5),
@@ -517,26 +597,97 @@ def escrever_par_bim(pasta: pathlib.Path, variante: str | None) -> None:
         for coluna, formato in ((2, "General"), (3, "0.000"), (4, "0.000"), (5, "0.00"), (6, "0.000")):
             wp.cell(linha, coluna).number_format = formato
     wp.cell(3, 1).font = negrito
+    arredondar_como_o_codigo(wb)
+    if variante == "algarismos":
+        wp["H1"] = 55.00000000000001  # 16 algarismos, fora das colunas conferidas: só a regra pega
     wb.save(pasta / "obra-bim-quantitativos.xlsx")
+
+
+def trocar_no_xml(caminho: pathlib.Path, de: str, para: str) -> None:
+    """Troca um trecho no XML das abas do .xlsx (para plantar um `<v>` que o openpyxl não grava, como inf)."""
+    with zipfile.ZipFile(caminho) as zf:
+        itens = [(info, zf.read(info.filename)) for info in zf.infolist()]
+    trocados = 0
+    novos = []
+    for info, dados in itens:
+        if re.fullmatch(r"xl/worksheets/[^/]+\.xml", info.filename):
+            trecho = dados.decode("utf-8")
+            trocados += trecho.count(de)
+            dados = trecho.replace(de, para).encode("utf-8")
+        novos.append((info, dados))
+    if trocados != 1:
+        raise RuntimeError(f"{de!r} aparece {trocados} vez(es) nas abas de {caminho.name}")
+    with zipfile.ZipFile(caminho, "w", zipfile.ZIP_DEFLATED) as zf:
+        for info, dados in novos:
+            zf.writestr(info.filename, dados)
+
+
+def ferros_com_algarismos(pasta: pathlib.Path) -> list[str]:
+    """Falhas da lista de ferros, com a regra de algarismos (sem o resto da pasta)."""
+    return conferir_ferros(pasta) + conferir_todas_as_abas(pasta)
+
+
+def bim_com_algarismos(pasta: pathlib.Path) -> list[str]:
+    """Falhas dos quantitativos BIM, com a regra de algarismos (sem o resto da pasta)."""
+    return conferir_bim(pasta) + conferir_todas_as_abas(pasta)
+
+
+def escrever_dois_pares(pasta: pathlib.Path, variante_bim: str | None) -> None:
+    """Os dois pares na mesma pasta: a lista certa e o BIM com ``variante_bim``."""
+    escrever_par_ferros(pasta, None)
+    escrever_par_bim(pasta, variante_bim)
+
+
+def escrever_pasta_com_inf(pasta: pathlib.Path, _variante: str | None) -> None:
+    """Os dois pares certos e mais um .xlsx da pasta com `<v>inf</v>` (o openpyxl não abre inf, então a
+    regra de algarismos, que lê o XML cru, é que tem de pegar)."""
+    escrever_par_ferros(pasta, None)
+    escrever_par_bim(pasta, None)
+    extra = openpyxl.Workbook()
+    extra.active["M1"] = 1.123456789  # trocado por inf no XML depois de salvar
+    extra.save(pasta / "extra.xlsx")
+    trocar_no_xml(pasta / "extra.xlsx", "<v>1.123456789</v>", "<v>inf</v>")
+
+
+#: Contagem de algarismos pedida pela docstring de ``algarismos_significativos``: (texto do XML, esperado).
+CASOS_CONTAGEM = [
+    ("0", 0), ("-0.0", 0), ("0.48", 2), ("-0.48", 2), ("0.50", 2), ("1.5e-7", 2),
+    ("5000", 1), ("1000000000000000", 1), ("10000000000000001", 17),
+    ("0.4800000000000001", 16), ("55.00000000000001", 16),
+]
 
 
 def autoteste() -> int:
     """Cada par certo passa e cada par com um erro plantado tem de falhar (com a mensagem certa)."""
+    for texto, esperado in CASOS_CONTAGEM:
+        obtido = algarismos_significativos(texto)
+        if obtido != esperado:
+            print(f"autoteste FALHOU (contagem de {texto!r}): {obtido} ≠ {esperado}", file=sys.stderr)
+            return 1
     casos = [
-        ("lista certa", escrever_par_ferros, None, conferir_ferros, True, ""),
-        ("lista com E2 trocado", escrever_par_ferros, "numero", conferir_ferros, False, ""),
+        ("lista certa", escrever_par_ferros, None, ferros_com_algarismos, True, ""),
+        ("lista com E2 trocado", escrever_par_ferros, "numero", ferros_com_algarismos, False, ""),
         ("lista com J somado +0,004 (igual ao CSV arredondado)", escrever_par_ferros, "conta",
-         conferir_ferros, False, "conta independente"),
+         ferros_com_algarismos, False, "conta independente"),
         ("lista com dois aços na Ø10 (CA-50 e CA-60) certos", escrever_par_ferros, "dois_acos",
-         conferir_ferros, True, ""),
-        ("lista com I3 gravado como texto", escrever_par_ferros, "i3_texto", conferir_ferros, False, "I3"),
-        ("lista com J(TOTAL) sem negrito", escrever_par_ferros, "total_sem_negrito", conferir_ferros, False,
+         ferros_com_algarismos, True, ""),
+        ("lista com I3 gravado como texto", escrever_par_ferros, "i3_texto", ferros_com_algarismos, False, "I3"),
+        ("lista com J(TOTAL) sem negrito", escrever_par_ferros, "total_sem_negrito", ferros_com_algarismos, False,
          "negrito"),
-        ("BIM certo", escrever_par_bim, None, conferir_bim, True, ""),
-        ("BIM com volume trocado em Elementos", escrever_par_bim, "volume", conferir_bim, False, ""),
-        ("BIM com F2 de Elementos em 0.000", escrever_par_bim, "formato_f2", conferir_bim, False, "F2"),
-        ("BIM com TOTAL de Pavimentos +1e-6 em C", escrever_par_bim, "pav_total", conferir_bim, False,
+        ("lista com inteiro 1000000000000000 em M2 (16 algarismos, zeros do fim) aceito", escrever_par_ferros,
+         "inteiro_1e15", ferros_com_algarismos, True, ""),
+        ("BIM certo", escrever_par_bim, None, bim_com_algarismos, True, ""),
+        ("BIM com volume trocado em Elementos", escrever_par_bim, "volume", bim_com_algarismos, False, ""),
+        ("BIM com F2 de Elementos em 0.000", escrever_par_bim, "formato_f2", bim_com_algarismos, False, "F2"),
+        ("BIM com TOTAL de Pavimentos +1e-6 em C", escrever_par_bim, "pav_total", bim_com_algarismos, False,
          "Σ das linhas"),
+        ("lista com número de 16 algarismos (M1) fora das colunas conferidas", escrever_par_ferros,
+         "algarismos", ferros_com_algarismos, False, "tem 16 algarismos"),
+        ("pasta com os dois pares certos", escrever_dois_pares, None, conferir_pasta, True, ""),
+        ("pasta com número de 16 algarismos na aba Pavimentos do BIM", escrever_dois_pares, "algarismos",
+         conferir_pasta, False, "obra-bim-quantitativos.xlsx xl/worksheets/sheet2.xml H1"),
+        ("pasta com <v>inf</v> num .xlsx da pasta", escrever_pasta_com_inf, None, conferir_pasta, False,
+         "extra.xlsx xl/worksheets/sheet1.xml M1: <v> 'inf' não é número"),
     ]
     for nome, escrever, variante, conferir, deve_passar, pista in casos:
         with tempfile.TemporaryDirectory(prefix="conferir-xlsx-") as tmp:
@@ -552,8 +703,9 @@ def autoteste() -> int:
         if not deve_passar and pista and not any(pista in f for f in falhas):
             print(f"autoteste FALHOU ({nome}): a falha não é a esperada ({pista!r}): " + "; ".join(falhas), file=sys.stderr)
             return 1
-    print("autoteste: OK (pares certos passam, inclusive dois aços na mesma bitola; número, conta, volume, "
-          "I3, negrito, formato e soma do TOTAL trocados falham)")
+    print("autoteste: OK (pares certos passam, inclusive dois aços na mesma bitola, inteiro de 1e15 e pasta com "
+          "os dois pares; número, conta, volume, I3, negrito, formato, soma do TOTAL, 16 algarismos (lista e "
+          "BIM) e <v>inf</v> trocados falham; contagem de algarismos conferida)")
     return 0
 
 

@@ -274,9 +274,19 @@ fn inicia_escape(v: &[char], i: usize) -> bool {
     v.get(i + 1) == Some(&'x') && (2..=5).all(hex) && matches!(v.get(i + 6), Some(&'_' | &'\r'))
 }
 
-/// Número como o XML o guarda: o `Display` do Rust. `-0.0` vira `0`, porque `-0.0 + 0.0` é `+0.0`.
+/// Número como o XML o guarda: o `Display` do Rust, depois de arredondar a 15 algarismos significativos
+/// (a precisão que o Excel mostra). Sem isso, o resto binário da conta aparece no arquivo: 0,40 × 0,40 × 3
+/// gravaria `0.4800000000000001`. Perto de `f64::MAX` o arredondamento passa do maior finito e o `parse`
+/// devolve `inf`: só os quatro maiores finitos caem nesse caso, e gravam o valor cheio (sem `inf`). Se a ida
+/// e volta falhar (não deve), também grava o valor cheio. `-0.0` vira `0`, porque `-0.0 + 0.0` é `+0.0`.
 fn numero_texto(valor: f64) -> String {
-    format!("{}", valor + 0.0)
+    // Perto de f64::MAX o arredondamento passa do maior finito e o `parse` devolve `inf`: fica o valor cheio.
+    let arredondado = format!("{valor:.14e}")
+        .parse::<f64>()
+        .ok()
+        .filter(|r| r.is_finite())
+        .unwrap_or(valor);
+    format!("{}", arredondado + 0.0)
 }
 
 /// Atributo de estilo (`s="n"`) de uma célula; vazio para o estilo 0.
@@ -1019,5 +1029,50 @@ mod testes {
         assert!(wb.contains(r#"name="_x005F_x0041_""#), "{wb}");
         // A comparação de repetidos usa o nome limpo: `A` e `_x0041_` são nomes diferentes.
         assert!(pasta(&[aba("A", vec![]), aba("_x0041_", vec![])]).is_ok());
+    }
+
+    // X4 usa de propósito um literal com mais algarismos que o f64 guarda: é a entrada do caso.
+    #[test]
+    #[allow(clippy::excessive_precision)]
+    fn x26_numero_arredondado_a_15_algarismos() {
+        // X1: o resto binário da conta (0,4 × 0,4 × 3 = 0,4800000000000001) não aparece.
+        assert_eq!(numero_texto(0.4 * 0.4 * 3.0), "0.48");
+        // X2
+        assert_eq!(numero_texto(0.1 + 0.2), "0.3");
+        // X3: arredonda sem virar zero e sem notação científica.
+        assert_eq!(numero_texto(1.0e-7), "0.0000001");
+        // X4: 15 algarismos significativos.
+        assert_eq!(numero_texto(123_456_789.123_456_789), "123456789.123457");
+        // X5: os testes de antes continuam valendo.
+        assert_eq!(numero_texto(-0.0), "0");
+        assert_eq!(numero_texto(5000.0), "5000");
+        assert_eq!(numero_texto(18.5), "18.5");
+        // X6: 15 algarismos significativos voltam iguais (ida e volta).
+        assert_eq!(numero_texto(0.123_456_789_012_345), "0.123456789012345");
+    }
+
+    #[test]
+    fn x28_numero_enorme_nao_vira_infinito() {
+        // Acima de ~1,797693134862315e308 o arredondamento passaria de f64::MAX: sai o valor cheio,
+        // como o `Display` de antes (sem `inf`, que o XML não aceita como número).
+        assert_eq!(numero_texto(f64::MAX), format!("{}", f64::MAX));
+        assert_eq!(numero_texto(-f64::MAX), format!("{}", -f64::MAX));
+        assert!(!numero_texto(f64::MAX).contains("inf"));
+        assert!(!numero_texto(-f64::MAX).contains("inf"));
+    }
+
+    #[test]
+    fn x27_volume_de_pilar_0_40_0_40_3_grava_0_48() {
+        // X7: o volume do pilar P1 (0,40 × 0,40 × 3) do BIM, como a célula `Casas3` da planilha.
+        let volume = 0.40 * 0.40 * 3.0;
+        let partes = descompactar(
+            &pasta(&[aba(
+                "Elementos",
+                vec![vec![Celula::Numero(volume, Formato::Casas3)]],
+            )])
+            .unwrap(),
+        );
+        let sheet = &partes["xl/worksheets/sheet1.xml"];
+        assert!(sheet.contains("<v>0.48</v>"), "{sheet}");
     }
 }

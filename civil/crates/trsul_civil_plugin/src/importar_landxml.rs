@@ -502,7 +502,7 @@ pub(crate) fn ler(host: &mut dyn HostApi) {
 /// Camada do eixo desenhado (D6).
 const CAMADA_EIXO: &str = "TRS-DESVIO-EIXO";
 /// Camada do perfil desenhado (D6).
-const CAMADA_PERFIL: &str = "TRS-DESVIO-PERFIL";
+pub(crate) const CAMADA_PERFIL: &str = "TRS-DESVIO-PERFIL";
 /// Grupo de desfazer da importação (C2, passo e).
 const ROTULO_DESFAZER: &str = "TRSul: importar LandXML";
 /// Aplicação do XDATA que carimba o que este comando desenhou (D6).
