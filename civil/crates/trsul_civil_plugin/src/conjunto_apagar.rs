@@ -16,6 +16,7 @@ use std::time::Instant;
 use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::conjunto_dwg;
+use crate::conjunto_janela;
 use crate::projeto::vencido;
 
 /// Comando do usuário.
@@ -123,13 +124,22 @@ fn apagar(host: &mut dyn HostApi, selecao: &[Handle]) {
     host.begin_undo_group(ROTULO_DESFAZER);
     // As barras saem antes: o registro só é gravado se a base tirou todas.
     let remocao = conjunto_dwg::apagar_entidades(host, &alvo);
+    let mut aviso_janela = None;
     let resultado = if remocao.recusou > 0 {
         Err(format!(
-            "o desenho recusou apagar {} barra(s) (camada travada?); nada mudou no registro",
-            remocao.recusou
+            "o desenho recusou apagar {} barra(s) (camada travada?); nada mudou no registro{}",
+            remocao.recusou,
+            barras_que_sairam(remocao.saiu)
         ))
     } else if k > 0 {
-        conjunto_dwg::gravar_registro(host, &registro)
+        match conjunto_dwg::gravar_registro(host, &registro) {
+            Ok(()) => {
+                // Os dados da janela seguem o registro, no mesmo grupo de desfazer.
+                aviso_janela = conjunto_janela::atualizar(host, &registro, None).err();
+                Ok(())
+            }
+            Err(motivo) => Err(format!("{motivo}{}", barras_que_sairam(remocao.saiu))),
+        }
     } else {
         Ok(())
     };
@@ -139,7 +149,24 @@ fn apagar(host: &mut dyn HostApi, selecao: &[Handle]) {
     }
     match resultado {
         Err(motivo) => host.push_error(&format!("{COMANDO}: {motivo}")),
-        Ok(()) => host.push_info(&mensagem(k, &posicoes, remocao.saiu)),
+        Ok(()) => {
+            host.push_info(&mensagem(k, &posicoes, remocao.saiu));
+            if let Some(motivo) = aviso_janela {
+                host.push_info(&format!(
+                    "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); o apagar vale"
+                ));
+            }
+        }
+    }
+}
+
+/// Trecho que a mensagem de erro acrescenta quando a base já tirou barras do desenho antes de recusar ou de falhar ao
+/// gravar o registro: elas não voltam sozinhas, e o undo as traz (N1 da revisão 2). Vazio quando nenhuma saiu.
+fn barras_que_sairam(saiu: usize) -> String {
+    if saiu == 0 {
+        String::new()
+    } else {
+        format!("; {saiu} barra(s) já saíram do desenho: desfaça (undo) para trazê-las de volta")
     }
 }
 
@@ -173,6 +200,10 @@ fn limpar_sem_barras(host: &mut dyn HostApi) {
     }
     host.begin_undo_group(ROTULO_DESFAZER);
     let gravado = conjunto_dwg::gravar_registro(host, &registro);
+    let aviso_janela = match gravado {
+        Ok(()) => conjunto_janela::atualizar(host, &registro, None).err(),
+        Err(_) => None,
+    };
     host.end_undo_group();
     match gravado {
         Err(motivo) => host.push_error(&format!("{COMANDO}: {motivo}")),
@@ -184,12 +215,17 @@ fn limpar_sem_barras(host: &mut dyn HostApi) {
                 vazios.len(),
                 nos.join(", ")
             ));
+            if let Some(motivo) = aviso_janela {
+                host.push_info(&format!(
+                    "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); a limpeza vale"
+                ));
+            }
         }
     }
 }
 
 /// Ids dos conjuntos das entidades selecionadas, sem repetição.
-fn ids_da_selecao(host: &dyn HostApi, selecao: &[Handle]) -> BTreeSet<u32> {
+pub(crate) fn ids_da_selecao(host: &dyn HostApi, selecao: &[Handle]) -> BTreeSet<u32> {
     let escolhidas: BTreeSet<Handle> = selecao.iter().copied().collect();
     host.document()
         .entities()
@@ -591,5 +627,164 @@ mod testes {
             ]
         );
         assert_eq!(barras_com_id(&host, 1), 1);
+    }
+
+    /// Dados da janela de exemplo para o conjunto `id` (ponto de inserção na origem).
+    fn janela_de(id: u32) -> crate::conjunto_janela::DadosJanela {
+        crate::conjunto_janela::DadosJanela {
+            id,
+            campos: Vec::new(),
+            alvo: crate::conjunto_janela::Alvo::Ponto([0.0, 0.0, 0.0]),
+            referencia: None,
+        }
+    }
+
+    #[test]
+    fn apagar_regrava_os_dados_da_janela_sem_o_id_apagado() {
+        let _t = trava();
+        let (mut host, h) = cenario();
+        crate::conjunto_janela::gravar(&mut host, &[janela_de(1), janela_de(2)]).unwrap();
+        host.set_selection(&[h[1]]).unwrap();
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.infos.len(), 1, "{:?}", host.infos);
+        let ids: Vec<u32> = crate::conjunto_janela::ler(&host)
+            .unwrap()
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn apagar_com_dados_da_janela_ilegiveis_vale_e_da_aviso() {
+        let _t = trava();
+        let (mut host, h) = cenario();
+        host.xrecords.insert(
+            crate::conjunto_janela::NOME_JANELA.to_owned(),
+            vec![ocs_plugin_api::host::XRecordEntry::int16(70, 2)],
+        );
+        host.set_selection(&[h[1]]).unwrap();
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(ler_registro(&host).unwrap().conjuntos.len(), 1);
+        assert_eq!(
+            host.infos,
+            vec![
+                "TRS_CONJUNTOAPAGAR: 1 conjunto(s) apagado(s) (N2), 2 barra(s) do desenho".to_owned(),
+                "TRS_CONJUNTOAPAGAR: aviso: os dados da janela não foram atualizados (esquema dos dados da janela 2 desconhecido (esperado 1)); o apagar vale".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn recusa_parcial_diz_quantas_barras_sairam_e_nao_muda_o_registro() {
+        // N01 e N18: uma das 2 barras do id 2 sai e a outra é recusada. A mensagem conta a recusa (1), não as barras
+        // do alvo (2), e diz que 1 saiu; o registro fica como estava.
+        let _t = trava();
+        let (mut host, h) = cenario();
+        host.recusa_remocao_a_partir_de = Some(1);
+        host.set_selection(&[h[1], h[2]]).unwrap();
+        despachar(&mut host);
+        assert_eq!(
+            host.erros,
+            vec![
+                "TRS_CONJUNTOAPAGAR: o desenho recusou apagar 1 barra(s) (camada travada?); nada mudou no registro; 1 barra(s) já saíram do desenho: desfaça (undo) para trazê-las de volta"
+                    .to_owned()
+            ]
+        );
+        assert!(host.infos.is_empty());
+        assert_eq!(ler_registro(&host).unwrap().conjuntos.len(), 2);
+        assert_eq!(barras_com_id(&host, 2), 1);
+    }
+
+    #[test]
+    fn barras_saem_depois_de_abrir_o_grupo_de_desfazer() {
+        // N05: a remoção das barras tem de estar dentro do grupo de desfazer.
+        let _t = trava();
+        let (mut host, h) = cenario();
+        host.set_selection(&[h[1]]).unwrap();
+        despachar(&mut host);
+        let abre = host
+            .sequencia
+            .iter()
+            .position(|s| s.starts_with("begin:"))
+            .expect("grupo");
+        let primeira_remocao = host
+            .sequencia
+            .iter()
+            .position(|s| s == "remove")
+            .expect("remoção");
+        assert!(abre < primeira_remocao, "{:?}", host.sequencia);
+    }
+
+    #[test]
+    fn limpeza_regrava_os_dados_da_janela_sem_o_conjunto_tirado() {
+        let _t = trava();
+        let (mut host, h) = cenario();
+        crate::conjunto_janela::gravar(&mut host, &[janela_de(1), janela_de(2)]).unwrap();
+        // O conjunto 2 fica sem barras (apagadas pela automação, como o ERASE).
+        host.remove_entities(vec![h[1], h[2]]);
+        limpar_sem_barras(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let ids: Vec<u32> = crate::conjunto_janela::ler(&host)
+            .unwrap()
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn limpeza_nao_tira_conjunto_com_barras_a_menos_que_n() {
+        // N02: um conjunto de n = 3 com 1 barra no desenho tem barras: a limpeza não o tira.
+        let _t = trava();
+        let mut host = FakeHost::default();
+        let mut registro = RegistroConjuntos::default();
+        let trio = NovoConjunto {
+            distribuicao: Distribuicao {
+                inicio_cm: 0.0,
+                passo_cm: 10.0,
+                n: 3,
+            },
+            ..novo(100.0)
+        };
+        registro.inserir(&ListaDeFerros::default(), trio).unwrap();
+        gravar_registro(&mut host, &registro).unwrap();
+        host.add_entities(vec![barra_de(Some(1))]);
+        limpar_sem_barras(&mut host);
+        assert_eq!(
+            host.erros,
+            vec![
+                "TRS_CONJUNTOAPAGAR: nenhuma barra de conjunto selecionada e nenhum conjunto sem barras no registro"
+                    .to_owned()
+            ]
+        );
+        assert_eq!(ler_registro(&host).unwrap().conjuntos.len(), 1);
+    }
+
+    #[test]
+    fn limpeza_conta_conjuntos_e_nao_posicoes() {
+        // N19: dois conjuntos vazios no mesmo N1 são duas linhas da mensagem, não uma.
+        let _t = trava();
+        let mut host = FakeHost::default();
+        let mut registro = RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), novo(100.0))
+            .unwrap();
+        registro
+            .inserir(&ListaDeFerros::default(), novo(100.0))
+            .unwrap();
+        gravar_registro(&mut host, &registro).unwrap();
+        limpar_sem_barras(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            host.infos,
+            vec![
+                "TRS_CONJUNTOAPAGAR: 2 conjunto(s) sem barras tirado(s) do registro (N1)"
+                    .to_owned()
+            ]
+        );
+        assert!(ler_registro(&host).unwrap().conjuntos.is_empty());
     }
 }

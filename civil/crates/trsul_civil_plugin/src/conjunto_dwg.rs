@@ -572,6 +572,21 @@ mod testes {
     }
 
     #[test]
+    fn copia_com_barras_a_mais_tambem_avisa() {
+        // N1 com 1 barra no registro e 2 no desenho (uma cópia): tem de avisar. Um `<` no lugar de `!=` não avisa.
+        let mut registro = RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), novo(100.0))
+            .unwrap();
+        let mut host = FakeHost::default();
+        host.add_entities(vec![barra_com_id(Some(1)), barra_com_id(Some(1))]);
+        assert_eq!(
+            avisos_de_contagem(&host, &registro),
+            vec!["conjunto N1 (id 1): 1 barra(s) no registro e 2 no desenho".to_owned()]
+        );
+    }
+
+    #[test]
     fn avisos_passam_de_dez_viram_nove_linhas_e_a_ultima_diz_quantos_faltam() {
         // 11 conjuntos sem barra: 9 linhas e «e mais 2 conjunto(s)» (10 linhas no total).
         let mut registro = RegistroConjuntos::default();

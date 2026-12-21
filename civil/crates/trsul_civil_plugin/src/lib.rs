@@ -67,6 +67,8 @@ mod cava_volumes;
 mod comandos;
 mod conjunto_apagar;
 mod conjunto_dwg;
+mod conjunto_janela;
+mod conjunto_sincronizar;
 mod csv_saida;
 mod desenho_barragem;
 mod desenho_canal;

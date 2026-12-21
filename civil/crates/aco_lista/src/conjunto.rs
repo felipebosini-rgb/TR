@@ -37,6 +37,8 @@ pub enum ErroConjunto {
     PosicaoRepetida(u32),
     /// Dois conjuntos com o mesmo id ao ler o registro.
     IdRepetido(u32),
+    /// `substituir` pediu um id que não está no registro.
+    Inexistente(u32),
 }
 
 impl fmt::Display for ErroConjunto {
@@ -51,6 +53,7 @@ impl fmt::Display for ErroConjunto {
                 write!(f, "N{n} já existe na lista e também como conjunto modelado")
             }
             Self::IdRepetido(id) => write!(f, "id {id} repetido no registro de conjuntos"),
+            Self::Inexistente(id) => write!(f, "conjunto {id} não está no registro"),
         }
     }
 }
@@ -449,6 +452,77 @@ impl RegistroConjuntos {
         self.maior_id = id;
         self.conjuntos.push(ConjuntoModelado { pos, ..conjunto });
         Ok((id, pos))
+    }
+
+    /// Substitui o conjunto `id` pelos dados de `novo`, sem trocar o id nem a posição no vetor.
+    /// Devolve o N do conjunto depois da troca. Em qualquer erro o registro fica como estava.
+    ///
+    /// Regras do N, nesta ordem: (c) chave nova igual à antiga: o N fica; (d) senão, se OUTRO
+    /// conjunto tem a chave nova: o N dele; (e) senão, se nenhum OUTRO conjunto usa o N antigo: o
+    /// N antigo fica; (f) senão, `max(maior_pos, maior N da lista, maior N dos conjuntos) + 1`,
+    /// como o `inserir`. `maior_pos` sobe se preciso; `maior_id` não muda.
+    ///
+    /// # Errors
+    /// `Inexistente` se `id` não está no registro; `ValorInvalido` e `Formato` pela validação do
+    /// novo (como o `inserir`).
+    pub fn substituir(
+        &mut self,
+        lista: &ListaDeFerros,
+        id: u32,
+        novo: NovoConjunto,
+    ) -> Result<u32, ErroConjunto> {
+        let (chave_antiga, pos_antiga) = match self.conjuntos.iter().find(|c| c.id == id) {
+            Some(atual) => (atual.chave(), atual.pos),
+            None => return Err(ErroConjunto::Inexistente(id)),
+        };
+        let conjunto = ConjuntoModelado {
+            id,
+            // N provisório, só para `validar`; o definitivo sai abaixo.
+            pos: 1,
+            aco: novo.aco,
+            bitola: novo.bitola,
+            uso: novo.uso,
+            receita: novo.receita,
+            origem_m: novo.origem_m,
+            eixo_x: novo.eixo_x,
+            eixo_y: novo.eixo_y,
+            distribuicao: novo.distribuicao,
+            cobrimento_cm: novo.cobrimento_cm,
+        };
+        conjunto.validar()?;
+        conjunto.eixo()?;
+        let chave = conjunto.chave();
+        let pos = if chave == chave_antiga {
+            pos_antiga
+        } else if let Some(outro) = self
+            .conjuntos
+            .iter()
+            .find(|c| c.id != id && c.chave() == chave)
+        {
+            outro.pos
+        } else if self
+            .conjuntos
+            .iter()
+            .all(|c| c.id == id || c.pos != pos_antiga)
+        {
+            pos_antiga
+        } else {
+            let maior_lista = lista.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+            let maior_conjunto = self.conjuntos.iter().map(|c| c.pos).max().unwrap_or(0);
+            self.maior_pos
+                .max(maior_lista)
+                .max(maior_conjunto)
+                .checked_add(1)
+                .ok_or(ErroConjunto::ValorInvalido)?
+        };
+        let alvo = self
+            .conjuntos
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(ErroConjunto::Inexistente(id))?;
+        *alvo = ConjuntoModelado { pos, ..conjunto };
+        self.maior_pos = self.maior_pos.max(pos);
+        Ok(pos)
     }
 
     /// Remove o conjunto `id`. `true` se existia. `maior_pos` e `maior_id` não mudam.
@@ -2112,5 +2186,157 @@ mod testes {
         assert_eq!(id_zero.validar(), Err(ErroConjunto::ValorInvalido));
         let pos_zero = ConjuntoModelado { pos: 0, ..base_c };
         assert_eq!(pos_zero.validar(), Err(ErroConjunto::ValorInvalido));
+    }
+
+    /// Registro da 3B2 para `substituir`: c1 e c2 com a chave do U (N1); c3 com a chave da reta de
+    /// 250 cm (N2). Lista vazia na inserção.
+    fn registro_abc() -> RegistroConjuntos {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 21)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 5)), Ok((2, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((3, 2)));
+        reg
+    }
+
+    /// Chave nova: L de `a` × 20 cm, Ø12,5 CA-50, barra.
+    fn novo_l(a: f64) -> NovoConjunto {
+        NovoConjunto {
+            receita: Receita::l(a, 20.0),
+            ..novo_u(FRAC_PI_2, 1)
+        }
+    }
+
+    fn pos_de(reg: &RegistroConjuntos, id: u32) -> Option<u32> {
+        reg.conjuntos.iter().find(|c| c.id == id).map(|c| c.pos)
+    }
+
+    #[test]
+    fn substituir_chave_sem_dono_fica_com_o_n_antigo_regra_e() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 3, novo_l(100.0)), Ok(2));
+        assert_eq!(pos_de(&reg, 3), Some(2));
+        assert_eq!(reg.maior_pos, 2);
+    }
+
+    #[test]
+    fn substituir_por_chave_de_outro_usa_o_n_dele_regra_d() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 3, novo_u(FRAC_PI_2, 1)), Ok(1));
+        assert_eq!(pos_de(&reg, 3), Some(1));
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_reta(1)), Ok(2));
+        assert_eq!(pos_de(&reg, 1), Some(2));
+    }
+
+    #[test]
+    fn substituir_com_chave_nova_ocupada_pelo_proprio_n_regra_f() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_l(100.0)), Ok(3));
+        assert_eq!(pos_de(&reg, 1), Some(3));
+        assert_eq!(reg.maior_pos, 3);
+        // maior_pos subiu: a próxima inserção de chave nova sai em N4.
+        assert_eq!(reg.inserir(&vazia, novo_l(140.0)), Ok((4, 4)));
+    }
+
+    #[test]
+    fn substituir_mesma_chave_outra_distribuicao_fica_com_o_n_regra_c() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_u(FRAC_PI_2, 7)), Ok(1));
+        let c1 = reg.conjuntos.iter().find(|c| c.id == 1).expect("c1");
+        assert_eq!(c1.distribuicao.n, 7);
+        assert_eq!(c1.pos, 1);
+    }
+
+    #[test]
+    fn substituir_c1_por_c_depois_c2_por_d_deixa_c2_no_n_antigo() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_l(100.0)), Ok(3));
+        assert_eq!(reg.substituir(&vazia, 2, novo_l(120.0)), Ok(1));
+        assert_eq!(pos_de(&reg, 2), Some(1));
+        assert_eq!(pos_de(&reg, 1), Some(3));
+    }
+
+    #[test]
+    fn substituir_com_posicao_7_na_lista_da_8() {
+        let lista = lista_com(&[7]);
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&lista, 1, novo_l(100.0)), Ok(8));
+        assert_eq!(reg.maior_pos, 8);
+    }
+
+    #[test]
+    fn substituir_id_inexistente_da_erro_e_nao_muda_nada() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        let antes = reg.para_linhas();
+        assert_eq!(
+            reg.substituir(&vazia, 99, novo_l(100.0)),
+            Err(ErroConjunto::Inexistente(99))
+        );
+        assert_eq!(reg.para_linhas(), antes);
+        assert_eq!(
+            ErroConjunto::Inexistente(99).to_string(),
+            "conjunto 99 não está no registro"
+        );
+    }
+
+    #[test]
+    fn substituir_receita_invalida_da_erro_e_nao_muda_nada() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        let antes = reg.para_linhas();
+        let cobrimento_negativo = NovoConjunto {
+            cobrimento_cm: -1.0,
+            ..novo_l(100.0)
+        };
+        assert_eq!(
+            reg.substituir(&vazia, 1, cobrimento_negativo),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let sem_barras = NovoConjunto {
+            distribuicao: Distribuicao {
+                inicio_cm: 0.0,
+                passo_cm: 0.0,
+                n: 0,
+            },
+            ..novo_l(100.0)
+        };
+        assert_eq!(
+            reg.substituir(&vazia, 1, sem_barras),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        assert_eq!(reg.para_linhas(), antes);
+    }
+
+    #[test]
+    fn substituir_mantem_id_posicao_no_vetor_e_maior_id() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_l(100.0)), Ok(3));
+        let ids: Vec<u32> = reg.conjuntos.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(reg.maior_id, 3);
+    }
+
+    #[test]
+    fn substituir_ida_e_volta_e_compor_sem_posicao_repetida() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = registro_abc();
+        assert_eq!(reg.substituir(&vazia, 1, novo_l(100.0)), Ok(3));
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&reg.para_linhas()),
+            Ok(reg.clone())
+        );
+        let composta = reg
+            .compor(&vazia, PI / 18.0)
+            .expect("composição sem N repetido");
+        let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(posicoes, vec![1, 2, 3]);
     }
 }

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use aco_lista::conjunto::{NovoConjunto, RegistroConjuntos};
+use aco_lista::conjunto::{ConjuntoModelado, NovoConjunto};
 use aco_lista::encosto::{Distribuicao, ErroEncosto, RegraDistribuicao, distribuir};
 use aco_lista::formato::{self, AnguloGancho, ErroFormato, Gancho, Receita, UsoDobra};
 use aco_lista::{Aco, Bitola, excede_comprimento_padrao};
@@ -35,6 +35,7 @@ use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_corte::camada_bitola;
 use crate::barra_contorno::{self, Lancamento, Referencia};
 use crate::conjunto_dwg;
+use crate::conjunto_janela::{self, Alvo, CampoJanela, DadosJanela};
 use crate::projeto::vencido;
 
 /// Comando do usuário: abre a janela.
@@ -203,6 +204,26 @@ pub(crate) struct Pedido {
     pub alvo: Option<(Handle, [f64; 3])>,
     /// Pontos R, A e B da referência do corte vertical (`VerticalNova`), na ordem em que foram dados.
     pub referencia_pontos: Option<[[f64; 3]; 3]>,
+    /// Campos da janela (Choice e Text), para o desenho guardar e a edição reabrir a janela (Parte 3D1).
+    pub campos: Vec<(String, CampoJanela)>,
+}
+
+/// Pose do lançamento: origem (m) e os dois eixos 3D do formato. Vai junto para o desenho comum não ter argumentos
+/// demais.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pose {
+    origem_m: [f64; 3],
+    eixo_x: [f64; 3],
+    eixo_y: [f64; 3],
+}
+
+/// O que a janela e o clique deixam para o desenho guardar em `ARMADURA_CONJUNTOS_JANELA`: campos, alvo e a
+/// referência do corte vertical (quando o lançamento usou uma).
+#[derive(Debug, Clone, PartialEq)]
+struct JanelaDoLancamento {
+    campos: Vec<(String, CampoJanela)>,
+    alvo: Alvo,
+    referencia: Option<Referencia>,
 }
 
 static PENDENTE: Mutex<Option<(Instant, Pedido)>> = Mutex::new(None);
@@ -363,6 +384,7 @@ impl InteractiveCommand for JanelaBarra {
                         ponto: None,
                         alvo: None,
                         referencia_pontos: None,
+                        campos: conjunto_janela::campos_do_mapa(&mapa),
                     },
                 );
                 CommandStep::Dispatch(COMANDO_INSERIR.into())
@@ -577,7 +599,7 @@ fn executar_com_ref(
     match pedido.escolhas.modo {
         Modo::PorCotas => {
             match pedido.ponto {
-                Some(ponto) => desenhar(host, &pedido.escolhas, ponto),
+                Some(ponto) => desenhar(host, &pedido.escolhas, ponto, pedido.campos),
                 None => host.push_error(&incompleto()),
             }
             None
@@ -590,6 +612,7 @@ fn executar_com_ref(
                 pt,
                 pedido.referencia_pontos,
                 ultima,
+                pedido.campos,
             ),
             None => {
                 host.push_error(&incompleto());
@@ -989,10 +1012,25 @@ pub(crate) fn ganchos_de(
 }
 
 /// Desenho por cotas: monta a receita pelo motor e segue para o desenho comum, no ponto de inserção.
-fn desenhar(host: &mut dyn HostApi, e: &Escolhas, ponto: [f64; 3]) {
+fn desenhar(
+    host: &mut dyn HostApi,
+    e: &Escolhas,
+    ponto: [f64; 3],
+    campos: Vec<(String, CampoJanela)>,
+) {
     match montar(e) {
         Ok(montagem) => {
-            desenhar_montagem(host, e, &montagem, ponto, EIXO_X, EIXO_Y, None);
+            let pose = Pose {
+                origem_m: ponto,
+                eixo_x: EIXO_X,
+                eixo_y: EIXO_Y,
+            };
+            let janela = JanelaDoLancamento {
+                campos,
+                alvo: Alvo::Ponto(ponto),
+                referencia: None,
+            };
+            desenhar_montagem(host, e, &montagem, pose, None, janela);
         }
         Err(motivo) => host.push_error(&motivo),
     }
@@ -1001,7 +1039,7 @@ fn desenhar(host: &mut dyn HostApi, e: &Escolhas, ponto: [f64; 3]) {
 /// Desenho no contorno, sem referência: o modo no lugar (teste). A casca de produção é `desenhar_no_contorno_com`.
 #[cfg(test)]
 fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt: [f64; 3]) {
-    desenhar_no_contorno_com(host, e, handle, pt, None, ultima_referencia());
+    desenhar_no_contorno_com(host, e, handle, pt, None, ultima_referencia(), Vec::new());
 }
 
 /// Desenho no contorno: o clique diz qual lado; a polilinha clicada dá o contorno e a elevação. Se a entidade
@@ -1017,6 +1055,7 @@ fn desenhar_no_contorno_com(
     pt: [f64; 3],
     pontos: Option<[[f64; 3]; 3]>,
     ultima: Option<Referencia>,
+    campos: Vec<(String, CampoJanela)>,
 ) -> Option<Referencia> {
     let lido = match host.document().get_entity(handle) {
         Some(entidade) => barra_contorno::contorno_cm(entidade),
@@ -1031,6 +1070,7 @@ fn desenhar_no_contorno_com(
     };
     let [x, y, _] = pt;
     let clique = [x, y];
+    // `usada`: a referência do corte vertical que este lançamento usou (nova ou a mesma); `None` no plano.
     let escolhido: Result<(Lancamento, Option<Referencia>), String> = match e.plano {
         Plano::NoLugar => {
             barra_contorno::lancar(&contorno, elevacao_m, clique, e).map(|l| (l, None))
@@ -1040,17 +1080,23 @@ fn desenhar_no_contorno_com(
         }),
         Plano::VerticalMesma => match ultima {
             Some(rf) => {
-                barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, None))
+                barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, Some(rf)))
             }
             None => Err(SEM_REFERENCIA.to_owned()),
         },
     };
-    let (lancamento, nova_referencia) = match escolhido {
+    let (lancamento, usada) = match escolhido {
         Ok(par) => par,
         Err(motivo) => {
             host.push_error(&motivo);
             return None;
         }
+    };
+    // Só a referência nova sai para a casca guardar; a mesma continua a guardada.
+    let nova_referencia = if e.plano == Plano::VerticalNova {
+        usada
+    } else {
+        None
     };
     let distribuicao = match distribuicao_de(e) {
         Ok((distribuicao, _)) => distribuicao,
@@ -1069,15 +1115,17 @@ fn desenhar_no_contorno_com(
         cobrimento_cm: e.cobrimento_contorno,
     };
     let aviso = barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno);
-    let criou = desenhar_montagem(
-        host,
-        e,
-        &montagem,
-        lancamento.origem_m,
-        lancamento.eixo_x,
-        lancamento.eixo_y,
-        aviso,
-    );
+    let pose = Pose {
+        origem_m: lancamento.origem_m,
+        eixo_x: lancamento.eixo_x,
+        eixo_y: lancamento.eixo_y,
+    };
+    let janela = JanelaDoLancamento {
+        campos,
+        alvo: Alvo::Lado { handle, clique: pt },
+        referencia: usada,
+    };
+    let criou = desenhar_montagem(host, e, &montagem, pose, aviso, janela);
     if criou { nova_referencia } else { None }
 }
 
@@ -1093,14 +1141,16 @@ fn referencia_nova(pontos: Option<[[f64; 3]; 3]>, e: &Escolhas) -> Result<Refere
 /// de conjuntos, num só grupo de desfazer. Se o desenho recusar alguma barra, ou o registro não gravar, as barras
 /// já criadas saem de novo: nada fica pela metade. Os dois modos passam por aqui; o `aviso` (folga) sai depois
 /// da mensagem final e não impede o lançamento. Devolve `true` só se o conjunto foi criado e gravado.
+///
+/// Depois de gravar o registro, no mesmo grupo, guarda os dados da janela (`ARMADURA_CONJUNTOS_JANELA`): tira os que
+/// não têm mais conjunto e acrescenta os deste. Se isso falha, o lançamento vale e sai um aviso.
 fn desenhar_montagem(
     host: &mut dyn HostApi,
     e: &Escolhas,
     montagem: &Montagem,
-    origem_m: [f64; 3],
-    eixo_x: [f64; 3],
-    eixo_y: [f64; 3],
+    pose: Pose,
     aviso: Option<String>,
+    janela: JanelaDoLancamento,
 ) -> bool {
     let lista = match conjunto_dwg::lista_do_desenho(host) {
         Ok(lista) => lista.unwrap_or_default(),
@@ -1121,9 +1171,9 @@ fn desenhar_montagem(
         bitola: e.bitola,
         uso: montagem.uso,
         receita: montagem.receita.clone(),
-        origem_m,
-        eixo_x,
-        eixo_y,
+        origem_m: pose.origem_m,
+        eixo_x: pose.eixo_x,
+        eixo_y: pose.eixo_y,
         distribuicao: montagem.distribuicao,
         cobrimento_cm: montagem.cobrimento_cm,
     };
@@ -1134,41 +1184,38 @@ fn desenhar_montagem(
             return false;
         }
     };
-    let eixos = match eixos_do_conjunto(&registro, id) {
-        Ok(eixos) => eixos,
+    let entidades = match registro.conjuntos.iter().find(|c| c.id == id) {
+        Some(conjunto) => entidades_do_conjunto(conjunto),
+        None => Err(format!("{COMANDO}: conjunto {id} não está no registro")),
+    };
+    let entidades = match entidades {
+        Ok(entidades) => entidades,
         Err(motivo) => {
             host.push_error(&motivo);
             return false;
         }
     };
-    let camada = camada_bitola(e.bitola.diametro_mm() / 1000.0);
-    let entidades: Vec<EntityType> = eixos
-        .iter()
-        .map(|pontos| {
-            let vertices: Vec<Vector3> = pontos
-                .iter()
-                .map(|&[x, y, z]| Vector3::new(x, y, z))
-                .collect();
-            let mut entidade = EntityType::Polyline3D(Polyline3D::from_points(vertices));
-            entidade.common_mut().layer = camada.clone();
-            entidade
-                .common_mut()
-                .extended_data
-                .add_record(conjunto_dwg::carimbo_conjunto(id));
-            entidade
-        })
-        .collect();
     let total = entidades.len();
+    let dados = DadosJanela {
+        id,
+        campos: janela.campos,
+        alvo: janela.alvo,
+        referencia: janela.referencia,
+    };
 
     host.begin_undo_group(ROTULO_DESFAZER);
     // As barras vêm antes do registro: se a base recusar alguma, o registro não é tocado.
     let criadas = criar_em_lotes(host, entidades);
+    let mut aviso_janela = None;
     let erro = if criadas != total {
         let ficaram = apagar_do_conjunto(host, id);
         Some(com_ficaram(mensagem_recusa(total, criadas), ficaram))
     } else {
         match conjunto_dwg::gravar_registro(host, &registro) {
-            Ok(()) => None,
+            Ok(()) => {
+                aviso_janela = conjunto_janela::atualizar(host, &registro, Some(dados)).err();
+                None
+            }
             Err(motivo) => {
                 let ficaram = apagar_do_conjunto(host, id);
                 Some(com_ficaram(motivo, ficaram))
@@ -1187,19 +1234,39 @@ fn desenhar_montagem(
     if let Some(aviso) = aviso {
         host.push_info(&aviso);
     }
+    if let Some(motivo) = aviso_janela {
+        host.push_info(&format!(
+            "{COMANDO}: aviso: os dados da janela não foram guardados ({motivo}); o conjunto não poderá ser editado"
+        ));
+    }
     true
 }
 
-/// Eixos 3D (m) de cada barra do conjunto `id`, recalculados da receita do registro.
-fn eixos_do_conjunto(registro: &RegistroConjuntos, id: u32) -> Result<Vec<Vec<[f64; 3]>>, String> {
-    let conjunto = registro
-        .conjuntos
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or_else(|| format!("{COMANDO}: conjunto {id} não está no registro"))?;
-    conjunto
+/// Entidades 3D de um conjunto do registro: uma `Polyline3D` por barra, na camada da bitola e com o carimbo `CONJUNTO`
+/// do id. Usado pelo `TRS_BARRA` (criação) e pelo `TRS_CONJUNTOSINCRONIZAR` (redesenho). Os eixos vêm da receita.
+pub(crate) fn entidades_do_conjunto(
+    conjunto: &ConjuntoModelado,
+) -> Result<Vec<EntityType>, String> {
+    let eixos = conjunto
         .eixos_m(conjunto_dwg::PASSO_GRAUS.to_radians())
-        .map_err(|erro| format!("{COMANDO}: {erro}"))
+        .map_err(|erro| format!("{COMANDO}: {erro}"))?;
+    let camada = camada_bitola(conjunto.bitola.diametro_mm() / 1000.0);
+    Ok(eixos
+        .iter()
+        .map(|pontos| {
+            let vertices: Vec<Vector3> = pontos
+                .iter()
+                .map(|&[x, y, z]| Vector3::new(x, y, z))
+                .collect();
+            let mut entidade = EntityType::Polyline3D(Polyline3D::from_points(vertices));
+            entidade.common_mut().layer = camada.clone();
+            entidade
+                .common_mut()
+                .extended_data
+                .add_record(conjunto_dwg::carimbo_conjunto(conjunto.id));
+            entidade
+        })
+        .collect())
 }
 
 /// Apaga do desenho as barras do conjunto `id` (retrocesso de uma criação ou gravação que falhou). Devolve quantas
@@ -1356,6 +1423,7 @@ mod testes {
                 ponto,
                 alvo: None,
                 referencia_pontos: None,
+                campos: Vec::new(),
             },
         ))
     }
@@ -2533,6 +2601,7 @@ mod testes {
             ponto: None,
             alvo: None,
             referencia_pontos: None,
+            campos: Vec::new(),
         }
     }
 
@@ -2576,6 +2645,7 @@ mod testes {
                 ponto: None,
                 alvo: None,
                 referencia_pontos: None,
+                campos: Vec::new(),
             },
         );
         let mut passo = InserirBarra {
@@ -2657,6 +2727,7 @@ mod testes_conjunto {
                     ponto: Some(ponto),
                     alvo: None,
                     referencia_pontos: None,
+                    campos: Vec::new(),
                 },
             )),
             Instant::now(),
@@ -3184,6 +3255,7 @@ mod testes_contorno {
                 ponto: None,
                 alvo,
                 referencia_pontos: None,
+                campos: Vec::new(),
             },
         ))
     }
@@ -3306,6 +3378,7 @@ mod testes_contorno {
                 ponto: None,
                 alvo: None,
                 referencia_pontos: None,
+                campos: Vec::new(),
             },
         }
     }
@@ -3342,6 +3415,7 @@ mod testes_contorno {
                 ponto: None,
                 alvo: None,
                 referencia_pontos: None,
+                campos: Vec::new(),
             },
         );
         let _ = pegar_lado().on_object_pick(Handle::new(7), [1.0, 2.0, 0.0]);
@@ -3759,6 +3833,7 @@ mod testes_contorno {
                 ponto: None,
                 alvo: Some((alvo, clique)),
                 referencia_pontos: pontos,
+                campos: Vec::new(),
             },
         ))
     }
@@ -3851,6 +3926,7 @@ mod testes_contorno {
             ponto: None,
             alvo: None,
             referencia_pontos: None,
+            campos: Vec::new(),
         };
         let mut nova = PegarLado {
             pedido: pedido_de(Plano::VerticalNova),
@@ -3883,6 +3959,7 @@ mod testes_contorno {
             ponto: None,
             alvo: Some((Handle::new(5), CLIQUE_A12)),
             referencia_pontos: None,
+            campos: Vec::new(),
         };
         despachar_referencia_em(&mut host, Some((Instant::now(), pedido)), Instant::now());
         assert!(host.erros.is_empty(), "{:?}", host.erros);
@@ -3928,6 +4005,7 @@ mod testes_contorno {
             ponto: None,
             alvo: Some((Handle::new(5), CLIQUE_A12)),
             referencia_pontos: None,
+            campos: Vec::new(),
         };
         let agora = Instant::now();
         despachar_referencia_em(
@@ -4234,5 +4312,344 @@ mod testes_contorno {
             host.erros,
             vec!["TRS_BARRA: o desenho recusou 21 de 21 barras".to_owned()]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes_dados_janela {
+    use super::*;
+    use crate::conjunto_dwg::{NOME_CONJUNTOS, ler_registro};
+    use crate::conjunto_janela::{self, Alvo, CampoJanela, DadosJanela, NOME_JANELA};
+    use crate::teste_host::FakeHost;
+    use aco_lista::ListaDeFerros;
+    use aco_lista::conjunto::RegistroConjuntos;
+    use aco_lista::encosto::Distribuicao;
+    use ocs_plugin_api::host::XRecordEntry;
+    use ocs_plugin_api::host::document::entities::LwPolyline;
+    use ocs_plugin_api::host::document::types::Vector2;
+
+    /// U de 56 × 20 × 56, Ø12,5 CA-50, por cotas, sem peça (uma barra).
+    fn u_por_cotas() -> Escolhas {
+        Escolhas {
+            modo: Modo::PorCotas,
+            plano: Plano::NoLugar,
+            cota_ref_m: 0.0,
+            formato: Formato::U,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            a: 56.0,
+            b: 20.0,
+            c: 56.0,
+            erro_cota: None,
+            gancho_inicio: None,
+            gancho_fim: None,
+            peca: None,
+            pontas: (None, None),
+            cobrimento_contorno: 0.0,
+        }
+    }
+
+    /// U no contorno (cotas da ponta: 56, 56), cobrimento 5, no plano dado; a cota do campo (m) só vale no vertical.
+    fn u_no_contorno(plano: Plano, cota_m: f64) -> Escolhas {
+        Escolhas {
+            modo: Modo::NoContorno,
+            plano,
+            cota_ref_m: cota_m,
+            formato: Formato::U,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            a: 0.0,
+            b: 0.0,
+            c: 0.0,
+            erro_cota: None,
+            gancho_inicio: None,
+            gancho_fim: None,
+            peca: None,
+            pontas: (Some(56.0), Some(56.0)),
+            cobrimento_contorno: 5.0,
+        }
+    }
+
+    /// Campos de janela de exemplo, na ordem alfabética que `campos_do_mapa` dá.
+    fn campos_exemplo() -> Vec<(String, CampoJanela)> {
+        vec![
+            ("a".to_owned(), CampoJanela::Texto("56".into())),
+            ("formato".to_owned(), CampoJanela::Indice(2)),
+        ]
+    }
+
+    /// Polilinha fechada 4 × 0,3 m em (0; 0), elevação 0: o contorno do U (400 × 30 cm).
+    fn retangulo_utm(host: &mut FakeHost) -> Handle {
+        let mut p = LwPolyline::from_points(vec![
+            Vector2::new(0.0, 0.0),
+            Vector2::new(4.0, 0.0),
+            Vector2::new(4.0, 0.3),
+            Vector2::new(0.0, 0.3),
+        ]);
+        p.is_closed = true;
+        host.add_entity(EntityType::LwPolyline(p))
+    }
+
+    /// Desenho do A12 (contorno em (100; 50) m, elevação 7), como no teste do corte vertical.
+    fn a12(host: &mut FakeHost) -> Handle {
+        let mut p = LwPolyline::from_points(vec![
+            Vector2::new(100.0, 50.0),
+            Vector2::new(104.0, 50.0),
+            Vector2::new(104.0, 50.3),
+            Vector2::new(100.0, 50.3),
+        ]);
+        p.is_closed = true;
+        p.elevation = 7.0;
+        host.add_entity(EntityType::LwPolyline(p))
+    }
+
+    /// Referência do A12: R (100; 50), A (650000; 7000000), B (650000; 7000010), cota 102,5.
+    fn referencia_a12() -> Referencia {
+        crate::barra_contorno::referencia_de(
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+            102.5,
+        )
+        .expect("referência do A12")
+    }
+
+    fn pedido_por_cotas(
+        e: Escolhas,
+        ponto: [f64; 3],
+        campos: Vec<(String, CampoJanela)>,
+    ) -> Option<(Instant, Pedido)> {
+        Some((
+            Instant::now(),
+            Pedido {
+                escolhas: e,
+                ponto: Some(ponto),
+                alvo: None,
+                referencia_pontos: None,
+                campos,
+            },
+        ))
+    }
+
+    #[test]
+    fn por_cotas_grava_a_linha_com_o_ponto_de_insercao_e_os_campos() {
+        let mut host = FakeHost::default();
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [1.0, 2.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let dados = conjunto_janela::ler(&host).expect("dados da janela");
+        assert_eq!(
+            dados,
+            vec![DadosJanela {
+                id: 1,
+                campos: campos_exemplo(),
+                alvo: Alvo::Ponto([1.0, 2.0, 0.0]),
+                referencia: None,
+            }]
+        );
+        // A linha tem o formato de texto que a edição vai ler.
+        let linha = dados[0].para_linha().expect("linha");
+        assert_eq!(linha, "W|1|a=t:56;formato=i:2|P,1,2,0|-");
+    }
+
+    #[test]
+    fn por_cotas_purga_o_id_que_nao_esta_mais_no_registro() {
+        let mut host = FakeHost::default();
+        let antigo = DadosJanela {
+            id: 5,
+            campos: campos_exemplo(),
+            alvo: Alvo::Ponto([9.0, 9.0, 0.0]),
+            referencia: None,
+        };
+        conjunto_janela::gravar(&mut host, &[antigo]).expect("gravar");
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [0.0, 0.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let ids: Vec<u32> = conjunto_janela::ler(&host)
+            .expect("dados")
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn dados_ilegiveis_nao_desfazem_o_lancamento_e_dao_aviso() {
+        let mut host = FakeHost::default();
+        // Esquema 2: a leitura dos dados falha, o registro e as barras seguem.
+        host.xrecords
+            .insert(NOME_JANELA.to_owned(), vec![XRecordEntry::int16(70, 2)]);
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [0.0, 0.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(ler_registro(&host).expect("registro").conjuntos.len(), 1);
+        let barras = host
+            .doc
+            .entities()
+            .filter(|e| conjunto_dwg::id_do_carimbo(e) == Some(1))
+            .count();
+        assert_eq!(barras, 1);
+        assert!(host.sujo);
+        assert_eq!(
+            host.infos.last().map(String::as_str),
+            Some(
+                "TRS_BARRA: aviso: os dados da janela não foram guardados (esquema dos dados da janela 2 desconhecido (esperado 1)); o conjunto não poderá ser editado"
+            )
+        );
+        // Um grupo de desfazer, e o registro gravado dentro dele.
+        assert_eq!(
+            host.sequencia
+                .iter()
+                .filter(|s| s.starts_with("begin:"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            host.xrecords[NOME_JANELA].len(),
+            1,
+            "o XRecord inválido não foi regravado"
+        );
+    }
+
+    #[test]
+    fn falha_ao_gravar_o_registro_com_retrocesso_parcial_diz_quantas_ficaram() {
+        // Cria 21 barras (U com peça de 3 m, espaçamento 15); o registro falha ao ser criado; o retrocesso recusa a
+        // última remoção: 1 barra fica e a mensagem tem de dizer isso (N22).
+        let mut host = FakeHost {
+            falha_create: true,
+            recusa_remocao_a_partir_de: Some(20),
+            ..FakeHost::default()
+        };
+        let peca = Some(Peca {
+            peca_m: 3.0,
+            cobrimento_cm: 5.0,
+            regra: RegraDistribuicao::Espacamento(15.0),
+        });
+        let e = Escolhas {
+            peca,
+            ..u_por_cotas()
+        };
+        executar_com(
+            &mut host,
+            pedido_por_cotas(e, [0.0, 0.0, 0.0], Vec::new()),
+            Instant::now(),
+        );
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: não gravou o registro de conjuntos: falha simulada ao criar o XRecord; 1 barra(s) ficaram no desenho sem conjunto: apague-as à mão".to_owned()]
+        );
+        assert!(!host.xrecords.contains_key(NOME_CONJUNTOS));
+        assert!(!host.xrecords.contains_key(NOME_JANELA));
+    }
+
+    #[test]
+    fn no_contorno_grava_o_lado_clicado_e_o_ponto_do_clique() {
+        let mut host = FakeHost::default();
+        let h = retangulo_utm(&mut host);
+        let clique = [4.02, 0.15, 0.0];
+        let nova = desenhar_no_contorno_com(
+            &mut host,
+            &u_no_contorno(Plano::NoLugar, 0.0),
+            h,
+            clique,
+            None,
+            None,
+            campos_exemplo(),
+        );
+        assert!(nova.is_none());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let dados = conjunto_janela::ler(&host).expect("dados");
+        assert_eq!(
+            dados,
+            vec![DadosJanela {
+                id: 1,
+                campos: campos_exemplo(),
+                alvo: Alvo::Lado { handle: h, clique },
+                referencia: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn corte_vertical_com_mesma_referencia_grava_a_referencia_usada_e_nao_a_troca() {
+        let mut host = FakeHost::default();
+        let h = a12(&mut host);
+        let rf = referencia_a12();
+        let clique = [104.02, 50.15, 102.5];
+        let nova = desenhar_no_contorno_com(
+            &mut host,
+            &u_no_contorno(Plano::VerticalMesma, 102.5),
+            h,
+            clique,
+            None,
+            Some(rf),
+            campos_exemplo(),
+        );
+        // «Mesma» não devolve referência nova (a guardada não muda), mas o desenho guarda a que usou.
+        assert!(nova.is_none());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let dados = conjunto_janela::ler(&host).expect("dados");
+        assert_eq!(dados.len(), 1);
+        assert_eq!(dados[0].referencia, Some(rf));
+        assert_eq!(dados[0].alvo, Alvo::Lado { handle: h, clique });
+    }
+
+    #[test]
+    fn corte_vertical_com_nova_referencia_grava_a_referencia_nova() {
+        let mut host = FakeHost::default();
+        let h = a12(&mut host);
+        let clique = [104.02, 50.15, 102.5];
+        let pontos = [
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+        ];
+        let nova = desenhar_no_contorno_com(
+            &mut host,
+            &u_no_contorno(Plano::VerticalNova, 102.5),
+            h,
+            clique,
+            Some(pontos),
+            None,
+            campos_exemplo(),
+        );
+        assert_eq!(nova, Some(referencia_a12()));
+        let dados = conjunto_janela::ler(&host).expect("dados");
+        assert_eq!(dados[0].referencia, Some(referencia_a12()));
+    }
+
+    #[test]
+    fn entidades_do_conjunto_sao_polilinhas_com_o_carimbo_e_a_camada_da_bitola() {
+        let e = u_por_cotas();
+        let registro = {
+            let mut r = RegistroConjuntos::default();
+            let novo = NovoConjunto {
+                aco: e.aco,
+                bitola: e.bitola,
+                uso: UsoDobra::Barra,
+                receita: Receita::u(56.0, 20.0, 56.0),
+                origem_m: [0.0, 0.0, 0.0],
+                eixo_x: EIXO_X,
+                eixo_y: EIXO_Y,
+                distribuicao: Distribuicao::unica(),
+                cobrimento_cm: 0.0,
+            };
+            r.inserir(&ListaDeFerros::default(), novo).expect("inserir");
+            r
+        };
+        let entidades = entidades_do_conjunto(&registro.conjuntos[0]).expect("entidades");
+        assert_eq!(entidades.len(), 1);
+        assert_eq!(conjunto_dwg::id_do_carimbo(&entidades[0]), Some(1));
+        assert_eq!(entidades[0].common().layer, camada_bitola(0.0125));
     }
 }

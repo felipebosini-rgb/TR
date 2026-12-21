@@ -603,6 +603,85 @@ mod testes {
     }
 
     #[test]
+    fn exportar_ifc_com_registro_ilegivel_da_o_erro_com_o_nome_do_comando() {
+        // N13: o erro de leitura da lista sai pela exportação, com o nome do comando.
+        let pasta = PastaTemp::nova("ilegivel-ifc");
+        let ifc_path = pasta.0.join("ilegivel.ifc");
+        let mut host = FakeHost::default();
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.40,
+                profundidade: 0.50,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("criar pilar");
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String(ifc_path.display().to_string()),
+                },
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String("IFC4".to_owned()),
+                },
+            ],
+        );
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e == "TRS_EXPORTARIFC: esquema de conjuntos 2 desconhecido (esperado 1)"),
+            "{:?}",
+            host.erros
+        );
+    }
+
+    #[test]
+    fn prancha_com_registro_ilegivel_da_o_erro_com_o_nome_do_comando() {
+        // N14: o erro de leitura da lista sai pela prancha, com o nome do comando; a prancha segue sem barras.
+        let mut host = FakeHost::default();
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.40,
+                profundidade: 0.50,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("criar pilar");
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        executar_bim_prancha(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e == "TRS_BIMPRANCHA: esquema de conjuntos 2 desconhecido (esperado 1)"),
+            "{:?}",
+            host.erros
+        );
+    }
+
+    #[test]
     fn exportar_ifc_inclui_armaduras_do_desenho() {
         let pasta = PastaTemp::nova("ifc-arm");
         let ifc_path = pasta.0.join("integrado.ifc");

@@ -172,6 +172,14 @@ guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
   maior entre o maior N já usado por conjunto (não desce ao remover), o maior N da lista e o maior
   N dos conjuntos, mais um. Conjunto modelado nunca casa com posição da lista, mesmo com medidas
   iguais.
+- Substituição (`RegistroConjuntos::substituir(lista, id, novo)`): troca os dados de um conjunto
+  sem trocar o id nem a posição no vetor; devolve o N. Id que não existe é `Inexistente(id)`. O
+  novo passa pela mesma validação do `inserir` (inclusive o eixo). Regras do N, nesta ordem: (c)
+  chave nova igual à antiga: o N fica; (d) senão, se OUTRO conjunto tem a chave nova: o N dele; (e)
+  senão, se nenhum OUTRO conjunto usa o N antigo: o N antigo fica (a posição só mudou de forma);
+  (f) senão, o mesmo cálculo do `inserir` (maior entre `maior_pos`, o maior N da lista e o maior N
+  dos conjuntos, mais um). `maior_pos` sobe se preciso; `maior_id` não muda. Em qualquer erro, o
+  registro fica como estava.
 - Registro em texto: a primeira linha é `H|maior_pos|maior_id`; depois, uma `J|…` por conjunto, com
   os campos separados por `|`. Os números são escritos com a precisão de ida e volta do Rust, então
   a leitura reproduz o registro exato. Linha que não se lê, ou que falha na validação, vira erro.

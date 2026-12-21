@@ -517,8 +517,9 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   `TRS_BARRA_EXECUTAR`. O pedido de ponto é «TRS_BARRA: ponto de inserção (ponta externa do 1º lado, sobre o eixo da
   barra)».
 - Nos dois modos, os passos internos digitados à mão sem pedido válido dão «é interno; use TRS_BARRA»; pedido vencido
-  (10 s) dá «o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo». No contorno, o pedido vai no próprio passo do
-  clique: o prazo de 10 s conta do clique no lado, não da janela.
+  (10 s) dá «o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo». O pedido vai dentro do passo que pede o lugar: no
+  contorno, o clique no lado; por cotas, o ponto de inserção. O prazo de 10 s conta desse último clique ou ponto, não da
+  janela. Vale para os dois modos (N3 da revisão 2).
 - Cada chamada grava um conjunto modelado no registro `ARMADURA_CONJUNTOS` (ver «Conjuntos modelados») e desenha uma
   `Polyline3D` por barra: o eixo no plano XY. No modo por cotas, o 1º lado vai para +X, a partir do ponto clicado; no
   contorno, o 1º lado segue o contorno e a origem vem da polilinha. As barras repetem em +Z
@@ -527,6 +528,9 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   desenho recusar alguma barra, ou o registro não gravar, as barras criadas saem de novo. Se nem todas saem nessa
   volta (camada travada), a mensagem diz quantas ficaram: «…; <k> barra(s) ficaram no desenho sem conjunto: apague-as
   à mão». Lista ou registro ilegível dão erro e nada é criado.
+- Dados da janela (Parte 3D1): depois de gravar o registro, no mesmo grupo de desfazer, o lançamento guarda a sua linha
+  em `ARMADURA_CONJUNTOS_JANELA` (ver «Conjuntos modelados»). Se ler ou gravar esses dados falhar, a barra vale e sai a
+  linha «TRS_BARRA: aviso: os dados da janela não foram guardados (<motivo>); o conjunto não poderá ser editado».
 - Ganchos: a ponta do gancho segue o mínimo da NBR 6118 aplicado pelo motor; o estribo usa o gancho do início nas
   duas pontas e ignora o do fim.
 - Mensagem final: `TRS_BARRA: N<pos>, <n> × <formato> Ø<bitola> <aço>, cotas <a> × <b> × <c> cm, C = <L> cm (corte
@@ -550,6 +554,20 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   (`uso` = `B` barra ou `E` estribo; números com a precisão de ida e volta). Sem o XRecord, o registro é vazio. Esquema
   diferente de 1 dá «esquema de conjuntos <v> desconhecido (esperado 1)»; linha que não se lê dá «registro de conjuntos
   ilegível (<motivo>)».
+- **XRecord `ARMADURA_CONJUNTOS_JANELA`** (Parte 3D1, `conjunto_janela.rs`): no `TRSUL_CIVIL`, esquema 1 (código 70 = 1
+  na primeira entrada, como o registro), e uma linha de texto `W|id|campos|alvo|ref` por conjunto, com o mesmo id do
+  registro. Guarda o que foi digitado e clicado no lançamento, para a edição (Parte 3D2) reabrir a janela:
+  - `campos`: os valores da janela (Choice pelo índice, Text pelo texto), `chave=i:<índice>` ou `chave=t:<texto>`,
+    separados por `;`, em ordem alfabética da chave. Em chave e texto, `%`, `|`, `;`, `=` e quebras de linha vão como
+    `%25`, `%7C`, `%3B`, `%3D`, `%0A`, `%0D`.
+  - `alvo`: `P,x,y,z` (ponto de inserção, por cotas) ou `L,<handle em hexadecimal>,x,y,z` (lado clicado e ponto do clique,
+    no contorno).
+  - `ref`: `-` ou `rx,ry,ax,ay,ux,uy,cota` (a referência do corte vertical usada no lançamento; `-` no plano «no lugar»
+    e no modo por cotas).
+  - Número com `{}` (ida e volta exata); número que não é finito é recusado, na escrita e na leitura.
+  - `TRS_BARRA` acrescenta a linha do conjunto novo e tira as linhas de ids que não estão mais no registro.
+    `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1 ou linha ilegível
+    dão erro no molde do registro: «dados da janela ilegíveis (<motivo>)». Sem XRecord, a lista é vazia.
 - **Carimbo XDATA `CONJUNTO`**: `[String("CONJUNTO"), Integer16(1), String(id)]`, app `TRSUL_CIVIL`, em cada
   `Polyline3D` do conjunto. O id nunca é reaproveitado (`maior_id` não desce ao remover).
 - **Numeração (N)**: um conjunto novo leva o N de outro conjunto com a mesma chave (aço, bitola, uso, cotas, desvios e
@@ -582,14 +600,40 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   com o mesmo número não é apagada. Para cada id de conjunto da seleção, as barras do desenho com esse id saem primeiro,
   num grupo «TRSul: apagar conjunto»; só então o conjunto sai do registro, e o registro é gravado. Se o desenho recusa
   alguma barra (camada travada), o registro não muda e o erro diz quantas foram recusadas: «TRS_CONJUNTOAPAGAR: o
-  desenho recusou apagar <n> barra(s) (camada travada?); nada mudou no registro». As que saíram ficam apagadas (o
-  desfazer as traz de volta) e o aviso de contagem de `TRS_LISTAFERROS` mostra a diferença. Id que não está no registro
-  (cópia órfã) só tem as barras apagadas. Mensagem: `TRS_CONJUNTOAPAGAR: 1 conjunto(s) apagado(s) (N2), 2 barra(s)
+  desenho recusou apagar <n> barra(s) (camada travada?); nada mudou no registro». Se alguma barra já saiu nessa volta
+  (ou se a gravação do registro falha depois de as barras saírem), o erro acrescenta «; <s> barra(s) já saíram do
+  desenho: desfaça (undo) para trazê-las de volta». As que saíram ficam apagadas até o desfazer, e o aviso de contagem
+  de `TRS_LISTAFERROS` mostra a diferença. Id que não está no registro (cópia órfã) só tem as barras apagadas.
+  Mensagem: `TRS_CONJUNTOAPAGAR: 1 conjunto(s) apagado(s) (N2), 2 barra(s)
   do desenho` (N distintos em ordem; sem conjunto, sai sem o trecho entre parênteses).
+  **Apagar uma cópia de barra apaga o conjunto inteiro**: uma cópia (COPY) leva o carimbo `CONJUNTO` do original, e
+  `TRS_CONJUNTOAPAGAR` apaga o conjunto pelo id. Saem o original e todas as cópias, e o conjunto sai do registro. A
+  mensagem conta todas as barras que saíram (por exemplo, `42 barra(s)` depois de uma cópia de um conjunto de 21).
+  Os dados da janela desse conjunto saem também; se regravá-los falha, sai o aviso «TRS_CONJUNTOAPAGAR: aviso: os dados
+  da janela não foram atualizados (<motivo>); o apagar vale».
 - **Limpeza de conjunto sem barras**: sem barra de conjunto na seleção (ou com a seleção vazia, tecle Enter), o
   comando tira do registro os conjuntos que não têm nenhuma barra no desenho: `TRS_CONJUNTOAPAGAR: 1 conjunto(s) sem
   barras tirado(s) do registro (N1)`. Se não há nenhum, o erro é «TRS_CONJUNTOAPAGAR: nenhuma barra de conjunto
-  selecionada e nenhum conjunto sem barras no registro». Essa limpeza não apaga nenhuma barra.
+  selecionada e nenhum conjunto sem barras no registro». Essa limpeza não apaga nenhuma barra, e tira também os dados
+  da janela dos conjuntos tirados.
+- **`TRS_CONJUNTOSINCRONIZAR`** (Parte 3D1, `conjunto_sincronizar.rs`): redesenha as barras a partir do registro, para
+  consertar barras apagadas, copiadas ou movidas à mão. Pede a seleção como o `TRS_CONJUNTOAPAGAR` (passo interno
+  `TRS_CONJUNTOSINCRONIZAR_EXECUTAR`, prazo de 10 s). Alvos: os conjuntos das barras selecionadas; sem nenhuma barra de
+  conjunto na seleção (Enter sem nada, ou seleção de outras entidades), **todos** os conjuntos do registro. Para cada alvo
+  que está no registro, apaga todas as barras do desenho com o carimbo desse id (cópias inclusive) e cria as `n` barras de
+  novo, com a camada e o carimbo do `TRS_BARRA` (a mesma função `entidades_do_conjunto`). Tudo num grupo de desfazer,
+  «TRSul: sincronizar conjuntos». **O desenho segue o registro**: o registro não muda. Não segue uma mudança do contorno
+  (a polilinha que a peça usa): isso é da edição (Parte 3D2).
+  - Se a base recusa apagar barras (camada travada), o conjunto não é redesenhado e conta como recusado. Se a base recusa
+    criar, as barras criadas saem de novo e o conjunto também conta como não redesenhado.
+  - Ids selecionados que não estão no registro (órfãos) não são tocados: são contados e a mensagem manda usar
+    `TRS_CONJUNTOAPAGAR` para eles.
+  - Mensagem: `TRS_CONJUNTOSINCRONIZAR: 1 conjunto(s) redesenhado(s), 21 barra(s)`, com, quando há, `; <r> conjunto(s)
+    não redesenhado(s): o desenho recusou apagar barras (camada travada?)`, `; <s> barra(s) já saíram do desenho: desfaça
+    (undo) para trazê-las de volta` (barras de conjuntos que ficaram sem redesenho), e `; <o> barra(s) de conjunto fora do
+    registro (use TRS_CONJUNTOAPAGAR)`.
+  - Registro vazio: erro «TRS_CONJUNTOSINCRONIZAR: o desenho não tem conjuntos modelados». Registro ilegível: erro com o
+    motivo, e nada muda.
 - **De onde vem**: no Revit, o conjunto de vergalhões com "Espaçamento máximo" ou "Número fixo" (nomes a confirmar com o Edsãn).
 
 ## Testes
@@ -886,5 +930,5 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - **Idempotência e XDATA**: ao recriar um elemento com o mesmo `id`, a entidade anterior com carimbo XDATA `TRSBIM` correspondente é removida antes da criação. Cada entidade recebe o registro XDATA `TRSBIM` (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`, `area_forma_m2`, `peso_kn`) e o projeto é persistido no XRecord `TRS_BIM_PROJETO` (dicionário `TRSUL_CIVIL`, esquema 1).
 - **`TRS_BIMQUANTITATIVOS`**: lê os elementos ativos do projeto BIM, calcula `civil_bim::resumir_projeto`, atualiza/abre o painel `br.trsul.civil.bim` ("TRSul: quantitativos BIM") com tabelas por elemento, por pavimento e por tipo, e grava `<desenho>-bim-quantitativos.csv` (com BOM UTF-8) e `<desenho>-bim-quantitativos.xlsx` (abas `Elementos` e `Pavimentos`, sem fórmulas).
 - **`TRS_EXPORTARIFC`**: lê o projeto BIM e as armaduras do desenho (XRecord `ARMADURAS`), chama `civil_bim::exportar_ifc_com_armaduras` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`, `IFCREINFORCINGBAR`, `IFCRELAGGREGATES` e `Pset_TRSulArmadura`) e grava o arquivo `.ifc` de forma atômica (via janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação).
-- **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e `ARMADURAS`, gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
+- **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e a lista completa (`ARMADURAS` mais os conjuntos modelados, como `TRS_LISTAFERROS`; um registro de conjuntos ilegível sai como erro «TRS_BIMPRANCHA: <motivo>» e a prancha segue sem as barras modeladas), gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
 - Aba `"Usina"` (`faixa.rs`): inclui o grupo `"BIM"` (`TRS_BIM`, `TRS_BIMQUANTITATIVOS`, `TRS_BIMPRANCHA`, `TRS_EXPORTARIFC`) integrado ao grupo `"Armaduras"`.

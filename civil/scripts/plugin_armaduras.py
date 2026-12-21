@@ -57,6 +57,12 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   barra e de 649997,05625 a 649999,94375 com passo 0,144375, mensagem com N1 e ``C = 126,28 cm``, sem aviso. Depois, no
   mesmo desenho, plano 2 («mesma referência»), Reta sem peça, clique (102; 49,98): N2 com 2 vértices de
   (650000; 7000000,05; 102,55625) a (650000; 7000003,95; 102,55625).
+- A13 (Parte 3D1, ``TRS_CONJUNTOSINCRONIZAR``): num desenho novo, o contorno anti-horário do A10 (21 barras). Apaga 5
+  com ``entities_delete``, copia 2 com ``entities_transform`` ``copy`` (deslocamento (0; 1; 0)) e move 1 (0; 0; 3): 18
+  no desenho. ``TRS_CONJUNTOSINCRONIZAR`` com Enter sem seleção: «1 conjunto(s) redesenhado(s), 21 barra(s)»; 21
+  ``Polyline3D`` CONJUNTO, z de 0,05625 a 2,94375, y do 1º e do último vértice em {0,05625; 0,24375}. Um undo volta às
+  18. Com a camada ARM_12.5 travada (``LAYER LOCK``), a sincronização diz «0 conjunto(s) redesenhado(s), 0 barra(s); 1
+  conjunto(s) não redesenhado(s)» e as 18 ficam com os mesmos handles.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -1619,6 +1625,116 @@ def a12(base: Base, tmp: Path, ctx: dict) -> str:
             f"{len(barras)} Polyline3D CONJUNTO no desenho")
 
 
+# ───────────── A13 (Parte 3D1): TRS_CONJUNTOSINCRONIZAR refaz o conjunto que a edição do desenho desfez ─────────────
+
+COMANDO_SINCRONIZAR = "TRS_CONJUNTOSINCRONIZAR"
+CAMADA_TRAVADA_A13 = "ARM_12.5"
+N_APAGAR_A13 = 5  # barras apagadas com entities_delete (fora de comando)
+N_COPIAR_A13 = 2  # barras copiadas com entities_transform, action copy, deslocamento (0; 1; 0)
+DESLOCAMENTO_COPIA_A13 = [0.0, 1.0, 0.0]
+DESLOCAMENTO_MOVER_A13 = [0.0, 0.0, 3.0]  # movida em z: o registro a põe de volta
+TOTAL_DESENHO_A13 = 18  # 21 - 5 apagadas + 2 copiadas; a movida conta como uma
+Z_MENOR_A13, Z_MAIOR_A13 = 0.05625, 2.94375
+Y_EXTREMOS_A13 = (0.05625, 0.24375)
+RESULTADO_SINCRONIZAR = ("redesenhado(s)", "é interno", "venceu", "nada mudou", "não tem conjuntos")
+
+
+def pede_transformacao(base: Base, rotulo: str, handles: list[str], acao_: str, vetor: list[float]) -> dict:
+    """``entities_transform`` com ``action`` (``copy`` ou ``move``) nos handles dados; a resposta tem de ser ok."""
+    req: dict = {"op": "entities_transform", "handles": handles, "action": acao_, "vector": vetor}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"entities_transform {acao_} ({rotulo})", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Falha(f"entities_transform {acao_} ({rotulo}) recusou: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return resposta
+
+
+def roda_sincronizar(base: Base) -> str:
+    """Roda ``TRS_CONJUNTOSINCRONIZAR`` sem seleção (Enter) e devolve a linha de resultado do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_SINCRONIZAR)
+    time.sleep(0.5)
+    entrada_comando(base, "enter (sincronizar sem seleção)", kind="enter")
+    msg = espera_texto(base, antes, RESULTADO_SINCRONIZAR, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def confere_sincronizado_a13(barras: list[dict]) -> None:
+    """21 barras CONJUNTO com 22 vértices, o 1º e o último com y em {0.05625; 0.24375} e z de 0.05625 a 2.94375."""
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} Polyline3D CONJUNTO depois de sincronizar (esperadas {N_BARRAS_A10})")
+    zs: list[float] = []
+    for b in barras:
+        vs = vertices_de(b)
+        if len(vs) != VERTICES_CONJUNTO_A10:
+            raise Falha(f"barra com {len(vs)} vértices (esperados {VERTICES_CONJUNTO_A10})")
+        for v in (vs[0], vs[-1]):
+            if not any(abs(v[1] - y) <= 1e-6 for y in Y_EXTREMOS_A13):
+                raise Falha(f"vértice com y {v[1]} fora de {Y_EXTREMOS_A13} (cópia ou movida não voltou)")
+        zs.extend(v[2] for v in vs)
+    if abs(min(zs) - Z_MENOR_A13) > 1e-6 or abs(max(zs) - Z_MAIOR_A13) > 1e-6:
+        raise Falha(f"z de {min(zs)} a {max(zs)} (esperado de {Z_MENOR_A13} a {Z_MAIOR_A13})")
+
+
+def a13(base: Base, tmp: Path, ctx: dict) -> str:
+    """A13 (Parte 3D1): desenho novo com o contorno e a U do A10 (21 barras). Apaga 5 com ``entities_delete``, copia
+    2 (deslocamento (0; 1; 0)) e move 1 (deslocamento (0; 0; 3)): 18 no desenho. ``TRS_CONJUNTOSINCRONIZAR`` com
+    Enter sem seleção redesenha o conjunto: 21 barras, z de 0,05625 a 2,94375, y dos extremos conferidos. Um undo
+    volta às 18. Com a camada ARM_12.5 travada, a sincronização não redesenha (recusa de apagar), e as 18 ficam."""
+    novo(base)
+    final, msgs, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
+    confere_contorno_a10(final, msgs, barras, 0.0)
+    hs = [str(b.get("handle")) for b in barras]
+    if any(h == "None" for h in hs):
+        raise Falha("alguma barra do contorno não trouxe handle")
+    doc = doc_id(base)
+    apagar: dict = {"op": "entities_delete", "handles": hs[:N_APAGAR_A13], "client_id": CLIENTE}
+    if doc is not None:
+        apagar["document_id"] = doc
+    apagadas = base.pede("entities_delete (5 barras do conjunto)", apagar, envelope=True)
+    if apagadas.get("ok") is not True or procura_chave(apagadas, "erased") != N_APAGAR_A13:
+        raise Falha(f"entities_delete não apagou as {N_APAGAR_A13}: {json.dumps(apagadas, ensure_ascii=False)[:300]}")
+    restantes = [str(b.get("handle")) for b in conjunto_no_desenho(base)]
+    if len(restantes) != N_BARRAS_A10 - N_APAGAR_A13:
+        raise Falha(f"{len(restantes)} barras depois de apagar 5 (esperadas {N_BARRAS_A10 - N_APAGAR_A13})")
+    pede_transformacao(base, "copiar 2 barras", restantes[:N_COPIAR_A13], "copy", DESLOCAMENTO_COPIA_A13)
+    if len(conjunto_no_desenho(base)) != TOTAL_DESENHO_A13:
+        raise Falha(f"depois de copiar 2 barras o desenho tem {len(conjunto_no_desenho(base))} (esperadas {TOTAL_DESENHO_A13})")
+    pede_transformacao(base, "mover 1 barra", [restantes[N_COPIAR_A13]], "move", DESLOCAMENTO_MOVER_A13)
+    if len(conjunto_no_desenho(base)) != TOTAL_DESENHO_A13:
+        raise Falha(f"depois de mover 1 barra o desenho tem {len(conjunto_no_desenho(base))} (esperadas {TOTAL_DESENHO_A13})")
+
+    msg = roda_sincronizar(base)
+    if f"1 conjunto(s) redesenhado(s), {N_BARRAS_A10} barra(s)" not in msg:
+        raise Falha(f"mensagem sem 1 conjunto(s) redesenhado(s), {N_BARRAS_A10} barra(s): {msg[:300]}")
+    barras = conjunto_no_desenho(base)
+    confere_sincronizado_a13(barras)
+
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    voltaram = conjunto_no_desenho(base)
+    if len(voltaram) != TOTAL_DESENHO_A13:
+        raise Falha(f"o undo deixou {len(voltaram)} barras (esperadas {TOTAL_DESENHO_A13})")
+    handles_antes = sorted(str(b.get("handle")) for b in voltaram)
+
+    base.pede(f"trava da camada {CAMADA_TRAVADA_A13}", {"op": "run", "cmd": f"LAYER LOCK {CAMADA_TRAVADA_A13}"})
+    time.sleep(1.0)
+    msg_trava = roda_sincronizar(base)
+    esperado = "0 conjunto(s) redesenhado(s), 0 barra(s); 1 conjunto(s) não redesenhado(s)"
+    if esperado not in msg_trava:
+        raise Falha(f"com a camada travada, sem «{esperado}»: {msg_trava[:300]}")
+    depois = conjunto_no_desenho(base)
+    if sorted(str(b.get("handle")) for b in depois) != handles_antes:
+        raise Falha(f"com a camada travada, as {TOTAL_DESENHO_A13} barras mudaram (eram {len(handles_antes)}, "
+                    f"agora {len(depois)})")
+    return (f"sincronizar: «{msg}»; 21 barras, z de {Z_MENOR_A13} a {Z_MAIOR_A13}, y dos extremos em "
+            f"{Y_EXTREMOS_A13}; undo: {len(voltaram)} barras; camada travada: «{msg_trava}», "
+            f"{len(depois)} barras intactas (mesmos handles)")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -1642,6 +1758,9 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A12", "TRS_BARRA em corte vertical (plano 1, cota 102,5, polilinha de elevação 7 ignorada) com R, A e B: 21 "
             "Polyline3D CONJUNTO na posição real (y 7000003,39; z 102,55625 e 102,74375; x de 649997,05625 a "
             "649999,94375); depois plano 2 (mesma referência) com uma Reta: N2 com 2 vértices", a12),
+    ("A13", "desenho novo com o contorno do A10 (21 barras); entities_delete de 5, copy de 2 (0; 1; 0) e move de 1 "
+            "(0; 0; 3): 18; TRS_CONJUNTOSINCRONIZAR sem seleção: 1 conjunto(s) redesenhado(s), 21 barra(s), z e y "
+            "conferidos; undo volta às 18; com ARM_12.5 travada, 0 redesenhado(s) e as 18 intactas", a13),
 ]
 
 
