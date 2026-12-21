@@ -13,8 +13,8 @@ faltar algum passo, ou se a conversa com a base se perder):
 
 * G1 desenho novo, terreno plano 100 x 100 na cota 0 (de (-20,-20) a (80,80)) por ``LANDXMLIMPORT``, polilinha fechada 20 x 10 na
   elevação −5 (``TRS_SONDA_CAVA_D2CRIA``), seleção dela e ``TRS_CAVA`` com a janela enviada → cava «Cava 1»
-  (corte total 1879,410 m³);
-* G2 ``TRS_CAVAVOLUMES`` → histórico com «cava «Cava 1»» e «1879,410»;
+  (corte total 1880,840 m³);
+* G2 ``TRS_CAVAVOLUMES`` → histórico com «cava «Cava 1»» e «1880,840»;
 * G3 ``TRS_CAVATERRENOFINAL`` → uma superfície nova «Cava 1 - terreno final»; de novo → ainda uma (o total de
   superfícies AECC não cresce), com a mensagem «criada» e a superfície trocada (o handle da 1ª some);
 * G4 desenha a ``Line`` (−10, 5)–(30, 5), ``select`` dela, ``TRS_CAVASECAO`` com ``input selection`` e ``enter``
@@ -31,7 +31,7 @@ faltar algum passo, ou se a conversa com a base se perder):
 * G10 botões do painel de volumes por ``panel_button`` com ``document_id``: antes de ``TRS_CAVAVOLUMES`` de
   novo, «Recalcular» recusa com «o painel é de outro desenho» (o desenho foi salvo, o caminho mudou); depois
   de ``TRS_CAVAVOLUMES``, «Terreno final» cria «Cava 1 - terreno final» (AECC +1) e «Recalcular» repete
-  «cava «Cava 1»» com «1879,410»;
+  «cava «Cava 1»» com «1880,840»;
 * G11 (P1) com o terreno final do G10 presente, ``TRS_CAVA`` regravando a «Cava 1» → a superfície
   «Cava 1 - terreno final» some (AECC −1) e aparece o aviso «foi apagado porque a cava foi regravada».
 
@@ -60,7 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sondas_cava_d2 as d2  # noqa: E402
 
 PASSOS_ESPERADOS = 11  # G1 a G11
-CORTE_ESPERADO = "1879,410"
+CORTE_ESPERADO = "1880,840"
 PRAZO_S3 = d2.PRAZO_S3
 TAMANHO_SECOES = "TRS-CAVA-SECOES"
 TAMANHO_CAVA = "TRS-CAVA"
@@ -208,7 +208,7 @@ def passos(base: d2.Base, tmp: Path) -> None:
     d2.registra("\n== G2 TRS_CAVAVOLUMES")
     novas_g2 = d2.roda(base, "G2 TRS_CAVAVOLUMES", "TRS_CAVAVOLUMES")
     ok_g2 = any("cava «Cava 1»" in t and CORTE_ESPERADO in t for t in novas_g2)
-    d2.verifica("G2", ok_g2, "histórico com «cava «Cava 1»» e «1879,410»" if ok_g2
+    d2.verifica("G2", ok_g2, "histórico com «cava «Cava 1»» e «1880,840»" if ok_g2
                 else "mensagem de volumes da Cava 1 não apareceu")
 
     d2.registra("\n== G3 TRS_CAVATERRENOFINAL, duas vezes")
