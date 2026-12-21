@@ -2,7 +2,7 @@
 """Integração do ``TRS_ARMADURAIFC`` e da exportação IFC das armaduras no CAD (IFC confiável, Parte 2, item 5).
 
 Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a biblioteca do plugin embarcada, como
-``plugin_exportar.py``, e roda os casos A1 a A3 num ``tempfile.TemporaryDirectory``:
+``plugin_exportar.py``, e roda os casos A1 a A5 num ``tempfile.TemporaryDirectory``:
 
 - A1: ``TRS_ARMADURAIFC`` com ``crates/aco_lista/tests/dados/eixos_sintetico.ifc`` num desenho novo.
 - A2: o desenho da A1 é salvo em .dwg, o desenho novo é trocado pelo ``open`` do .dwg, recebe um pilar BIM
@@ -12,6 +12,22 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   ``TRS_ARMADURAIFC`` (tempo medido, tem de ficar abaixo de 20 s), exporta, salva em .dwg, reabre, exporta de
   novo e compara as duas exportações linha a linha (sem o carimbo de ``FILE_NAME``, os GUIDs e os números
   ``#``). O esperado é 7694 ``IFCSWEPTDISKSOLID(`` nas duas. O caminho do arquivo do cliente nunca é impresso.
+- A4 (Parte 2B-1, ``TRS_ARMADURA3D``): num desenho novo, ``TRS_ARMADURAIFC`` com o sintético e ``TRS_ARMADURA3D *``:
+  uma ``Polyline3D`` por barra com eixo, em camadas ``ARM_<bitola>``; a da N4 tem os vértices do eixo (x, y, z na
+  ordem certa) e o XDATA completo (``ARMADURA_3D``, versão 1, posição ``4``). Depois ``TRS_ARMADURA3D N1``: o total não
+  muda (as de N1 foram trocadas, não somadas) e as entidades são outras; um ``undo`` volta às da 1ª rodada.
+- A5 (Parte 2B-1): só com ``TR_GABARITO_SFQ_IFC`` (senão "pulado"). Importa o SFQ e ``TRS_ARMADURA3D *``: 7694
+  ``Polyline3D`` e tempo do comando abaixo de 20 s.
+- A6 (Parte 2B-2, ``TRS_ARMADURACORTE``): no sintético, pelos passos (ponto A, ponto B, janela, inserção): um
+  ``Hatch`` por ponto cortado, um ``Text`` por chamada mais o título; nome repetido e janela sem área dão erro sem
+  mudar o desenho; um ``undo`` desfaz o corte inteiro.
+- A7 (Parte 2B-2): move um texto de chamada pela automação (``entities_transform``, ação ``move``) e roda
+  ``TRS_ARMADURACORTEREFAZER``: o texto movido fica na posição e a quantidade de chamadas não muda. Depois
+  move o corte inteiro (todos os handles, 50 m em x) e refaz: o corte fica na posição nova, os textos
+  acompanham e nenhum conta como movido (I2). Por fim move só o título do corte 2 m e refaz: o título volta, linhas e textos não andam e nada conta como
+  movido (I4). Se a automação não mover entidade, o caso sai "pulado" com o motivo.
+- A8 (Parte 2B-2, só com ``TR_GABARITO_SFQ_IFC``): importa o SFQ, dimensiona a janela pelos vértices do modelo,
+  planta em z = 3, escala 50: 203 a 205 chamadas em menos de 20 s; salva, reabre e refaz com ``Todos``.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -480,10 +496,604 @@ def a3(base: Base, tmp: Path, ctx: dict) -> str:
             f"0 linhas diferentes (sem FILE_NAME, GUIDs e números #)")
 
 
+TITULO_3D = "TRSul: barras 3D das armaduras"
+COMANDO_3D = "TRS_ARMADURA3D"
+LIMITE_3D_S = 20.0
+RESUMO_3D = re.compile(r"TRS_ARMADURA3D: (\d+) barras? de (\d+) posiç(?:ão|ões) desenhadas? \((\d+) apagadas?(?:; [^)]*)?\)")
+# Eixos das duas barras da N4 no sintético (as mesmas de tests/eixos_ifc.rs, B1); o XRecord grava 4 casas.
+N4_EIXOS = [[[10.1, 20.0, 0.5], [10.1, 23.0, 0.5]], [[9.9, 20.0, 0.5], [9.9, 23.0, 0.5]]]
+TOL_EIXO = 1e-3
+CAMADA_BITOLA = re.compile(r"ARM_\d+\.\d")
+
+
+def desenha_3d(base: Base, posicoes: str) -> tuple[list[str], float]:
+    """``TRS_ARMADURA3D`` com ``posicoes`` pela janela. Devolve as linhas novas e o tempo até a mensagem final."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_3D)
+    if not espera_titulo(base, TITULO_3D, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_3D}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"posicoes={posicoes}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    final = espera_texto(base, antes, f"{COMANDO_3D}: ", PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    fecha_janela_se_aberta(base)
+    if not RESUMO_3D.search(final):
+        raise Falha(f"o TRS_ARMADURA3D não deu certo: {final[:300]}")
+    return novas(antes, historico(base)), decorrido
+
+
+def resumo_3d(textos: list[str]) -> tuple[int, int, int]:
+    """(barras, posições, apagadas) da mensagem final do ``TRS_ARMADURA3D``."""
+    for texto in textos:
+        m = RESUMO_3D.search(texto)
+        if m:
+            return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    raise Falha(f"o history não trouxe o resumo do {COMANDO_3D}")
+
+
+def entidades_3d(base: Base) -> list[dict]:
+    """Cada ``Polyline3D`` do desenho, como a ``query`` com ``detail: full`` devolve (handle, layer, vértices, XDATA)."""
+    resposta = base.pede("query Polyline3D", {"op": "query", "type": "Polyline3D", "detail": "full",
+                                             "limit": 100000}) or {}
+    lista = procura_chave(resposta, "entities")
+    if not isinstance(lista, list):
+        raise Falha(f"o query não trouxe entidades: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e for e in lista if isinstance(e, dict)]
+
+
+def barras_3d(base: Base) -> dict[str, str]:
+    """Handle -> camada de cada ``Polyline3D`` do desenho (``query`` com ``detail: full``)."""
+    return {str(e.get("handle")): str(e.get("layer", "")) for e in entidades_3d(base)}
+
+
+def acha_listas(obj, chave: str):
+    """Todas as listas que estão na chave ``chave``, em profundidade."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == chave and isinstance(v, list):
+                yield v
+            yield from acha_listas(v, chave)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from acha_listas(v, chave)
+
+
+def xdata_da_barra(entidade: dict) -> list | None:
+    """Valores do XDATA ``ARMADURA_3D`` da barra (``[{"String": ...}, {"Integer16": ...}, {"String": pos}]``)."""
+    for valores in acha_listas(entidade, "values"):
+        if valores and valores[0] == {"String": "ARMADURA_3D"}:
+            return valores
+    return None
+
+
+def _numero(valor) -> float:
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        raise Falha(f"coordenada de vértice ilegível: {valor!r}")
+
+
+def confere_n4(entidades: list[dict]) -> str:
+    """Confere as barras da N4: são as ``Polyline3D`` com XDATA ``ARMADURA_3D``, versão 1 e posição ``4``. Cada
+    uma tem camada ``ARM_12.5`` e os vértices de uma das duas barras do eixo (x, y, z na ordem certa). Levanta
+    ``Falha`` se algo não bate."""
+    n4 = [e for e in entidades if xdata_da_barra(e) == [{"String": "ARMADURA_3D"}, {"Integer16": 1}, {"String": "4"}]]
+    if len(n4) != len(N4_EIXOS):
+        raise Falha(f"{len(n4)} Polyline3D da N4 com XDATA ARMADURA_3D/1/4 (esperadas {len(N4_EIXOS)})")
+    obtidas = []
+    for barra in n4:
+        if barra.get("layer") != "ARM_12.5":
+            raise Falha(f"barra da N4 na camada {barra.get('layer')!r} (esperado ARM_12.5)")
+        vertices = next(acha_listas(barra, "vertices"), None)
+        if not vertices:
+            raise Falha("barra da N4 sem vértices no query")
+        pontos = []
+        for v in vertices:
+            pos = v.get("position", {}) if isinstance(v, dict) else {}
+            pontos.append([_numero(pos.get("x")), _numero(pos.get("y")), _numero(pos.get("z"))])
+        obtidas.append(pontos)
+    for esperado in N4_EIXOS:
+        achou = any(
+            len(o) == len(esperado) and all(abs(a - b) <= TOL_EIXO for p, q in zip(o, esperado) for a, b in zip(p, q))
+            for o in obtidas
+        )
+        if not achou:
+            raise Falha(f"nenhuma barra da N4 tem o eixo {esperado}; obtidas {obtidas}")
+    return f"N4 com {len(n4)} barras em ARM_12.5, vértices de x 10,1 e 9,9 conferidos, XDATA ARMADURA_3D/1/4"
+
+
+def a4(base: Base, tmp: Path, ctx: dict) -> str:
+    novo(base)
+    pasta = tmp / "a4"
+    pasta.mkdir()
+    ifc = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, ifc)
+    importa_ifc(base, ifc)
+    textos, t1 = desenha_3d(base, "*")
+    barras, posicoes, apagadas = resumo_3d(textos)
+    if barras == 0 or apagadas != 0:
+        raise Falha(f"1ª rodada: {barras} barras e {apagadas} apagadas (esperado mais de 0 e nenhuma apagada)")
+    entidades = entidades_3d(base)
+    primeira = {str(e.get("handle")): str(e.get("layer", "")) for e in entidades}
+    if len(primeira) != barras:
+        raise Falha(f"o desenho tem {len(primeira)} Polyline3D, a mensagem diz {barras} barras")
+    conferencia_n4 = confere_n4(entidades)
+    fora = sorted({c for c in primeira.values() if not CAMADA_BITOLA.fullmatch(c)})
+    if fora:
+        raise Falha(f"camadas fora do padrão ARM_<bitola>: {fora[:3]}")
+    camadas = sorted(set(primeira.values()))
+    textos2, t2 = desenha_3d(base, "N1")
+    barras2, pos2, apagadas2 = resumo_3d(textos2)
+    if apagadas2 != barras2 or apagadas2 == 0:
+        raise Falha(f"2ª rodada (N1): {apagadas2} apagadas para {barras2} barras (esperado iguais e mais de 0)")
+    segunda = barras_3d(base)
+    if len(segunda) != barras:
+        raise Falha(f"o total mudou de {barras} para {len(segunda)} com N1 (esperado igual: troca, não soma)")
+    if set(segunda) == set(primeira):
+        raise Falha("a 2ª rodada não trocou as barras de N1")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    depois_undo = barras_3d(base)
+    if set(depois_undo) != set(primeira):
+        raise Falha("o undo não desfez a 2ª rodada")
+    return (f"{barras} Polyline3D em {posicoes} posições, camadas {', '.join(camadas)}; {conferencia_n4}; 2ª rodada (N1) "
+            f"trocou {apagadas2} e manteve o total ({len(segunda)}); undo volta às da 1ª; "
+            f"tempos {t1:.2f} s e {t2:.2f} s")
+
+
+def a5(base: Base, tmp: Path, ctx: dict) -> str:
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    importa_ifc(base, sfq)
+    textos, t3d = desenha_3d(base, "*")
+    barras, posicoes, apagadas = resumo_3d(textos)
+    if t3d >= LIMITE_3D_S:
+        raise Falha(f"TRS_ARMADURA3D levou {t3d:.2f} s (limite {LIMITE_3D_S:g} s)")
+    total = len(barras_3d(base))
+    if barras != SFQ_BARRAS or total != SFQ_BARRAS:
+        raise Falha(f"{barras} barras na mensagem e {total} Polyline3D no desenho (esperado {SFQ_BARRAS} nos dois)")
+    return f"{total} Polyline3D (posições {posicoes}); TRS_ARMADURA3D {t3d:.2f} s"
+
+
+TITULO_CORTE = "TRSul: corte de armaduras"
+COMANDO_CORTE = "TRS_ARMADURACORTE"
+COMANDO_REFAZER_CORTE = "TRS_ARMADURACORTEREFAZER"
+TITULO_REFAZER_CORTE = "TRSul: refazer corte de armaduras"
+CLASSE_TEXTO_CORTE = "ARMADURA_CORTE_TEXTO"
+CLASSE_TITULO_CORTE = "ARMADURA_CORTE"
+RESUMO_CORTE = re.compile(r"desenhado: (\d+) chamadas, (\d+) pontos cortados")
+RESUMO_REFEITO = re.compile(r"refeito: (\d+) chamadas, (\d+) pontos cortados")
+# Sintético (A6, A7): barras perto de x 10 e y 20 m; a linha A-B corta as barras da N4 e de outras posições.
+A_SINTETICO = [10.5, 15.0, 0.0]
+B_SINTETICO = [10.5, 25.0, 0.0]
+INSERCAO_SINTETICO = [0.0, 0.0, 0.0]
+VETOR_MOVER = [3.0, 2.0]  # deslocamento do texto de chamada em A7 (unidades do desenho)
+DESLOCAMENTO_CORTE = 50.0  # A7 (I2): o corte inteiro anda 50 m em x antes de refazer
+TOL_XY = 1e-3
+CHAMADAS_SFQ = (203, 205)  # A8: planta em z = 3 com a janela do modelo inteiro, escala 50
+COTA_PLANO_SFQ = "3"
+LIMITE_CORTE_S = 20.0
+
+
+def entrada_ponto(base: Base, ponto: list[float], tolerar_erro: bool = False) -> dict:
+    """``input kind=point``: um passo de ponto do comando em curso. Sem ``tolerar_erro``, ``ok: false`` é falha;
+    com ele, a resposta volta para quem chamou (o erro de validação do corte vem nesta resposta)."""
+    req: dict = {"op": "input", "kind": "point", "point": ponto, "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"input point {ponto}", req, envelope=True)
+    if resposta.get("ok") is not True and not tolerar_erro:
+        raise Falha(f"o ponto {ponto} não foi aceito: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return resposta
+
+
+def monta_corte(base: Base, nome: str, a: list[float], b: list[float], insercao: list[float], *,
+                tipo: str = "0", escala: str = "50", prof: str = "0,5", cota_planta: str | None = None
+                ) -> tuple[str, list[str], float]:
+    """``TRS_ARMADURACORTE`` pelos passos: ponto A, ponto B, janela (``tipo`` 0 = vertical, 1 = planta) e
+    ponto de inserção. Devolve a mensagem final, as linhas novas e o tempo do ponto de inserção à mensagem."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_CORTE)
+    entrada_ponto(base, a)
+    entrada_ponto(base, b)
+    if not espera_titulo(base, TITULO_CORTE, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_CORTE}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"nome={nome}")
+    acao(base, f"tipo={tipo}")
+    acao(base, f"profundidade={prof}")
+    acao(base, f"escala={escala}")
+    if cota_planta is not None:
+        acao(base, f"cota_planta={cota_planta}")
+    acao(base, "submit")
+    time.sleep(0.5)  # o passo de inserção entra depois do submit
+    inicio = time.monotonic()
+    resposta = entrada_ponto(base, insercao, tolerar_erro=True)
+    if resposta.get("ok") is not True:
+        # o corte valida no ponto de inserção: o erro (nome repetido, janela sem área...) vem na resposta
+        decorrido = time.monotonic() - inicio
+        fecha_janela_se_aberta(base)
+        return str(resposta.get("error", "")), novas(antes, historico(base)), decorrido
+    final = espera_texto(base, antes, ("desenhado:", "já existe", "janela sem área", "informe as duas",
+                                       "é interno", "nenhuma lista"), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    fecha_janela_se_aberta(base)
+    return final, novas(antes, historico(base)), decorrido
+
+
+def entidades_do_tipo(base: Base, tipo: str) -> list[dict]:
+    """Todas as entidades do tipo, com ``detail: full`` (XDATA e coordenadas)."""
+    resposta = base.pede(f"query {tipo}", {"op": "query", "type": tipo, "detail": "full", "limit": 100000}) or {}
+    lista = procura_chave(resposta, "entities")
+    if not isinstance(lista, list):
+        raise Falha(f"o query de {tipo} não trouxe entidades: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e for e in lista if isinstance(e, dict)]
+
+
+def classe_xdata(entidade: dict) -> str | None:
+    """Primeiro texto do XDATA da entidade (a classe gravada pelo corte)."""
+    for valores in acha_listas(entidade, "values"):
+        if valores and isinstance(valores[0], dict) and "String" in valores[0]:
+            return str(valores[0]["String"])
+    return None
+
+
+def textos_do_corte(base: Base) -> list[dict]:
+    return [e for e in entidades_do_tipo(base, "Text") if classe_xdata(e) == CLASSE_TEXTO_CORTE]
+
+
+def coords_xy(entidade: dict) -> tuple[float, float] | None:
+    """(x, y) do primeiro ponto ``{x, y}`` dentro da entidade (a posição do texto no query)."""
+    def acha(obj):
+        if isinstance(obj, dict):
+            if "x" in obj and "y" in obj:
+                return obj
+            for v in obj.values():
+                achado = acha(v)
+                if achado is not None:
+                    return achado
+        elif isinstance(obj, list):
+            for v in obj:
+                achado = acha(v)
+                if achado is not None:
+                    return achado
+        return None
+    ponto = acha(entidade)
+    if ponto is None:
+        return None
+    return _numero(ponto.get("x")), _numero(ponto.get("y"))
+
+
+def _perto(ponto: tuple[float, float] | None, alvo: tuple[float, float]) -> bool:
+    return ponto is not None and abs(ponto[0] - alvo[0]) <= TOL_XY and abs(ponto[1] - alvo[1]) <= TOL_XY
+
+
+def a6(base: Base, tmp: Path, ctx: dict) -> str:
+    novo(base)
+    pasta = tmp / "a6"
+    pasta.mkdir()
+    ifc = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, ifc)
+    importa_ifc(base, ifc)
+    hatch0 = len(entidades_do_tipo(base, "Hatch"))
+    texto0 = len(entidades_do_tipo(base, "Text"))
+    final, _, t = monta_corte(base, "C6", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    m = RESUMO_CORTE.search(final)
+    if not m:
+        raise Falha(f"o corte não foi desenhado: {final[:300]}")
+    chamadas, pontos = int(m.group(1)), int(m.group(2))
+    if chamadas == 0:
+        raise Falha("o corte do sintético não tem chamadas")
+    hatch1 = len(entidades_do_tipo(base, "Hatch"))
+    if hatch1 - hatch0 != pontos:
+        raise Falha(f"{hatch1 - hatch0} Hatch novas para {pontos} pontos cortados (esperado um por ponto)")
+    texto1 = entidades_do_tipo(base, "Text")
+    corte = [e for e in texto1 if classe_xdata(e) == CLASSE_TEXTO_CORTE]
+    if len(corte) != chamadas:
+        raise Falha(f"{len(corte)} textos de chamada para {chamadas} chamadas")
+    titulos = [e for e in texto1 if classe_xdata(e) == CLASSE_TITULO_CORTE]
+    if len(titulos) != 1:
+        raise Falha(f"{len(titulos)} títulos do corte (esperado 1)")
+    if len(texto1) - texto0 != chamadas + 1:
+        raise Falha(f"{len(texto1) - texto0} Text novos (esperado {chamadas} de chamada e 1 de título)")
+    repetido, _, _ = monta_corte(base, "C6", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    if "já existe" not in repetido:
+        raise Falha(f"nome repetido não deu erro: {repetido[:200]}")
+    sem_area, _, _ = monta_corte(base, "P6", A_SINTETICO, [10.5, 25.0, 0.0], INSERCAO_SINTETICO, tipo="1")
+    if "janela sem área" not in sem_area:
+        raise Falha(f"janela sem área não deu erro: {sem_area[:200]}")
+    if len(entidades_do_tipo(base, "Hatch")) != hatch1 or len(entidades_do_tipo(base, "Text")) != len(texto1):
+        raise Falha("um corte com erro mudou o desenho")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    if len(entidades_do_tipo(base, "Hatch")) != hatch0 or len(entidades_do_tipo(base, "Text")) != texto0:
+        raise Falha("o undo não desfez o corte inteiro")
+    return (f"{chamadas} chamadas e {pontos} pontos: {hatch1 - hatch0} Hatch, {len(corte)} textos de chamada e 1 de "
+            f"título; nome repetido e janela sem área dão erro sem mudar o desenho; undo volta a {hatch0} Hatch e "
+            f"{texto0} Text; corte {t:.2f} s")
+
+
+def refaz_corte(base: Base, escolha: str) -> tuple[str, list[str]]:
+    """``TRS_ARMADURACORTEREFAZER`` com a escolha do corte (``Todos`` por padrão). Devolve a mensagem final
+    e as linhas novas."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_REFAZER_CORTE)
+    if not espera_titulo(base, TITULO_REFAZER_CORTE, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_REFAZER_CORTE}» não abriu em {PRAZO_JANELA:g} s")
+    if escolha != "Todos":
+        acao(base, f"corte={escolha}")
+    acao(base, "submit")
+    final = espera_texto(base, antes, ("refeito:", "nenhum corte gravado", "é interno"), PRAZO_COMANDO)
+    time.sleep(0.3)
+    fecha_janela_se_aberta(base)
+    return final, novas(antes, historico(base))
+
+
+def a7(base: Base, tmp: Path, ctx: dict) -> str:
+    novo(base)
+    pasta = tmp / "a7"
+    pasta.mkdir()
+    ifc = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, ifc)
+    importa_ifc(base, ifc)
+    final, _, _ = monta_corte(base, "C7", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    if not RESUMO_CORTE.search(final):
+        raise Falha(f"o corte não foi desenhado: {final[:300]}")
+    textos = textos_do_corte(base)
+    if not textos:
+        raise Falha("o corte não deixou textos de chamada para mover")
+    alvo = textos[0]
+    handle = str(alvo.get("handle"))
+    xy0 = coords_xy(alvo)
+    if xy0 is None:
+        raise Falha("o query não trouxe a posição do texto de chamada")
+    req: dict = {"op": "entities_transform", "handles": [handle], "action": "move", "vector": VETOR_MOVER}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("entities_transform (mover texto)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Pulado("a automação não move entidade (entities_transform recusou): "
+                     f"{json.dumps(resposta, ensure_ascii=False)[:200]}")
+    movido = [e for e in entidades_do_tipo(base, "Text") if str(e.get("handle")) == handle]
+    xy1 = coords_xy(movido[0]) if movido else None
+    alvo_xy = (xy0[0] + VETOR_MOVER[0], xy0[1] + VETOR_MOVER[1])
+    if xy1 is None or abs(xy1[0] - alvo_xy[0]) > TOL_XY or abs(xy1[1] - alvo_xy[1]) > TOL_XY:
+        raise Falha(f"o texto não foi movido para {alvo_xy} (ficou em {xy1})")
+    antes_refazer = len(textos)
+    final_r, linhas = refaz_corte(base, "Todos")
+    if "refeito:" not in final_r:
+        raise Falha(f"o TRS_ARMADURACORTEREFAZER não refez: {final_r[:300]}")
+    if not any("mantido" in linha for linha in linhas):
+        raise Falha("o refazer não avisou que manteve o texto movido")
+    depois = textos_do_corte(base)
+    if len(depois) != antes_refazer:
+        raise Falha(f"o refazer mudou a quantidade de chamadas de {antes_refazer} para {len(depois)}")
+    if not any(_perto(coords_xy(e), alvo_xy) for e in depois):
+        raise Falha(f"depois do refazer não há texto em {alvo_xy}: o texto movido voltou à posição original")
+    resumo_1 = (f"texto movido {VETOR_MOVER} mantido na posição depois do TRS_ARMADURACORTEREFAZER; "
+                f"{len(depois)} textos de chamada iguais; {final_r[final_r.index('refeito'):][:90]}")
+    return resumo_1 + "; " + a7_corte_inteiro(base) + "; " + a7_so_titulo(base)
+
+
+def handles_do_corte(base: Base, nome: str) -> list[str]:
+    """Handles de todas as entidades do corte ``nome`` (XDATA ``ARMADURA_CORTE*`` com esse nome)."""
+    saida: list[str] = []
+    for tipo in ("Hatch", "Text", "Line", "Polyline", "LwPolyline", "Circle"):
+        try:
+            ents = entidades_do_tipo(base, tipo)
+        except Falha:
+            continue
+        for e in ents:
+            classe = classe_xdata(e)
+            if not (classe and classe.startswith("ARMADURA_CORTE")):
+                continue
+            vals = next(iter(acha_listas(e, "values")), [])
+            n = vals[2].get("String") if len(vals) > 2 and isinstance(vals[2], dict) else None
+            if n == nome:
+                saida.append(str(e.get("handle")))
+    # O query de "Polyline" também traz as LwPolyline: cada handle entra uma vez só.
+    return list(dict.fromkeys(saida))
+
+
+def textos_do_nome(base: Base, nome: str) -> list[tuple[float, float]]:
+    """Posições dos textos de chamada (``ARMADURA_CORTE_TEXTO``) do corte ``nome``."""
+    saida: list[tuple[float, float]] = []
+    for e in entidades_do_tipo(base, "Text"):
+        if classe_xdata(e) != "ARMADURA_CORTE_TEXTO":
+            continue
+        vals = next(iter(acha_listas(e, "values")), [])
+        n = vals[2].get("String") if len(vals) > 2 and isinstance(vals[2], dict) else None
+        xy = coords_xy(e)
+        if n == nome and xy is not None:
+            saida.append(xy)
+    return saida
+
+
+def a7_corte_inteiro(base: Base) -> str:
+    """A7, segunda parte (I2): o usuário move o corte inteiro (todos os handles, com ``entities_transform``
+    ``move``) e refaz. O corte fica na inserção nova, os textos acompanham, e nenhum conta como movido."""
+    final_m, _, _ = monta_corte(base, "M7", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    if not RESUMO_CORTE.search(final_m):
+        raise Falha(f"o corte M7 não foi desenhado: {final_m[:300]}")
+    hs = handles_do_corte(base, "M7")
+    antes = sorted(textos_do_nome(base, "M7"))
+    if not hs or not antes:
+        raise Falha("o corte M7 não trouxe entidades ou textos de chamada")
+    req: dict = {"op": "entities_transform", "handles": hs, "action": "move", "vector": [DESLOCAMENTO_CORTE, 0.0]}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("entities_transform (mover o corte inteiro)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Pulado("a automação não move entidade em lote (entities_transform recusou): "
+                     f"{json.dumps(resposta, ensure_ascii=False)[:200]}")
+    final_r, linhas = refaz_corte(base, "M7")
+    if "refeito:" not in final_r:
+        raise Falha(f"o refazer do corte movido não refez: {final_r[:300]}")
+    if any("sem chamada" in linha for linha in linhas):
+        raise Falha(f"o refazer do corte movido deixou textos para trás: {linhas}")
+    if any("mantido" in linha for linha in linhas):
+        raise Falha(f"o refazer tomou texto do corte movido como movido pelo usuário: {linhas}")
+    if not any("deslocado" in linha for linha in linhas):
+        raise Falha(f"o refazer não avisou que o corte estava deslocado: {linhas}")
+    esperado = sorted((x + DESLOCAMENTO_CORTE, y) for x, y in antes)
+    depois = sorted(textos_do_nome(base, "M7"))
+    if len(depois) != len(esperado):
+        raise Falha(f"o refazer mudou a quantidade de chamadas de {len(esperado)} para {len(depois)}")
+    for alvo, ponto in zip(esperado, depois):
+        if not _perto(ponto, alvo):
+            raise Falha(f"texto do corte movido ficou em {ponto}, esperado {alvo}")
+    return (f"corte M7 movido {DESLOCAMENTO_CORTE:g} m com {len(hs)} entidades; o refazer o deixou na posição nova, "
+            f"{len(depois)} textos acompanharam e nenhum contou como movido")
+
+
+def titulo_do_nome(base: Base, nome: str) -> dict | None:
+    """Título ``CORTE <nome>``: texto com o carimbo ``ARMADURA_CORTE`` (sem o ``_TEXTO`` das chamadas)."""
+    for e in entidades_do_tipo(base, "Text"):
+        if classe_xdata(e) != "ARMADURA_CORTE":
+            continue
+        vals = next(iter(acha_listas(e, "values")), [])
+        n = vals[2].get("String") if len(vals) > 2 and isinstance(vals[2], dict) else None
+        if n == nome:
+            return e
+    return None
+
+
+def linhas_do_nome(base: Base, nome: str) -> list[tuple[float, float]]:
+    """Primeiro ponto de cada linha (``Line``) do corte ``nome``, ordenado."""
+    saida: list[tuple[float, float]] = []
+    for e in entidades_do_tipo(base, "Line"):
+        if classe_xdata(e) != "ARMADURA_CORTE":
+            continue
+        vals = next(iter(acha_listas(e, "values")), [])
+        n = vals[2].get("String") if len(vals) > 2 and isinstance(vals[2], dict) else None
+        xy = coords_xy(e)
+        if n == nome and xy is not None:
+            saida.append(xy)
+    return sorted(saida)
+
+
+def a7_so_titulo(base: Base) -> str:
+    """A7, terceira parte (I4): o usuário move só o título do corte 2 m e refaz. O título volta ao lugar; as
+    linhas e os textos não andam; nenhum texto conta como movido e nada é dito como deslocado."""
+    final_t, _, _ = monta_corte(base, "T7", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    if not RESUMO_CORTE.search(final_t):
+        raise Falha(f"o corte T7 não foi desenhado: {final_t[:300]}")
+    titulo = titulo_do_nome(base, "T7")
+    if titulo is None:
+        raise Falha("o corte T7 não tem título")
+    h = str(titulo.get("handle"))
+    xy0 = coords_xy(titulo)
+    if xy0 is None:
+        raise Falha("o query não trouxe a posição do título")
+    textos_antes = sorted(textos_do_nome(base, "T7"))
+    linhas_antes = linhas_do_nome(base, "T7")
+    if not textos_antes or not linhas_antes:
+        raise Falha("o corte T7 não trouxe textos de chamada ou linhas")
+    req: dict = {"op": "entities_transform", "handles": [h], "action": "move", "vector": [2.0, 0.0]}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("entities_transform (mover só o título)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Pulado("a automação não move entidade (entities_transform recusou): "
+                     f"{json.dumps(resposta, ensure_ascii=False)[:200]}")
+    movido = titulo_do_nome(base, "T7")
+    xy1 = coords_xy(movido) if movido else None
+    if xy1 is None or not _perto(xy1, (xy0[0] + 2.0, xy0[1])):
+        raise Falha(f"o título não foi movido 2 m (ficou em {xy1})")
+    final_r, linhas = refaz_corte(base, "T7")
+    if "refeito:" not in final_r:
+        raise Falha(f"o TRS_ARMADURACORTEREFAZER não refez o T7: {final_r[:300]}")
+    if any("deslocado" in linha for linha in linhas):
+        raise Falha(f"o refazer disse que o corte estava deslocado, mas só o título foi movido: {linhas}")
+    if any("mantido" in linha or "sem chamada" in linha for linha in linhas):
+        raise Falha(f"o refazer tratou textos como movidos, sem o usuário ter movido nenhum: {linhas}")
+    volta = titulo_do_nome(base, "T7")
+    xy2 = coords_xy(volta) if volta else None
+    if xy2 is None or not _perto(xy2, xy0):
+        raise Falha(f"o título não voltou ao lugar: ficou em {xy2}, esperado {xy0}")
+    depois = sorted(textos_do_nome(base, "T7"))
+    if len(depois) != len(textos_antes) or any(not _perto(p, q) for p, q in zip(depois, textos_antes)):
+        raise Falha(f"os textos do T7 saíram do lugar: {depois} ≠ {textos_antes}")
+    linhas_depois = linhas_do_nome(base, "T7")
+    if len(linhas_depois) != len(linhas_antes) or any(not _perto(p, q) for p, q in zip(linhas_depois, linhas_antes)):
+        raise Falha("as linhas do T7 andaram com o título")
+    return (f"corte T7 com só o título movido 2 m: o refazer o devolveu ao lugar, {len(depois)} textos e "
+            f"{len(linhas_depois)} linhas no lugar, sem 'deslocado' nem texto contado como movido")
+
+
+def a8(base: Base, tmp: Path, ctx: dict) -> str:
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    importa_ifc(base, sfq)
+    desenha_3d(base, "*")  # só para conhecer a extensão do modelo (vértices das Polyline3D)
+    xs: list[float] = []
+    ys: list[float] = []
+    for e in entidades_3d(base):
+        for vertices in acha_listas(e, "vertices"):
+            for v in vertices:
+                pos = v.get("position", {}) if isinstance(v, dict) else {}
+                xs.append(_numero(pos.get("x")))
+                ys.append(_numero(pos.get("y")))
+    if not xs:
+        raise Falha("o modelo não tem vértices para dimensionar a janela")
+    a = [min(xs) - 1.0, min(ys) - 1.0, float(COTA_PLANO_SFQ)]
+    b = [max(xs) + 1.0, max(ys) + 1.0, float(COTA_PLANO_SFQ)]
+    final, _, t = monta_corte(base, "P3", a, b, [max(xs) + 10.0, min(ys), 0.0], tipo="1", escala="50",
+                              cota_planta=COTA_PLANO_SFQ)
+    m = RESUMO_CORTE.search(final)
+    if not m:
+        raise Falha(f"o corte do SFQ não foi desenhado: {final[:300]}")
+    chamadas = int(m.group(1))
+    if not CHAMADAS_SFQ[0] <= chamadas <= CHAMADAS_SFQ[1]:
+        raise Falha(f"{chamadas} chamadas (esperado {CHAMADAS_SFQ[0]} a {CHAMADAS_SFQ[1]})")
+    if t >= LIMITE_CORTE_S:
+        raise Falha(f"TRS_ARMADURACORTE levou {t:.2f} s (limite {LIMITE_CORTE_S:g} s)")
+    no_desenho = len(textos_do_corte(base))
+    if no_desenho != chamadas:
+        raise Falha(f"{no_desenho} textos de chamada no desenho para {chamadas} chamadas")
+    pasta = tmp / "a8"
+    pasta.mkdir()
+    dwg = pasta / "sfq-corte.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    final_r, _ = refaz_corte(base, "Todos")
+    mr = RESUMO_REFEITO.search(final_r)
+    if not mr:
+        raise Falha(f"o TRS_ARMADURACORTEREFAZER depois de reabrir não refez: {final_r[:300]}")
+    if int(mr.group(1)) != chamadas:
+        raise Falha(f"refazer depois de reabrir deu {mr.group(1)} chamadas (antes {chamadas})")
+    if len(textos_do_corte(base)) != chamadas:
+        raise Falha("depois de reabrir e refazer, a quantidade de textos de chamada mudou")
+    return (f"{chamadas} chamadas (planta z = {COTA_PLANO_SFQ}, escala 50) em {t:.2f} s; "
+            f"salvo, reaberto e refeito com Todos: {mr.group(1)} chamadas")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
     ("A3", "SFQ: importar em menos de 20 s, exportar, salvar, reabrir e exportar de novo: 7694 nas duas, sem perda", a3),
+    ("A4", "TRS_ARMADURA3D * no sintético: uma Polyline3D por barra em ARM_<bitola>, vértices e XDATA da N4 "
+           "conferidos; N1 troca (não soma); undo", a4),
+    ("A5", "SFQ: TRS_ARMADURA3D * com 7694 Polyline3D em menos de 20 s", a5),
+    ("A6", "TRS_ARMADURACORTE no sintético: um Hatch por ponto, textos de chamada e título, nome repetido e janela "
+           "sem área dão erro, undo desfaz tudo", a6),
+    ("A7", "mover um texto de chamada pela automação e TRS_ARMADURACORTEREFAZER: a posição fica", a7),
+    ("A8", "SFQ: planta z = 3, escala 50, 203 a 205 chamadas em menos de 20 s; salvar, reabrir e refazer Todos",
+     a8),
 ]
 
 

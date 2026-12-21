@@ -6,6 +6,9 @@
 //! única exceção de `unsafe` do workspace, conferida pelo `regras.py isolamento`.
 
 mod acesso;
+mod armadura_3d;
+mod armadura_corte;
+mod armadura_corte_comando;
 mod armaduras;
 mod barragem;
 mod barragem_secoes;

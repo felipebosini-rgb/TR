@@ -416,9 +416,11 @@ pub struct ConjuntoNoCorte {
     /// contar barras, e não pontos, na quantidade da chamada de corte.
     pub cortados_barra: Vec<u32>,
     /// Ordem de cada ponto de `cortados` ao longo da sua barra, paralela a `cortados` e a
-    /// `cortados_barra`: 0 é o 1º ponto cortado daquela barra, 1 o 2º, e assim por diante. Um ponto
-    /// de mesma ordem em barras diferentes forma uma fileira (um U cortado duas vezes tem duas
-    /// fileiras, uma em cada perna).
+    /// `cortados_barra`: 0 é o 1º cruzamento daquela barra, 1 o 2º, e assim por diante. A ordem conta
+    /// TODOS os cruzamentos da barra, também os que caem fora da janela (esses não entram em
+    /// `cortados`). Um ponto de mesma ordem em barras diferentes forma uma fileira (um U cortado duas
+    /// vezes tem duas fileiras, uma em cada perna). Se `cortados_barra` ou `cortados_ordem` não tem o
+    /// tamanho de `cortados`, cada ponto vira uma barra própria, na ordem 0.
     pub cortados_ordem: Vec<u32>,
     /// Linhas das barras sem ponto cortado (vão para a chamada de vista).
     pub linhas: Vec<LinhaCorte>,
@@ -464,8 +466,7 @@ pub fn cortar(conjuntos: &[ConjuntoBarras], plano: &PlanoDeCorte) -> Vec<Conjunt
             let barra_u32 = u32::try_from(indice_barra).unwrap_or(u32::MAX);
             let n_cortados = corte.cortados.len();
             cortados_barra.extend(std::iter::repeat_n(barra_u32, n_cortados));
-            cortados_ordem
-                .extend((0..n_cortados).map(|ordem| u32::try_from(ordem).unwrap_or(u32::MAX)));
+            cortados_ordem.extend(corte.ordens);
             cortados.extend(corte.cortados);
             if tem_cortado {
                 for linha in corte.linhas {
@@ -504,6 +505,9 @@ pub fn cortar(conjuntos: &[ConjuntoBarras], plano: &PlanoDeCorte) -> Vec<Conjunt
 /// Resultado do corte de uma barra.
 struct CorteBarra {
     cortados: Vec<Ponto2>,
+    /// Ordem de cada ponto de `cortados` ao longo da barra, paralela a `cortados`. Conta TODO
+    /// cruzamento da barra, também o que cai fora da janela (esse não entra em `cortados`).
+    ordens: Vec<u32>,
     linhas: Vec<Vec<Ponto2>>,
     topos: Vec<Ponto2>,
 }
@@ -512,19 +516,24 @@ fn cortar_barra(barra: &[Ponto3], plano: &PlanoDeCorte, diametro_m: f64) -> Cort
     let projetados: Vec<Ponto3> = barra.iter().map(|p| projetar(plano, p)).collect();
 
     // Pontos cortados: trecho que troca de lado da fatia, com inclinação de pelo menos SEN_MIN_CORTE.
+    // O sinal de d é lido na grade de 1 µm: d só conta como frente se d < −0,5 µm.
     let mut cortados: Vec<Ponto2> = Vec::new();
+    let mut ordens: Vec<u32> = Vec::new();
+    let mut k: u32 = 0;
     for (originais, proj) in barra.windows(2).zip(projetados.windows(2)) {
         if let ([p0, p1], [a, b]) = (originais, proj) {
             let [u0, v0, d0] = *a;
             let [u1, v1, d1] = *b;
-            if (d0 < 0.0) != (d1 < 0.0) {
+            if (q(d0) < 0) != (q(d1) < 0) {
                 let seg = norma3(sub3(*p1, *p0));
                 if seg > 0.0 && (d1 - d0).abs() / seg >= SEN_MIN_CORTE {
                     let t = d0 / (d0 - d1);
                     let ponto = [u0 + t * (u1 - u0), v0 + t * (v1 - v0)];
                     if na_janela(ponto, plano.janela) {
                         cortados.push(ponto);
+                        ordens.push(k);
                     }
+                    k = k.saturating_add(1);
                 }
             }
         }
@@ -570,6 +579,7 @@ fn cortar_barra(barra: &[Ponto3], plano: &PlanoDeCorte, diametro_m: f64) -> Cort
     }
     CorteBarra {
         cortados,
+        ordens,
         linhas,
         topos,
     }
@@ -782,7 +792,7 @@ fn numero_curto(x: f64) -> String {
 
 /// Gera as chamadas de todos os conjuntos: uma de corte por sequência de cortados e uma de vista
 /// por conjunto com linhas ou topos. Os pontos cortados se separam em FILEIRAS pela ordem ao longo
-/// da barra (o 1º ponto de cada barra forma uma fileira, o 2º outra, e assim por diante); cada
+/// da barra (o 1º cruzamento de cada barra forma uma fileira, o 2º outra, e assim por diante); cada
 /// fileira é dividida em sequências. A quantidade da chamada de corte conta BARRAS distintas entre
 /// os pontos da sequência. Ordem final: posição, âncora pela grade `(q(u), q(v))`, tipo.
 #[must_use]
@@ -1895,6 +1905,12 @@ mod testes {
         }
         let saida = cortar(&[conj(1, D, vec![barra])], &vertical(0.5));
         assert_eq!(saida.len(), 1, "com diâmetro válido o conjunto entra");
+        // Conjunto inválido antes de um válido: o índice é a posição na entrada original.
+        let barra = vec![[2.0, -0.2, 1.0], [2.0, 0.2, 1.0]];
+        let entrada = [conj(1, 0.0, vec![barra.clone()]), conj(1, D, vec![barra])];
+        let saida = cortar(&entrada, &vertical(0.5));
+        assert_eq!(saida.len(), 1, "só o válido sai");
+        assert_eq!(saida[0].indice, 1, "índice da entrada original");
     }
 
     /// Conjunto já cortado, montado à mão (só para testes de chamada e de posição). Sem pontos
@@ -1984,6 +2000,226 @@ mod testes {
             .find(|c| c.elemento == 1)
             .expect("chamada do alvo");
         assert_eq!(c.lado, Lado::Esquerda);
+    }
+
+    #[test]
+    fn troca_de_lado_com_ganho_de_015_mm_troca() {
+        // Topo da esquerda a 0,39985 m da borda: ganho de 0,15 mm sobre o topo de cima (0,4 m), acima
+        // da folga de 0,1 mm. Troca para a esquerda, e a âncora é esse topo.
+        let cantos = montado(1, vec![], vec![], vec![], vec![[0.0, 0.0], [20.0, 20.0]]);
+        let alvo = montado(
+            1,
+            vec![],
+            vec![],
+            vec![],
+            vec![[10.0, 19.6], [0.39985, 10.0]],
+        );
+        let el = vec![cantos, alvo];
+        let mut ch = gerar_chamadas(&el, EstiloChamada::Curta);
+        posicionar_chamadas(&mut ch, &el, 0.125).expect("altura");
+        let c = ch
+            .iter()
+            .find(|c| c.elemento == 1)
+            .expect("chamada do alvo");
+        assert_eq!(c.lado, Lado::Esquerda);
+        assert!(perto2(c.ancora, [0.39985, 10.0]), "âncora {:?}", c.ancora);
+    }
+
+    #[test]
+    fn perto_da_borda_folga_exata() {
+        // Caixa de 0 a 20 m. Topos do alvo: um na borda de cima (0 m), um a 0,15 mm e outro a 0,08 mm
+        // da borda. Entra o de 0,08 mm (folga de 0,1 mm); o de 0,15 mm fica de fora. A âncora é o de
+        // 0,08 mm: o «perto» mais perto do topo do meio da ordem, que é o de 0,15 mm.
+        let cantos = montado(1, vec![], vec![], vec![], vec![[0.0, 0.0], [20.0, 20.0]]);
+        let alvo = montado(
+            1,
+            vec![],
+            vec![],
+            vec![],
+            vec![[5.0, 20.0], [14.0, 19.99985], [14.5, 19.99992]],
+        );
+        let el = vec![cantos, alvo];
+        let mut ch = gerar_chamadas(&el, EstiloChamada::Curta);
+        posicionar_chamadas(&mut ch, &el, 0.125).expect("altura");
+        let c = ch
+            .iter()
+            .find(|c| c.elemento == 1)
+            .expect("chamada do alvo");
+        assert_eq!(c.lado, Lado::Cima);
+        assert!(perto2(c.ancora, [14.5, 19.99992]), "âncora {:?}", c.ancora);
+    }
+
+    #[test]
+    fn zigue_zague_cortado_3_vezes_da_3_fileiras() {
+        // Planta z = 0,5 (prof 0,3, sem janela). Quatro barras em zigue-zague, cada uma cruza o plano
+        // três vezes, em u = 0,05; 0,15; 0,25. Cada cruzamento tem a sua fileira (ordem 0, 1, 2) e cada
+        // fileira junta as quatro barras: três chamadas «4N1», sem vista.
+        let barras: Vec<Vec<Ponto3>> = [0.0, 0.15, 0.3, 0.45]
+            .iter()
+            .map(|&y| vec![[0.0, y, 0.0], [0.1, y, 1.0], [0.2, y, 0.0], [0.3, y, 1.0]])
+            .collect();
+        let plano = PlanoDeCorte::horizontal(0.5, 0.3, None).expect("plano");
+        let el = cortar(&[conj(1, D, barras)], &plano);
+        assert_eq!(el.len(), 1);
+        assert_eq!(el[0].cortados.len(), 12);
+        assert_eq!(
+            el[0].cortados_ordem,
+            vec![0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2]
+        );
+        assert_eq!(el[0].em_vista, 0);
+        let ch = gerar_chamadas(&el, EstiloChamada::Curta);
+        assert_eq!(ch.len(), 3, "uma chamada de corte por fileira");
+        for (i, (c, u)) in ch.iter().zip([0.05, 0.15, 0.25]).enumerate() {
+            assert_eq!(c.tipo, TipoChamada::Corte);
+            assert_eq!(c.quantidade, 4, "quatro barras");
+            assert_eq!(c.texto, "4N1");
+            assert_eq!(c.id, format!("N1_{}", i + 1));
+            assert_eq!(c.sequencia.len(), 4);
+            for (p, v) in c.sequencia.iter().zip([0.0, 0.15, 0.3, 0.45]) {
+                assert!(perto2(*p, [u, v]), "ponto {p:?} na fileira u = {u}");
+            }
+        }
+    }
+
+    #[test]
+    fn janela_nao_renumera_as_pernas_do_u() {
+        // Cinco U em ∩, a barra i deslocada por s = 0,1·i. Planta z = 0,5, prof 0,3. A janela
+        // u em [0,15; 1,0] corta a 1ª perna das duas primeiras barras. A ordem conta os cruzamentos
+        // antes da janela: as pernas ficam em fileiras certas (3 pontos na fileira 0, 5 na fileira 1).
+        let barras: Vec<Vec<Ponto3>> = (0..5_u32)
+            .map(|i| {
+                let s = 0.1 * f64::from(i);
+                vec![
+                    [s, s, 0.0],
+                    [s, s, 1.0],
+                    [s + 0.4, s, 1.0],
+                    [s + 0.4, s, 0.0],
+                ]
+            })
+            .collect();
+        let com_janela =
+            PlanoDeCorte::horizontal(0.5, 0.3, Some([0.15, 1.0, -0.5, 1.0])).expect("plano");
+        let el = cortar(&[conj(1, D, barras.clone())], &com_janela);
+        let ch = gerar_chamadas(&el, EstiloChamada::Curta);
+        assert_eq!(ch.len(), 2, "duas chamadas de corte");
+        let tres = ch.iter().find(|c| c.quantidade == 3).expect("«3N1»");
+        let cinco = ch.iter().find(|c| c.quantidade == 5).expect("«5N1»");
+        assert_eq!(tres.texto, "3N1");
+        assert_eq!(cinco.texto, "5N1");
+        afirma_pontos(&tres.sequencia, &[[0.2, 0.2], [0.3, 0.3], [0.4, 0.4]]);
+        afirma_pontos(
+            &cinco.sequencia,
+            &[[0.4, 0.0], [0.5, 0.1], [0.6, 0.2], [0.7, 0.3], [0.8, 0.4]],
+        );
+        let sem_janela = PlanoDeCorte::horizontal(0.5, 0.3, None).expect("plano");
+        let el = cortar(&[conj(1, D, barras)], &sem_janela);
+        let ch = gerar_chamadas(&el, EstiloChamada::Curta);
+        assert_eq!(ch.len(), 2);
+        assert!(ch.iter().all(|c| c.quantidade == 5 && c.texto == "5N1"));
+    }
+
+    #[test]
+    fn cruzamento_raso_nao_conta_na_ordem() {
+        // Planta z = 0,5. O 1º cruzamento é raso (seno de cerca de 0,1): não é cortado e não conta
+        // na ordem. O 2º, íngreme, é cortado e fica na fileira 0.
+        let barra = vec![
+            [2.0, 0.0, 0.45],
+            [3.0, 0.0, 0.55],
+            [3.0, 0.0, 1.0],
+            [3.1, 0.0, 1.0],
+            [3.1, 0.0, 0.0],
+        ];
+        let plano = PlanoDeCorte::horizontal(0.5, 0.3, None).expect("plano");
+        let el = cortar(&[conj(3, D, vec![barra])], &plano);
+        assert_eq!(el[0].cortados.len(), 1);
+        assert_eq!(el[0].cortados_ordem, vec![0]);
+    }
+
+    #[test]
+    fn vertice_no_plano_inclinado_decide_pela_grade() {
+        // Plano vertical por A = (0; 0) e B = (3; 1). P = (2,1; 0,7; 1,0) está no plano: o d cru sai
+        // de ordem 1e-17 e a grade de 1 µm o zera. Barra que sai do plano para trás não é cortada e
+        // vira um topo; barra que vem da frente e termina no plano é cortada e não vira topo.
+        let plano = PlanoDeCorte::vertical([0.0, 0.0], [3.0, 1.0], 0.5, None).expect("plano");
+        let w = plano.w();
+        let p: Ponto3 = [2.1, 0.7, 1.0];
+        let desloca = |s: f64| -> Ponto3 { [p[0] + s * w[0], p[1] + s * w[1], p[2] + s * w[2]] };
+        let u_esperado = 4.9_f64.sqrt();
+
+        let atras = cortar(&[conj(1, D, vec![vec![p, desloca(0.2)]])], &plano);
+        let e = atras.first().expect("barra de trás é visível");
+        assert!(e.cortados.is_empty(), "atrás: nenhum ponto cortado");
+        assert_eq!(e.topos.len(), 1, "atrás: um topo");
+        assert!(
+            perto(e.topos[0][0], u_esperado) && perto(e.topos[0][1], 1.0),
+            "topo {:?}",
+            e.topos[0]
+        );
+
+        let frente = cortar(&[conj(1, D, vec![vec![desloca(-0.2), p]])], &plano);
+        let e = frente.first().expect("barra da frente é visível");
+        assert_eq!(e.cortados.len(), 1, "frente: um ponto cortado");
+        assert!(e.topos.is_empty(), "frente: nenhum topo");
+        assert!(
+            perto(e.cortados[0][0], u_esperado) && perto(e.cortados[0][1], 1.0),
+            "cortado {:?}",
+            e.cortados[0]
+        );
+    }
+
+    #[test]
+    fn limiar_de_meio_micrometro_no_sinal_de_d() {
+        // Planta z = 0,5 (d = 0,5 − z). A barra da frente que termina a d = −0,4 µm está no plano
+        // pela grade de 1 µm e é cortada. A que termina a d = −0,6 µm fica na frente: não é cortada
+        // e vira topo.
+        let plano = PlanoDeCorte::horizontal(0.5, 0.3, None).expect("plano");
+        let el = cortar(
+            &[
+                conj(1, D, vec![vec![[0.0, 0.0, 1.0], [0.0, 0.0, 0.5 + 4e-7]]]),
+                conj(2, D, vec![vec![[1.0, 0.0, 1.0], [1.0, 0.0, 0.5 + 6e-7]]]),
+            ],
+            &plano,
+        );
+        assert_eq!(el.len(), 2);
+        assert_eq!(el[0].cortados.len(), 1, "−0,4 µm: cortada");
+        assert!(el[0].topos.is_empty());
+        assert!(el[1].cortados.is_empty(), "−0,6 µm: não cortada");
+        assert_eq!(el[1].topos.len(), 1);
+    }
+
+    #[test]
+    fn ponto_cortado_usa_d_cru() {
+        // d0 = −0,5000004 e d1 = 0,5: t = 0,5000004 / 1,0000004 (valores crus), não 0,5 (grade).
+        // O ponto sai em u = 4,5000001999… (com a grade, 4,5).
+        let plano = PlanoDeCorte::horizontal(0.5, 0.3, None).expect("plano");
+        let barra = vec![[4.0, 0.0, 1.0000004], [5.0, 0.0, 0.0]];
+        let el = cortar(&[conj(4, D, vec![barra])], &plano);
+        assert_eq!(el[0].cortados.len(), 1);
+        let u = el[0].cortados[0][0];
+        assert!(perto(u, 4.500_000_199_999_92), "u = {u:?}");
+    }
+
+    #[test]
+    fn ids_com_ancora_igual_seguem_a_fileira() {
+        // Duas fileiras com a mesma âncora inicial (1; 1): a de ordem 0 vem antes, e fica com N1_1.
+        // Cada uma tem duas barras, e a sequência começa no primeiro ponto (menor (u, v)).
+        let e = montado(
+            1,
+            vec![[1.0, 1.0], [1.0, 2.0], [1.0, 1.0], [2.0, 1.0]],
+            vec![0, 1, 0, 1],
+            vec![0, 0, 1, 1],
+            vec![],
+        );
+        let ch = gerar_chamadas(&[e], EstiloChamada::Curta);
+        assert_eq!(ch.len(), 2);
+        assert_eq!(ch[0].id, "N1_1");
+        assert_eq!(ch[1].id, "N1_2");
+        assert_eq!(ch[0].quantidade, 2);
+        assert_eq!(ch[1].quantidade, 2);
+        afirma_pontos(&ch[0].sequencia, &[[1.0, 1.0], [1.0, 2.0]]);
+        afirma_pontos(&ch[1].sequencia, &[[1.0, 1.0], [2.0, 1.0]]);
+        assert!(perto2(ch[0].ancora, [1.0, 1.0]));
+        assert!(perto2(ch[1].ancora, [1.0, 1.0]));
     }
 
     #[test]
