@@ -1,6 +1,6 @@
 # TRSul CAD — extensão civil
 
-Rascunho de 07/12/2026 para a pasta `civil/` do repositório. Só regras do projeto.
+Versão de 21/12/2026 para a pasta `civil/` do repositório. Só regras do projeto.
 Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repetidos aqui.
 
 ## Escopo
@@ -10,13 +10,14 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repeti
   força, canal de desvio); atalhos iguais aos do Civil 3D.
 
 ## Quem programa
-- Toda programação, exceto a realmente crítica, é feita por um Sonnet em esforço alto e
-  revisada por um Opus em esforço alto.
-- Casos críticos: programados por um Opus em esforço médio e revisados por um Opus em
-  esforço alto.
+- Toda programação é feita pelo Haiku em esforço alto, a partir do briefing fixo do
+  processo (esforço médio só para tela sem conta numérica crítica). Revisão pelo Opus
+  em esforço alto.
+- Não trocar de modelo. Quando a parte não fecha, vale a escada de rodadas do processo
+  (3ª rodada: briefing consolidado; 5ª: dividir a parte; 8ª: parar e perguntar ao Felipe).
 
 ## O que ler
-- `ARCHITECTURE.md` (curto) e o `docs/<crate>.md` da crate em que a tarefa mexe.
+- `ARCHITECTURE.md` e o `docs/<crate>.md` da crate em que a tarefa mexe.
 - Só os arquivos listados no contrato de tarefa. Não varrer o repositório.
 
 ## Regras Rust
@@ -29,17 +30,23 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repeti
 - `unsafe` só com aprovação.
 
 Cobrado por máquina, não por revisão (o revisor não gasta tempo com isto):
-- `clippy::unwrap_used`, `expect_used`, `panic`, `float_cmp` e `indexing_slicing`
-  como `deny` fora de testes, em `[workspace.lints]`.
+- Os lints do `[workspace.lints]` do `Cargo.toml` (a lista fica lá, não aqui).
 - CI falha se uma crate de cálculo depender de crate de janela, GPU ou UI.
 
 ## Testes
 - Toda função de cálculo tem teste de caso normal e de caso degenerado.
 - Volumes, perfis e seções têm teste contra o gabarito do Civil 3D, com a tolerância
   definida no `ARCHITECTURE.md`.
-- Rodar por crate: `cargo clippy -p <crate> --all-targets -j 3 -- -D warnings` e
-  `cargo test -p <crate> -j 3`. Suíte inteira só no fim da tarefa ou no CI.
-- Verificação completa: `cd civil && ./ci.sh` (o clippy roda com `--all-targets` e `-j 3`).
+- Correção de defeito começa por um teste que falha sem a correção e passa com ela,
+  quando praticável. Defeito que só aparece no CAD pede roteiro com `OCS_BIN`.
+- Mudou o comportamento de uma crate: atualizar na mesma tarefa o `docs/<crate>.md` e,
+  se a fronteira ou uma decisão mudou, o `ARCHITECTURE.md` ou o `decisoes.md`.
+- Rodar por crate, com `CIVIL_JOBS=2`:
+  `cargo clippy -p <crate> --all-targets -j "$CIVIL_JOBS" -- -D warnings` e
+  `cargo test -p <crate> -j "$CIVIL_JOBS"`. Suíte inteira só no fim da tarefa ou no CI.
+- Verificação completa: `cd civil && CIVIL_JOBS=2 ./ci.sh`.
+- O `ci.sh` pula partes sem `OCS_BIN` ou sem IfcOpenShell e mesmo assim imprime
+  "CI civil: OK". Parte pulada não conta como aprovada: dizer no relatório o que não rodou.
 
 ## O que o revisor olha
 - Fronteira com a base respeitada.
