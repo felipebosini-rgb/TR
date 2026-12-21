@@ -10,7 +10,7 @@
 use aco_lista::conjunto::referencial_do_encosto;
 use aco_lista::encosto::{
     Encosto, ErroEncosto, FormatoClique, PedidoEncosto, Ponta, encostar, escolher_lados,
-    folga_minima_cm,
+    folga_minima_cm, limpar_contorno,
 };
 use aco_lista::formato::{self, Receita, UsoDobra};
 use civil_base::{Ponto2, tol};
@@ -20,12 +20,14 @@ use crate::barra::{
     EIXO_X, EIXO_Y, Escolhas, Formato, cota_texto, gancho, ganchos_de, mensagem_erro,
 };
 use crate::conjunto_dwg::PASSO_GRAUS;
-use crate::conjunto_janela::LadosEscolhidos;
+use crate::conjunto_janela::Ancora;
 
 /// Metros para centímetros: a biblioteca de encosto trabalha em cm.
 const CM_POR_M: f64 = 100.0;
 
 const LADOS_MUDOU: &str = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
+const SENTIDO_MUDOU: &str =
+    "TRS_BARRA: o contorno foi invertido desde o lançamento; apague o conjunto e lance de novo";
 const NAO_POLILINHA: &str = "TRS_BARRA: o objeto clicado não é uma polilinha fechada";
 const POLILINHA_2D: &str =
     "TRS_BARRA: polilinha 2D antiga não é aceita; converta para polilinha leve (LWPOLYLINE)";
@@ -34,6 +36,10 @@ const CONTORNO_NORMAL: &str =
     "TRS_BARRA: o contorno tem de estar no plano XY do desenho (normal +Z)";
 const PONTOS_COINCIDEM: &str = "TRS_BARRA: os pontos A e B da linha de corte coincidem";
 const REFERENCIA_INVALIDA: &str = "TRS_BARRA: ponto de referência inválido";
+/// Fração do lado (a partir do vértice inicial) do clique sintético da edição, quando o clique original estava perto
+/// do vértice inicial. O outro caso é `1 − FRACAO_PERTO`, a 3/4 do lado. Vale para Reta, L e U; o estribo não usa
+/// lado, usa o vértice guardado.
+const FRACAO_PERTO: f64 = 0.25;
 
 /// O que sai do contorno e do clique: a receita e a pose (`origem_m`, eixos em 3D, em metros) e a folga.
 #[derive(Debug, Clone)]
@@ -54,8 +60,8 @@ pub(crate) struct Lancamento {
     pub folga_cm: Option<f64>,
     /// Cotas externas da receita, em cm (as que a mensagem mostra).
     pub cotas: Vec<f64>,
-    /// Lados usados: os que o clique escolheu, ou os guardados (a edição). É o que a janela grava.
-    pub lados: LadosEscolhidos,
+    /// Âncora usada: a do clique (lançamento), ou a guardada (edição). É o que a janela grava.
+    pub ancora: Ancora,
 }
 
 /// Contorno (em cm) e elevação (m) de um objeto clicado. Só `LwPolyline` fechada, com lados retos (todo bulge
@@ -139,8 +145,8 @@ pub(crate) fn referencia_de(
     })
 }
 
-/// Lançamento da barra no contorno: `clique_m` é o ponto clicado no lado (m, plano do desenho). Com `lados` `None`, os
-/// lados saem do clique (lançamento novo). Com `Some`, usa esses lados e o clique não é lido (edição).
+/// Lançamento da barra no contorno: `clique_m` é o ponto clicado no lado (m, plano do desenho). Com `ancora` `None`, os
+/// lados saem do clique (lançamento novo). Com `Some`, a âncora guardada dá o lado (edição) e o clique não é lido.
 ///
 /// # Erros
 /// Mensagens com prefixo «TRS_BARRA: » (contorno, lados, encaixe e formato).
@@ -149,14 +155,14 @@ pub(crate) fn lancar(
     elevacao_m: f64,
     clique_m: [f64; 2],
     e: &Escolhas,
-    lados: Option<LadosEscolhidos>,
+    ancora: Option<Ancora>,
 ) -> Result<Lancamento, String> {
     let [x, y] = clique_m;
     let medidas = medidas_do_encosto(
         contorno_cm,
         Ponto2::novo(x * CM_POR_M, y * CM_POR_M),
         e,
-        lados,
+        ancora,
     )?;
     let (origem_m, eixo_x, eixo_y) =
         referencial_do_encosto(&medidas.encosto, [0.0, 0.0, elevacao_m], EIXO_X, EIXO_Y);
@@ -165,7 +171,7 @@ pub(crate) fn lancar(
 
 /// Lançamento da barra num corte vertical (Parte 3C): o contorno é o desenho do corte, rebatido em XY, e a barra vai
 /// para a posição real. `contorno_cm_abs` são os vértices em cm como `contorno_cm` os devolve; `clique_m` é o
-/// clique no lado (m). A elevação da polilinha é ignorada aqui. `lados` como em [`lancar`].
+/// clique no lado (m). A elevação da polilinha é ignorada aqui. `ancora` como em [`lancar`].
 ///
 /// O plano do formato parte de `A + L·esq` com cota `rf.cota_m` (`esq` é a esquerda de A→B, `L` a peça em m, 0 sem
 /// peça), com `U = u` no XY e `V = +Z`. O conjunto repete em `U × V`, que é a direita de A→B: partindo da face de
@@ -178,7 +184,7 @@ pub(crate) fn lancar_vertical(
     clique_m: [f64; 2],
     e: &Escolhas,
     rf: &Referencia,
-    lados: Option<LadosEscolhidos>,
+    ancora: Option<Ancora>,
 ) -> Result<Lancamento, String> {
     let [rx, ry] = rf.r;
     let (r_x_cm, r_y_cm) = (rx * CM_POR_M, ry * CM_POR_M);
@@ -186,7 +192,7 @@ pub(crate) fn lancar_vertical(
     let contorno: Vec<Ponto2> = contorno_cm_abs.iter().copied().map(relativo_a_r).collect();
     let [cx, cy] = clique_m;
     let clique = relativo_a_r(Ponto2::novo(cx * CM_POR_M, cy * CM_POR_M));
-    let medidas = medidas_do_encosto(&contorno, clique, e, lados)?;
+    let medidas = medidas_do_encosto(&contorno, clique, e, ancora)?;
     let [ux, uy] = rf.u;
     let [ax, ay] = rf.a;
     let comprimento_peca_m = e.peca.map_or(0.0, |p| p.peca_m);
@@ -205,12 +211,12 @@ pub(crate) fn lancar_vertical(
     Ok(lancamento_de(medidas, e, origem_m, eixo_x, eixo_y))
 }
 
-/// O que a conta do encosto dá antes do referencial: o encosto, o comprimento do eixo, a folga (cm) e os lados usados.
+/// O que a conta do encosto dá antes do referencial: o encosto, o comprimento do eixo, a folga (cm) e a âncora usada.
 struct Medidas {
     encosto: Encosto,
     comprimento_cm: f64,
     folga_cm: Option<f64>,
-    lados: LadosEscolhidos,
+    ancora: Ancora,
 }
 
 /// Encosto, comprimento e folga, com o contorno e o clique já em cm e no mesmo referencial.
@@ -218,9 +224,9 @@ fn medidas_do_encosto(
     contorno_cm: &[Ponto2],
     clique: Ponto2,
     e: &Escolhas,
-    lados: Option<LadosEscolhidos>,
+    ancora: Option<Ancora>,
 ) -> Result<Medidas, String> {
-    let (encosto, raio, lados) = encosto_do_clique(contorno_cm, clique, e, lados)?;
+    let (encosto, raio, ancora) = encosto_do_clique(contorno_cm, clique, e, ancora)?;
     let diametro = e.bitola.diametro_cm();
     let eixo = encosto
         .eixo(raio, diametro)
@@ -234,7 +240,7 @@ fn medidas_do_encosto(
         encosto,
         comprimento_cm: eixo.comprimento_cm,
         folga_cm,
-        lados,
+        ancora,
     })
 }
 
@@ -255,7 +261,7 @@ fn lancamento_de(
         comprimento_cm: medidas.comprimento_cm,
         folga_cm: medidas.folga_cm,
         cotas: medidas.encosto.receita.cotas_cm.clone(),
-        lados: medidas.lados,
+        ancora: medidas.ancora,
     }
 }
 
@@ -273,23 +279,31 @@ pub(crate) fn aviso_folga(folga_cm: Option<f64>, cobrimento_cm: f64) -> Option<S
     }
 }
 
-/// Encosto da barra (em cm), o raio do eixo (cm) e os lados usados. Os lados vêm do clique (`lados` `None`) ou do
-/// guardado (`Some`): nesse caso, se o guardado não cabe no contorno de hoje, o erro é o de «mudou de número de lados».
+/// Encosto da barra (em cm), o raio do eixo (cm) e a âncora usada. Sem âncora (lançamento), o lado de referência é o
+/// mais perto do clique (`escolher_lados` no formato Reta) e a âncora sai dele; os lados do formato saem do clique.
+/// Com âncora (edição), o clique é um ponto sintético no lado guardado ([`clique_na_ancora`]) e os lados do formato de
+/// hoje saem dele: trocar o formato dá o que um clique novo naquele lado daria.
 fn encosto_do_clique(
     contorno_cm: &[Ponto2],
     clique: Ponto2,
     e: &Escolhas,
-    lados: Option<LadosEscolhidos>,
-) -> Result<(Encosto, f64, LadosEscolhidos), String> {
-    let (primeiro, n_lados, inverter) = match lados {
-        None => escolher_lados(contorno_cm, clique, formato_clique(e.formato))
-            .map_err(|erro| mensagem_encosto(erro, e))?,
-        Some((primeiro, n_lados, inverter)) => {
-            let cabe = primeiro < contorno_cm.len() && (1..=contorno_cm.len()).contains(&n_lados);
-            if !cabe {
-                return Err(LADOS_MUDOU.to_owned());
-            }
-            (primeiro, n_lados, inverter)
+    ancora: Option<Ancora>,
+) -> Result<(Encosto, f64, Ancora), String> {
+    let (primeiro, n_lados, inverter, ancora) = match ancora {
+        None => {
+            let nova =
+                ancora_do_clique(contorno_cm, clique).map_err(|erro| mensagem_encosto(erro, e))?;
+            let (primeiro, n_lados, inverter) =
+                escolher_lados(contorno_cm, clique, formato_clique(e.formato))
+                    .map_err(|erro| mensagem_encosto(erro, e))?;
+            (primeiro, n_lados, inverter, nova)
+        }
+        Some(guardada) => {
+            let sobre_o_lado = clique_na_ancora(contorno_cm, &guardada, e)?;
+            let (primeiro, n_lados, inverter) =
+                escolher_lados(contorno_cm, sobre_o_lado, formato_clique(e.formato))
+                    .map_err(|erro| mensagem_encosto(erro, e))?;
+            (primeiro, n_lados, inverter, guardada)
         }
     };
     let uso = uso_de(e.formato);
@@ -313,12 +327,67 @@ fn encosto_do_clique(
         gancho_inicio: gancho_inicio.map(|g| gancho(g, e.bitola, uso)),
         gancho_fim: gancho_fim.map(|g| gancho(g, e.bitola, uso)),
     };
-    // Lados guardados que a biblioteca recusa (o contorno perdeu lados na limpeza): mesma mensagem de «mudou».
-    let encosto = encostar(contorno_cm, &pedido).map_err(|erro| match (lados, erro) {
-        (Some(_), ErroEncosto::LadosInvalidos) => LADOS_MUDOU.to_owned(),
-        (_, outro) => mensagem_encosto(outro, e),
-    })?;
-    Ok((encosto, raio, (primeiro, n_lados, inverter)))
+    let encosto = encostar(contorno_cm, &pedido).map_err(|erro| mensagem_encosto(erro, e))?;
+    Ok((encosto, raio, ancora))
+}
+
+/// Âncora de um clique do lançamento: o lado de referência (o mais perto do clique, no formato Reta) e se o clique
+/// está na metade do vértice inicial dele; o número de vértices do contorno limpo; o vértice mais perto do clique (é
+/// onde o estribo começa); e o sentido do contorno limpo.
+fn ancora_do_clique(contorno_cm: &[Ponto2], clique: Ponto2) -> Result<Ancora, ErroEncosto> {
+    let (lado, _, inverter_ref) = escolher_lados(contorno_cm, clique, FormatoClique::Reta)?;
+    let (vertice, _, _) = escolher_lados(contorno_cm, clique, FormatoClique::Estribo)?;
+    let (limpo, anti_horario) = limpar_contorno(contorno_cm)?;
+    Ok(Ancora {
+        lado,
+        perto_do_inicio: !inverter_ref,
+        vertices: limpo.len(),
+        vertice,
+        anti_horario,
+    })
+}
+
+/// Clique sintético da edição, medido no contorno limpo. Contorno com outro número de vértices (vértice a mais ou a
+/// menos desde o lançamento) é o erro «mudou de número de lados»; contorno invertido (mesmo número, outro sentido) é o
+/// erro «foi invertido». Formato Estribo: o clique é o próprio vértice guardado (`vertice`), então o estribo começa
+/// no mesmo canto. Os outros formatos: um ponto no lado guardado, a 1/4 dele (clique original perto do vértice
+/// inicial) ou a 3/4 (perto do final).
+fn clique_na_ancora(
+    contorno_cm: &[Ponto2],
+    ancora: &Ancora,
+    e: &Escolhas,
+) -> Result<Ponto2, String> {
+    let (limpo, anti_horario) =
+        limpar_contorno(contorno_cm).map_err(|erro| mensagem_encosto(erro, e))?;
+    if limpo.len() != ancora.vertices {
+        return Err(LADOS_MUDOU.to_owned());
+    }
+    if anti_horario != ancora.anti_horario {
+        return Err(SENTIDO_MUDOU.to_owned());
+    }
+    if e.formato == Formato::Estribo {
+        return limpo
+            .get(ancora.vertice)
+            .copied()
+            .ok_or_else(|| LADOS_MUDOU.to_owned());
+    }
+    let inicio = limpo
+        .get(ancora.lado)
+        .copied()
+        .ok_or_else(|| LADOS_MUDOU.to_owned())?;
+    let fim = limpo
+        .get((ancora.lado + 1) % limpo.len())
+        .copied()
+        .ok_or_else(|| LADOS_MUDOU.to_owned())?;
+    let t = if ancora.perto_do_inicio {
+        FRACAO_PERTO
+    } else {
+        1.0 - FRACAO_PERTO
+    };
+    Ok(Ponto2::novo(
+        inicio.x + t * (fim.x - inicio.x),
+        inicio.y + t * (fim.y - inicio.y),
+    ))
 }
 
 /// Forma do clique que a janela escolheu, para `escolher_lados`.
@@ -372,6 +441,7 @@ fn mensagem_encosto(erro: ErroEncosto, e: &Escolhas) -> String {
 mod testes {
     use super::*;
     use crate::barra::{Peca, Plano};
+    use crate::conjunto_janela::Ancora;
     use aco_lista::conjunto::ConjuntoModelado;
     use aco_lista::encosto::{Distribuicao, RegraDistribuicao, distribuir};
     use aco_lista::formato::AnguloGancho;
@@ -1027,9 +1097,186 @@ mod testes {
         );
     }
 
+    /// Escolhas do formato para os testes de troca (pontas do mapa; estribo com gancho de 135° no início).
+    fn escolhas_do_formato(formato: Formato) -> Escolhas {
+        let (pontas, gancho) = match formato {
+            Formato::Reta => ((Some(56.0), None), None),
+            Formato::L => ((Some(56.0), Some(20.0)), None),
+            Formato::U => ((Some(56.0), Some(56.0)), None),
+            Formato::Estribo => ((None, None), Some(AnguloGancho::G135)),
+        };
+        Escolhas {
+            gancho_inicio: gancho,
+            ..escolhas(formato, pontas, 5.0)
+        }
+    }
+
+    /// Clique sintético da edição, em m, sobre o lado guardado: 1/4 ou 3/4 do lado, como `clique_na_ancora`.
+    fn clique_sobre_o_lado(contorno: &[Ponto2], ancora: Ancora) -> [f64; 2] {
+        let n = contorno.len();
+        let a = contorno[ancora.lado];
+        let b = contorno[(ancora.lado + 1) % n];
+        let t = if ancora.perto_do_inicio { 0.25 } else { 0.75 };
+        [
+            (a.x + t * (b.x - a.x)) / CM_POR_M,
+            (a.y + t * (b.y - a.y)) / CM_POR_M,
+        ]
+    }
+
     #[test]
-    fn lados_guardados_seguem_o_clique_antigo_quando_o_contorno_mudou() {
-        // U do A10 com os vértices 1 e 2 em x = 5 (perna de 500 cm). O clique antigo (4,02; 0,15) cairia no lado de baixo.
+    fn clique_no_empate_do_meio_do_lado_guarda_o_sentido_escolhido() {
+        // (4,02; 0,15) do protótipo: está no meio do lado direito do retângulo (0,3 m de altura), a mesma distância
+        // das duas pontas. O sentido sai do desempate de `escolher_lados`, e a âncora guarda esse mesmo sentido.
+        let e = u_56_56(5.0);
+        let l = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("lançamento");
+        assert_eq!(l.ancora.lado, 1);
+        assert!(l.ancora.perto_do_inicio, "{:?}", l.ancora);
+    }
+
+    #[test]
+    fn ancora_guarda_o_lado_mais_perto_e_o_sentido_do_clique() {
+        let contorno = retangulo();
+        // Lado de baixo (lado 0), perto do começo: o vértice inicial é (0, 0).
+        let baixo = lancar(
+            &contorno,
+            0.0,
+            [0.02, 0.0],
+            &escolhas_do_formato(Formato::Reta),
+            None,
+        )
+        .expect("baixo");
+        assert_eq!(baixo.ancora.lado, 0);
+        assert!(baixo.ancora.perto_do_inicio);
+        assert_eq!(baixo.ancora.vertices, 4);
+        // Lado da direita (lado 1, de (400, 0) a (400, 30)): o clique perto do fim (y = 28 cm) fica perto de V[2].
+        let direita_fim = lancar(
+            &contorno,
+            0.0,
+            [4.0, 0.28],
+            &escolhas_do_formato(Formato::Reta),
+            None,
+        )
+        .expect("direita");
+        assert_eq!(direita_fim.ancora.lado, 1);
+        assert!(!direita_fim.ancora.perto_do_inicio);
+        // Mesmo lado, clique perto do início: o sentido muda, e o L acompanha (o L também tem perto do início).
+        for formato in [Formato::Reta, Formato::L] {
+            let perto_ini = lancar(
+                &contorno,
+                0.0,
+                [4.0, 0.02],
+                &escolhas_do_formato(formato),
+                None,
+            )
+            .expect("perto do início");
+            assert!(perto_ini.ancora.perto_do_inicio, "{formato:?}");
+            let perto_fim = lancar(
+                &contorno,
+                0.0,
+                [4.0, 0.28],
+                &escolhas_do_formato(formato),
+                None,
+            )
+            .expect("perto do fim");
+            assert!(!perto_fim.ancora.perto_do_inicio, "{formato:?}");
+        }
+    }
+
+    #[test]
+    fn trocar_formato_na_edicao_da_o_que_um_clique_novo_daria_nos_12_pares() {
+        let formatos = [Formato::Reta, Formato::L, Formato::U, Formato::Estribo];
+        let contorno = retangulo();
+        for de in formatos {
+            for para in formatos {
+                if de == para {
+                    continue;
+                }
+                let inicial = lancar(&contorno, 0.0, [4.0, 0.15], &escolhas_do_formato(de), None)
+                    .expect("lançamento");
+                // A edição ignora o clique (aqui, um ponto qualquer) e usa a âncora guardada.
+                let editada = lancar(
+                    &contorno,
+                    0.0,
+                    [0.0, 0.0],
+                    &escolhas_do_formato(para),
+                    Some(inicial.ancora),
+                )
+                .expect("edição");
+                let sobre = clique_sobre_o_lado(&contorno, inicial.ancora);
+                let novo = lancar(&contorno, 0.0, sobre, &escolhas_do_formato(para), None)
+                    .expect("clique novo no mesmo lado");
+                let par = format!("{de:?} → {para:?}");
+                assert_eq!(editada.cotas.len(), novo.cotas.len(), "{par}");
+                for (x, y) in editada.cotas.iter().zip(novo.cotas.iter()) {
+                    assert!((x - y).abs() <= TOL_PROTOTIPO, "{par}: {x} x {y}");
+                }
+                assert!(
+                    (editada.comprimento_cm - novo.comprimento_cm).abs() <= TOL_PROTOTIPO,
+                    "{par}"
+                );
+                for (p, q) in editada.origem_m.iter().zip(novo.origem_m.iter()) {
+                    assert!((p - q).abs() <= TOL_PROTOTIPO, "{par}: origem");
+                }
+                for (p, q) in editada.eixo_x.iter().zip(novo.eixo_x.iter()) {
+                    assert!((p - q).abs() <= TOL_PROTOTIPO, "{par}: eixo x");
+                }
+                assert_eq!(editada.ancora, inicial.ancora, "{par}: a âncora não muda");
+            }
+        }
+    }
+
+    #[test]
+    fn contorno_com_vertice_a_mais_ou_a_menos_da_mudou_e_nao_desenha() {
+        let e = escolhas_do_formato(Formato::U);
+        let inicial = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("lançamento");
+        let mais = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(200.0, 0.0),
+            Ponto2::novo(400.0, 0.0),
+            Ponto2::novo(400.0, 30.0),
+            Ponto2::novo(0.0, 30.0),
+        ];
+        assert_eq!(
+            lancar(&mais, 0.0, [4.02, 0.15], &e, Some(inicial.ancora))
+                .err()
+                .as_deref(),
+            Some(LADOS_MUDOU)
+        );
+        let menos = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(400.0, 0.0),
+            Ponto2::novo(400.0, 30.0),
+        ];
+        assert_eq!(
+            lancar(&menos, 0.0, [4.02, 0.15], &e, Some(inicial.ancora))
+                .err()
+                .as_deref(),
+            Some(LADOS_MUDOU)
+        );
+    }
+
+    #[test]
+    fn ancora_com_lado_que_nao_existe_da_mudou() {
+        let e = escolhas_do_formato(Formato::U);
+        let fora = Ancora {
+            lado: 9,
+            perto_do_inicio: true,
+            vertices: 4,
+            vertice: 0,
+            anti_horario: true,
+        };
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some(fora))
+                .err()
+                .as_deref(),
+            Some(LADOS_MUDOU)
+        );
+    }
+
+    #[test]
+    fn vertice_movido_a_barra_acompanha_pela_ancora() {
+        // U do A10 com os vértices 1 e 2 em x = 5 (perna de 500 cm). A âncora do lançamento original (lado 1, o da
+        // direita, perto do início) faz a barra seguir o lado novo: pontas em x = 439 cm (4,39 m) = 500 − 5 − 56.
         let novo = vec![
             Ponto2::novo(0.0, 0.0),
             Ponto2::novo(500.0, 0.0),
@@ -1037,10 +1284,11 @@ mod testes {
             Ponto2::novo(0.0, 30.0),
         ];
         let e = u_56_56(5.0);
-        let guardado = lancar(&novo, 0.0, [4.02, 0.15], &e, Some((0, 3, false))).expect("guardado");
+        let inicial = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("lançamento");
+        let guardado =
+            lancar(&novo, 0.0, [4.02, 0.15], &e, Some(inicial.ancora)).expect("guardado");
         let pelo_clique = lancar(&novo, 0.0, [4.02, 0.15], &e, None).expect("clique");
-        assert_eq!(guardado.lados, (0, 3, false));
-        // Com os lados guardados, as pontas ficam em x = 439 cm (4,39 m): 500 − 5 − 56.
+        assert_eq!(guardado.ancora, inicial.ancora);
         let eixo = conjunto_do(&guardado, Distribuicao::unica())
             .eixos_m(PASSO_GRAUS.to_radians())
             .expect("eixos");
@@ -1056,47 +1304,33 @@ mod testes {
             .expect("último ponto");
         assert!(perto3(primeiro, [4.39, 0.05625, 0.0]), "{primeiro:?}");
         assert!(perto3(ultimo, [4.39, 0.24375, 0.0]), "{ultimo:?}");
-        // Pelo clique, o lado escolhido é outro: a barra cai em outro lugar.
-        assert_ne!(pelo_clique.lados, guardado.lados);
-        let eixo_clique = conjunto_do(&pelo_clique, Distribuicao::unica())
-            .eixos_m(PASSO_GRAUS.to_radians())
-            .expect("eixos");
-        assert_ne!(
-            eixo_clique.first().and_then(|b| b.first()).copied(),
-            Some(primeiro)
-        );
+        // Pelo clique, sobre o contorno novo, o lado escolhido é outro (o de baixo): a barra cai em outro lugar.
+        assert_ne!(pelo_clique.ancora.lado, guardado.ancora.lado);
     }
 
     #[test]
-    fn lados_que_nao_cabem_vencem_o_erro_do_gancho() {
-        let mudou = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
-        // Estribo sem gancho é erro, mas com lados fora da faixa o contorno mudou sai primeiro.
+    fn ancora_guardada_vence_o_erro_do_gancho_quando_o_contorno_mudou() {
+        // Estribo sem gancho é erro, mas com o contorno de outro número de vértices, «mudou» sai primeiro.
         let e = escolhas(Formato::Estribo, (None, None), 5.0);
+        let guardada = Ancora {
+            lado: 0,
+            perto_do_inicio: true,
+            vertices: 5,
+            vertice: 0,
+            anti_horario: true,
+        };
         assert_eq!(
-            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((4, 3, false)))
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some(guardada))
                 .err()
                 .as_deref(),
-            Some(mudou)
+            Some(LADOS_MUDOU)
         );
-        let sem_lados = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).err();
+        let sem_ancora = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).err();
         assert!(
-            sem_lados
+            sem_ancora
                 .as_deref()
                 .is_some_and(|m| m.contains("estribo pede gancho")),
-            "{sem_lados:?}"
-        );
-    }
-
-    #[test]
-    fn lados_com_todos_os_lados_do_contorno_nao_dao_mudou() {
-        let e = u_56_56(5.0);
-        // Os 4 lados do retângulo cabem na conta: o que sair sai do encosto, não de «mudou».
-        let erro = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 4, false))).err();
-        assert_ne!(
-            erro.as_deref(),
-            Some(
-                "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo"
-            )
+            "{sem_ancora:?}"
         );
     }
 
@@ -1116,50 +1350,363 @@ mod testes {
         )
         .err();
         assert!(
-            erro.as_deref().is_some_and(
-                |m| m.starts_with("TRS_BARRA: ainda não há referência de corte vertical")
-            ),
+            erro.as_deref().is_some_and(|m| m
+                .starts_with("TRS_BARRA: este desenho ainda não tem referência de corte vertical")),
             "{erro:?}"
         );
     }
 
     #[test]
-    fn lados_guardados_que_nao_cabem_dao_o_erro_de_mudou() {
-        let mudou = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
+    fn ancora_que_nao_serve_da_o_erro_de_mudou_no_plano_e_no_vertical() {
         let e = u_56_56(5.0);
-        // 1º lado fora do contorno (4 lados: índices 0 a 3).
+        // Contorno com 4 vértices e âncora de 5: um vértice a menos desde o lançamento.
+        let de_5 = Ancora {
+            lado: 1,
+            perto_do_inicio: true,
+            vertices: 5,
+            vertice: 0,
+            anti_horario: true,
+        };
         assert_eq!(
-            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((4, 3, false)))
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some(de_5))
                 .err()
                 .as_deref(),
-            Some(mudou)
+            Some(LADOS_MUDOU)
         );
-        // Mais lados do que o contorno tem.
-        assert_eq!(
-            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 5, false)))
-                .err()
-                .as_deref(),
-            Some(mudou)
-        );
-        // Zero lados não é lançamento.
-        assert_eq!(
-            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 0, false)))
-                .err()
-                .as_deref(),
-            Some(mudou)
-        );
-        // No corte vertical, a mesma regra.
+        // No corte vertical, a mesma regra; e um lado que não existe no contorno também dá «mudou».
+        let fora = Ancora {
+            lado: 9,
+            perto_do_inicio: true,
+            vertices: 4,
+            vertice: 0,
+            anti_horario: true,
+        };
         assert_eq!(
             lancar_vertical(
                 &contorno_a12_cm(),
                 [104.02, 50.15],
                 &vertical(None),
                 &referencia_a12(0.0),
-                Some((9, 3, false))
+                Some(fora)
             )
             .err()
             .as_deref(),
-            Some(mudou)
+            Some(LADOS_MUDOU)
         );
+    }
+
+    /// Gerador determinístico (sem dependência nova): a mesma semente dá sempre os mesmos cliques.
+    struct Sorteio(u64);
+
+    impl Sorteio {
+        /// Próximo número em [0, 1).
+        fn proximo(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+        }
+    }
+
+    fn pts(v: &[(f64, f64)]) -> Vec<Ponto2> {
+        v.iter().map(|&(x, y)| Ponto2::novo(x, y)).collect()
+    }
+
+    /// Clique real num lado do contorno (cm), como um usuário daria: a cada 11 um vértice exato, a cada 7 o meio do
+    /// lado exato, e nos outros um ponto do lado com até 2 cm de afastamento para um lado ou outro.
+    fn clique_real(contorno: &[Ponto2], sorteio: &mut Sorteio, i: usize) -> Ponto2 {
+        let m = contorno.len();
+        let k = ((sorteio.proximo() * m as f64) as usize).min(m - 1);
+        let (Some(a), Some(b)) = (contorno.get(k), contorno.get((k + 1) % m)) else {
+            return Ponto2::novo(0.0, 0.0);
+        };
+        if i.is_multiple_of(11) {
+            return *a;
+        }
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comprimento = dx.hypot(dy);
+        let t = if i.is_multiple_of(7) {
+            0.5
+        } else {
+            sorteio.proximo()
+        };
+        let afasta = if i.is_multiple_of(7) {
+            0.0
+        } else {
+            4.0 * sorteio.proximo() - 2.0
+        };
+        Ponto2::novo(
+            a.x + t * dx - afasta * dy / comprimento,
+            a.y + t * dy + afasta * dx / comprimento,
+        )
+    }
+
+    /// Dois lançamentos têm a mesma geometria (comprimento, cotas, origem e eixos), dentro de `TOL_PROTOTIPO`.
+    fn iguais_lancamento(a: &Lancamento, b: &Lancamento) -> bool {
+        let perto_v = |p: [f64; 3], q: [f64; 3]| {
+            p.iter()
+                .zip(q.iter())
+                .all(|(x, y)| (x - y).abs() <= TOL_PROTOTIPO)
+        };
+        (a.comprimento_cm - b.comprimento_cm).abs() <= TOL_PROTOTIPO
+            && a.cotas.len() == b.cotas.len()
+            && a.cotas
+                .iter()
+                .zip(b.cotas.iter())
+                .all(|(x, y)| (x - y).abs() <= TOL_PROTOTIPO)
+            && perto_v(a.origem_m, b.origem_m)
+            && perto_v(a.eixo_x, b.eixo_x)
+            && perto_v(a.eixo_y, b.eixo_y)
+    }
+
+    /// Critério de aceite da âncora (Parte 3D3): para cada contorno, nos dois sentidos, com 240 cliques reais e os 4
+    /// formatos, os lados que a âncora escolhe são iguais aos do clique real (100%).
+    #[test]
+    fn ancora_escolhe_os_mesmos_lados_que_o_clique_real_nos_quatro_formatos() {
+        let contornos: Vec<(&str, Vec<Ponto2>)> = vec![
+            (
+                "retângulo",
+                pts(&[(0.0, 0.0), (400.0, 0.0), (400.0, 30.0), (0.0, 30.0)]),
+            ),
+            (
+                "quadrado",
+                pts(&[(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)]),
+            ),
+            (
+                "trapézio",
+                pts(&[(0.0, 0.0), (200.0, 0.0), (125.0, 40.0), (75.0, 40.0)]),
+            ),
+            ("triângulo", pts(&[(0.0, 0.0), (400.0, 0.0), (100.0, 40.0)])),
+            (
+                "viga L",
+                pts(&[
+                    (0.0, 0.0),
+                    (100.0, 0.0),
+                    (100.0, 12.0),
+                    (20.0, 12.0),
+                    (20.0, 60.0),
+                    (0.0, 60.0),
+                ]),
+            ),
+            (
+                "viga T",
+                pts(&[
+                    (40.0, 0.0),
+                    (60.0, 0.0),
+                    (60.0, 50.0),
+                    (100.0, 50.0),
+                    (100.0, 62.0),
+                    (0.0, 62.0),
+                    (0.0, 50.0),
+                    (40.0, 50.0),
+                ]),
+            ),
+        ];
+        let formatos = [
+            (Formato::Reta, FormatoClique::Reta),
+            (Formato::L, FormatoClique::L),
+            (Formato::U, FormatoClique::U),
+            (Formato::Estribo, FormatoClique::Estribo),
+        ];
+        let mut sorteio = Sorteio(7);
+        let mut conferidos = 0_usize;
+        for (nome, base) in &contornos {
+            let mut inverso = base.clone();
+            inverso.reverse();
+            for contorno in [base, &inverso] {
+                let mut deste = 0_usize;
+                for i in 0..240 {
+                    let clique = clique_real(contorno, &mut sorteio, i);
+                    let ancora = ancora_do_clique(contorno, clique).expect("âncora do clique");
+                    let vertice_do_clique =
+                        escolher_lados(contorno, clique, FormatoClique::Estribo)
+                            .expect("estribo do clique")
+                            .0;
+                    assert_eq!(ancora.vertice, vertice_do_clique, "{nome}");
+                    for (formato, fmt) in formatos {
+                        let e = escolhas(formato, (None, None), 5.0);
+                        let sintetico = clique_na_ancora(contorno, &ancora, &e)
+                            .expect("clique sintético da âncora");
+                        let pela_ancora =
+                            escolher_lados(contorno, sintetico, fmt).expect("lados pela âncora");
+                        let pelo_clique =
+                            escolher_lados(contorno, clique, fmt).expect("lados do clique");
+                        assert_eq!(
+                            pela_ancora, pelo_clique,
+                            "{nome}: clique ({}, {}), formato {fmt:?}",
+                            clique.x, clique.y
+                        );
+                        deste += 1;
+                    }
+                }
+                assert_eq!(deste, 240 * 4, "{nome}");
+                conferidos += deste;
+            }
+        }
+        assert_eq!(conferidos, 6 * 2 * 240 * 4);
+    }
+
+    #[test]
+    fn ancora_guarda_o_vertice_do_clique_e_o_sentido_do_contorno() {
+        let clique = Ponto2::novo(402.0, 15.0);
+        let anti = ancora_do_clique(&retangulo(), clique).expect("âncora");
+        assert!(anti.anti_horario);
+        // (400; 0) e (400; 30) estão à mesma distância do clique: empate vai para o menor índice.
+        assert_eq!(anti.vertice, 1);
+        let horo = ancora_do_clique(&retangulo_horario(), clique).expect("âncora horária");
+        assert!(!horo.anti_horario);
+        assert_eq!(horo.vertice, 2);
+    }
+
+    /// N1: o estribo de um trapézio (sapata) não muda o canto de partida na edição sem mudança.
+    #[test]
+    fn estribo_editado_no_trapezio_comeca_no_mesmo_canto() {
+        let sapata = pts(&[(0.0, 0.0), (200.0, 0.0), (125.0, 40.0), (75.0, 40.0)]);
+        let mut e = escolhas(Formato::Estribo, (None, None), 3.0);
+        e.bitola = Bitola::D5;
+        e.gancho_inicio = Some(AnguloGancho::G135);
+        let clique = [0.02, -0.005];
+        let lancado = lancar(&sapata, 0.0, clique, &e, None).expect("lançamento");
+        assert_eq!(lancado.ancora.vertice, 0);
+        let editado = lancar(&sapata, 0.0, clique, &e, Some(lancado.ancora)).expect("edição");
+        assert_eq!(editado.ancora, lancado.ancora);
+        assert!(iguais_lancamento(&lancado, &editado));
+    }
+
+    /// N26, N05 e N07: clique na metade do fim do lado. A edição mantém o sentido (L e Reta) e a âncora gravada.
+    #[test]
+    fn edicao_mantem_o_sentido_do_clique_na_metade_do_fim_do_lado() {
+        let r = retangulo();
+        let l = escolhas(Formato::L, (None, Some(20.0)), 5.0);
+        let lancado = lancar(&r, 0.0, [3.90, -0.01], &l, None).expect("L");
+        assert!(!lancado.ancora.perto_do_inicio);
+        assert!((lancado.comprimento_cm - 407.140486).abs() <= TOL_PROTOTIPO);
+        let editado =
+            lancar(&r, 0.0, [3.90, -0.01], &l, Some(lancado.ancora)).expect("edição de L");
+        assert_eq!(editado.ancora, lancado.ancora);
+        assert!(iguais_lancamento(&lancado, &editado));
+
+        let reta = escolhas(Formato::Reta, (None, None), 5.0);
+        let reta_lancada = lancar(&r, 0.0, [3.90, -0.01], &reta, None).expect("reta");
+        assert!(!reta_lancada.ancora.perto_do_inicio);
+        let reta_editada = lancar(&r, 0.0, [3.90, -0.01], &reta, Some(reta_lancada.ancora))
+            .expect("edição de reta");
+        assert!(iguais_lancamento(&reta_lancada, &reta_editada));
+    }
+
+    /// N04: a âncora no último lado (índice `vertices − 1`) dá a volta e vale na edição.
+    #[test]
+    fn ancora_no_ultimo_lado_da_a_volta_na_edicao() {
+        let r = retangulo();
+        let reta = escolhas(Formato::Reta, (None, None), 5.0);
+        let lancado = lancar(&r, 0.0, [0.0, 0.15], &reta, None).expect("reta no lado da esquerda");
+        assert_eq!(lancado.ancora.lado, 3);
+        let editado = lancar(&r, 0.0, [0.0, 0.15], &reta, Some(lancado.ancora))
+            .expect("edição no último lado");
+        assert!(iguais_lancamento(&lancado, &editado));
+    }
+
+    /// N02, N03 e N06: vértice repetido (no meio ou no fim) não muda a contagem da âncora: ela guarda a do contorno
+    /// limpo, e a edição com o mesmo contorno não dá «mudou de número de lados».
+    #[test]
+    fn contorno_com_vertice_repetido_guarda_a_contagem_limpa_e_edita_igual() {
+        let repetido = pts(&[
+            (0.0, 0.0),
+            (400.0, 0.0),
+            (400.0, 0.0),
+            (400.0, 30.0),
+            (0.0, 30.0),
+        ]);
+        let fechado_repetido = pts(&[
+            (0.0, 0.0),
+            (400.0, 0.0),
+            (400.0, 30.0),
+            (0.0, 30.0),
+            (0.0, 0.0),
+        ]);
+        let e = u_56_56(5.0);
+        for contorno in [&repetido, &fechado_repetido] {
+            let lancado = lancar(contorno, 0.0, [4.02, 0.15], &e, None).expect("lançamento");
+            assert_eq!(lancado.ancora.vertices, 4);
+            let editado = lancar(contorno, 0.0, [4.02, 0.15], &e, Some(lancado.ancora))
+                .expect("edição com vértice repetido");
+            assert!(iguais_lancamento(&lancado, &editado));
+            assert!((editado.comprimento_cm - 126.280972).abs() <= TOL_PROTOTIPO);
+        }
+    }
+
+    /// Contorno invertido (mesmo número de vértices, outro sentido) é erro com o prefixo do comando, sem mudar nada.
+    #[test]
+    fn contorno_invertido_da_o_erro_de_sentido() {
+        let e = u_56_56(5.0);
+        let lancado = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("lançamento");
+        assert_eq!(
+            lancar(
+                &retangulo_horario(),
+                0.0,
+                [4.02, 0.15],
+                &e,
+                Some(lancado.ancora)
+            )
+            .err()
+            .as_deref(),
+            Some(SENTIDO_MUDOU)
+        );
+        // Número de vértices diferente e sentido diferente: primeiro vale «mudou de número de lados».
+        let cinco = pts(&[
+            (0.0, 0.0),
+            (0.0, 30.0),
+            (200.0, 30.0),
+            (400.0, 30.0),
+            (400.0, 0.0),
+        ]);
+        assert_eq!(
+            lancar(&cinco, 0.0, [4.02, 0.15], &e, Some(lancado.ancora))
+                .err()
+                .as_deref(),
+            Some(LADOS_MUDOU)
+        );
+    }
+
+    /// Vértice guardado fora do contorno (contorno com menos vértices, mesmo número de lados por outra razão): mudou.
+    #[test]
+    fn vertice_guardado_fora_do_contorno_da_mudou() {
+        let e = escolhas(Formato::Estribo, (None, None), 5.0);
+        let com_vertice_9 = Ancora {
+            lado: 0,
+            perto_do_inicio: true,
+            vertices: 4,
+            vertice: 9,
+            anti_horario: true,
+        };
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some(com_vertice_9))
+                .err()
+                .as_deref(),
+            Some(LADOS_MUDOU)
+        );
+    }
+
+    /// Estribo com âncora usa o vértice guardado (não o clique sintético de um lado): igual a um clique no vértice.
+    #[test]
+    fn estribo_com_ancora_usa_o_vertice_guardado() {
+        let e = Escolhas {
+            gancho_inicio: Some(AnguloGancho::G135),
+            ..escolhas(Formato::Estribo, (None, None), 5.0)
+        };
+        let guardada = Ancora {
+            lado: 0,
+            perto_do_inicio: true,
+            vertices: 4,
+            vertice: 2,
+            anti_horario: true,
+        };
+        let pela_ancora =
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some(guardada)).expect("âncora");
+        let pelo_vertice =
+            lancar(&retangulo(), 0.0, [4.0, 0.3], &e, None).expect("clique no vértice");
+        assert_eq!(pelo_vertice.ancora.vertice, 2);
+        assert!(iguais_lancamento(&pela_ancora, &pelo_vertice));
     }
 }

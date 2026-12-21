@@ -3,13 +3,16 @@
 //! cada lançamento, para a edição reabrir a janela (Parte 3D2). Não é a receita: a receita está no registro
 //! ([`crate::conjunto_dwg`]). Uma linha `W|` por conjunto, com o mesmo id do registro.
 //!
-//! Formato da linha: `W|id|campos|alvo|ref|lados` (6 campos; a Parte 3D2 acrescentou `lados`).
+//! Formato da linha: `W|id|campos|alvo|ref|ancora` (6 campos; a Parte 3D2 acrescentou a âncora, com 5 itens).
 //! - `campos`: itens `chave=i:<índice>` (Choice) ou `chave=t:<texto>` (Text), separados por `;`, na ordem em que vieram.
 //!   Em chave e texto, `%`, `|`, `;`, `=` e as quebras de linha vão escritos como `%25`, `%7C`, `%3B`, `%3D`, `%0A`, `%0D`.
 //! - `alvo`: `P,x,y,z` (ponto de inserção) ou `L,<handle em hexadecimal>,x,y,z` (lado clicado e o ponto do clique).
 //! - `ref`: `-` ou `rx,ry,ax,ay,ux,uy,cota` (referência do corte vertical usada no lançamento).
-//! - `lados`: `-` (por cotas) ou `primeiro,n,0|1` (o 1º lado, o número de lados e o sentido escolhidos no clique).
-//!   Quem é `L` em `alvo` tem `lados`, e quem é `P` não tem.
+//! - `ancora`: `-` (por cotas) ou `lado,0|1,vertices,vertice,0|1` (a âncora da [`Ancora`]: o lado de referência, `1` se
+//!   o clique estava mais perto do vértice inicial do lado, o número de vértices do contorno limpo, o vértice mais perto
+//!   do clique e `1` se o contorno limpo é anti-horário, tudo no lançamento). Linha com a âncora de 3 itens (formato
+//!   antigo) é ilegível. Quem é `L` em `alvo` tem âncora, e quem é `P` não tem. A âncora não depende do formato: a
+//!   edição monta o clique sintético sobre o lado (ou no vértice) e escolhe os lados do formato de hoje.
 //!
 //! Todo número sai com `{}` (ida e volta exata) e é recusado se não for finito, nos dois sentidos.
 
@@ -42,20 +45,34 @@ pub(crate) enum Alvo {
     Lado { handle: Handle, clique: [f64; 3] },
 }
 
-/// Lados escolhidos no clique: o 1º lado, o número de lados e o sentido (`inverter`). Guardados para a edição usar os
-/// mesmos lados, mesmo que o contorno tenha mudado desde o lançamento.
-pub(crate) type LadosEscolhidos = (usize, usize, bool);
+/// Âncora do lançamento no contorno, medida no contorno limpo: o lado de referência (o mais perto do clique), se o
+/// clique estava mais perto do vértice inicial desse lado (`perto_do_inicio`), o número de vértices, o vértice mais
+/// perto do clique (início do estribo) e o sentido do contorno. Não guarda o formato nem os índices dos lados do
+/// formato: a edição refaz os lados do formato que está na janela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ancora {
+    /// Índice, no contorno limpo, do lado de referência.
+    pub lado: usize,
+    /// `true` se o clique estava mais perto de `V[lado]` que de `V[lado + 1]`.
+    pub perto_do_inicio: bool,
+    /// Número de vértices do contorno limpo no lançamento: se muda, a âncora não serve mais.
+    pub vertices: usize,
+    /// Índice, no contorno limpo, do vértice mais perto do clique: onde começa o estribo.
+    pub vertice: usize,
+    /// `true` se o contorno limpo era anti-horário no lançamento: se inverte, a âncora não serve mais.
+    pub anti_horario: bool,
+}
 
 /// Dados de um conjunto para a janela: o id do conjunto no registro, os campos, o alvo, a referência do corte
-/// vertical (quando o lançamento usou uma) e os lados (só no lançamento pelo contorno).
+/// vertical (quando o lançamento usou uma) e a âncora (só no lançamento pelo contorno).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DadosJanela {
     pub id: u32,
     pub campos: Vec<(String, CampoJanela)>,
     pub alvo: Alvo,
     pub referencia: Option<Referencia>,
-    /// `None` no lançamento por cotas; no contorno, os lados que o clique escolheu.
-    pub lados: Option<LadosEscolhidos>,
+    /// `None` no lançamento por cotas; no contorno, a âncora do clique.
+    pub ancora: Option<Ancora>,
 }
 
 /// Mensagem de dados ilegíveis, com o motivo entre parênteses.
@@ -213,33 +230,54 @@ fn escreve_referencia(referencia: Option<Referencia>) -> Result<String, String> 
     }
 }
 
-fn escreve_lados(lados: Option<LadosEscolhidos>) -> String {
-    match lados {
+fn escreve_ancora(ancora: Option<Ancora>) -> String {
+    match ancora {
         None => "-".to_owned(),
-        Some((primeiro, n, inverter)) => format!("{primeiro},{n},{}", u8::from(inverter)),
+        Some(a) => format!(
+            "{},{},{},{},{}",
+            a.lado,
+            u8::from(a.perto_do_inicio),
+            a.vertices,
+            a.vertice,
+            u8::from(a.anti_horario)
+        ),
     }
 }
 
-fn ler_lados(texto: &str) -> Result<Option<LadosEscolhidos>, String> {
+fn ler_ancora(texto: &str) -> Result<Option<Ancora>, String> {
     if texto == "-" {
         return Ok(None);
     }
     let partes: Vec<&str> = texto.split(',').collect();
-    let [primeiro, n, inverter] = partes.as_slice() else {
-        return Err(format!("lados com campos a mais ou a menos «{texto}»"));
+    let [lado, perto, vertices, vertice, anti] = partes.as_slice() else {
+        return Err(format!("âncora com campos a mais ou a menos «{texto}»"));
     };
-    let primeiro: usize = primeiro
+    let lado: usize = lado
         .parse()
-        .map_err(|_| format!("lado inicial inválido «{primeiro}»"))?;
-    let n: usize = n
-        .parse()
-        .map_err(|_| format!("número de lados inválido «{n}»"))?;
-    let inverter = match *inverter {
+        .map_err(|_| format!("lado da âncora inválido «{lado}»"))?;
+    let perto_do_inicio = match *perto {
         "0" => false,
         "1" => true,
-        outro => return Err(format!("sentido de lados inválido «{outro}»")),
+        outro => return Err(format!("sentido da âncora inválido «{outro}»")),
     };
-    Ok(Some((primeiro, n, inverter)))
+    let vertices: usize = vertices
+        .parse()
+        .map_err(|_| format!("número de vértices da âncora inválido «{vertices}»"))?;
+    let vertice: usize = vertice
+        .parse()
+        .map_err(|_| format!("vértice da âncora inválido «{vertice}»"))?;
+    let anti_horario = match *anti {
+        "0" => false,
+        "1" => true,
+        outro => return Err(format!("sentido do contorno da âncora inválido «{outro}»")),
+    };
+    Ok(Some(Ancora {
+        lado,
+        perto_do_inicio,
+        vertices,
+        vertice,
+        anti_horario,
+    }))
 }
 
 fn ler_referencia(texto: &str) -> Result<Option<Referencia>, String> {
@@ -275,18 +313,18 @@ impl DadosJanela {
             campos.join(";"),
             escreve_alvo(self.alvo)?,
             escreve_referencia(self.referencia)?,
-            escreve_lados(self.lados)
+            escreve_ancora(self.ancora)
         ))
     }
 
     /// Lê uma linha `W|…`. Campo a mais ou a menos, campo que não se lê e alvo ou referência desconhecidos são erro.
-    /// Lado clicado sem `lados`, ou `lados` com alvo por cotas, também são erro (linha que não bate com o lançamento).
+    /// Lado clicado sem `ancora`, ou `ancora` com alvo por cotas, também são erro (linha que não bate com o lançamento).
     ///
     /// # Errors
     /// `String` com o motivo.
     pub(crate) fn de_linha(linha: &str) -> Result<Self, String> {
         let partes: Vec<&str> = linha.split('|').collect();
-        let [w, id, campos, alvo, referencia, lados] = partes.as_slice() else {
+        let [w, id, campos, alvo, referencia, ancora] = partes.as_slice() else {
             return Err(format!("linha com {} campo(s) em vez de 6", partes.len()));
         };
         if *w != "W" {
@@ -302,10 +340,10 @@ impl DadosJanela {
                 .collect::<Result<Vec<_>, String>>()?
         };
         let alvo = ler_alvo(alvo)?;
-        let lados = ler_lados(lados)?;
-        match (alvo, lados) {
-            (Alvo::Lado { .. }, None) => return Err("lado clicado sem lados".to_owned()),
-            (Alvo::Ponto(_), Some(_)) => return Err("lados num alvo por cotas".to_owned()),
+        let ancora = ler_ancora(ancora)?;
+        match (alvo, ancora) {
+            (Alvo::Lado { .. }, None) => return Err("lado clicado sem âncora".to_owned()),
+            (Alvo::Ponto(_), Some(_)) => return Err("âncora num alvo por cotas".to_owned()),
             _ => {}
         }
         Ok(Self {
@@ -313,29 +351,34 @@ impl DadosJanela {
             campos,
             alvo,
             referencia: ler_referencia(referencia)?,
-            lados,
+            ancora,
         })
     }
 }
 
-/// Dados da janela do desenho. Sem o XRecord, é a lista vazia.
+/// Cabeçalho do XRecord: a primeira entrada é o esquema (código 70, versão 1). Sem ela, ou com outra versão, é erro.
+fn conferir_cabecalho(entradas: &[XRecordEntry]) -> Result<(), String> {
+    let Some(primeira) = entradas.first() else {
+        return Err(ilegivel("XRecord vazio"));
+    };
+    match (primeira.code, &primeira.value) {
+        (70, XRecordValue::Int16(VERSAO_ESQUEMA)) => Ok(()),
+        (70, XRecordValue::Int16(v)) => Err(format!(
+            "esquema dos dados da janela {v} desconhecido (esperado {VERSAO_ESQUEMA})"
+        )),
+        _ => Err(ilegivel("sem esquema (código 70)")),
+    }
+}
+
+/// Dados da janela do desenho, com leitura estrita: qualquer linha ilegível é erro. Sem o XRecord, é a lista vazia.
+/// A produção lê com [`ler_tolerante`]; esta fica para os testes.
+#[cfg(test)]
 pub(crate) fn ler(host: &dyn HostApi) -> Result<Vec<DadosJanela>, String> {
     let entradas = match host.read_xrecord(DICIONARIO, NOME_JANELA) {
         Err(_) => return Ok(Vec::new()),
         Ok(entradas) => entradas,
     };
-    let Some(primeira) = entradas.first() else {
-        return Err(ilegivel("XRecord vazio"));
-    };
-    match (primeira.code, &primeira.value) {
-        (70, XRecordValue::Int16(VERSAO_ESQUEMA)) => {}
-        (70, XRecordValue::Int16(v)) => {
-            return Err(format!(
-                "esquema dos dados da janela {v} desconhecido (esperado {VERSAO_ESQUEMA})"
-            ));
-        }
-        _ => return Err(ilegivel("sem esquema (código 70)")),
-    }
+    conferir_cabecalho(&entradas)?;
     let mut dados = Vec::with_capacity(entradas.len().saturating_sub(1));
     for entrada in entradas.iter().skip(1) {
         match &entrada.value {
@@ -346,6 +389,50 @@ pub(crate) fn ler(host: &dyn HostApi) -> Result<Vec<DadosJanela>, String> {
         }
     }
     Ok(dados)
+}
+
+/// Id da linha `W|id|…`, se ele se lê. Linha ilegível sem id legível fica sem id.
+fn id_da_linha(linha: &str) -> Option<u32> {
+    linha.split('|').nth(1).and_then(|id| id.parse().ok())
+}
+
+/// Leitura tolerante (Parte 3D, rodada 2): linhas ilegíveis são puladas. Devolve os dados legíveis e, para cada linha
+/// ilegível, o id dela (`None` se o id não se lê; entrada que não é texto também conta, sem id). Cabeçalho errado
+/// (XRecord vazio, sem esquema 1) continua erro.
+pub(crate) fn ler_tolerante_com_ids(
+    host: &dyn HostApi,
+) -> Result<(Vec<DadosJanela>, Vec<Option<u32>>), String> {
+    let entradas = match host.read_xrecord(DICIONARIO, NOME_JANELA) {
+        Err(_) => return Ok((Vec::new(), Vec::new())),
+        Ok(entradas) => entradas,
+    };
+    conferir_cabecalho(&entradas)?;
+    let mut dados = Vec::new();
+    let mut ilegiveis = Vec::new();
+    for entrada in entradas.iter().skip(1) {
+        match &entrada.value {
+            XRecordValue::String(linha) => match DadosJanela::de_linha(linha) {
+                Ok(lido) => dados.push(lido),
+                Err(_) => ilegiveis.push(id_da_linha(linha)),
+            },
+            _ => ilegiveis.push(None),
+        }
+    }
+    Ok((dados, ilegiveis))
+}
+
+/// Dados legíveis da janela e quantas linhas ilegíveis foram puladas.
+pub(crate) fn ler_tolerante(host: &dyn HostApi) -> Result<(Vec<DadosJanela>, usize), String> {
+    let (dados, ilegiveis) = ler_tolerante_com_ids(host)?;
+    Ok((dados, ilegiveis.len()))
+}
+
+/// Aviso de gravação com `k` linhas ilegíveis puladas: a gravação regrava as legíveis, e esses conjuntos perdem os
+/// dados da janela (não poderão ser editados).
+pub(crate) fn aviso_perdidos(comando: &str, k: usize) -> String {
+    format!(
+        "{comando}: aviso: {k} conjunto(s) perderam os dados da janela (linha ilegível) e não poderão ser editados"
+    )
 }
 
 /// Grava os dados da janela (cria o XRecord ou atualiza o que existe).
@@ -370,20 +457,31 @@ pub(crate) fn gravar(host: &mut dyn HostApi, dados: &[DadosJanela]) -> Result<()
         .map_err(|e| format!("não gravou os dados da janela: {e}"))
 }
 
-/// Lê os dados, tira os que não têm conjunto no registro, acrescenta o `novo` (se houver) e grava. Se o `novo` é de
-/// um id que já tinha linha (edição), a linha antiga sai: fica uma linha por id.
+/// Lê os dados (tolerante), tira os que não têm conjunto no registro, acrescenta o `novo` (se houver) e grava. Se o
+/// `novo` é de um id que já tinha linha (edição), a linha antiga sai: fica uma linha por id. Linhas ilegíveis saem
+/// (a gravação regrava só as legíveis). Devolve quantas linhas ilegíveis perderam os dados de verdade: as de conjunto
+/// que continua no registro, e as sem id legível. Linha ilegível de conjunto que já saiu do registro (apagado) não
+/// conta: não há conjunto que perca nada.
 pub(crate) fn atualizar(
     host: &mut dyn HostApi,
     registro: &RegistroConjuntos,
     novo: Option<DadosJanela>,
-) -> Result<(), String> {
-    let mut dados = ler(host)?;
+) -> Result<usize, String> {
+    let (mut dados, ilegiveis) = ler_tolerante_com_ids(host)?;
+    let perdidos = ilegiveis
+        .iter()
+        .filter(|id| match id {
+            Some(id) => registro.conjuntos.iter().any(|c| c.id == *id),
+            None => true,
+        })
+        .count();
     dados.retain(|d| registro.conjuntos.iter().any(|c| c.id == d.id));
     if let Some(novo) = &novo {
         dados.retain(|d| d.id != novo.id);
     }
     dados.extend(novo);
-    gravar(host, &dados)
+    gravar(host, &dados)?;
+    Ok(perdidos)
 }
 
 /// Campos da janela que o desenho guarda: os valores de `Choice` (índice) e de `Text`, em ordem alfabética da
@@ -436,10 +534,16 @@ mod testes {
         r
     }
 
-    /// Dados de exemplo: lados (0, 3, sem inverter) quando o alvo é um lado; nenhum quando é ponto.
+    /// Dados de exemplo: âncora (lado 0, perto do início, 4 vértices) quando o alvo é um lado; nenhuma quando é ponto.
     fn dados(id: u32, alvo: Alvo, referencia: Option<Referencia>) -> DadosJanela {
-        let lados = match alvo {
-            Alvo::Lado { .. } => Some((0, 3, false)),
+        let ancora = match alvo {
+            Alvo::Lado { .. } => Some(Ancora {
+                lado: 0,
+                perto_do_inicio: true,
+                vertices: 4,
+                vertice: 0,
+                anti_horario: true,
+            }),
             Alvo::Ponto(_) => None,
         };
         DadosJanela {
@@ -450,7 +554,7 @@ mod testes {
             ],
             alvo,
             referencia,
-            lados,
+            ancora,
         }
     }
 
@@ -477,7 +581,7 @@ mod testes {
             ],
             alvo: Alvo::Ponto([1.5, -0.25, 0.0]),
             referencia: None,
-            lados: None,
+            ancora: None,
         };
         let linha = d.para_linha().expect("linha");
         assert!(!linha.contains('\n') && !linha.contains('\r'), "{linha}");
@@ -500,7 +604,7 @@ mod testes {
             linha.contains("|L,ABCDEF,4.02,0.15,0.30000000000000004|"),
             "{linha}"
         );
-        assert!(linha.ends_with("|0,3,0"), "{linha}");
+        assert!(linha.ends_with("|0,1,4,0,1"), "{linha}");
         assert_eq!(DadosJanela::de_linha(&linha), Ok(d));
     }
 
@@ -511,16 +615,22 @@ mod testes {
             campos: Vec::new(),
             alvo: Alvo::Ponto([0.0, 0.0, 0.0]),
             referencia: None,
-            lados: None,
+            ancora: None,
         };
         assert_eq!(d.para_linha(), Ok("W|1||P,0,0,0|-|-".to_owned()));
         assert_eq!(DadosJanela::de_linha("W|1||P,0,0,0|-|-"), Ok(d));
     }
 
     #[test]
-    fn lados_com_sentido_invertido_vao_e_voltam() {
+    fn ancora_com_clique_mais_perto_do_fim_vai_e_volta() {
         let d = DadosJanela {
-            lados: Some((2, 3, true)),
+            ancora: Some(Ancora {
+                lado: 2,
+                perto_do_inicio: false,
+                vertices: 5,
+                vertice: 3,
+                anti_horario: false,
+            }),
             ..dados(
                 5,
                 Alvo::Lado {
@@ -531,7 +641,7 @@ mod testes {
             )
         };
         let linha = d.para_linha().expect("linha");
-        assert!(linha.ends_with("|2,3,1"), "{linha}");
+        assert!(linha.ends_with("|2,0,5,3,0"), "{linha}");
         assert_eq!(DadosJanela::de_linha(&linha), Ok(d));
     }
 
@@ -562,7 +672,7 @@ mod testes {
     #[test]
     fn linhas_que_nao_se_leem_viram_erro() {
         assert!(DadosJanela::de_linha("W|1|a=i:1|P,0,0,0|-|-").is_ok());
-        assert!(DadosJanela::de_linha("W|1|a=i:1|L,1,0,0,0|-|0,1,0").is_ok());
+        assert!(DadosJanela::de_linha("W|1|a=i:1|L,1,0,0,0|-|0,1,4,0,1").is_ok());
         assert_eq!(
             DadosJanela::de_linha("W|1|a=i:1|P,0,0,0").err().as_deref(),
             Some("linha com 4 campo(s) em vez de 6")
@@ -582,15 +692,22 @@ mod testes {
             "X|1|a=i:1|P,0,0,0|-|-",
             "W|x|a=i:1|P,0,0,0|-|-",
             "W|1|sem_igual|P,0,0,0|-|-",
-            // Lados: campos a mais ou a menos, número que não se lê, sentido que não é 0 nem 1.
+            // Âncora: campos a mais ou a menos, número que não se lê, sentido que não é 0 nem 1.
             "W|1|a=i:1|P,0,0,0|-|1,2",
             "W|1|a=i:1|P,0,0,0|-|1,2,0,9",
-            "W|1|a=i:1|P,0,0,0|-|x,2,0",
-            "W|1|a=i:1|P,0,0,0|-|1,y,0",
-            "W|1|a=i:1|P,0,0,0|-|1,2,2",
-            // Lado clicado sem lados, e lados num alvo por cotas.
+            "W|1|a=i:1|P,0,0,0|-|1,2,0,9,0,0",
+            "W|1|a=i:1|P,0,0,0|-|x,2,0,0,0",
+            "W|1|a=i:1|P,0,0,0|-|1,y,0,0,0",
+            "W|1|a=i:1|P,0,0,0|-|1,2,2,0,0",
+            "W|1|a=i:1|L,1,0,0,0|-|1,1,x,0,0",
+            "W|1|a=i:1|L,1,0,0,0|-|1,1,-2,0,0",
+            // Formato antigo de 3 itens (nunca publicado): ilegível.
+            "W|1|a=i:1|L,1,0,0,0|-|1,1,2",
+            "W|1|a=i:1|L,1,0,0,0|-|1,1,2,x,0",
+            "W|1|a=i:1|L,1,0,0,0|-|1,1,2,0,2",
+            // Lado clicado sem âncora, e âncora num alvo por cotas.
             "W|1|a=i:1|L,1,0,0,0|-|-",
-            "W|1|a=i:1|P,0,0,0|-|0,1,0",
+            "W|1|a=i:1|P,0,0,0|-|0,1,4,0,1",
         ] {
             assert!(DadosJanela::de_linha(ruim).is_err(), "{ruim}");
         }
@@ -760,5 +877,162 @@ mod testes {
         atualizar(&mut host, &registro_com(1), None).expect("atualizar sem novo");
         let ids: Vec<u32> = ler(&host).expect("ler").iter().map(|d| d.id).collect();
         assert_eq!(ids, vec![1]);
+    }
+
+    /// XRecord com esquema 1 e as linhas de texto dadas.
+    fn xrecord_com(linhas: &[&str]) -> Vec<XRecordEntry> {
+        let mut entradas = vec![XRecordEntry::int16(70, 1)];
+        entradas.extend(
+            linhas
+                .iter()
+                .map(|l| XRecordEntry::string(1, (*l).to_owned())),
+        );
+        entradas
+    }
+
+    #[test]
+    fn ler_tolerante_pula_a_linha_ruim_no_meio_e_conta() {
+        let mut host = FakeHost::default();
+        let ok1 = dados(1, Alvo::Ponto([0.0, 0.0, 0.0]), None);
+        let ok3 = dados(3, Alvo::Ponto([1.0, 0.0, 0.0]), None);
+        let l1 = ok1.para_linha().expect("linha 1");
+        let l3 = ok3.para_linha().expect("linha 3");
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            xrecord_com(&[&l1, "W|2|a=i:1|X,0,0,0|-|-", &l3]),
+        );
+        assert_eq!(ler_tolerante(&host), Ok((vec![ok1, ok3], 1)));
+        assert_eq!(
+            ler_tolerante_com_ids(&host).map(|(_, ids)| ids),
+            Ok(vec![Some(2)])
+        );
+        // A leitura estrita (só dos testes) continua recusando o desenho com linha ruim.
+        assert!(ler(&host).is_err());
+    }
+
+    #[test]
+    fn linha_sem_id_legivel_fica_sem_id_e_conta() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            xrecord_com(&["W|x|lixo", "pedaço solto"]),
+        );
+        assert_eq!(ler_tolerante(&host), Ok((Vec::new(), 2)));
+        assert_eq!(
+            ler_tolerante_com_ids(&host),
+            Ok((Vec::new(), vec![None, None]))
+        );
+    }
+
+    #[test]
+    fn cabecalho_ruim_continua_erro_na_leitura_tolerante() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(NOME_JANELA.to_owned(), Vec::new());
+        assert!(ler_tolerante(&host).unwrap_err().contains("XRecord vazio"));
+        host.xrecords
+            .insert(NOME_JANELA.to_owned(), vec![XRecordEntry::int16(70, 2)]);
+        assert_eq!(
+            ler_tolerante(&host),
+            Err("esquema dos dados da janela 2 desconhecido (esperado 1)".to_owned())
+        );
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![XRecordEntry::string(1, "W|1||P,0,0,0|-".to_owned())],
+        );
+        assert!(ler_tolerante(&host).unwrap_err().contains("sem esquema"));
+    }
+
+    #[test]
+    fn atualizar_regrava_as_legiveis_tira_a_ruim_e_devolve_quantas_saiu() {
+        let mut host = FakeHost::default();
+        let ok1 = dados(1, Alvo::Ponto([0.0, 0.0, 0.0]), None);
+        let l1 = ok1.para_linha().expect("linha");
+        host.xrecords
+            .insert(NOME_JANELA.to_owned(), xrecord_com(&[&l1, "W|2|lixo"]));
+        let novo = dados(3, Alvo::Ponto([2.0, 0.0, 0.0]), None);
+        let perdidos =
+            atualizar(&mut host, &registro_com(3), Some(novo.clone())).expect("atualizar");
+        assert_eq!(perdidos, 1);
+        assert_eq!(ler(&host), Ok(vec![ok1, novo]));
+    }
+
+    #[test]
+    fn aviso_de_linhas_perdidas_diz_quantas_e_o_que_fica() {
+        assert_eq!(
+            aviso_perdidos("TRS_BARRA", 2),
+            "TRS_BARRA: aviso: 2 conjunto(s) perderam os dados da janela (linha ilegível) e não poderão ser editados"
+        );
+    }
+
+    #[test]
+    fn ancora_com_campos_que_nao_se_leem_e_recusada_e_a_ida_e_volta_e_exata() {
+        let a = Ancora {
+            lado: 3,
+            perto_do_inicio: true,
+            vertices: 7,
+            vertice: 2,
+            anti_horario: true,
+        };
+        assert_eq!(escreve_ancora(Some(a)), "3,1,7,2,1");
+        assert_eq!(ler_ancora("3,1,7,2,1"), Ok(Some(a)));
+        assert_eq!(ler_ancora("-"), Ok(None));
+        assert!(ler_ancora("3,1").is_err());
+        // Formato antigo (3 itens, sem vértice nem sentido): ilegível.
+        assert!(ler_ancora("3,1,7").is_err());
+        assert!(ler_ancora("x,1,7,2,1").is_err());
+        assert!(ler_ancora("3,2,7,2,1").is_err());
+        assert!(ler_ancora("3,1,x,2,1").is_err());
+        assert!(ler_ancora("3,1,7,x,1").is_err());
+        assert!(ler_ancora("3,1,7,2,2").is_err());
+        assert!(ler_ancora("3,1,7,2,1,9").is_err());
+        // Os dois sentidos trocados entre si: cada um vai para o seu campo.
+        let cruzada = Ancora {
+            lado: 0,
+            perto_do_inicio: true,
+            vertices: 4,
+            vertice: 0,
+            anti_horario: false,
+        };
+        assert_eq!(escreve_ancora(Some(cruzada)), "0,1,4,0,0");
+        assert_eq!(ler_ancora("0,1,4,0,0"), Ok(Some(cruzada)));
+        let cruzada_2 = Ancora {
+            perto_do_inicio: false,
+            anti_horario: true,
+            ..cruzada
+        };
+        assert_eq!(escreve_ancora(Some(cruzada_2)), "0,0,4,0,1");
+        assert_eq!(ler_ancora("0,0,4,0,1"), Ok(Some(cruzada_2)));
+    }
+
+    #[test]
+    fn ler_tolerante_conta_entrada_que_nao_e_texto() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![XRecordEntry::int16(70, 1), XRecordEntry::int16(1, 5)],
+        );
+        let (dados, ilegiveis) = ler_tolerante_com_ids(&host).expect("leitura");
+        assert!(dados.is_empty());
+        assert_eq!(ilegiveis, vec![None]);
+    }
+
+    #[test]
+    fn atualizar_conta_so_a_ilegivel_de_conjunto_que_fica_no_registro() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            xrecord_com(&["W|2|lixo", "W|5|lixo", "pedaço solto"]),
+        );
+        // Registro com os conjuntos 1 a 3: a do 2 fica e conta; a do 5 já saiu do registro e não conta; a sem id
+        // legível conta (não dá para saber de que conjunto é).
+        let perdidos = atualizar(&mut host, &registro_com(3), None).expect("atualizar");
+        assert_eq!(perdidos, 2);
+        // Registro vazio (o conjunto 2 foi apagado): a linha dele não conta, e a sem id legível ainda conta.
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            xrecord_com(&["W|2|lixo", "pedaço solto"]),
+        );
+        let depois = atualizar(&mut host, &registro_com(0), None).expect("atualizar");
+        assert_eq!(depois, 1);
     }
 }

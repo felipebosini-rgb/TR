@@ -63,11 +63,14 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   ``Polyline3D`` CONJUNTO, z de 0,05625 a 2,94375, y do 1º e do último vértice em {0,05625; 0,24375}. Um undo volta às
   18. Com a camada ARM_12.5 travada (``LAYER LOCK``), a sincronização diz «0 conjunto(s) redesenhado(s), 0 barra(s); 1
   conjunto(s) não redesenhado(s)» e as 18 ficam com os mesmos handles.
-- A14 (Parte 3B3, ``TRS_CONJUNTOEDITAR``): num desenho novo, o contorno e a U do A10 (21 barras). Cada
+- A14 (Parte 3D2, ``TRS_CONJUNTOEDITAR``): num desenho novo, o contorno e a U do A10 (21 barras). Cada
   edição abre a janela «TRSul: editar conjunto N1» pelo clique numa barra e muda só o campo dito: espaçamento 10
   (30 barras em ARM_12.5, passo 0,0995689655, pontas em x 3,39); bitola Ø10 (30 em ARM_10.0, z de 0,055 a 2,945);
   vértices 1 e 2 movidos a x 5 e edição sem mudança (pontas em x 4,39); undo volta às pontas em 3,39; a lista
-  mostra N1, Ø10 e 30; clique na polilinha do contorno: «não é barra de conjunto», nada muda.
+  mostra N1, Ø10 e 30; clique na polilinha do contorno: «não é barra de conjunto», nada muda. i) (Parte 3D3): num
+  desenho novo, estribo num trapézio (0; 0) (1,2; 0) (0,9; 0,6) (0,3; 0,6), Ø10, gancho do início 135°, cobrimento 3,
+  sem peça, clique (0,32; 0,61): edição sem mudança dá os mesmos vértices (1e-6) e o mesmo «C = …»; cobrimento 4 e
+  de volta a 3 dão de novo os vértices do lançamento.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -1337,19 +1340,22 @@ def perto_ponto(p: list[float], q: list[float]) -> bool:
 
 
 def passa_no_contorno(base: Base, pontos: list[tuple[float, float]],
-                      elevacao: float) -> tuple[str, list[str], list[dict]]:
+                      elevacao: float, campos: list[str] | None = None,
+                      clique: list[float] | None = None) -> tuple[str, list[str], list[dict]]:
     """Uma passada de ``TRS_BARRA`` no modo «No contorno» sobre uma polilinha fechada criada aqui, com o clique no
-    lado (4,02; 0,15). Devolve a mensagem final do comando, as linhas novas do history e as barras CONJUNTO."""
+    lado (4,02; 0,15, ou ``clique``). ``campos`` são os da janela (padrão: a U da A10). Devolve a mensagem final do
+    comando, as linhas novas do history e as barras CONJUNTO."""
     h = cria_polilinha(base, pontos, elevacao)
     antes = historico(base)
     abre_comando(base, COMANDO_BARRA)
     if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
         raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s")
-    for campo in CAMPOS_U_CONTORNO:
+    for campo in (CAMPOS_U_CONTORNO if campos is None else campos):
         acao(base, campo)
     acao(base, "submit")
     time.sleep(0.5)  # o passo do clique entra depois do submit
-    entrada_comando(base, f"clique no lado (polilinha {h})", kind="entity", handle=h, point=CLIQUE_A10)
+    entrada_comando(base, f"clique no lado (polilinha {h})", kind="entity", handle=h,
+                    point=CLIQUE_A10 if clique is None else clique)
     final = espera_texto(base, antes, ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou",
                                        "não cabe", "cotas inválidas", "não serve", "não existe mais",
                                        "não é uma polilinha", "com arco", "alinhados", "fora da faixa",
@@ -1527,6 +1533,7 @@ CAMPOS_MESMA_A12 = ["modo=0", "plano=2", "formato=0", "aco=0", "bitola=4", "a=",
                     "gancho_fim=0", "cobrimento=5", "peca=", "espacamento=15", "quantidade="]
 CLIQUE_MESMA_A12 = [102.0, 49.98, 0.0]
 N_BARRAS_A12 = 21
+TEXTO_SEM_REFERENCIA_A12 = "este desenho ainda não tem referência de corte vertical"
 VERTICES_CORTE_A12 = 22
 Y_BARRAS_A12 = 7000003.39
 Z_BARRAS_A12 = (102.55625, 102.74375)
@@ -1534,7 +1541,7 @@ X_MENOR_A12, X_MAIOR_A12, PASSO_X_A12 = 649997.05625, 649999.94375, 0.144375
 RETA_MESMA_A12 = [[650000.0, 7000000.05, 102.55625], [650000.0, 7000003.95, 102.55625]]
 TEXTO_CORTE_A12 = "C = 126,28 cm"
 TRECHOS_FIM_A12 = ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou", "pedido incompleto",
-                   "não cabe", "coincidem", "ponto de referência inválido", "ainda não há referência", "cotas inválidas",
+                   "não cabe", "coincidem", "ponto de referência inválido", "ainda não tem referência", "cotas inválidas",
                    "não existe mais", "não serve", "não é uma polilinha", "com arco", "alinhados", "fora da faixa",
                    "cobrimento tem de")
 
@@ -1627,8 +1634,26 @@ def a12(base: Base, tmp: Path, ctx: dict) -> str:
     if not ((perto_ponto(p[0], RETA_MESMA_A12[0]) and perto_ponto(p[1], RETA_MESMA_A12[1]))
             or (perto_ponto(p[0], RETA_MESMA_A12[1]) and perto_ponto(p[1], RETA_MESMA_A12[0]))):
         raise Falha(f"Reta com extremos {p} (esperados {RETA_MESMA_A12}, em qualquer ordem)")
+    # 3ª (item 2 da rodada 2): «mesma referência» num desenho sem referência de corte vertical. O erro sai no passo de
+    # inserção, antes do clique, e nada é criado.
+    novo(base)
+    cria_polilinha(base, PONTOS_CONTORNO_A10, 0.0)
+    antes = historico(base)
+    abre_comando(base, COMANDO_BARRA)
+    if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s (3ª passada)")
+    for campo in CAMPOS_MESMA_A12:
+        acao(base, campo)
+    # O erro do passo de inserção vem na resposta do ``submit`` (fato F8: ``ok`` falso e o texto em ``error``).
+    sem_referencia = submete_e_devolve_erro(base, "plano 2 sem referência")
+    fecha_janela_se_aberta(base)
+    if TEXTO_SEM_REFERENCIA_A12 not in sem_referencia:
+        raise Falha(f"desenho sem referência: resposta sem «{TEXTO_SEM_REFERENCIA_A12}»: {sem_referencia[:300]}")
+    if conjunto_no_desenho(base):
+        raise Falha("desenho sem referência criou barras")
     return (f"1ª: {resumo}; 2ª («mesma referência»): «{final2}», Reta de {p[0]} a {p[1]}, "
-            f"{len(barras)} Polyline3D CONJUNTO no desenho")
+            f"{len(barras)} Polyline3D CONJUNTO no desenho; 3ª (desenho sem referência): «{sem_referencia}», "
+            f"nenhuma barra")
 
 
 # ───────────── A13 (Parte 3D1): TRS_CONJUNTOSINCRONIZAR refaz o conjunto que a edição do desenho desfez ─────────────
@@ -1741,7 +1766,7 @@ def a13(base: Base, tmp: Path, ctx: dict) -> str:
             f"{len(depois)} barras intactas (mesmos handles)")
 
 
-# ───────────── A14 (Parte 3B3): TRS_CONJUNTOEDITAR muda a barra na janela e refaz o conjunto no lugar ─────────────
+# ───────────── A14 (Parte 3D2): TRS_CONJUNTOEDITAR muda a barra na janela e refaz o conjunto no lugar ─────────────
 COMANDO_EDITAR = "TRS_CONJUNTOEDITAR"
 TITULO_EDITAR_N1 = "TRSul: editar conjunto N1"
 CAMADA_12_A14 = "ARM_12.5"
@@ -1788,7 +1813,20 @@ def primeira_barra_a14(base: Base) -> str:
     return str(barras[0].get("handle"))
 
 
-def edita_barra_a14(base: Base, rotulo: str, handle: str, campos: list[str]) -> str:
+def submete_e_devolve_erro(base: Base, rotulo: str) -> str:
+    """``submit`` de uma janela cujo erro é o esperado: a resposta vem com ``ok`` falso e o texto em ``error``
+    (fato F8). Devolve esse texto, sem levantar falha."""
+    req: dict = {"op": "action", "name": "plugin_dialog", "value": "submit", "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"action submit ({rotulo})", req, envelope=True)
+    if resposta.get("ok") is True:
+        raise Falha(f"{rotulo}: o submit foi aceito, e a janela deveria recusar: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return str(resposta.get("error") or "")
+
+
+def edita_barra_a14(base: Base, rotulo: str, handle: str, campos: list[str], erro_esperado: str | None = None) -> str:
     """Uma edição de ``TRS_CONJUNTOEDITAR``: o comando, o clique numa barra do conjunto, a janela «editar conjunto
     N1», os campos dados (só esses), ``submit``. Devolve a linha de resultado do history."""
     antes = historico(base)
@@ -1800,6 +1838,12 @@ def edita_barra_a14(base: Base, rotulo: str, handle: str, campos: list[str]) -> 
         raise Falha(f"a janela «{TITULO_EDITAR_N1}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
     for campo in campos:
         acao(base, campo)
+    if erro_esperado is not None:
+        erro = submete_e_devolve_erro(base, rotulo)
+        fecha_janela_se_aberta(base)
+        if erro_esperado not in erro:
+            raise Falha(f"{rotulo}: erro sem «{erro_esperado}»: {erro[:300]}")
+        return erro
     acao(base, "submit")
     msg = espera_texto(base, antes, TRECHOS_EDITAR_A14, PRAZO_PADRAO)
     fecha_janela_se_aberta(base)
@@ -1833,8 +1877,98 @@ def confere_edicao_a14(rotulo: str, msg: str, barras: list[dict], camada: str, z
     return f"{rotulo}: N1, {len(barras)} barras em {camada}, passo {passo}, pontas em x {x_pontas}"
 
 
+CAMPOS_L_A14 = ["modo=0", "formato=1", "aco=0", "bitola=3", "a=", "b=20", "c=56", "gancho_inicio=0", "gancho_fim=0",
+                "cobrimento=5", "peca=3", "espacamento=10", "quantidade="]  # a L da f), num desenho novo
+CAMPOS_L_EDITADA_A14 = ["formato=1", "a=", "b=20"]  # só o que a f) muda na janela do conjunto
+CAMPOS_U_VOLTA_A14 = ["formato=2", "a=56", "b=", "c=56"]  # a g): volta a U (a e c = 56)
+TEXTO_L_A14 = "N1, 30 × L"
+# i) (Parte 3D3): estribo num trapézio, o caso em que o canto de partida mudava na edição sem mudança (N1).
+PONTOS_TRAPEZIO_A14 = [(0.0, 0.0), (1.2, 0.0), (0.9, 0.6), (0.3, 0.6)]
+CLIQUE_TRAPEZIO_A14 = [0.32, 0.61, 0.0]
+# Formato Estribo (índice 3), CA-50, Ø10 (índice 3), gancho do início 135° (índice 2), cobrimento 3, sem peça.
+CAMPOS_ESTRIBO_TRAPEZIO_A14 = ["modo=0", "formato=3", "aco=0", "bitola=3", "a=", "b=", "c=", "gancho_inicio=2",
+                               "gancho_fim=0", "cobrimento=3", "peca=", "espacamento=", "quantidade="]
+PADRAO_C_A14 = re.compile(r"C = [0-9.,]+ cm")
+
+
+def cotas_da_mensagem(msg: str) -> str:
+    """O trecho «cotas …» da mensagem de uma passada ou de uma edição, sem a unidade."""
+    if "cotas " not in msg:
+        raise Falha(f"mensagem sem «cotas»: {msg[:300]}")
+    return msg.split("cotas ", 1)[1].split(" cm", 1)[0]
+
+
+def compara_conjuntos_a14(rotulo: str, barras_a: list[dict], barras_b: list[dict]) -> int:
+    """As barras de dois conjuntos são as mesmas, vértice a vértice, em 1e-6 (ordenadas por z e por y)."""
+    def ordem(barras: list[dict]) -> list[list[list[float]]]:
+        return [vertices_de(b) for b in sorted(barras, key=lambda b: (vertices_de(b)[0][2], vertices_de(b)[0][1]))]
+    va, vb = ordem(barras_a), ordem(barras_b)
+    if len(va) != len(vb):
+        raise Falha(f"{rotulo}: {len(va)} barras contra {len(vb)} do lançamento novo")
+    for ba, bb in zip(va, vb):
+        if len(ba) != len(bb):
+            raise Falha(f"{rotulo}: barra com {len(ba)} vértices contra {len(bb)}")
+        for p, q in zip(ba, bb):
+            if any(abs(x - y) > 1e-6 for x, y in zip(p, q)):
+                raise Falha(f"{rotulo}: vértice {p} da edição contra {q} do lançamento novo")
+    return len(va)
+
+
+def acrescenta_vertice_a14(base: Base, h_poli: str) -> None:
+    """Acrescenta um vértice no meio do 1º lado (2; 0), colinear: ``set_properties`` com ``/vertices`` e a lista
+    inteira (fato F7 da revisão 3CD). O handle não muda."""
+    poli = next((e for e in entidades_do_tipo(base, "LwPolyline") if str(e.get("handle")) == h_poli), None)
+    if poli is None:
+        raise Falha("a polilinha do contorno não está no desenho")
+    # A lista certa é a dos vértices em forma de dicionário com ``location`` (a mesma que ``/vertices/{i}/location/x``
+    # altera em ``muda_vertice_a14``); há outras listas ``vertices`` no JSON da entidade.
+    vertices = next((lista for lista in acha_listas(poli, "vertices")
+                     if len(lista) >= 2 and all(isinstance(v, dict) and "location" in v for v in lista)), None)
+    if vertices is None:
+        raise Falha(f"polilinha sem lista de vértices legível: {json.dumps(poli, ensure_ascii=False)[:300]}")
+    meio = json.loads(json.dumps(vertices[0]))
+    meio["location"]["x"], meio["location"]["y"], meio["bulge"] = 2.0, 0.0, 0.0
+    nova = [vertices[0], meio] + vertices[1:]
+    req: dict = {"op": "set_properties", "collection": "entities", "handle": h_poli,
+                 "updates": [{"path": "/vertices", "value": nova}], "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("set_properties /vertices (vértice a mais)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Falha(f"set_properties de /vertices recusado: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+
+
+def a14_estribo_trapezio(base: Base) -> str:
+    """A14 i) (Parte 3D3): num desenho novo, estribo num trapézio (0; 0) (1,2; 0) (0,9; 0,6) (0,3; 0,6), Ø10, gancho do
+    início 135°, cobrimento 3, sem peça, clique (0,32; 0,61). Guarda as barras e o «C = …» do lançamento. Edição sem
+    mudar nada: as barras são iguais (1e-6) e o mesmo «C = …». Edição que muda só o cobrimento para 4, e depois de volta
+    para 3: de novo iguais ao lançamento."""
+    novo(base)
+    final, _, barras = passa_no_contorno(base, PONTOS_TRAPEZIO_A14, 0.0, CAMPOS_ESTRIBO_TRAPEZIO_A14,
+                                         clique=CLIQUE_TRAPEZIO_A14)
+    if "TRS_BARRA: N" not in final or not PADRAO_C_A14.search(final):
+        raise Falha(f"i): mensagem do lançamento sem N e «C = …»: {final[:300]}")
+    if len(barras) != 1:
+        raise Falha(f"i): {len(barras)} barras no lançamento (esperada 1: sem peça)")
+    c_lancado = PADRAO_C_A14.search(final).group(0)
+    msg_0 = edita_barra_a14(base, "i: sem mudar nada", primeira_barra_a14(base), [])
+    if c_lancado not in msg_0:
+        raise Falha(f"i): edição sem mudança sem «{c_lancado}»: {msg_0[:300]}")
+    compara_conjuntos_a14("i: sem mudar nada", conjunto_no_desenho(base), barras)
+    edita_barra_a14(base, "i: cobrimento 4", primeira_barra_a14(base), ["cobrimento=4"])
+    if len(conjunto_no_desenho(base)) != 1:
+        raise Falha("i): a edição com cobrimento 4 não deixou uma barra")
+    msg_3 = edita_barra_a14(base, "i: cobrimento volta a 3", primeira_barra_a14(base), ["cobrimento=3"])
+    if c_lancado not in msg_3:
+        raise Falha(f"i): edição de volta a 3 sem «{c_lancado}»: {msg_3[:300]}")
+    compara_conjuntos_a14("i: cobrimento de volta a 3", conjunto_no_desenho(base), barras)
+    return (f"i) estribo no trapézio: {len(barras)} barra; vértices iguais ao lançamento (1e-6) sem mudança e depois "
+            f"de cobrimento 4 e volta a 3; «{c_lancado}» em todas as mensagens")
+
+
 def a14(base: Base, tmp: Path, ctx: dict) -> str:
-    """A14 (Parte 3B3): ``TRS_CONJUNTOEDITAR`` sobre o contorno e a U do A10 (21 barras, N1), num desenho novo.
+    """A14 (Parte 3D2): ``TRS_CONJUNTOEDITAR`` sobre o contorno e a U do A10 (21 barras, N1), num desenho novo.
     a) ``espacamento=10`` (só esse campo): 30 barras em ARM_12.5, passo 0,0995689655, pontas em x 3,39. A janela veio
     com os valores do lançamento. b) bitola Ø10 (índice 3): 30 barras em ARM_10.0, z de 0,055 a 2,945. c) vértices
     1 e 2 da polilinha movidos de x 4 para 5 e edição sem mudar nada: pontas em x 4,39. d) undo uma vez: pontas em
@@ -1873,6 +2007,36 @@ def a14(base: Base, tmp: Path, ctx: dict) -> str:
     if linha is None:
         raise Falha(f"quadro sem N1, Ø10 e 30 na mesma linha em ordem de x (textos: {pares[:20]})")
 
+    # As vértices 1 e 2 voltam a x 4 (a c os moveu a x 5, e o undo só desfez as barras): f) e g) são sobre o contorno
+    # original, como no briefing.
+    for indice in VERTICES_A_MOVER_A14:
+        muda_vertice_a14(base, h_poli, indice, 4.0)
+    # f) formato L (a vazio, b = 20) sobre o lado direito (x 4): a barra de 2 lados. O clique original (4,02; 0,15)
+    # está à mesma distância das duas pontas do lado, então perto_do_inicio sai verdadeiro. O resultado é conferido
+    # depois, contra um lançamento novo de L com o mesmo clique num desenho novo (passo abaixo).
+    msg_f = edita_barra_a14(base, "f: formato L, a vazio, b 20", primeira_barra_a14(base), CAMPOS_L_EDITADA_A14)
+    if f"TRS_CONJUNTOEDITAR: {TEXTO_L_A14}" not in msg_f or f"{N_BARRAS_A14}" not in msg_f:
+        raise Falha(f"f): mensagem sem «{TEXTO_L_A14}»: {msg_f[:300]}")
+    barras_f = conjunto_no_desenho(base)
+    if len(barras_f) != N_BARRAS_A14 or any(b.get("layer") != CAMADA_10_A14 for b in barras_f):
+        raise Falha(f"f): {len(barras_f)} barras em camadas {sorted({str(b.get('layer')) for b in barras_f})}")
+
+    # g) volta a U: as pontas voltam a x 3,39 (o mesmo resultado de d)
+    msg_g = edita_barra_a14(base, "g: volta a U", primeira_barra_a14(base), CAMPOS_U_VOLTA_A14)
+    resumo_g = confere_edicao_a14("g", msg_g, conjunto_no_desenho(base), CAMADA_10_A14, Z_10_A14, PASSO_10_A14,
+                                  X_PONTAS_A14, Y_10_A14)
+
+    # h) vértice acrescentado no meio de um lado: a edição recusa (mesmo erro de lados mudou), e nada muda
+    poli_h = entidades_do_tipo(base, "LwPolyline")
+    h_poli_h = str(poli_h[0].get("handle")) if poli_h else ""
+    acrescenta_vertice_a14(base, h_poli_h)
+    antes_h = sorted(str(b.get("handle")) for b in conjunto_no_desenho(base))
+    msg_h = edita_barra_a14(base, "h: vértice a mais", primeira_barra_a14(base), [],
+                            erro_esperado="o contorno mudou de número de lados")
+    if sorted(str(b.get("handle")) for b in conjunto_no_desenho(base)) != antes_h:
+        raise Falha("h): a edição recusada mexeu nas barras")
+    resumo_h = f"h: vértice a mais → «{msg_h}», barras intactas"
+
     antes_clique = sorted(str(b.get("handle")) for b in conjunto_no_desenho(base))
     abre_comando(base, COMANDO_EDITAR)
     time.sleep(0.5)
@@ -1891,8 +2055,19 @@ def a14(base: Base, tmp: Path, ctx: dict) -> str:
     depois_clique = sorted(str(b.get("handle")) for b in conjunto_no_desenho(base))
     if depois_clique != antes_clique:
         raise Falha("o clique na polilinha mudou as barras do conjunto")
-    return (f"{resumo_a}; {resumo_b}; {resumo_c}; {resumo_d}; lista: «{linha}»; "
-            f"clique no contorno: «{msg_e}», barras intactas")
+    # f) contra o lançamento novo de L com o mesmo clique, num desenho novo com o mesmo contorno
+    novo(base)
+    final_novo, _, barras_novo = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0, CAMPOS_L_A14)
+    if f"{TEXTO_L_A14}" not in final_novo:
+        raise Falha(f"lançamento novo de L sem «{TEXTO_L_A14}»: {final_novo[:300]}")
+    n_iguais = compara_conjuntos_a14("f", barras_f, barras_novo)
+    if cotas_da_mensagem(msg_f) != cotas_da_mensagem(final_novo):
+        raise Falha(f"f): cotas «{cotas_da_mensagem(msg_f)}» contra «{cotas_da_mensagem(final_novo)}» do lançamento novo")
+    resumo_f = (f"f: L com a vazio e b 20 → {len(barras_f)} barras iguais às de um lançamento novo de L "
+                f"({n_iguais} barras, 1e-6), cotas «{cotas_da_mensagem(msg_f)}»")
+    resumo_i = a14_estribo_trapezio(base)
+    return (f"{resumo_a}; {resumo_b}; {resumo_c}; {resumo_d}; lista: «{linha}»; {resumo_f}; {resumo_g}; {resumo_h}; "
+            f"clique no contorno: «{msg_e}», barras intactas; {resumo_i}")
 
 
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
@@ -1917,13 +2092,18 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "avisar 0 no desenho; apagar com seleção limpa tira o conjunto sem barras; lista diz que não há lista", a11),
     ("A12", "TRS_BARRA em corte vertical (plano 1, cota 102,5, polilinha de elevação 7 ignorada) com R, A e B: 21 "
             "Polyline3D CONJUNTO na posição real (y 7000003,39; z 102,55625 e 102,74375; x de 649997,05625 a "
-            "649999,94375); depois plano 2 (mesma referência) com uma Reta: N2 com 2 vértices", a12),
+            "649999,94375); depois plano 2 (mesma referência) com uma Reta: N2 com 2 vértices; num desenho novo, plano 2 "
+            "sem referência: erro «este desenho ainda não tem referência» e nenhuma barra", a12),
     ("A13", "desenho novo com o contorno do A10 (21 barras); entities_delete de 5, copy de 2 (0; 1; 0) e move de 1 "
             "(0; 0; 3): 18; TRS_CONJUNTOSINCRONIZAR sem seleção: 1 conjunto(s) redesenhado(s), 21 barra(s), z e y "
-            "conferidos; undo volta às 18; com ARM_12.5 travada, 0 redesenhado(s) e as 18 intactas", a13),    ("A14", "TRS_CONJUNTOEDITAR no contorno do A10 (21 barras, N1): espacamento=10 -> 30 barras em ARM_12.5, passo "
+            "conferidos; undo volta às 18; com ARM_12.5 travada, 0 redesenhado(s) e as 18 intactas", a13),
+    ("A14", "TRS_CONJUNTOEDITAR no contorno do A10 (21 barras, N1): espacamento=10 -> 30 barras em ARM_12.5, passo "
             "0,0995689655, pontas em x 3,39; bitola Ø10 -> 30 em ARM_10.0, z 0,055 a 2,945; vértices 1 e 2 em x 5 e "
-            "edição sem mudança -> pontas em x 4,39; undo -> 3,39 e TRS_LISTAFERROS com N1, Ø10 e 30; clique na "
-            "polilinha do contorno -> «não é barra de conjunto», nada muda", a14),
+            "edição sem mudança -> pontas em x 4,39; undo -> 3,39 e TRS_LISTAFERROS com N1, Ø10 e 30; f) formato L "
+            "(a vazio, b 20) -> igual a um lançamento novo de L com o mesmo clique; g) volta a U -> x 3,39; h) vértice "
+            "a mais no contorno -> erro de lados mudou, barras intactas; clique na polilinha do contorno -> «não é barra "
+            "de conjunto», nada muda; i) estribo no trapézio com cobrimento 3: edição sem mudança e com cobrimento "
+            "4 e volta a 3 dão os vértices do lançamento", a14),
 ]
 
 

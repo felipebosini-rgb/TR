@@ -553,4 +553,59 @@ mod testes {
             "TRS_CONJUNTOSINCRONIZAR: 1 conjunto(s) redesenhado(s), 2 barra(s)"
         );
     }
+
+    #[test]
+    fn uma_barra_recusada_deixa_o_conjunto_sem_redesenho() {
+        let mut host = FakeHost::default();
+        registro_com(&mut host, vec![novo_reta()]);
+        barra(&mut host, 1);
+        host.recusa_remocao_a_partir_de = Some(0);
+        sincronizar(&mut host, &[]);
+        assert_eq!(
+            barras_do(&host, 1),
+            1,
+            "a barra recusada fica e nada é criado"
+        );
+        assert!(
+            ultima_info(&host).contains("recusou"),
+            "{}",
+            ultima_info(&host)
+        );
+    }
+
+    #[test]
+    fn redesenho_de_varios_conjuntos_e_um_so_grupo_de_desfazer() {
+        let mut host = FakeHost::default();
+        registro_com(&mut host, vec![novo_u(3), novo_u(4)]);
+        sincronizar(&mut host, &[]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(grupos_de_desfazer(&host), 1);
+        assert_eq!((barras_do(&host, 1), barras_do(&host, 2)), (3, 4));
+    }
+
+    #[test]
+    fn selecao_previa_redesenha_so_o_conjunto_dela() {
+        let mut host = FakeHost::default();
+        registro_com(&mut host, vec![novo_u(3), novo_u(4)]);
+        let h1 = barra(&mut host, 1);
+        host.set_selection(&[h1]).expect("seleção");
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            barras_do(&host, 1),
+            3,
+            "o conjunto da seleção foi redesenhado"
+        );
+        assert_eq!(barras_do(&host, 2), 0, "o outro não foi tocado");
+    }
+
+    #[test]
+    fn redesenho_marca_o_desenho_como_sujo() {
+        let mut host = FakeHost::default();
+        registro_com(&mut host, vec![novo_u(1)]);
+        let h = barra(&mut host, 1);
+        executar_com(&mut host, Some((Instant::now(), vec![h])), Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(host.sujo, "barras saíram e entraram: o desenho fica sujo");
+    }
 }

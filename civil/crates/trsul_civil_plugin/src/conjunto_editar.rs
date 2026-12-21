@@ -1,10 +1,12 @@
 //! `TRS_CONJUNTOEDITAR` (Etapa 6B, Parte 3D2): o usuário clica numa barra de um conjunto, a janela do `TRS_BARRA`
 //! abre com o que foi digitado no lançamento, ele muda o que quiser, e o conjunto é refeito no mesmo lugar: mesmo
-//! contorno, mesmos lados, mesma referência de corte. O id não muda; o N segue a regra do `substituir` da biblioteca.
+//! contorno, mesmo lado de referência (a âncora), mesma referência de corte. O id não muda; o N segue a regra do
+//! `substituir` da biblioteca.
 //!
-//! Não se troca na edição o modo (por cotas × no contorno), o plano (no lugar × corte vertical) nem o contorno. No corte
-//! vertical vale sempre a referência guardada (o campo de cota da janela é ignorado). Se o contorno mudou desde o
-//! lançamento (vértice movido), a barra segue o contorno novo, pelos lados guardados.
+//! Não se troca na edição o modo (por cotas × no contorno), o plano (no lugar × corte vertical) nem o contorno. Troca-se
+//! o formato: vale como clicar de novo no mesmo lado. No corte vertical vale sempre a referência guardada (o campo de
+//! cota da janela é ignorado). Vértice movido: a barra acompanha o lado. Vértice acrescentado ou tirado: erro, apague o
+//! conjunto e lance de novo.
 //!
 //! Três passos, como os outros comandos de conjunto: `PegarBarra` (clique na barra) → `TRS_CONJUNTOEDITAR_JANELA`
 //! (abre a janela com os dados guardados) → `TRS_CONJUNTOEDITAR_EXECUTAR` (conta, troca as barras e o registro num só
@@ -144,17 +146,22 @@ fn dados_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(DadosJanela, u3
                 "{COMANDO}: o conjunto {id} não está no registro (barra órfã); use TRS_CONJUNTOAPAGAR"
             )
         })?;
-    let guardados = conjunto_janela::ler(host).map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
-    let dados = guardados
-        .into_iter()
-        .find(|d| d.id == id)
-        .ok_or_else(|| {
-            format!(
-                "{COMANDO}: o conjunto N{} não guarda os dados da janela (lançado por versão anterior); apague e lance de novo",
-                conjunto.pos
-            )
-        })?;
-    Ok((dados, conjunto.pos))
+    // Leitura tolerante: só a linha deste id importa. Se ela é ilegível, ou não existe, não dá para editar.
+    let (guardados, ilegiveis) = conjunto_janela::ler_tolerante_com_ids(host)
+        .map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
+    if let Some(dados) = guardados.into_iter().find(|d| d.id == id) {
+        return Ok((dados, conjunto.pos));
+    }
+    if ilegiveis.contains(&Some(id)) {
+        return Err(format!(
+            "{COMANDO}: os dados da janela do conjunto N{} estão ilegíveis; apague e lance de novo",
+            conjunto.pos
+        ));
+    }
+    Err(format!(
+        "{COMANDO}: o conjunto N{} não guarda os dados da janela (lançado por versão anterior); apague e lance de novo",
+        conjunto.pos
+    ))
 }
 
 /// Janela de edição: a do `TRS_BARRA`, com os valores do lançamento como padrão.
@@ -219,7 +226,7 @@ fn editar(
     dados: &DadosJanela,
     mapa: &HashMap<String, DialogValue>,
 ) -> Result<(), String> {
-    let e = barra::escolhas_de(mapa);
+    let e = barra::escolhas_de_edicao(mapa, dados.referencia.is_some());
     let planejado = planejar(host, dados, &e)?;
     let lista = conjunto_dwg::lista_do_desenho(host).map_err(|motivo| sem_troca(&motivo))?;
     let mut registro = conjunto_dwg::ler_registro(host).map_err(|motivo| sem_troca(&motivo))?;
@@ -248,7 +255,7 @@ fn editar(
         campos: conjunto_janela::campos_do_mapa(mapa),
         alvo: dados.alvo,
         referencia: planejado.referencia,
-        lados: planejado.lados,
+        ancora: planejado.ancora,
     };
     let aviso_janela = trocar_conjunto(host, &registro, dados.id, entidades, novos)?;
     host.push_info(&barra::mensagem_final(
@@ -260,10 +267,8 @@ fn editar(
     if let Some(aviso) = planejado.aviso {
         host.push_info(&com_prefixo(aviso));
     }
-    if let Some(motivo) = aviso_janela {
-        host.push_info(&format!(
-            "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); a próxima edição pode mostrar os valores anteriores"
-        ));
+    if let Some(aviso) = aviso_janela {
+        host.push_info(&aviso);
     }
     Ok(())
 }
@@ -274,7 +279,7 @@ fn sem_troca(motivo: &str) -> String {
 }
 
 /// Conta do conjunto editado, sem desenhar. A troca de modo ou de família de plano (no lugar × corte vertical) não é
-/// feita aqui: sai o erro. Com lado guardado, o contorno é lido de novo pelo handle e servido pelos lados guardados.
+/// feita aqui: sai o erro. No contorno, o contorno é lido de novo pelo handle e servido pela âncora guardada.
 fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Planejado, String> {
     let modo_do_lancamento = match dados.alvo {
         Alvo::Ponto(_) => Modo::PorCotas,
@@ -290,9 +295,9 @@ fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Pla
         Alvo::Ponto(ponto) => barra::planejar_por_cotas(e, ponto).map_err(com_prefixo),
         Alvo::Lado { handle, clique } => {
             let (contorno, elevacao_m) = contorno_da_barra(host, handle)?;
-            let Some(lados) = dados.lados else {
+            let Some(ancora) = dados.ancora else {
                 return Err(format!(
-                    "{COMANDO}: o conjunto não guarda os lados do lançamento; apague e lance de novo"
+                    "{COMANDO}: o conjunto não guarda a âncora do lançamento; apague e lance de novo"
                 ));
             };
             barra::validar_sem_contorno(e).map_err(com_prefixo)?;
@@ -301,7 +306,7 @@ fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Pla
                 &contorno,
                 elevacao_m,
                 clique,
-                Some(lados),
+                Some(ancora),
                 dados.referencia,
             )
             .map_err(com_prefixo)
@@ -324,7 +329,7 @@ fn contorno_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(Vec<Ponto2>,
 }
 
 /// Troca as barras e o registro num só grupo de desfazer: apaga as barras do id, cria as novas, grava o registro e
-/// guarda os dados da janela. Devolve o motivo da falha dos dados da janela (aviso), se houver.
+/// guarda os dados da janela. Devolve o aviso dos dados da janela (linhas ilegíveis puladas, ou a falha), se houver.
 fn trocar_conjunto(
     host: &mut dyn HostApi,
     registro: &RegistroConjuntos,
@@ -371,7 +376,15 @@ fn trocar_barras_e_registro(
             barra::com_ficaram(motivo, ficaram)
         ));
     }
-    Ok(conjunto_janela::atualizar(host, registro, Some(novos)).err())
+    Ok(
+        match conjunto_janela::atualizar(host, registro, Some(novos)) {
+            Ok(0) => None,
+            Ok(perdidos) => Some(conjunto_janela::aviso_perdidos(COMANDO, perdidos)),
+            Err(motivo) => Some(format!(
+                "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); a próxima edição pode mostrar os valores anteriores"
+            )),
+        },
+    )
 }
 
 /// Mensagem de remoção que a base recusou: quantas barras ficaram, e quantas já saíram (o undo as traz de volta).
@@ -394,10 +407,14 @@ fn recusa_apagar(remocao: Remocao) -> String {
 mod testes {
     use super::*;
     use crate::conjunto_dwg::{NOME_CONJUNTOS, id_do_carimbo, ler_registro};
-    use crate::conjunto_janela::{CampoJanela, NOME_JANELA};
+    use crate::conjunto_janela::{Ancora, CampoJanela, NOME_JANELA};
     use crate::teste_host::FakeHost;
+    use aco_lista::encosto::Distribuicao;
+    use aco_lista::formato::{Receita, UsoDobra};
+    use aco_lista::{Aco, Bitola, ListaDeFerros};
     use ocs_plugin_api::host::document::entities::LwPolyline;
     use ocs_plugin_api::host::document::types::Vector2;
+    use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
 
     /// Mapa como a janela devolve: U (índice 2), CA-50, Ø12,5 (índice 4), cotas 56/_/56, sem ganchos, cobrimento 5,
     /// peça 3 m, espaçamento 15, quantidade vazia, no contorno e no lugar. `pares` troca ou acrescenta campos.
@@ -818,7 +835,10 @@ mod testes {
             "{depois:?}"
         );
         let guardados = conjunto_janela::ler(&host).expect("ler");
-        assert!(guardados.iter().all(|d| d.lados.is_none()), "{guardados:?}");
+        assert!(
+            guardados.iter().all(|d| d.ancora.is_none()),
+            "{guardados:?}"
+        );
     }
 
     #[test]
@@ -1049,7 +1069,16 @@ mod testes {
             CampoJanela::Texto("10".to_owned())
         )));
         assert!(matches!(dados[0].alvo, Alvo::Lado { .. }));
-        assert_eq!(dados[0].lados, Some((0, 3, false)));
+        assert_eq!(
+            dados[0].ancora,
+            Some(Ancora {
+                lado: 1,
+                perto_do_inicio: true,
+                vertices: 4,
+                vertice: 1,
+                anti_horario: true,
+            })
+        );
         assert!(host.xrecords.contains_key(NOME_JANELA));
         assert!(host.xrecords.contains_key(NOME_CONJUNTOS));
     }
@@ -1152,7 +1181,13 @@ mod testes {
                 clique: [4.02, 0.15, 0.0],
             },
             referencia: None,
-            lados: Some((0, 3, false)),
+            ancora: Some(Ancora {
+                lado: 1,
+                perto_do_inicio: true,
+                vertices: 4,
+                vertice: 1,
+                anti_horario: true,
+            }),
         };
         // Sem o XRecord do registro, a gravação tenta criar, e a base recusa.
         host.xrecords.remove(NOME_CONJUNTOS);
@@ -1232,5 +1267,336 @@ mod testes {
         let (dados, _) = dados_da_barra(&host, h1).expect("dados");
         assert!(editar(&mut host, &dados, &mapa_u(&[])).is_err());
         assert_eq!(barras(&host, 1), antes);
+    }
+
+    /// Linha de `TRS_BARRA` ilegível no XRecord da janela (o id 7 não tem conjunto).
+    const LINHA_RUIM: &str = "W|7|lixo";
+
+    #[test]
+    fn linha_ruim_de_outro_id_nao_impede_editar_e_nao_avisa_perda() {
+        let (mut host, _) = desenho_a10();
+        host.xrecords
+            .get_mut(NOME_JANELA)
+            .expect("xrecord da janela")
+            .push(XRecordEntry::string(1, LINHA_RUIM.to_owned()));
+        editar_barra(
+            &mut host,
+            1,
+            &mapa_u(&[("a", DialogValue::Text("60".to_owned()))]),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras(&host, 1).len(), 21);
+        // O 7 não é conjunto do registro: a linha sai, e nenhum conjunto perde nada, então não há aviso de perda.
+        assert!(
+            !host.infos.iter().any(|i| i.contains("perderam")),
+            "{:?}",
+            host.infos
+        );
+        // A gravação regravou só as legíveis: a linha ruim saiu.
+        let linhas: Vec<&XRecordEntry> = host.xrecords[NOME_JANELA]
+            .iter()
+            .filter(|e| matches!(&e.value, XRecordValue::String(l) if l == LINHA_RUIM))
+            .collect();
+        assert!(linhas.is_empty());
+    }
+
+    #[test]
+    fn editar_o_id_da_linha_ruim_da_erro_de_dados_ilegiveis() {
+        let (mut host, _) = desenho_a10();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, "W|1|lixo".to_owned()),
+            ],
+        );
+        let h_barra = handle_da_barra(&host, 1);
+        let erro = dados_da_barra(&host, h_barra).expect_err("erro");
+        assert!(
+            erro.contains("dados da janela do conjunto N1 estão ilegíveis"),
+            "{erro}"
+        );
+    }
+
+    #[test]
+    fn trocar_formato_no_contorno_iguala_um_lancamento_novo_no_mesmo_lado() {
+        let (mut host, _) = desenho_a10();
+        let para_l = mapa_u(&[
+            (
+                "formato",
+                DialogValue::Choice {
+                    index: 1,
+                    text: String::new(),
+                },
+            ),
+            ("a", DialogValue::Text(String::new())),
+            ("b", DialogValue::Text("20".to_owned())),
+        ]);
+        editar_barra(&mut host, 1, &para_l);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        // Mesmo contorno, lançamento novo de L com o mesmo clique (4.02; 0.15).
+        let (mut novo, hn) = sem_barra();
+        lancar_u(&mut novo, hn, &para_l);
+        assert_iguais(&host, &novo);
+        // Voltar para U: as pontas voltam para o que o U novo daria.
+        editar_barra(&mut host, 1, &mapa_u(&[]));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let (u_novo, _) = desenho_a10();
+        assert_iguais(&host, &u_novo);
+    }
+
+    /// Só o contorno do A10, sem barra nenhuma.
+    fn sem_barra() -> (FakeHost, Handle) {
+        let mut host = FakeHost::default();
+        let h = contorno_a10(&mut host);
+        (host, h)
+    }
+
+    /// As barras e a mensagem (sem o prefixo do comando) dos dois desenhos são as mesmas, em 1e-6.
+    fn assert_iguais(a: &FakeHost, b: &FakeHost) {
+        let (ba, bb) = (barras(a, 1), barras(b, 1));
+        assert_eq!(ba.len(), bb.len());
+        for (x, y) in ba.iter().zip(bb.iter()) {
+            assert_eq!(x.0.len(), y.0.len(), "{:?} | {:?}", a.infos, b.infos);
+            for (p, q) in x.0.iter().zip(y.0.iter()) {
+                for k in 0..3 {
+                    assert!((p[k] - q[k]).abs() <= 1e-6, "{p:?} x {q:?}");
+                }
+            }
+        }
+        let depois_do_prefixo =
+            |m: Option<&String>| m.and_then(|t| t.split_once(": ")).map(|p| p.1.to_owned());
+        assert_eq!(
+            depois_do_prefixo(a.infos.last()),
+            depois_do_prefixo(b.infos.last())
+        );
+    }
+
+    #[test]
+    fn vertice_acrescentado_no_contorno_da_erro_e_nada_muda() {
+        let (mut host, h) = desenho_a10();
+        let antes = barras(&host, 1);
+        if let Some(EntityType::LwPolyline(pl)) = host.doc.get_entity_mut(h) {
+            let mut extra = pl.vertices[1];
+            extra.location.x = 2.0;
+            extra.location.y = 0.0;
+            pl.vertices.insert(1, extra);
+        }
+        editar_barra(
+            &mut host,
+            1,
+            &mapa_u(&[("a", DialogValue::Text("60".to_owned()))]),
+        );
+        assert_eq!(
+            host.erros,
+            vec!["TRS_CONJUNTOEDITAR: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo".to_owned()]
+        );
+        assert_eq!(barras(&host, 1), antes);
+        assert_eq!(registro_de(&host).conjuntos[0].distribuicao.n, 21);
+    }
+
+    #[test]
+    fn recusa_parcial_na_remocao_da_edicao_nao_cria_nada() {
+        let (mut host, _) = desenho_a10();
+        // As 10 primeiras saem; a 11ª em diante é recusada: 11 ficam.
+        host.recusa_remocao_a_partir_de = Some(10);
+        editar_barra(
+            &mut host,
+            1,
+            &mapa_u(&[("a", DialogValue::Text("60".to_owned()))]),
+        );
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.starts_with("TRS_CONJUNTOEDITAR: o desenho recusou apagar 11 barra(s)")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(barras(&host, 1).len(), 11, "nenhuma barra nova");
+        assert_eq!(
+            registro_de(&host).conjuntos[0].distribuicao.n,
+            21,
+            "o registro não mudou"
+        );
+    }
+
+    #[test]
+    fn substituir_que_nao_forma_eixo_da_erro_e_nao_troca_o_registro() {
+        let lista = ListaDeFerros::default();
+        let mut registro = RegistroConjuntos::default();
+        let base = NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            uso: UsoDobra::Barra,
+            receita: Receita::reta(100.0),
+            origem_m: [0.0, 0.0, 0.0],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao::unica(),
+            cobrimento_cm: 0.0,
+        };
+        let (id, _) = registro.inserir(&lista, base.clone()).expect("inserir");
+        // Valida (cotas finitas), mas o eixo não se forma: a troca é recusada.
+        let ruim = NovoConjunto {
+            receita: Receita::reta(0.0),
+            ..base
+        };
+        assert!(registro.substituir(&lista, id, ruim).is_err());
+        assert_eq!(registro.conjuntos[0].receita.cotas_cm, vec![100.0]);
+    }
+
+    /// E08: a gravação dos dados da janela falha na edição. O conjunto e o registro seguem (a edição vale), e o aviso
+    /// sai com o motivo, para o usuário saber que a próxima edição pode mostrar valores antigos.
+    #[test]
+    fn falha_ao_gravar_os_dados_da_janela_na_edicao_avisa_e_o_conjunto_segue() {
+        let (mut host, _) = desenho_a10();
+        host.falha_update = Some(NOME_JANELA.to_owned());
+        editar_barra(
+            &mut host,
+            1,
+            &mapa_u(&[("a", DialogValue::Text("60".to_owned()))]),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras(&host, 1).len(), 21);
+        assert!(
+            host.infos.iter().any(|i| i.starts_with(
+                "TRS_CONJUNTOEDITAR: aviso: os dados da janela não foram atualizados (não gravou os dados da janela: falha simulada ao atualizar o XRecord); a próxima edição pode mostrar os valores anteriores"
+            )),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    /// N12 (M7): no corte vertical, a edição usa a referência guardada; uma cota de R escrita à mão, inválida, não
+    /// trava a edição.
+    #[test]
+    fn corte_vertical_com_cota_de_r_ilegivel_na_edicao_usa_a_referencia_guardada() {
+        let mut host = FakeHost::default();
+        let h = contorno_a12(&mut host);
+        let nova = Some([
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+        ]);
+        let mapa = mapa_u(&[(
+            "plano",
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        )]);
+        let e = barra::escolhas_de(&mapa);
+        barra::desenhar_no_contorno_com(
+            &mut host,
+            &e,
+            h,
+            [104.02, 50.15, 102.5],
+            nova,
+            None,
+            conjunto_janela::campos_do_mapa(&mapa),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let antes = barras(&host, 1);
+        assert_eq!(antes.len(), 21);
+        let mapa2 = mapa_u(&[
+            (
+                "plano",
+                DialogValue::Choice {
+                    index: 1,
+                    text: String::new(),
+                },
+            ),
+            ("cota_ref", DialogValue::Text("abc".into())),
+        ]);
+        editar_barra(&mut host, 1, &mapa2);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras(&host, 1), antes);
+    }
+
+    /// N24: o corte vertical da edição usa a âncora guardada. O contorno cresce (vértices 1 e 2 vão de x = 104 para
+    /// x = 105): o clique original (104,02; 50,15) já não é o lado mais perto, mas a barra segue o lado guardado.
+    #[test]
+    fn corte_vertical_editado_depois_de_mover_o_contorno_segue_o_lado_guardado() {
+        let mut host = FakeHost::default();
+        let h = contorno_a12(&mut host);
+        let nova = Some([
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+        ]);
+        let mapa = mapa_u(&[(
+            "plano",
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        )]);
+        let e = barra::escolhas_de(&mapa);
+        barra::desenhar_no_contorno_com(
+            &mut host,
+            &e,
+            h,
+            [104.02, 50.15, 102.5],
+            nova,
+            None,
+            conjunto_janela::campos_do_mapa(&mapa),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        if let Some(EntityType::LwPolyline(pl)) = host.doc.get_entity_mut(h) {
+            pl.vertices[1].location.x = 105.0;
+            pl.vertices[2].location.x = 105.0;
+        }
+        let mapa2 = mapa_u(&[(
+            "plano",
+            DialogValue::Choice {
+                index: 2,
+                text: String::new(),
+            },
+        )]);
+        host.infos.clear();
+        editar_barra(&mut host, 1, &mapa2);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras(&host, 1).len(), 21);
+        assert!(
+            host.infos.iter().any(|i| i.contains("C = 126,28 cm")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    /// Contorno invertido desde o lançamento: a edição recusa com o prefixo deste comando, e nada muda.
+    #[test]
+    fn contorno_invertido_na_edicao_da_erro_com_o_prefixo_e_nada_muda() {
+        let (mut host, h) = desenho_a10();
+        let antes = barras(&host, 1);
+        if let Some(EntityType::LwPolyline(pl)) = host.doc.get_entity_mut(h) {
+            pl.vertices.reverse();
+        }
+        editar_barra(&mut host, 1, &mapa_u(&[]));
+        assert!(
+            host.erros.iter().any(|e| e
+                == "TRS_CONJUNTOEDITAR: o contorno foi invertido desde o lançamento; apague o conjunto e lance de novo"),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(barras(&host, 1), antes);
+    }
+
+    /// N16: o conjunto não tem linha da janela (lançado por versão anterior) e outra linha ilegível existe no desenho:
+    /// a mensagem é a de «não guarda os dados», e não a de «ilegíveis» (que é só para a linha deste id).
+    #[test]
+    fn sem_linha_do_id_com_outra_linha_ruim_diz_que_nao_guarda() {
+        let (mut host, _) = desenho_a10();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, LINHA_RUIM.to_owned()),
+            ],
+        );
+        let h_barra = handle_da_barra(&host, 1);
+        let erro = dados_da_barra(&host, h_barra).expect_err("erro");
+        assert!(erro.contains("não guarda os dados da janela"), "{erro}");
+        assert!(!erro.contains("ilegíveis"), "{erro}");
     }
 }

@@ -63,6 +63,18 @@ impl InteractiveCommand for SelecionarBarras {
     }
 }
 
+/// Aviso dos dados da janela depois de apagar: linhas ilegíveis puladas (os conjuntos delas não poderão ser editados),
+/// ou a falha da gravação. `fecho` é o fim da frase (o apagar ou a limpeza «vale»).
+fn aviso_da_janela(resultado: Result<usize, String>, fecho: &str) -> Option<String> {
+    match resultado {
+        Ok(0) => None,
+        Ok(perdidos) => Some(conjunto_janela::aviso_perdidos(COMANDO, perdidos)),
+        Err(motivo) => Some(format!(
+            "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); {fecho}"
+        )),
+    }
+}
+
 /// Abre `TRS_CONJUNTOAPAGAR`: com seleção, apaga direto; sem ela, pede a seleção.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
     let selecao = host.selection();
@@ -135,7 +147,10 @@ fn apagar(host: &mut dyn HostApi, selecao: &[Handle]) {
         match conjunto_dwg::gravar_registro(host, &registro) {
             Ok(()) => {
                 // Os dados da janela seguem o registro, no mesmo grupo de desfazer.
-                aviso_janela = conjunto_janela::atualizar(host, &registro, None).err();
+                aviso_janela = aviso_da_janela(
+                    conjunto_janela::atualizar(host, &registro, None),
+                    "o apagar vale",
+                );
                 Ok(())
             }
             Err(motivo) => Err(format!("{motivo}{}", barras_que_sairam(remocao.saiu))),
@@ -151,10 +166,8 @@ fn apagar(host: &mut dyn HostApi, selecao: &[Handle]) {
         Err(motivo) => host.push_error(&format!("{COMANDO}: {motivo}")),
         Ok(()) => {
             host.push_info(&mensagem(k, &posicoes, remocao.saiu));
-            if let Some(motivo) = aviso_janela {
-                host.push_info(&format!(
-                    "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); o apagar vale"
-                ));
+            if let Some(aviso) = aviso_janela {
+                host.push_info(&aviso);
             }
         }
     }
@@ -201,7 +214,10 @@ fn limpar_sem_barras(host: &mut dyn HostApi) {
     host.begin_undo_group(ROTULO_DESFAZER);
     let gravado = conjunto_dwg::gravar_registro(host, &registro);
     let aviso_janela = match gravado {
-        Ok(()) => conjunto_janela::atualizar(host, &registro, None).err(),
+        Ok(()) => aviso_da_janela(
+            conjunto_janela::atualizar(host, &registro, None),
+            "a limpeza vale",
+        ),
         Err(_) => None,
     };
     host.end_undo_group();
@@ -215,10 +231,8 @@ fn limpar_sem_barras(host: &mut dyn HostApi) {
                 vazios.len(),
                 nos.join(", ")
             ));
-            if let Some(motivo) = aviso_janela {
-                host.push_info(&format!(
-                    "{COMANDO}: aviso: os dados da janela não foram atualizados ({motivo}); a limpeza vale"
-                ));
+            if let Some(aviso) = aviso_janela {
+                host.push_info(&aviso);
             }
         }
     }
@@ -636,7 +650,7 @@ mod testes {
             campos: Vec::new(),
             alvo: crate::conjunto_janela::Alvo::Ponto([0.0, 0.0, 0.0]),
             referencia: None,
-            lados: None,
+            ancora: None,
         }
     }
 
@@ -787,5 +801,52 @@ mod testes {
             ]
         );
         assert!(ler_registro(&host).unwrap().conjuntos.is_empty());
+    }
+
+    #[test]
+    fn limpeza_com_linha_ilegivel_de_outro_id_nao_avisa_perda() {
+        let _t = trava();
+        let (mut host, h) = cenario();
+        crate::conjunto_janela::gravar(&mut host, &[janela_de(1), janela_de(2)]).unwrap();
+        // A linha do 9 não tem conjunto no registro: não é perda de nada.
+        host.xrecords
+            .get_mut(crate::conjunto_janela::NOME_JANELA)
+            .expect("xrecord da janela")
+            .push(ocs_plugin_api::host::XRecordEntry::string(
+                1,
+                "W|9|lixo".to_owned(),
+            ));
+        host.remove_entities(vec![h[1], h[2]]);
+        limpar_sem_barras(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            !host.infos.iter().any(|i| i.contains("perderam")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn limpeza_com_linha_ilegivel_de_conjunto_que_fica_avisa_a_perda() {
+        let _t = trava();
+        let (mut host, h) = cenario();
+        crate::conjunto_janela::gravar(&mut host, &[janela_de(1), janela_de(2)]).unwrap();
+        // A linha do 1 é ilegível e o conjunto 1 continua no registro: esse conjunto perde os dados da janela.
+        host.xrecords
+            .get_mut(crate::conjunto_janela::NOME_JANELA)
+            .expect("xrecord da janela")
+            .push(ocs_plugin_api::host::XRecordEntry::string(
+                1,
+                "W|1|lixo".to_owned(),
+            ));
+        host.remove_entities(vec![h[1], h[2]]);
+        limpar_sem_barras(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            host.infos.iter().any(|i| i
+                == "TRS_CONJUNTOAPAGAR: aviso: 1 conjunto(s) perderam os dados da janela (linha ilegível) e não poderão ser editados"),
+            "{:?}",
+            host.infos
+        );
     }
 }

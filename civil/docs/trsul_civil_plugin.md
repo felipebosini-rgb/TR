@@ -371,7 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 42 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 45 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -472,7 +472,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   vazio pede de novo. Os ganchos, o raio e os trechos da receita só são conferidos no clique.
 - **Plano do contorno** (Parte 3C; campo «Plano do contorno», só no modo No contorno; no modo por cotas vale o plano
   no lugar). Três opções: **«Planta ou desenho no lugar (repete em Z)»** (padrão, o plano de antes); **«Corte vertical:
-  nova referência (3 pontos)»**; **«Corte vertical: mesma referência do último lançamento»**. Índice ausente ou de tipo
+  nova referência (3 pontos)»**; **«Corte vertical: mesma referência do último corte lançado neste desenho»**. Índice ausente ou de tipo
   errado vale «no lugar».
 - **Corte vertical com nova referência.** A polilinha é o desenho do corte, rebatido em XY, e a barra vai para a
   posição real em 3D: de pé, no plano vertical que passa pela linha de corte da planta. Depois do lado, o usuário dá
@@ -488,11 +488,15 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   do desenho)») → `TRS_BARRA_EXECUTAR`. O prazo de 10 s vale para cada salto (do clique para o passo dos pontos, e
   dele para o desenho); a espera entre os pontos não conta. Se A e B coincidem em XY: «TRS_BARRA:
   os pontos A e B da linha de corte coincidem»; coordenada não finita: «TRS_BARRA: ponto de referência inválido».
-- **Corte vertical com mesma referência.** Usa a última referência vertical da sessão, com a cota dela (o campo da cota
-  não vale). Sem referência guardada, o erro «TRS_BARRA: ainda não há referência de corte vertical nesta sessão;
-  escolha "nova referência"» sai já no passo de inserção, antes do clique. A referência vale até fechar o programa e
-  fica na memória do plugin (não é gravada no desenho). Lançamento que falha (não cabe, contorno inválido) não troca a
-  última referência, e um conjunto que o desenho recusa também não.
+- **Corte vertical com mesma referência.** Usa a referência do conjunto mais novo do desenho que tem uma (o maior id
+  com `ref` nos dados da janela, `ARMADURA_CONJUNTOS_JANELA`), com a cota dela (o campo da cota não vale). A referência é
+  por desenho: cada desenho tem a sua, e nada fica na memória do plugin. Sem nenhuma no desenho, o erro «TRS_BARRA: este
+  desenho ainda não tem referência de corte vertical; escolha "nova referência"» sai já no passo de inserção, antes do
+  clique, e nada é criado. Se alguma linha da janela do desenho é ilegível (ou o cabeçalho não se lê), a opção «mesma
+  referência» também recusa no passo de inserção, com «TRS_BARRA: há dados de janela ilegíveis neste desenho; escolha
+  "nova referência"»: a referência achada pode estar na linha que não se lê. Lançamento que falha (não cabe, contorno inválido) não cria referência, e um conjunto que o
+  desenho recusa também não. Apagar o conjunto da última referência passa a referência ao próximo conjunto mais novo
+  que a tem.
 - No Revit o vergalhão já nasce no plano de trabalho do corte; no TRSul o corte é um desenho, e a referência diz onde
   ele fica (nomes do Revit a confirmar com o Edsãn).
 - Erros do contorno (prefixo «TRS_BARRA: »): o objeto clicado não é polilinha fechada; o contorno tem arco («contorno
@@ -555,7 +559,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   diferente de 1 dá «esquema de conjuntos <v> desconhecido (esperado 1)»; linha que não se lê dá «registro de conjuntos
   ilegível (<motivo>)».
 - **XRecord `ARMADURA_CONJUNTOS_JANELA`** (Parte 3D1, `conjunto_janela.rs`): no `TRSUL_CIVIL`, esquema 1 (código 70 = 1
-  na primeira entrada, como o registro), e uma linha de texto `W|id|campos|alvo|ref|lados` por conjunto, com o mesmo id do
+  na primeira entrada, como o registro), e uma linha de texto `W|id|campos|alvo|ref|ancora` por conjunto, com o mesmo id do
   registro. Guarda o que foi digitado e clicado no lançamento, para a edição (Parte 3D2) reabrir a janela:
   - `campos`: os valores da janela (Choice pelo índice, Text pelo texto), `chave=i:<índice>` ou `chave=t:<texto>`,
     separados por `;`, em ordem alfabética da chave. Em chave e texto, `%`, `|`, `;`, `=` e quebras de linha vão como
@@ -564,12 +568,19 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     no contorno).
   - `ref`: `-` ou `rx,ry,ax,ay,ux,uy,cota` (a referência do corte vertical usada no lançamento; `-` no plano «no lugar»
     e no modo por cotas).
-  - `lados` (Parte 3D2): `-` (por cotas) ou `primeiro,n,0|1`: o 1º lado, o número de lados e o sentido que o clique
-    escolheu. Guardados para a edição usar os mesmos lados mesmo que o contorno tenha mudado. Linha com 5 campos é ilegível.
+  - `ancora` (Partes 3D2 e 3D3): `-` (por cotas) ou `lado,0|1,vertices,vertice,0|1`, tudo medido no contorno limpo (sem
+    vértice repetido seguido): o lado de referência (a partir de 0), `1` quando o clique ficou na metade do lado perto
+    do vértice inicial (`0`: perto do fim), o número de vértices, o vértice mais perto do clique (onde o estribo começa)
+    e `1` quando o contorno é anti-horário. Linha com outro número de campos (inclusive a âncora de 3 itens, da 3D2,
+    que nunca foi publicada) é ilegível.
   - Número com `{}` (ida e volta exata); número que não é finito é recusado, na escrita e na leitura.
   - `TRS_BARRA` acrescenta a linha do conjunto novo e tira as linhas de ids que não estão mais no registro.
-    `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1 ou linha ilegível
-    dão erro no molde do registro: «dados da janela ilegíveis (<motivo>)». Sem XRecord, a lista é vazia.
+    `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1, ou cabeçalho sem
+    esquema, é erro no molde do registro: «dados da janela ilegíveis (<motivo>)». Sem XRecord, a lista é vazia. Uma linha
+    ilegível não impede a leitura: a leitura pula a linha e conta. Os lançamentos, as edições e os apagares regravam as
+    linhas legíveis e tiram a ilegível. Avisam quantos conjuntos perderam os dados da janela («…: aviso: <k>
+    conjunto(s) perderam os dados da janela (linha ilegível) e não poderão ser editados») só pelas linhas ilegíveis de
+    conjuntos que continuam no registro (ou de linhas sem id legível): a linha de um conjunto já apagado não conta.
 - **Carimbo XDATA `CONJUNTO`**: `[String("CONJUNTO"), Integer16(1), String(id)]`, app `TRSUL_CIVIL`, em cada
   `Polyline3D` do conjunto. O id nunca é reaproveitado (`maior_id` não desce ao remover).
 - **Numeração (N)**: um conjunto novo leva o N de outro conjunto com a mesma chave (aço, bitola, uso, cotas, desvios e
@@ -646,23 +657,32 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     e o plano (no lugar, ou corte vertical; a nova e a mesma referência contam como corte vertical). Trocar um deles dá
     «o lançamento (modo e plano) não se troca na edição; apague e lance de novo». No corte vertical vale sempre a referência
     guardada no lançamento: o campo «cota real» da janela é ignorado.
-  - **Contorno**: o conjunto segue a polilinha do lançamento (pelo handle guardado) e os lados guardados. Se um vértice
-    mudou, a barra segue o contorno novo. Se a polilinha sumiu, ou deixou de ser fechada de lados retos, o erro é «o
-    contorno do conjunto não existe mais ou não serve (…); apague e lance de novo». Se o contorno perdeu lados, de modo
-    que os guardados não cabem, o erro é «o contorno mudou de número de lados desde o lançamento; apague o conjunto e
-    lance de novo».
+  - **Contorno**: o conjunto segue a polilinha do lançamento (pelo handle guardado) e a âncora guardada: o lado de
+    referência, a metade do lado em que o clique ficou, o vértice mais perto do clique, o número de vértices e o sentido
+    do contorno no lançamento. Se um vértice mudou de lugar, a barra segue o contorno novo, no mesmo lado. Se o número
+    de vértices mudou (vértice acrescentado ou retirado), a edição recusa com «o contorno mudou de número de lados desde
+    o lançamento; apague o conjunto e lance de novo», e nada muda. Se o contorno foi invertido (a polilinha foi revertida
+    com REVERSE, por exemplo), a edição recusa com «o contorno foi invertido desde o lançamento; apague o conjunto e lance
+    de novo». Limitação: vértice tirado e outro posto em seguida (o número fica igual e a ordem muda) não é detectado;
+    só a contagem e o sentido são conferidos. Se a polilinha sumiu, ou deixou de ser fechada de lados retos, o erro é «o contorno do conjunto não existe
+    mais ou não serve (…); apague e lance de novo». Trocar o formato no contorno (por exemplo, de U para L) usa a âncora:
+    sai o que um lançamento novo daria com o mesmo clique original. Para Reta, L e U, o lado guardado (a metade em que o
+    clique ficou); para o estribo, o vértice guardado. Assim, a edição sem mudança de nada dá sempre a mesma barra, e o
+    estribo começa no mesmo canto em qualquer formato de contorno (trapézio, L, T, triângulo).
   - **Número N**: o id não muda. O número fica se só este conjunto o usa ou se a barra não mudou; passa ao número de
     outro conjunto igual, se a nova forma já existe; senão ganha número novo (regra da biblioteca, `substituir`).
   - **Desfazer**: a edição é um só grupo de desfazer («TRSul: editar conjunto»): um desfazer volta ao conjunto anterior,
-    barras e registro.
+    barras, registro e dados da janela. Uma mudança de vértice feita antes da edição não é desfeita por ele.
   - **Erros sem mudança**: objeto que não é barra de conjunto («o objeto clicado não é barra de conjunto»); barra órfã
-    (o conjunto saiu do registro: «use TRS_CONJUNTOAPAGAR»); conjunto sem dados da janela (lançado por versão anterior:
-    «apague e lance de novo»); registro ou dados ilegíveis, com o motivo; camada travada («o desenho recusou apagar k
+    (o conjunto saiu do registro: «use TRS_CONJUNTOAPAGAR»); conjunto sem linha da janela («não guarda os dados da
+    janela», lançado por versão anterior); linha da janela do próprio conjunto ilegível («os dados da janela do conjunto
+    N<pos> estão ilegíveis; apague e lance de novo»; linhas ilegíveis de outros conjuntos não impedem a edição); registro
+    ilegível, com o motivo; camada travada («o desenho recusou apagar k
     barra(s) (camada travada?); nada mudou no registro», com o complemento de quantas já saíram, se houver).
   - **Falha depois de apagar** (criar barras ou gravar o registro): a mensagem traz o motivo e «desfaça (undo) para
     voltar ao conjunto anterior». Falha só nos dados da janela é aviso: a edição vale.
   - **Dados da janela**: depois da edição, a linha `W|` do conjunto guarda os campos novos, o mesmo alvo, a referência e
-    os lados. Conjuntos sem essa linha (antes da Parte 3D1) não se editam.
+    a âncora. Conjuntos sem essa linha (antes da Parte 3D1) não se editam.
   - **Mensagem**: a mesma linha do `TRS_BARRA` para o conjunto novo, com o prefixo `TRS_CONJUNTOEDITAR` (por exemplo
     `TRS_CONJUNTOEDITAR: N1, 30 × U Ø12.5 CA-50, …`), e o aviso de folga quando couber.
   - **De onde vem**: no Revit era selecionar o vergalhão e mudar as propriedades (a confirmar com o Edsãn).

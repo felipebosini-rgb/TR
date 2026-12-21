@@ -8,8 +8,8 @@
 //! (`NoContorno`, Parte 3B2): o usuário clica num lado de uma polilinha fechada e a barra encosta nela com o
 //! cobrimento; a conta do encosto fica em [`crate::barra_contorno`]. No contorno há três planos (Parte 3C): no
 //! lugar (repete em Z, a polilinha é planta), e corte vertical com nova referência (3 pontos: R no desenho, A e B
-//! na planta, e a cota de R) ou com a última referência da sessão. A referência de corte vertical fica no static
-//! `ULTIMA_REFERENCIA` até fechar o programa.
+//! na planta, e a cota de R) ou com a referência do último corte vertical lançado neste desenho. Essa referência não
+//! fica em memória: é a do conjunto de maior id, entre os dados da janela (`ARMADURA_CONJUNTOS_JANELA`) do desenho.
 //!
 //! Encadeado por `Dispatch` (a janela só abre no início de um comando): janela → `TRS_BARRA_INSERIR` (valida a
 //! receita e pede o ponto de inserção, ou o clique no lado) → `TRS_BARRA_EXECUTAR` (desenha e grava o conjunto).
@@ -35,7 +35,7 @@ use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_corte::camada_bitola;
 use crate::barra_contorno::{self, Referencia};
 use crate::conjunto_dwg;
-use crate::conjunto_janela::{self, Alvo, CampoJanela, DadosJanela, LadosEscolhidos};
+use crate::conjunto_janela::{self, Alvo, Ancora, CampoJanela, DadosJanela};
 use crate::projeto::vencido;
 
 /// Comando do usuário: abre a janela.
@@ -78,7 +78,9 @@ const ESTRIBO_SEM_GANCHO: &str =
 /// Cota negativa (a receita não fecha com ela): a mesma mensagem que o motor dá para cota não positiva.
 const COTAS_INVALIDAS: &str = "TRS_BARRA: cotas inválidas (use valores maiores que zero)";
 const COBRIMENTO_ZERO: &str = "TRS_BARRA: cobrimento tem de ser maior que zero";
-const SEM_REFERENCIA: &str = "TRS_BARRA: ainda não há referência de corte vertical nesta sessão; escolha \"nova referência\"";
+const SEM_REFERENCIA: &str = "TRS_BARRA: este desenho ainda não tem referência de corte vertical; escolha \"nova referência\"";
+const JANELA_ILEGIVEL: &str =
+    "TRS_BARRA: há dados de janela ilegíveis neste desenho; escolha \"nova referência\"";
 /// Índice da opção «Por cotas» na janela; qualquer outro valor (ou campo ausente) é «No contorno».
 const INDICE_POR_COTAS: usize = 1;
 /// Índices das opções de plano na janela (0 = no lugar, o padrão).
@@ -218,17 +220,17 @@ pub(crate) struct Pose {
 }
 
 /// O que a janela e o clique deixam para o desenho guardar em `ARMADURA_CONJUNTOS_JANELA`: campos, alvo, a
-/// referência do corte vertical (quando o lançamento usou uma) e os lados (só no contorno).
+/// referência do corte vertical (quando o lançamento usou uma) e a âncora (só no contorno).
 #[derive(Debug, Clone, PartialEq)]
 struct JanelaDoLancamento {
     campos: Vec<(String, CampoJanela)>,
     alvo: Alvo,
     referencia: Option<Referencia>,
-    lados: Option<LadosEscolhidos>,
+    ancora: Option<Ancora>,
 }
 
 /// Conta de um lançamento, sem desenhar: a montagem, a pose, o aviso de folga, a referência usada (só no corte
-/// vertical) e os lados escolhidos (só no contorno). O `TRS_BARRA` desenha isso; o `TRS_CONJUNTOEDITAR` refaz com os
+/// vertical) e a âncora (só no contorno). O `TRS_BARRA` desenha isso; o `TRS_CONJUNTOEDITAR` refaz com os
 /// mesmos valores e troca o conjunto.
 #[derive(Debug)]
 pub(crate) struct Planejado {
@@ -236,14 +238,10 @@ pub(crate) struct Planejado {
     pub pose: Pose,
     pub aviso: Option<String>,
     pub referencia: Option<Referencia>,
-    pub lados: Option<LadosEscolhidos>,
+    pub ancora: Option<Ancora>,
 }
 
 static PENDENTE: Mutex<Option<(Instant, Pedido)>> = Mutex::new(None);
-
-/// Última referência de corte vertical da sessão (vale até fechar o programa). Só a casca de cada passo lê e grava;
-/// as funções testadas recebem a referência por parâmetro.
-static ULTIMA_REFERENCIA: Mutex<Option<Referencia>> = Mutex::new(None);
 
 fn guardar_em(instante: Instant, pedido: Pedido) {
     if let Ok(mut guarda) = PENDENTE.lock() {
@@ -255,14 +253,27 @@ fn consumir() -> Option<(Instant, Pedido)> {
     PENDENTE.lock().ok().and_then(|mut g| g.take())
 }
 
-fn ultima_referencia() -> Option<Referencia> {
-    ULTIMA_REFERENCIA.lock().ok().and_then(|g| *g)
+/// Referência do último corte vertical deste desenho: a do conjunto de maior id, entre os dados da janela, que tem
+/// referência. Nenhuma (ou os dados ilegíveis) dá `None`: a opção «mesma referência» não tem o que usar.
+fn referencia_do_desenho(dados: &[DadosJanela]) -> Option<Referencia> {
+    dados
+        .iter()
+        .filter_map(|d| d.referencia.map(|r| (d.id, r)))
+        .max_by_key(|(id, _)| *id)
+        .map(|(_, r)| r)
 }
 
-fn guardar_referencia(referencia: Referencia) {
-    if let Ok(mut guarda) = ULTIMA_REFERENCIA.lock() {
-        *guarda = Some(referencia);
-    }
+/// `referencia_do_desenho` lida no desenho (leitura tolerante: dados ilegíveis não dão referência).
+fn ultima_do_desenho(host: &dyn HostApi) -> Option<Referencia> {
+    conjunto_janela::ler_tolerante(host)
+        .ok()
+        .and_then(|(dados, _)| referencia_do_desenho(&dados))
+}
+
+/// Quantas linhas da janela do desenho não se leem. Cabeçalho que não se lê conta como uma: os dados existem e não
+/// servem. Com «mesma referência», qualquer uma dessas linhas pode trazer a referência certa, então a opção recusa.
+fn ilegiveis_do_desenho(host: &dyn HostApi) -> usize {
+    conjunto_janela::ler_tolerante(host).map_or(1, |(_, k)| k)
 }
 
 /// Mensagem do pedido que não tem o que falta (o clique, os três pontos, o alvo).
@@ -352,7 +363,7 @@ pub(crate) fn janela_barra(titulo: &str, padroes: &[(String, CampoJanela)]) -> D
             vec![
                 "Planta ou desenho no lugar (repete em Z)".to_owned(),
                 "Corte vertical: nova referência (3 pontos)".to_owned(),
-                "Corte vertical: mesma referência do último lançamento".to_owned(),
+                "Corte vertical: mesma referência do último corte lançado neste desenho".to_owned(),
             ],
             0,
         )))
@@ -579,20 +590,25 @@ pub(crate) fn despachar_inserir(host: &mut dyn HostApi) {
     despachar_inserir_em(host, consumir(), Instant::now());
 }
 
+/// Passo de inserção com a referência do desenho lida na hora (a «mesma referência» vem dos dados da janela).
 fn despachar_inserir_em(
     host: &mut dyn HostApi,
     guardado: Option<(Instant, Pedido)>,
     agora: Instant,
 ) {
-    despachar_inserir_em_com(host, guardado, agora, ultima_referencia());
+    let ultima = ultima_do_desenho(host);
+    let ilegiveis = ilegiveis_do_desenho(host);
+    despachar_inserir_em_com(host, guardado, agora, ultima, ilegiveis);
 }
 
-/// Como `despachar_inserir_em`, com a última referência de corte vertical por parâmetro.
+/// Como `despachar_inserir_em`, com a última referência de corte vertical e o número de linhas ilegíveis da janela
+/// por parâmetro.
 fn despachar_inserir_em_com(
     host: &mut dyn HostApi,
     guardado: Option<(Instant, Pedido)>,
     agora: Instant,
     ultima: Option<Referencia>,
+    ilegiveis: usize,
 ) {
     let Some((instante, pedido)) = guardado else {
         host.push_error(&format!("{COMANDO_INSERIR} é interno; use {COMANDO}"));
@@ -609,7 +625,7 @@ fn despachar_inserir_em_com(
     let validacao = match modo {
         Modo::PorCotas => montar(&pedido.escolhas).map(|_| ()),
         Modo::NoContorno => validar_sem_contorno(&pedido.escolhas)
-            .and_then(|()| validar_referencia(&pedido.escolhas, ultima)),
+            .and_then(|()| validar_referencia(&pedido.escolhas, ultima, ilegiveis)),
     };
     if let Err(motivo) = validacao {
         host.push_error(&motivo);
@@ -622,9 +638,15 @@ fn despachar_inserir_em_com(
     }
 }
 
-/// «Mesma referência» sem referência guardada não tem o que desenhar: o erro sai antes do clique.
-fn validar_referencia(e: &Escolhas, ultima: Option<Referencia>) -> Result<(), String> {
+/// «Mesma referência» sem referência guardada não tem o que desenhar: o erro sai antes do clique. Com linha ilegível
+/// na janela do desenho, a referência pode estar nela: a opção recusa e manda escolher «nova referência».
+fn validar_referencia(
+    e: &Escolhas,
+    ultima: Option<Referencia>,
+    ilegiveis: usize,
+) -> Result<(), String> {
     match (e.plano, ultima) {
+        (Plano::VerticalMesma, _) if ilegiveis > 0 => Err(JANELA_ILEGIVEL.to_owned()),
         (Plano::VerticalMesma, None) => Err(SEM_REFERENCIA.to_owned()),
         _ => Ok(()),
     }
@@ -661,14 +683,15 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     executar_com(host, consumir(), Instant::now());
 }
 
+/// Passo de execução: a referência «mesma» vem do desenho (`ultima_do_desenho`). A referência nova, quando o corte
+/// vertical a cria, já fica nos dados da janela do conjunto; a casca não precisa guardar nada além disso.
 fn executar_com(host: &mut dyn HostApi, guardado: Option<(Instant, Pedido)>, agora: Instant) {
-    if let Some(nova) = executar_com_ref(host, guardado, agora, ultima_referencia()) {
-        guardar_referencia(nova);
-    }
+    let ultima = ultima_do_desenho(host);
+    let _nova = executar_com_ref(host, guardado, agora, ultima);
 }
 
 /// Desenha com o pedido guardado. Devolve a referência nova, só quando o corte vertical com nova referência criou o
-/// conjunto (quem chama a guarda). Com «mesma referência», a guardada não muda.
+/// conjunto. Com «mesma referência», a `ultima` não muda.
 fn executar_com_ref(
     host: &mut dyn HostApi,
     guardado: Option<(Instant, Pedido)>,
@@ -714,6 +737,19 @@ fn executar_com_ref(
 /// Lê os campos da janela. Choice pelo índice: ausente ou de tipo errado vale o padrão da janela. Cota em texto:
 /// só é lida e validada se o formato a usa (cota que sobra não é lida).
 pub(crate) fn escolhas_de(mapa: &HashMap<String, DialogValue>) -> Escolhas {
+    escolhas_com(mapa, false)
+}
+
+/// Escolhas da edição de um conjunto. Com referência guardada (corte vertical do lançamento), a cota de R da janela
+/// não é lida nem validada: a edição usa a referência guardada (texto inválido ali não trava a edição).
+pub(crate) fn escolhas_de_edicao(
+    mapa: &HashMap<String, DialogValue>,
+    com_referencia_guardada: bool,
+) -> Escolhas {
+    escolhas_com(mapa, com_referencia_guardada)
+}
+
+fn escolhas_com(mapa: &HashMap<String, DialogValue>, ignorar_cota_ref: bool) -> Escolhas {
     let formato = indice_de(mapa, ID_FORMATO)
         .and_then(|i| FORMATOS.get(i).copied())
         .unwrap_or(PADRAO_FORMATO);
@@ -763,7 +799,7 @@ pub(crate) fn escolhas_de(mapa: &HashMap<String, DialogValue>) -> Escolhas {
         }
     };
     let plano = plano_de(mapa, modo);
-    let (cota_ref_m, erro_cota_ref) = match cota_ref_de(mapa, plano) {
+    let (cota_ref_m, erro_cota_ref) = match cota_ref_de(mapa, plano, ignorar_cota_ref) {
         Ok(cota) => (cota, None),
         Err(motivo) => (0.0, Some(motivo)),
     };
@@ -819,9 +855,14 @@ fn plano_de(mapa: &HashMap<String, DialogValue>, modo: Modo) -> Plano {
     }
 }
 
-/// Cota real de R, lida só com `VerticalNova`: aceita vírgula ou ponto e negativa; texto que não é número dá erro.
-fn cota_ref_de(mapa: &HashMap<String, DialogValue>, plano: Plano) -> Result<f64, String> {
-    if plano != Plano::VerticalNova {
+/// Cota real de R, lida só com `VerticalNova` e sem referência guardada (`ignorar`): aceita vírgula ou ponto e
+/// negativa; texto que não é número dá erro.
+fn cota_ref_de(
+    mapa: &HashMap<String, DialogValue>,
+    plano: Plano,
+    ignorar: bool,
+) -> Result<f64, String> {
+    if ignorar || plano != Plano::VerticalNova {
         return Ok(0.0);
     }
     let texto = texto_de(mapa, ID_COTA_REF);
@@ -1112,19 +1153,20 @@ pub(crate) fn planejar_por_cotas(e: &Escolhas, ponto: [f64; 3]) -> Result<Planej
         },
         aviso: None,
         referencia: None,
-        lados: None,
+        ancora: None,
     })
 }
 
 /// Conta no contorno, sem desenhar. O plano escolhe a conta: `NoLugar` (a elevação da polilinha, o conjunto em +Z) ou
-/// corte vertical com a `referencia` dada (a referência é ignorada no `NoLugar`). `lados` `None` = escolhe pelo clique
-/// (`clique` é o ponto do lado); `Some` = usa esses lados (edição). Os erros saem com o prefixo de `TRS_BARRA`.
+/// corte vertical com a `referencia` dada (a referência é ignorada no `NoLugar`). `ancora` `None` = a âncora sai do
+/// clique (lançamento, `clique` é o ponto do lado); `Some` = a âncora guardada dá o lado, ou o vértice do estribo, e o
+/// clique não é lido (edição). Os erros saem com o prefixo de `TRS_BARRA`.
 pub(crate) fn planejar_no_contorno(
     e: &Escolhas,
     contorno: &[Ponto2],
     elevacao_m: f64,
     clique: [f64; 3],
-    lados: Option<LadosEscolhidos>,
+    ancora: Option<Ancora>,
     referencia: Option<Referencia>,
 ) -> Result<Planejado, String> {
     let [x, y, _] = clique;
@@ -1134,8 +1176,8 @@ pub(crate) fn planejar_no_contorno(
         referencia
     };
     let lancamento = match (e.plano, referencia) {
-        (Plano::NoLugar, _) => barra_contorno::lancar(contorno, elevacao_m, [x, y], e, lados)?,
-        (_, Some(rf)) => barra_contorno::lancar_vertical(contorno, [x, y], e, &rf, lados)?,
+        (Plano::NoLugar, _) => barra_contorno::lancar(contorno, elevacao_m, [x, y], e, ancora)?,
+        (_, Some(rf)) => barra_contorno::lancar_vertical(contorno, [x, y], e, &rf, ancora)?,
         (_, None) => return Err(SEM_REFERENCIA.to_owned()),
     };
     let distribuicao = distribuicao_de(e)?.0;
@@ -1157,7 +1199,7 @@ pub(crate) fn planejar_no_contorno(
         },
         aviso: barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno),
         referencia: usada,
-        lados: Some(lancamento.lados),
+        ancora: Some(lancamento.ancora),
     })
 }
 
@@ -1174,7 +1216,7 @@ pub(crate) fn desenhar(
                 campos,
                 alvo: Alvo::Ponto(ponto),
                 referencia: None,
-                lados: None,
+                ancora: None,
             };
             desenhar_montagem(host, e, &planejado.montagem, planejado.pose, None, janela);
         }
@@ -1185,7 +1227,8 @@ pub(crate) fn desenhar(
 /// Desenho no contorno, sem referência: o modo no lugar (teste). A casca de produção é `desenhar_no_contorno_com`.
 #[cfg(test)]
 fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt: [f64; 3]) {
-    desenhar_no_contorno_com(host, e, handle, pt, None, ultima_referencia(), Vec::new());
+    let ultima = ultima_do_desenho(host);
+    desenhar_no_contorno_com(host, e, handle, pt, None, ultima, Vec::new());
 }
 
 /// Desenho no contorno: o clique diz qual lado; a polilinha clicada dá o contorno e a elevação. Se a entidade
@@ -1193,7 +1236,8 @@ fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt
 ///
 /// O plano escolhe a conta: `NoLugar` (a elevação da polilinha, o conjunto em +Z); `VerticalNova` (a referência
 /// dos três pontos `pontos`, com a cota do campo); `VerticalMesma` (a referência `ultima`, com a cota dela). Devolve
-/// a referência nova só quando o corte vertical com nova referência criou o conjunto; em erro, nada muda.
+/// a referência nova só quando o corte vertical com nova referência criou o conjunto; em erro, nada muda. A referência
+/// usada fica nos dados da janela do conjunto: é dela que a «mesma» dos próximos lançamentos lê.
 pub(crate) fn desenhar_no_contorno_com(
     host: &mut dyn HostApi,
     e: &Escolhas,
@@ -1230,7 +1274,7 @@ pub(crate) fn desenhar_no_contorno_com(
             return None;
         }
     };
-    // Só a referência nova sai para a casca guardar; a mesma continua a guardada.
+    // Só a referência nova sai como «nova» (a mesma não troca nada).
     let nova_referencia = if e.plano == Plano::VerticalNova {
         planejado.referencia
     } else {
@@ -1240,7 +1284,7 @@ pub(crate) fn desenhar_no_contorno_com(
         campos,
         alvo: Alvo::Lado { handle, clique: pt },
         referencia: planejado.referencia,
-        lados: planejado.lados,
+        ancora: planejado.ancora,
     };
     let criou = desenhar_montagem(
         host,
@@ -1325,20 +1369,26 @@ fn desenhar_montagem(
         campos: janela.campos,
         alvo: janela.alvo,
         referencia: janela.referencia,
-        lados: janela.lados,
+        ancora: janela.ancora,
     };
 
     host.begin_undo_group(ROTULO_DESFAZER);
     // As barras vêm antes do registro: se a base recusar alguma, o registro não é tocado.
     let criadas = criar_em_lotes(host, entidades);
-    let mut aviso_janela = None;
+    let mut aviso_janela: Option<String> = None;
     let erro = if criadas != total {
         let ficaram = apagar_do_conjunto(host, id);
         Some(com_ficaram(mensagem_recusa(total, criadas), ficaram))
     } else {
         match conjunto_dwg::gravar_registro(host, &registro) {
             Ok(()) => {
-                aviso_janela = conjunto_janela::atualizar(host, &registro, Some(dados)).err();
+                aviso_janela = match conjunto_janela::atualizar(host, &registro, Some(dados)) {
+                    Ok(0) => None,
+                    Ok(perdidos) => Some(conjunto_janela::aviso_perdidos(COMANDO, perdidos)),
+                    Err(motivo) => Some(format!(
+                        "{COMANDO}: aviso: os dados da janela não foram guardados ({motivo}); o conjunto não poderá ser editado"
+                    )),
+                };
                 None
             }
             Err(motivo) => {
@@ -1359,10 +1409,8 @@ fn desenhar_montagem(
     if let Some(aviso) = aviso {
         host.push_info(&aviso);
     }
-    if let Some(motivo) = aviso_janela {
-        host.push_info(&format!(
-            "{COMANDO}: aviso: os dados da janela não foram guardados ({motivo}); o conjunto não poderá ser editado"
-        ));
+    if let Some(aviso) = aviso_janela {
+        host.push_info(&aviso);
     }
     true
 }
@@ -4156,6 +4204,7 @@ mod testes_contorno {
             pedido_contorno(e.clone(), None),
             Instant::now(),
             None,
+            0,
         );
         assert_eq!(host.erros, vec![SEM_REFERENCIA.to_owned()]);
         assert_eq!(host.janelas, 0, "nada iniciado");
@@ -4169,6 +4218,7 @@ mod testes_contorno {
             pedido_contorno(e, None),
             Instant::now(),
             Some(rf),
+            0,
         );
         assert!(host.erros.is_empty(), "{:?}", host.erros);
         assert_eq!(host.janelas, 1);
@@ -4408,12 +4458,10 @@ mod testes_contorno {
         );
         executar_com(&mut host, pedido, Instant::now());
         assert!(host.erros.is_empty(), "{:?}", host.erros);
-        let guardada = ultima_referencia().expect("a casca grava a referência");
+        // A referência nova fica nos dados da janela do conjunto: é dali que a «mesma» dos próximos lê.
+        let dados = conjunto_janela::ler(&host).expect("dados da janela");
+        let guardada = referencia_do_desenho(&dados).expect("o desenho guarda a referência");
         assert!(perto(guardada.cota_m, 102.5, 1e-9));
-        // Restaura o estado global para os outros testes.
-        if let Ok(mut g) = ULTIMA_REFERENCIA.lock() {
-            *g = None;
-        }
     }
 
     #[test]
@@ -4574,7 +4622,7 @@ mod testes_dados_janela {
                 campos: campos_exemplo(),
                 alvo: Alvo::Ponto([1.0, 2.0, 0.0]),
                 referencia: None,
-                lados: None,
+                ancora: None,
             }]
         );
         // A linha tem o formato de texto que a edição vai ler.
@@ -4590,7 +4638,7 @@ mod testes_dados_janela {
             campos: campos_exemplo(),
             alvo: Alvo::Ponto([9.0, 9.0, 0.0]),
             referencia: None,
-            lados: None,
+            ancora: None,
         };
         conjunto_janela::gravar(&mut host, &[antigo]).expect("gravar");
         executar_com(
@@ -4605,6 +4653,66 @@ mod testes_dados_janela {
             .map(|d| d.id)
             .collect();
         assert_eq!(ids, vec![1]);
+    }
+
+    #[test]
+    fn lancamento_com_linha_ilegivel_de_outro_id_nao_avisa_perda() {
+        let mut host = FakeHost::default();
+        // Um dado de janela de um id que não está no registro (id 7), ilegível: o lançamento grava o seu e não avisa
+        // perda, porque o 7 não é conjunto que ainda exista. A linha sai do XRecord (a gravação regrava as legíveis).
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, "W|7|lixo".to_owned()),
+            ],
+        );
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [0.0, 0.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            !host.infos.iter().any(|i| i.contains("perderam")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn lancamento_com_linha_ilegivel_de_conjunto_do_registro_avisa_a_perda() {
+        let mut host = FakeHost::default();
+        // Conjunto 1 já no registro e com a linha da janela ilegível: o lançamento do 2 avisa que o 1 perdeu.
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [0.0, 0.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let linha_boa = conjunto_janela::ler(&host).expect("dados")[0]
+            .para_linha()
+            .expect("linha");
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, linha_boa),
+                XRecordEntry::string(1, "W|1|lixo".to_owned()),
+            ],
+        );
+        executar_com(
+            &mut host,
+            pedido_por_cotas(u_por_cotas(), [0.0, 0.0, 0.0], campos_exemplo()),
+            Instant::now(),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            host.infos.iter().any(|i| i
+                == "TRS_BARRA: aviso: 1 conjunto(s) perderam os dados da janela (linha ilegível) e não poderão ser editados"),
+            "{:?}",
+            host.infos
+        );
     }
 
     #[test]
@@ -4703,7 +4811,13 @@ mod testes_dados_janela {
                 campos: campos_exemplo(),
                 alvo: Alvo::Lado { handle: h, clique },
                 referencia: None,
-                lados: Some((0, 3, false)),
+                ancora: Some(conjunto_janela::Ancora {
+                    lado: 1,
+                    perto_do_inicio: true,
+                    vertices: 4,
+                    vertice: 1,
+                    anti_horario: true,
+                }),
             }]
         );
     }
@@ -4779,6 +4893,107 @@ mod testes_dados_janela {
         assert_eq!(entidades.len(), 1);
         assert_eq!(conjunto_dwg::id_do_carimbo(&entidades[0]), Some(1));
         assert_eq!(entidades[0].common().layer, camada_bitola(0.0125));
+    }
+    /// Escolhas de um corte vertical no contorno: U 56/_/56, Ø12,5 CA-50, cobrimento 5, sem peça, com o plano dado.
+    fn escolha_corte(plano: Plano, cota_m: f64) -> Escolhas {
+        Escolhas {
+            modo: Modo::NoContorno,
+            plano,
+            cota_ref_m: cota_m,
+            formato: Formato::U,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            a: 0.0,
+            b: 0.0,
+            c: 0.0,
+            erro_cota: None,
+            gancho_inicio: None,
+            gancho_fim: None,
+            peca: None,
+            pontas: (Some(56.0), Some(56.0)),
+            cobrimento_contorno: 5.0,
+        }
+    }
+
+    /// N19: o passo de execução lê a referência do desenho para «mesma referência», sem que ninguém a passe.
+    #[test]
+    fn mesma_referencia_na_execucao_le_a_do_desenho() {
+        let mut host = FakeHost::default();
+        let h = a12(&mut host);
+        let nova = Pedido {
+            escolhas: escolha_corte(Plano::VerticalNova, 102.5),
+            ponto: None,
+            alvo: Some((h, [104.02, 50.15, 102.5])),
+            referencia_pontos: Some([
+                [100.0, 50.0, 0.0],
+                [650000.0, 7000000.0, 0.0],
+                [650000.0, 7000010.0, 0.0],
+            ]),
+            campos: campos_exemplo(),
+        };
+        executar_com(&mut host, Some((Instant::now(), nova)), Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let mesma = Pedido {
+            escolhas: escolha_corte(Plano::VerticalMesma, 0.0),
+            ponto: None,
+            alvo: Some((h, [104.02, 50.15, 102.5])),
+            referencia_pontos: None,
+            campos: campos_exemplo(),
+        };
+        executar_com(&mut host, Some((Instant::now(), mesma)), Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(ler_registro(&host).expect("registro").conjuntos.len(), 2);
+    }
+
+    /// N6: «mesma referência» com linha ilegível na janela do desenho recusa no passo de inserção, antes do clique.
+    #[test]
+    fn mesma_referencia_com_linha_ilegivel_na_janela_recusa_no_passo_de_insercao() {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, "W|9|lixo".to_owned()),
+            ],
+        );
+        assert_eq!(ilegiveis_do_desenho(&host), 1);
+        let pedido = Pedido {
+            escolhas: escolha_corte(Plano::VerticalMesma, 0.0),
+            ponto: None,
+            alvo: None,
+            referencia_pontos: None,
+            campos: Vec::new(),
+        };
+        despachar_inserir_em(&mut host, Some((Instant::now(), pedido)), Instant::now());
+        assert_eq!(host.erros, vec![JANELA_ILEGIVEL.to_owned()]);
+        assert_eq!(host.janelas, 0, "nada iniciado");
+    }
+
+    /// N6: a regra da opção. Com linha ilegível recusa (mesmo com referência achada); sem, segue; cabeçalho que não
+    /// se lê conta como uma linha ilegível; e «nova referência» não é afetada.
+    #[test]
+    fn validar_referencia_recusa_com_linha_ilegivel_e_so_na_mesma() {
+        let rf = crate::barra_contorno::referencia_de(
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+            102.5,
+        )
+        .expect("referência");
+        let mesma = escolha_corte(Plano::VerticalMesma, 0.0);
+        let nova = escolha_corte(Plano::VerticalNova, 102.5);
+        assert_eq!(
+            validar_referencia(&mesma, Some(rf), 1).err().as_deref(),
+            Some(JANELA_ILEGIVEL)
+        );
+        assert!(validar_referencia(&mesma, Some(rf), 0).is_ok());
+        assert!(validar_referencia(&nova, None, 3).is_ok());
+        let mut cabecalho_ruim = FakeHost::default();
+        cabecalho_ruim
+            .xrecords
+            .insert(NOME_JANELA.to_owned(), vec![XRecordEntry::int16(70, 2)]);
+        assert_eq!(ilegiveis_do_desenho(&cabecalho_ruim), 1);
+        assert_eq!(ilegiveis_do_desenho(&FakeHost::default()), 0);
     }
 }
 
@@ -4867,5 +5082,163 @@ mod testes_janela_padroes {
         assert_eq!(padrao_de_texto(&def, "espacamento").as_deref(), Some("20"));
         // Plano tem 3 opções: o índice 2 cabe.
         assert_eq!(padrao_de_choice(&def, "plano"), Some(2));
+    }
+
+    use crate::conjunto_janela::NOME_JANELA;
+    use crate::teste_host::FakeHost;
+    use ocs_plugin_api::host::XRecordEntry;
+
+    fn perto(x: f64, y: f64, tol: f64) -> bool {
+        (x - y).abs() <= tol
+    }
+
+    const SEM_REF_DESENHO: &str = "TRS_BARRA: este desenho ainda não tem referência de corte vertical; escolha \"nova referência\"";
+
+    fn com_referencia(id: u32, cota: f64) -> DadosJanela {
+        DadosJanela {
+            id,
+            campos: Vec::new(),
+            alvo: Alvo::Ponto([0.0, 0.0, 0.0]),
+            referencia: Some(Referencia {
+                r: [0.0, 0.0],
+                a: [0.0, 0.0],
+                u: [1.0, 0.0],
+                cota_m: cota,
+            }),
+            ancora: None,
+        }
+    }
+
+    fn mesma_referencia() -> Escolhas {
+        Escolhas {
+            modo: Modo::NoContorno,
+            plano: Plano::VerticalMesma,
+            cota_ref_m: 0.0,
+            formato: Formato::U,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            a: 0.0,
+            b: 0.0,
+            c: 0.0,
+            erro_cota: None,
+            gancho_inicio: None,
+            gancho_fim: None,
+            peca: None,
+            pontas: (Some(56.0), Some(56.0)),
+            cobrimento_contorno: 5.0,
+        }
+    }
+
+    fn pedido_de(e: Escolhas) -> Option<(Instant, Pedido)> {
+        Some((
+            Instant::now(),
+            Pedido {
+                escolhas: e,
+                ponto: None,
+                alvo: None,
+                referencia_pontos: None,
+                campos: Vec::new(),
+            },
+        ))
+    }
+
+    fn com_xrecord(entradas: Vec<XRecordEntry>) -> FakeHost {
+        let mut host = FakeHost::default();
+        host.xrecords.insert(NOME_JANELA.to_owned(), entradas);
+        host
+    }
+
+    #[test]
+    fn referencia_do_desenho_e_a_do_maior_id_que_tem_referencia() {
+        let sem = DadosJanela {
+            referencia: None,
+            ..com_referencia(9, 0.0)
+        };
+        let dados = vec![
+            com_referencia(1, 1.0),
+            sem,
+            com_referencia(4, 4.0),
+            com_referencia(2, 2.0),
+        ];
+        assert!(perto(
+            referencia_do_desenho(&dados).expect("ref").cota_m,
+            4.0,
+            1e-9
+        ));
+        assert_eq!(referencia_do_desenho(&[]), None);
+        let so_sem = DadosJanela {
+            referencia: None,
+            ..com_referencia(3, 0.0)
+        };
+        assert_eq!(referencia_do_desenho(&[so_sem]), None);
+    }
+
+    #[test]
+    fn ultima_do_desenho_le_so_o_que_se_le() {
+        // Linha ruim no meio: vale a referência da linha legível.
+        let linha = com_referencia(4, 4.0).para_linha().expect("linha");
+        let host = com_xrecord(vec![
+            XRecordEntry::int16(70, 1),
+            XRecordEntry::string(1, "W|9|lixo".to_owned()),
+            XRecordEntry::string(1, linha),
+        ]);
+        assert!(ultima_do_desenho(&host).is_some_and(|r| perto(r.cota_m, 4.0, 1e-9)));
+        // Esquema 2 (dados ilegíveis no cabeçalho): sem referência.
+        let ruim = com_xrecord(vec![XRecordEntry::int16(70, 2)]);
+        assert_eq!(ultima_do_desenho(&ruim), None);
+        // Sem XRecord: sem referência.
+        assert_eq!(ultima_do_desenho(&FakeHost::default()), None);
+    }
+
+    #[test]
+    fn mesma_sem_referencia_no_desenho_da_a_mensagem_do_desenho() {
+        let mut host = FakeHost::default();
+        despachar_inserir_em(&mut host, pedido_de(mesma_referencia()), Instant::now());
+        assert_eq!(host.erros, vec![SEM_REF_DESENHO.to_owned()]);
+    }
+
+    #[test]
+    fn mesma_com_referencia_do_desenho_passa_do_passo_de_insercao() {
+        let linha = com_referencia(2, 1.5).para_linha().expect("linha");
+        let mut host = com_xrecord(vec![
+            XRecordEntry::int16(70, 1),
+            XRecordEntry::string(1, linha),
+        ]);
+        despachar_inserir_em(&mut host, pedido_de(mesma_referencia()), Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn cota_de_r_ilegivel_so_vale_quando_nao_ha_referencia_guardada() {
+        let mut mapa: HashMap<String, DialogValue> = HashMap::new();
+        mapa.insert(
+            "modo".to_owned(),
+            DialogValue::Choice {
+                index: 0,
+                text: String::new(),
+            },
+        );
+        mapa.insert(
+            "plano".to_owned(),
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        );
+        mapa.insert(
+            "formato".to_owned(),
+            DialogValue::Choice {
+                index: 2,
+                text: String::new(),
+            },
+        );
+        mapa.insert("cota_ref".to_owned(), DialogValue::Text("abc".to_owned()));
+        mapa.insert("a".to_owned(), DialogValue::Text("56".to_owned()));
+        mapa.insert("c".to_owned(), DialogValue::Text("56".to_owned()));
+        mapa.insert("cobrimento".to_owned(), DialogValue::Text("5".to_owned()));
+        assert!(escolhas_de(&mapa).erro_cota.is_some());
+        assert!(escolhas_de_edicao(&mapa, false).erro_cota.is_some());
+        // Com referência guardada, a edição ignora a cota de R: texto inválido ali não trava.
+        assert!(escolhas_de_edicao(&mapa, true).erro_cota.is_none());
     }
 }
