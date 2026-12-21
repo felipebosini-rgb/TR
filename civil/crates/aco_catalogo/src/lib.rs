@@ -1,9 +1,11 @@
 //! Catálogo de aços para armadura (CA-50 e CA-60), bitolas nominais (NBR 7480),
 //! diâmetros de pino de dobra (NBR 6118) e cálculo de comprimento pelo eixo a partir
 //! de cotas externas.
+//! O módulo `formato` leva da receita de cotas externas (fora a fora) ao eixo com arcos.
 //!
 //! Depende apenas de `civil_base` e da biblioteca padrão.
 #![forbid(unsafe_code)]
+pub mod formato;
 
 use std::f64::consts::PI;
 use std::fmt;
