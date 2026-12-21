@@ -15,7 +15,7 @@ faltar algum passo, ou se a conversa com a base se perder):
   (-50,-50)-(150,150), cota 0, dois triângulos). Guarda o handle de ``TN``;
 * F2 ``TRS_SONDA_CAVA_D2CRIA``, seleção da polilinha ``P1`` e ``TRS_CAVA`` com a janela enviada
   sem editar nada (a linha vem da pré-seleção, cota -5);
-* F3 confere a mensagem de gravação (corte total 1879,410 m³), 2 superfícies AECC, e que a camada
+* F3 confere a mensagem de gravação (corte total 1880,840 m³), 2 superfícies AECC, e que a camada
   ``TRS-CAVA`` tem entidades (> 0) e nenhuma ``3D Face`` (o tipo que a ``query`` devolve);
 * F7 um ``undo`` logo depois da primeira criação: a camada ``TRS-CAVA`` fica sem entidades, só
   ``TN`` sobra entre as AECC (o mesmo handle de F1), e o ``TRS_CAVA`` seguinte abre a janela de cava
@@ -30,7 +30,7 @@ faltar algum passo, ou se a conversa com a base se perder):
   linhas, «1» (o contorno gravado, cota −5) e «S1» (a pré-seleção P2, cota −2); a janela é cancelada, sem
   gravar, para o F9 continuar conferindo a cava de 1 patamar;
 * F9 ``save`` num arquivo temporário, ``open``, ``TRS_CAVA`` na «Cava 1» sem refazer: a mesma
-  mensagem com 1879,410 m³ e nenhum aviso «não existe mais».
+  mensagem com 1880,840 m³ e nenhum aviso «não existe mais».
 
 Limitações da automação (registradas, não inventadas): o XRecord ``CAVA_01`` não tem consulta
 própria, então a gravação é confirmada pela mensagem ``gravada em CAVA_01``. O ``undo`` responde a
@@ -68,7 +68,7 @@ PASSOS_ESPERADOS = 9  # F1, F2, F3, F4, F5, F6, F7, F8, F9
 linhas_saida: list[str] = []
 achados: dict[str, str] = {}
 RE_CRIA = re.compile(r"TRS_SONDA cava D2CRIA (.+?) handle=([0-9A-Fa-f]+|NULL)")
-CORTE_ESPERADO = "corte total 1879,410 m³"
+CORTE_ESPERADO = "corte total 1880,840 m³"
 RESULTADOS: list[tuple[str, bool]] = []
 
 
@@ -497,7 +497,7 @@ def passos(base: Base, tmp: Path) -> None:
     registra(f"   contorno da cava (tipo Polyline na TRS-CAVA): {contorno}")
     sincroniza(base)
     base.pede("select P1 + P2 + contorno", {"op": "select", "handles": [p1, p2] + contorno[:1]})
-    # Só lê a janela e cancela: gravar aqui mudaria a cava que o F9 confere (1879,410 m³).
+    # Só lê a janela e cancela: gravar aqui mudaria a cava que o F9 confere (1880,840 m³).
     inicia(base, "TRS_CAVA")
     acao(base, "F8 escolhe «Cava 1»", "cava=Cava 1")
     time.sleep(1)

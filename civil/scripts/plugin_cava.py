@@ -11,30 +11,30 @@ independente) quando a conta é de uma geometria que o oráculo digita (semicír
   P1 = retângulo 20 x 10 (0,0)-(20,10), fechada, elevação -5; P2 = (60,10) (40,10) (40,0) (60,0), fechada,
   elevação -5, bulge +1 SÓ no último vértice (60,0): o trecho de fechamento vira semicírculo para fora (até
   x = 65); P3 = retângulo (40,40)-(46,44), fechada, elevação -5. Confere elevação e bulge lidos de volta.
-- C2 ``TRS_CAVA`` por pré-seleção: P1 selecionada, ``TRS_CAVA`` e a janela enviada sem editar → «1879,410» e
+- C2 ``TRS_CAVA`` por pré-seleção: P1 selecionada, ``TRS_CAVA`` e a janela enviada sem editar → «1880,840» e
   «CAVA_01»; na camada ``TRS-CAVA`` há ``CAVA_CONTORNO`` e ``CAVA_ENCONTRO``; na ``TRS-CAVA-RAIOS`` há
   ``CAVA_RAIO`` (e nenhum ``CAVA_RAIO`` na ``TRS-CAVA``); P1 tem um lance só, então não há ``CAVA_CRISTA`` nem
   ``CAVA_PE`` em nenhuma camada; superfícies AECC +1 («Cava 1 - escavação»); nenhuma face 3D no desenho.
 - C3 regravar não duplica: ``TRS_CAVA`` de novo na «Cava 1» → as contagens por classe de cada camada da cava e
-  as AECC são as de C2; «1879,410».
+  as AECC são as de C2; «1880,840».
 - C4 segunda cava, clique e arco: P3 selecionada, ``TRS_CAVA`` com «(nova cava)» e nome «Cava 2» → «CAVA_02».
   Depois ``TRS_CAVA`` na «Cava 2» com «escolher de novo os contornos» e o clique na P2 → volume da «Cava 2» =
-  oráculo (cordas do semicírculo digitadas, patamar na cota -5), ± 0,001 m³, e maior que 1879,410. As cordas
+  oráculo (cordas do semicírculo digitadas, patamar na cota -5), ± 0,001 m³, e maior que 1880,840. As cordas
   saem da regra do plugin (``civil_secao/src/contorno.rs``): raio R = 5, passo angular 2·acos(1 − f/R),
   n = ceil(π/passo); f = ``FLECHA_PADRAO`` (0,05, ``civil_secao/src/cava.rs``). Com f = 0,05, n = 12.
 - C5 a cava segue a polilinha: P1 vira (0,0) (30,0) (30,10) (0,10) SEM trocar o handle; ``TRS_CAVA`` na «Cava 1»
-  → volume = oráculo do retângulo 30 x 10 (± 0,001) e diferente de 1879,410. P1 volta a 20 x 10 e ``TRS_CAVA``
-  de novo → «1879,410».
-- C6 ``TRS_CAVAVOLUMES``: «Cava 1» → «1879,410» no histórico; o botão «Exportar CSV» (``panel_button`` com
+  → volume = oráculo do retângulo 30 x 10 (± 0,001) e diferente de 1880,840. P1 volta a 20 x 10 e ``TRS_CAVA``
+  de novo → «1880,840».
+- C6 ``TRS_CAVAVOLUMES``: «Cava 1» → «1880,840» no histórico; o botão «Exportar CSV» (``panel_button`` com
   ``document_id``) grava o CSV ao lado do desenho, ``<desenho>-cava_1-volumes.csv`` (o slug de «Cava 1» é
-  ``cava_1``: espaço vira sublinhado), com o corte total 1879,410; o botão «Terreno final» cria «Cava 1 -
+  ``cava_1``: espaço vira sublinhado), com o corte total 1880,840; o botão «Terreno final» cria «Cava 1 -
   terreno final» (AECC +1).
 - C7 ``TRS_CAVASECAO``: ``LINE`` (−10,5)–(30,5); ``TRS_CAVASECAO`` na «Cava 1», seleção da linha e Enter →
   «Corte A» com «125,00» na camada ``TRS-CAVA-SECOES`` e 2 marcas «A» na ``TRS-CAVA``.
 - C8 desfazer: guarda os handles das camadas ``TRS-CAVA`` e ``TRS-CAVA-SECOES``; ``LINE`` (10,−10)–(10,20);
   ``TRS_CAVASECAO`` na «Cava 1» com as DUAS linhas → «2 corte(s)»; ``undo`` UMA vez → os handles das duas
   camadas voltam aos guardados.
-- C9 salvar e reabrir: ``save`` e ``open`` do mesmo arquivo; ``TRS_CAVAVOLUMES`` na «Cava 1» → «1879,410»;
+- C9 salvar e reabrir: ``save`` e ``open`` do mesmo arquivo; ``TRS_CAVAVOLUMES`` na «Cava 1» → «1880,840»;
   ``TRS_CAVASECAO`` + Enter sem seleção → «Corte A» com «125,00» e nenhum «não existe mais».
 - C10 cristas e pés (Parte 2B): P4 = retângulo 20 x 10 (0,60)-(20,70), fechada, elevação -5; ``TRS_CAVA`` com P4 selecionada, «(nova cava)», nome «Cava 3» e bermas em solo (altura 2, largura 1)
   pela janela. A conta dá 2 ``CAVA_CRISTA`` em z = -3 e z = -1 (camada ``TRS-CAVA-CRISTA``) e 2 ``CAVA_PE`` em
@@ -84,7 +84,12 @@ PRAZO_CALCULO = 30.0
 TOLERANCIA_M3 = 0.001
 SEM_PRAZO = object()
 
-CORTE_ESPERADO = "1879,410"  # gabarito C1 (D1/D2): retângulo 20 x 10, cota -5, terreno 0, talude 1
+# Gabarito C1 (retângulo 20 x 10, cota -5, terreno 0, talude 1). Conta à mão, sem o código:
+# V = 200·5 + 60·5²/2 + (2/3)·5³·n·sen(π/(2n)) = 1000 + 750 + (250/3)·n·sen(π/(2n)), com n = 30 cordas por canto
+# (leque de 3°: ANGULO_LEQUE_PADRAO = 3° em civil_secao/src/cava.rs; n = max(ceil(90°/3°), ceil((π/2)·5/2)) = max(30, 4) = 30) → 1880,8399 m³.
+# Antes de f679e9b8b o leque seguia a flecha 0,05: n = ceil((π/2)/(2·acos(1 − 0,05/5))) = 6, e o valor era 1879,410.
+CORTE_ESPERADO_M3 = 1880.840
+CORTE_ESPERADO = f"{CORTE_ESPERADO_M3:.3f}".replace(".", ",")  # o mesmo valor, como o CAD escreve na mensagem
 FLECHA_PADRAO = 0.05  # civil_secao/src/cava.rs: FLECHA_PADRAO
 PASSO_PADRAO = 2.0  # civil_secao/src/cava.rs: PASSO_PADRAO (padrão da janela)
 FAIXA_BUSCA_PADRAO = 200.0  # cava_janela.rs: faixa_busca padrão da janela
@@ -763,8 +768,8 @@ def c4_segunda_cava(base: Base, ctx: dict, cli: Path) -> str:
     if abs(volume_cad - volume_oraculo_p2) > TOLERANCIA_M3:
         raise Falha(f"Cava 2 (P2 com arco) CAD {volume_cad:.6f} != oráculo {volume_oraculo_p2:.6f} "
                     f"(diferença {volume_cad - volume_oraculo_p2:+.6f} m³)")
-    if not volume_cad > 1879.410:
-        raise Falha(f"Cava 2 com arco deveria ser maior que 1879,410: {volume_cad:.6f}")
+    if not volume_cad > CORTE_ESPERADO_M3:
+        raise Falha(f"Cava 2 com arco deveria ser maior que {CORTE_ESPERADO}: {volume_cad:.6f}")
     ctx["volume_c4_cad"] = volume_cad
     ctx["volume_c4_oraculo"] = volume_oraculo_p2
     return f"Cava 2 CAD {volume_cad:.6f} = oráculo {volume_oraculo_p2:.6f} m³ (n = {n} cordas)"
@@ -778,7 +783,7 @@ def c5_segue_polilinha(base: Base, ctx: dict, cli: Path) -> str:
     volume_30 = cava_pela_mensagem(novas_c5, "Cava 1")
     if abs(volume_30 - oraculo_30) > TOLERANCIA_M3:
         raise Falha(f"com P1 em 30 x 10, CAD {volume_30:.6f} != oráculo {oraculo_30:.6f}")
-    if abs(volume_30 - 1879.410) < 1e-6:
+    if abs(volume_30 - CORTE_ESPERADO_M3) < 1e-6:
         raise Falha("com P1 em 30 x 10 o volume ainda é o de 20 x 10: a cava não seguiu a polilinha")
     muda_vertice_x(base, ctx["p1"], 1, 20.0)
     muda_vertice_x(base, ctx["p1"], 2, 20.0)
@@ -816,7 +821,7 @@ def c6_volumes(base: Base, ctx: dict) -> str:
     for linha in texto_csv.splitlines():
         if linha.startswith("corte_total;"):
             corte = linha.split(";", 1)[1].strip()
-    if corte is None or abs(float(corte.replace(",", ".")) - 1879.410) > TOLERANCIA_M3:
+    if corte is None or abs(float(corte.replace(",", ".")) - CORTE_ESPERADO_M3) > TOLERANCIA_M3:
         raise Falha(f"corte total no CSV: {corte!r}, esperado {CORTE_ESPERADO}")
     terreno = botao_do_painel(base, "C6 Terreno final", BOTAO_TERRENO)
     if not any("superfície «Cava 1 - terreno final» criada" in t for t in terreno):
@@ -865,7 +870,7 @@ def c9_salvar_reabrir(base: Base, ctx: dict) -> str:
     acao(base, "submit")
     time.sleep(1.5)
     volume = cava_pela_mensagem(textos_novos(base, antes), "Cava 1")
-    if abs(volume - 1879.410) > TOLERANCIA_M3:
+    if abs(volume - CORTE_ESPERADO_M3) > TOLERANCIA_M3:
         raise Falha(f"C9 volume depois de reabrir: {volume:.6f}, esperado {CORTE_ESPERADO}")
     sec_antes = set(conjunto_de_handles(camada(base, "C9 antes", CAMADA_SECOES)))
     novas_c9 = secao(base, "C9 sem seleção", escolhe="Cava 1")
