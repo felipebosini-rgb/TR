@@ -405,20 +405,28 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - O corte fica gravado no XRecord `ARMADURA_CORTES` (esquema 1): uma linha por corte com o nome, o plano, as
   cotas, a escala, o estilo (`C` curta, `L` completa) e a inserção.
 - `TRS_ARMADURACORTEREFAZER` refaz um corte gravado (ou `Todos`) depois de reimportar o IFC. Os textos de
-  chamada que o usuário moveu são mantidos na posição (a diferença para a posição original vem do XDATA;
-  conta como movido só o que sai da posição a mais de 0,1 mm e também do deslocamento do corte; textos que você não moveu acompanham o corte); as chamadas são recriadas. A linha de
-  chamada de um texto movido vai até o canto do texto mais perto da âncora, na meia altura. Se um texto
-  movido não tiver mais chamada correspondente, a mensagem avisa.
-- Corte movido inteiro: mover o corte inteiro (título e textos juntos) é aceito no refazer. O título
-  (`CORTE <nome>`) dá o deslocamento, medido contra a posição padrão (`inserção + (0; −2,5·h)`), e só vale
-  com mais de 0,1 mm. Se o corte não tem textos, ou se pelo menos a metade deles saiu do mesmo jeito, a
-  inserção nova é a gravada mais esse deslocamento; ela vai para o XRecord, e todos os textos acompanham,
-  sem contar como movidos. Mover só o título não move o corte: o título volta ao lugar, e as barras e os
-  textos ficam onde estão. Sem título (apagado), nada se desloca.
+  chamada que o usuário moveu são mantidos na posição (a diferença para a posição original vem do XDATA).
+  Conta como movido só o texto que sai da posição padrão a mais de 0,1 mm e também do deslocamento do
+  corte. Textos que você não moveu acompanham o corte. As chamadas são recriadas. A linha de chamada de
+  um texto movido vai até o canto do texto mais perto da âncora, na meia altura. Se um texto movido não
+  tiver mais chamada correspondente, a mensagem avisa.
+- Corte movido inteiro: quem diz se o corte foi movido são as barras (pontos, topos e linhas), que você não
+  move uma a uma. Cada barra guarda no XDATA a sua posição de origem (carimbo versão 2). Se as barras
+  andaram todas juntas, a inserção nova é a gravada mais esse deslocamento, vai para o XRecord, e os textos
+  que você não moveu acompanham. Mover só o título, ou o título e textos, não move o corte: o título volta
+  ao lugar, e os textos movidos ficam como estão. Se as barras andaram de modos diferentes (uma a uma,
+  giradas ou copiadas), o refazer recusa esse corte com «as barras do corte <nome> saíram do lugar de modos
+  diferentes», sem gravar nem apagar nada; em `Todos`, se algum corte estiver nessa situação, nenhum é
+  refeito. A saída é desfazer, apagar as barras soltas ou a cópia inteira (com os textos e o título) ou
+  mover o corte inteiro, e refazer. Cortes sem barras e cortes feitos antes desta versão seguem a regra do
+  título (título e pelo menos metade dos textos). Nesse caso o deslocamento é o do título (`CORTE <nome>`
+  contra a posição padrão, `inserção + (0; −2,5·h)`, com mais de 0,1 mm). Sem título (apagado), nada se
+  desloca. Depois de atualizar, rode `TRS_ARMADURACORTEREFAZER` `Todos` uma vez antes de mover cortes antigos.
 - Camada travada: se alguma das camadas do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`,
   `ARM_CORTE_CHAMADAS`) estiver travada, o refazer desse corte recusa com «camada <nome> travada; destrave e
   refaça», sem mudar o XRecord nem as entidades.
-- Título: no refazer ele volta à posição padrão, salvo no caso do corte inteiro movido, em que tudo acompanha.
+- Título: no refazer ele volta à posição padrão, salvo quando o corte inteiro foi movido pelas barras,
+  em que tudo acompanha.
   Não há comando para apagar um corte do registro (fica para depois): um corte cujas entidades o usuário
   apagou volta no refazer.
 - Números: a janela aceita vírgula ou ponto; lixo, `inf` e `NaN` dão erro com o nome do campo. O desenho e o
