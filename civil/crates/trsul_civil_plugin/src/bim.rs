@@ -937,7 +937,14 @@ pub(crate) fn exportar_ifc_para_arquivo(
     versao: VersaoIfc,
     epsg: &str,
 ) -> Result<(), String> {
-    let barras = crate::bim_prancha::barras_do_desenho(host);
+    // Erro de leitura da lista sai com o nome do comando; a exportação segue sem as barras do Revit (como antes).
+    let barras = match crate::bim_prancha::barras_do_desenho(host) {
+        Ok(barras) => barras,
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {motivo}"));
+            Vec::new()
+        }
+    };
     let opcoes = OpcoesIfc {
         versao,
         carimbo_unix: agora_unix(),

@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 42 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 8; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 43 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 9, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 42 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 43 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -445,29 +445,126 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
   tirar um corte do registro.
 
-## Barra solta (`TRS_BARRA`, Parte 1B)
-- Comando de teste do motor de formatos (`aco_catalogo::formato`), acessado pelo módulo `barra`. Abre a janela
-  «TRSul: barra de armadura»: formato (Reta, L, U ou Estribo), aço (CA-50 ou CA-60), bitola (as 11 de
-  `Bitola::TODAS`), cotas a, b e c (cm) e os ganchos de início e de fim (Nenhum, 90°, 135° ou 180°). As cotas são texto: vírgula
-  ou ponto decimal, espaços nas pontas (padrões 100, 30 e 30). Só as cotas que o formato usa são lidas; texto que
-  não é número numa delas dá «TRS_BARRA: "Cota <letra> (cm)" não é um número: «<texto>»», e nada é desenhado.
-- Fluxo: janela → `TRS_BARRA_INSERIR` (valida a receita e pede o ponto) → `TRS_BARRA_EXECUTAR` (desenha).
-  Os dois passos internos, digitados à mão sem pedido válido, dão «é interno; use TRS_BARRA». Pedido vencido
-  (10 s no passo de desenho e no de inserção) dá «o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo».
-  O pedido de ponto é «TRS_BARRA: ponto de inserção (ponta externa do 1º lado, sobre o eixo da barra)».
-- Desenha UMA `Polyline3D` (o eixo) no plano XY, com o 1º lado para +X, a partir do ponto clicado. O desenho
-  está em metros: o motor trabalha em centímetros, escala 0,01. Camada `ARM_<bitola>`, num grupo de desfazer
-  «TRSul: barra de armadura». Ganchos: a ponta do gancho é a mínima da NBR 6118 (Tabela 9.1 na barra, Tabela
-  9.2 no estribo); o estribo usa o gancho do início nas duas pontas e ignora o do fim.
-- XDATA da barra: `[BARRA_SOLTA, Integer16(1), resumo]`, app `TRSUL_CIVIL`; o resumo é
-  `formato|aço|bitola_mm|cotas;|gancho_inicio|gancho_fim` (graus; 0 = nenhum), ex.: `U|CA-50|12.5|56;394;56|0|0`.
-  No estribo, o gancho do fim gravado é o do início (o que foi desenhado).
-- Mensagem final: `TRS_BARRA: <formato> Ø<bitola> <aço>, cotas <a> × <b> × <c> cm, C = <L> cm (corte <L> cm), <massa> kg`,
-  com vírgula decimal; as cotas saem com até 2 casas, sem zeros à direita (56,5 × 394,25 × 56). «(acima de 12 m)»
-  decide pelo corte (cm inteiro arredondado, como a lista de ferros): corte 1200 cm sem aviso, 1201 cm com. Erros do motor (cota que não comporta a
-  dobra, aço sem pino na NBR 6118, cota zero ou negativa) saem como mensagem, sem desenhar nada e sem pedir ponto.
-- Limites: uma barra por vez, solta no desenho. Não entra na lista de ferros, não tem registro nem numeração:
-  é a base do lançamento por seção da Parte 3.
+## Barra e conjunto (`TRS_BARRA`, Partes 1B, 3B1 e 3B2)
+- Abre a janela «TRSul: barra de armadura». A primeira linha, «Lançamento», escolhe o modo: **No contorno** (padrão;
+  campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U ou Estribo), aço
+  (CA-50 ou CA-60), bitola (as 11 de `Bitola::TODAS`), cotas a, b e c (cm, padrão vazio), ganchos de início e de fim (Nenhum, 90°,
+  135° ou 180°), cobrimento (cm, padrão 5), comprimento da peça (m, padrão vazio = uma barra só), espaçamento máximo
+  (cm, padrão 15) e quantidade (vazia; se preenchida, vale no lugar do espaçamento). Números são texto: vírgula ou
+  ponto decimal, espaços nas pontas. O texto de ajuda da janela resume as cotas de cada modo.
+- **No contorno** (Parte 3B2). O usuário clica num lado de uma polilinha fechada (`LwPolyline`) de lados retos e a barra
+  encosta nela por dentro, com o cobrimento. O lado clicado escolhe os lados do contorno: Reta, um lado a partir da
+  ponta mais perto do clique; L, o lado do clique e o vizinho do canto mais perto; U, o lado do clique é o do meio
+  (o 1º lado é o anterior a ele); Estribo, todos os lados a partir do vértice mais perto, no sentido dos vértices.
+  Cotas da ponta (mapa): Reta = (a, —); L = (a, b); U = (a, c); Estribo = (—, —). Cota vazia ou 0 leva a ponta até o
+  cobrimento; a cota que não entra no mapa (b no U) não é lida. Cota negativa dá «TRS_BARRA: cotas inválidas (use
+  valores maiores que zero)»; texto que não é número dá o erro de cota de sempre. O cobrimento é obrigatório e maior
+  que zero, mesmo sem peça («TRS_BARRA: cobrimento tem de ser maior que zero»). Estribo usa o gancho do início nas
+  duas pontas. No estribo, os ganchos ficam no vértice mais perto do clique e a barra anda no sentido dos vértices:
+  com a polilinha no sentido horário, os ganchos mudam de canto (medido: anti-horário (3,8355; 0,1114) e horário
+  (3,8355; 0,1886), mesmo C). As cotas externas saem da biblioteca (`aco_lista::encosto`), a partir do contorno e do cobrimento. O
+  conjunto repete em +Z a partir da elevação da polilinha (a cota z do plano do contorno).
+  No Revit, o vergalhão era esboçado no plano de trabalho com restrição ao cobrimento do hospedeiro; no TRSul é clicar
+  no lado do contorno (os nomes do Revit a confirmar com o Edsãn).
+- Fluxo no contorno: janela → `TRS_BARRA_INSERIR` (valida o que não depende do contorno: cotas, cobrimento, peça e
+  distribuição) → pede «TRS_BARRA: clique num lado do contorno (polilinha fechada)» → `TRS_BARRA_EXECUTAR`. Clique no
+  vazio pede de novo. Os ganchos, o raio e os trechos da receita só são conferidos no clique.
+- Erros do contorno (prefixo «TRS_BARRA: »): o objeto clicado não é polilinha fechada; o contorno tem arco («contorno
+  com arco ainda não é aceito (só lados retos)»); o contorno não serve (menos de 3 lados ou área nula); dois lados
+  seguidos estão alinhados («junte-os num lado só»); o contorno não tem lados suficientes para o formato; a barra não
+  cabe com o cobrimento («a barra não cabe no contorno com cobrimento de <c> cm»); valor fora da faixa. Polilinha
+  apagada entre o clique e o desenho: «o contorno clicado não existe mais». Nada é criado nesses casos.
+  Polilinha 2D antiga (fechada) não é aceita: «TRS_BARRA: polilinha 2D antiga não é aceita; converta para polilinha
+  leve (LWPOLYLINE)». Contorno fora do plano XY (normal que não é +Z) dá «TRS_BARRA: o contorno tem de estar no plano
+  XY do desenho (normal +Z)». Bulge negativo também é arco («contorno com arco»).
+- Cota de ponta maior que o lado do contorno não é recusada: o aviso de folga sai e a barra fica, fora da peça. É a
+  regra do briefing («o aviso não impede»); recusar essa cota é decisão de produto em aberto.
+- **Aviso de folga** (no contorno; linha própria depois da mensagem final, e não impede o lançamento): «TRS_BARRA:
+  aviso: a barra encosta ou sai do contorno» quando o eixo encosta ou sai do contorno; «TRS_BARRA: aviso: a barra fica a
+  <f> cm da face, menos que o cobrimento de <c> cm» quando a folga é menor que o cobrimento. Por cotas não há aviso.
+- **Por cotas** (Partes 1B e 3B1). Só as cotas que o formato usa são lidas; texto que não é número numa delas dá
+  «TRS_BARRA: "Cota <letra> (cm)" não é um número: «<texto>»». A distribuição só é lida com a peça preenchida:
+  cobrimento, espaçamento e quantidade inválidos dão «TRS_BARRA: "Cobrimento" não é um número» (idem para
+  «Comprimento da peça» e «Espaçamento máximo»), «TRS_BARRA: "Quantidade" deve ser um número inteiro maior que zero»,
+  «… "Cobrimento" não pode ser negativo» ou «… "Espaçamento máximo" deve ser maior que zero». Nesses casos nada é
+  desenhado nem gravado. Fluxo: janela → `TRS_BARRA_INSERIR` (valida a receita e a distribuição e pede o ponto) →
+  `TRS_BARRA_EXECUTAR`. O pedido de ponto é «TRS_BARRA: ponto de inserção (ponta externa do 1º lado, sobre o eixo da
+  barra)».
+- Nos dois modos, os passos internos digitados à mão sem pedido válido dão «é interno; use TRS_BARRA»; pedido vencido
+  (10 s) dá «o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo». No contorno, o pedido vai no próprio passo do
+  clique: o prazo de 10 s conta do clique no lado, não da janela.
+- Cada chamada grava um conjunto modelado no registro `ARMADURA_CONJUNTOS` (ver «Conjuntos modelados») e desenha uma
+  `Polyline3D` por barra: o eixo no plano XY. No modo por cotas, o 1º lado vai para +X, a partir do ponto clicado; no
+  contorno, o 1º lado segue o contorno e a origem vem da polilinha. As barras repetem em +Z
+  (ver a distribuição abaixo). O desenho está em metros (escala 0,01). Camada `ARM_<bitola>`, num grupo de desfazer
+  «TRSul: barra de armadura», com o XDATA `CONJUNTO`. Criar as barras e gravar o registro são um grupo só: se o
+  desenho recusar alguma barra, ou o registro não gravar, as barras criadas saem de novo. Se nem todas saem nessa
+  volta (camada travada), a mensagem diz quantas ficaram: «…; <k> barra(s) ficaram no desenho sem conjunto: apague-as
+  à mão». Lista ou registro ilegível dão erro e nada é criado.
+- Ganchos: a ponta do gancho segue o mínimo da NBR 6118 aplicado pelo motor; o estribo usa o gancho do início nas
+  duas pontas e ignora o do fim.
+- Mensagem final: `TRS_BARRA: N<pos>, <n> × <formato> Ø<bitola> <aço>, cotas <a> × <b> × <c> cm, C = <L> cm (corte
+  <L> cm)[, a cada <passo> cm], <massa> kg[ (acima de 12 m)]`. Ex.: uma barra, U 56 × 394 × 56, Ø12,5 CA-50:
+  `TRS_BARRA: N1, 1 × U Ø12.5 CA-50, cotas 56 × 394 × 56 cm, C = 500,28 cm (corte 500 cm), 4,82 kg`. «a cada» só com
+  mais de uma barra (passo com 1 casa, vírgula); massa = n × C/100 × kg/m, 2 casas; cotas com até 2 casas, sem zeros.
+  «(acima de 12 m)» decide pelo corte (cm inteiro arredondado). Erros do motor (cota que não comporta a dobra, aço sem
+  pino na NBR 6118, cota zero ou negativa) saem como mensagem, sem desenhar nada e sem pedir ponto. Peça curta demais
+  dá «TRS_BARRA: a peça de <m> m não comporta uma barra com cobrimento de <c> cm»; mais de 10 000 barras dá «mais de
+  10 000 barras num conjunto».
+- XDATA da barra: `[CONJUNTO, Integer16(1), id]`, app `TRSUL_CIVIL` (ver «Conjuntos modelados»). O carimbo
+  `BARRA_SOLTA` da Parte 1B (com o resumo de texto) não é mais gravado. Barras desenhadas antes desta versão continuam
+  no desenho, não entram no registro e `TRS_CONJUNTOAPAGAR` não as reconhece: apague-as à mão.
+- Limites: o contorno só aceita lados retos (arco, inclusive bulge negativo, dá erro; polilinha 2D antiga também). Formato «Livre» (combinação que não é Reta, L, U nem
+  Estribo) é gravado e numerado, sem detalhe de dobra desenhado.
+
+## Conjuntos modelados (Parte 3B1)
+- **XRecord `ARMADURA_CONJUNTOS`** no dicionário `TRSUL_CIVIL`, esquema 1 (código 70 = 1 na primeira entrada). As
+  demais entradas são linhas de texto (código 1): `H|maior_pos|maior_id` (sempre a primeira) e uma `J|…` por conjunto,
+  com os campos separados por `|`: `J|id|pos|aço|bitola_mm|uso|cotas|desvios|gancho_início|gancho_fim|origem|eixo_x|eixo_y|início|passo|n|cobrimento`
+  (`uso` = `B` barra ou `E` estribo; números com a precisão de ida e volta). Sem o XRecord, o registro é vazio. Esquema
+  diferente de 1 dá «esquema de conjuntos <v> desconhecido (esperado 1)»; linha que não se lê dá «registro de conjuntos
+  ilegível (<motivo>)».
+- **Carimbo XDATA `CONJUNTO`**: `[String("CONJUNTO"), Integer16(1), String(id)]`, app `TRSUL_CIVIL`, em cada
+  `Polyline3D` do conjunto. O id nunca é reaproveitado (`maior_id` não desce ao remover).
+- **Numeração (N)**: um conjunto novo leva o N de outro conjunto com a mesma chave (aço, bitola, uso, cotas, desvios e
+  ganchos). Senão, leva o maior entre `maior_pos` (não desce ao remover), o maior N da
+  lista do Revit e o maior N dos conjuntos, mais um. Por isso um N apagado não volta.
+- **ERASE e COPY não mudam a lista.** Apagar as barras pelo ERASE comum deixa o conjunto no registro e na lista;
+  a cópia de uma barra leva o XDATA e entra na contagem do conjunto. `TRS_LISTAFERROS` avisa quando a contagem não
+  bate: «TRS_LISTAFERROS: aviso: conjunto N<pos> (id <id>): <k> barra(s) no registro e <m> no desenho», e depois a
+  linha «a lista segue o registro; para tirar um conjunto sem barras, rode TRS_CONJUNTOAPAGAR e tecle Enter sem
+  selecionar nada». Com mais de 10 conjuntos nessa situação, saem 9 linhas e «e mais <x> conjunto(s)».
+- **Piso da lista do Revit**: a reimportação do IFC (`TRS_ARMADURAIFC`) e a posição avulsa (`TRS_POSICAOAVULSA`) numeram
+  as posições novas a partir de `max(maior N da lista, maior_pos do registro) + 1`, para não repetir o N de um conjunto.
+  A lista do Revit (`ARMADURAS`) não muda de formato.
+- **Lista completa** (`conjunto_dwg::ler_lista_completa`): a lista do Revit mais uma posição por N dos conjuntos, em
+  ordem de N; a quantidade é a soma dos n de cada N; o comprimento unitário é o do eixo arredondado ao cm. Um N de
+  conjunto que já existe na lista do Revit dá «lista de armaduras inconsistente». Sem `ARMADURAS` e sem conjunto, vale a
+  mensagem de sempre de cada comando.
+  - Leem a lista completa: `TRS_LISTAFERROS`, `TRS_CHAMADAS`, `TRS_BIMPRANCHA` (o Quadro Resumo), `TRS_EXPORTARIFC`
+    (pelas barras do desenho, via `bim_prancha::barras_do_desenho`; um registro ilegível sai como erro e o IFC segue
+    sem as barras modeladas) e os comandos de corte (`armadura_corte_comando::ler_lista`).
+  - Não leem: `TRS_ARMADURA3D`, que segue só com as barras do Revit (as modeladas já estão desenhadas pelo `TRS_BARRA`).
+- **Distribuição** (`TRS_BARRA` com peça; biblioteca `aco_lista::encosto::distribuir`): `D = peça − 2·cobrimento − Ø`.
+  Com espaçamento máximo `s`, `n = teto(D/s) + 1`; com quantidade `n`, o passo é `D/(n − 1)`. O eixo da 1ª barra fica a
+  `cobrimento + Ø/2` da face inicial da peça. As barras repetem em +Z (w = eixo_x × eixo_y) a partir do ponto clicado, a
+  cada passo; com uma barra só, passo zero. Teto de 10 000 barras por conjunto. Ex.: peça 3 m, cobrimento 5 cm,
+  espaçamento 15 cm, Ø12,5: `D` = 288,75 cm, `n` = 21, passo 14,4375 cm, 1ª barra em z = 0,05625 m, última em 2,94375 m.
+- **`TRS_CONJUNTOAPAGAR`** (`conjunto_apagar.rs`): com barras selecionadas antes do comando, usa-as; sem seleção, abre
+  a seleção («TRS_CONJUNTOAPAGAR: selecione barras dos conjuntos a apagar e tecle Enter») e termina no Enter, por um passo
+  interno `TRS_CONJUNTOAPAGAR_EXECUTAR` com prazo de 10 s. Só o carimbo `CONJUNTO` conta: uma barra de outra classe
+  com o mesmo número não é apagada. Para cada id de conjunto da seleção, as barras do desenho com esse id saem primeiro,
+  num grupo «TRSul: apagar conjunto»; só então o conjunto sai do registro, e o registro é gravado. Se o desenho recusa
+  alguma barra (camada travada), o registro não muda e o erro diz quantas foram recusadas: «TRS_CONJUNTOAPAGAR: o
+  desenho recusou apagar <n> barra(s) (camada travada?); nada mudou no registro». As que saíram ficam apagadas (o
+  desfazer as traz de volta) e o aviso de contagem de `TRS_LISTAFERROS` mostra a diferença. Id que não está no registro
+  (cópia órfã) só tem as barras apagadas. Mensagem: `TRS_CONJUNTOAPAGAR: 1 conjunto(s) apagado(s) (N2), 2 barra(s)
+  do desenho` (N distintos em ordem; sem conjunto, sai sem o trecho entre parênteses).
+- **Limpeza de conjunto sem barras**: sem barra de conjunto na seleção (ou com a seleção vazia, tecle Enter), o
+  comando tira do registro os conjuntos que não têm nenhuma barra no desenho: `TRS_CONJUNTOAPAGAR: 1 conjunto(s) sem
+  barras tirado(s) do registro (N1)`. Se não há nenhum, o erro é «TRS_CONJUNTOAPAGAR: nenhuma barra de conjunto
+  selecionada e nenhum conjunto sem barras no registro». Essa limpeza não apaga nenhuma barra.
+- **De onde vem**: no Revit, o conjunto de vergalhões com "Espaçamento máximo" ou "Número fixo" (nomes a confirmar com o Edsãn).
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

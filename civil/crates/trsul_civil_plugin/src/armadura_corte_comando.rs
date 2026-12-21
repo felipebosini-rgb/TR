@@ -30,7 +30,6 @@ use crate::armadura_corte::{
     cortes_para_entradas, desenhar_corte, entidades_do_corte, entradas_para_cortes, montar,
     nome_padrao, origem_do_carimbo_geometria, posicao_da_barra, seis_casas, validar_campos,
 };
-use crate::armaduras::{self, NOME_XRECORD};
 use crate::canal_escrita::APP_XDATA;
 use crate::projeto::vencido;
 use crate::projeto_dwg::DICIONARIO;
@@ -964,10 +963,10 @@ fn e_do_corte(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
 
 /// Lista de armaduras (XRecord `ARMADURAS`), com a mensagem pedida quando ela não existe.
 fn ler_lista(host: &dyn HostApi) -> Result<ListaDeFerros, String> {
-    let entradas = host.read_xrecord(DICIONARIO, NOME_XRECORD).map_err(|_| {
-        "nenhuma lista de armaduras no desenho; importe o IFC com TRS_ARMADURAIFC".to_owned()
-    })?;
-    armaduras::entradas_para_lista(&entradas)
+    crate::conjunto_dwg::ler_lista_completa(
+        host,
+        "nenhuma lista de armaduras no desenho; importe o IFC com TRS_ARMADURAIFC",
+    )
 }
 
 /// Cortes gravados. Sem o XRecord, é lista vazia.
@@ -1001,7 +1000,7 @@ mod testes {
 
     use super::*;
     use crate::armadura_corte::{carimbo_corte, origem_do_carimbo_geometria, posicao_da_barra};
-    use crate::armaduras::lista_para_entradas;
+    use crate::armaduras::{NOME_XRECORD, lista_para_entradas};
     use crate::teste_host::FakeHost;
     use aco_lista::corte::EstiloChamada;
 

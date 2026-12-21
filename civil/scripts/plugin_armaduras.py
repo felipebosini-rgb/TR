@@ -31,10 +31,24 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   automação não mover entidade, o caso sai "pulado" com o motivo.
 - A8 (Parte 2B-2, só com ``TR_GABARITO_SFQ_IFC``): importa o SFQ, dimensiona a janela pelos vértices do modelo,
   planta em z = 3, escala 50: 203 a 205 chamadas em menos de 20 s; salva, reabre e refaz com ``Todos``.
-- A9 (Parte 1B, ``TRS_BARRA``): num desenho novo, a janela com Formato U (índice 2), CA-50 (0), Ø12,5 (4), a = 56,
-  b = 394, c = 56, sem ganchos; ponto (10; 20). Espera a mensagem com ``C = 500,28 cm`` e ``corte 500 cm``; uma
-  ``Polyline3D`` de XDATA ``BARRA_SOLTA`` na camada ``ARM_12.5`` com 22 vértices, o 1º em (10; 20; 0) e o último em
-  (10; 23,9275; 0); um ``undo`` a apaga.
+- A9 (Parte 1B, adaptado na 3B2): ``TRS_BARRA`` pela janela no modo «Por cotas» (``modo=1``), Formato U (índice 2),
+  CA-50 (0), Ø12,5 (4), a = 56, b = 394, c = 56, sem ganchos; ponto (10; 20). Espera a mensagem com ``C = 500,28 cm`` e
+  ``corte 500 cm``; uma ``Polyline3D`` de XDATA ``CONJUNTO`` na camada ``ARM_12.5`` com 22 vértices, o 1º em (10; 20; 0)
+  e o último em (10; 23,9275; 0); um ``undo`` a apaga.
+- A10 (Parte 3B2, ``TRS_BARRA`` no contorno, nos dois sentidos): uma ``LwPolyline`` fechada anti-horária (0; 0) (4; 0)
+  (4; 0,3) (0; 0,3), elevação 0, num desenho novo; a janela no modo «No contorno» (``modo=0``), U, CA-50, Ø12,5,
+  a = 56, b vazio, c = 56, cobrimento 5, peça 3, espaçamento 15; o clique num lado (4,02; 0,15) pelo
+  ``input kind=entity``. Espera 21 ``Polyline3D`` de XDATA ``CONJUNTO`` em ``ARM_12.5``, 22 vértices cada, a de menor z
+  com extremos (3,39; 0,05625; 0,05625) e (3,39; 0,24375; 0,05625) (a ordem pode vir trocada), a de maior z em
+  z = 2,94375, passo 0,144375, mensagem com ``C = 126,28 cm`` e nenhum aviso. Depois, a mesma passada no sentido
+  horário (0; 0) (0; 0,3) (4; 0,3) (4; 0), elevação 2, num desenho novo que fica aberto para a A11: os z sobem 2
+  (menor 2,05625, maior 4,94375), o resto é igual.
+- A11 (Parte 3B2, sobre o desenho horário da A10): ``TRS_LISTAFERROS`` mostra N1, Ø12,5, quantidade 21 e C.UNT 126 na
+  mesma linha do quadro, nessa ordem de x; ``TRS_CONJUNTOAPAGAR`` com a seleção de uma das 21 barras e Enter apaga o
+  conjunto inteiro, e a polilinha do contorno fica; um ``undo`` traz as 21. Depois apaga as 21 barras pelo
+  ``entities_delete`` (fora de comando): ``TRS_LISTAFERROS`` avisa «21 barra(s) no registro e 0 no desenho»;
+  ``TRS_CONJUNTOAPAGAR`` com a seleção limpa e Enter tira o conjunto sem barras do registro; ``TRS_LISTAFERROS``
+  então diz que não há lista de armaduras no desenho.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -1160,9 +1174,11 @@ def a8(base: Base, tmp: Path, ctx: dict) -> str:
 
 COMANDO_BARRA = "TRS_BARRA"
 TITULO_BARRA = "TRSul: barra de armadura"
-CLASSE_BARRA = "BARRA_SOLTA"
-# As cotas vão como texto (o campo é Text desde a rodada 2 da 1B): «56», «394», «56».
-CAMPOS_U_N96 = ["formato=2", "aco=0", "bitola=4", "a=56", "b=394", "c=56", "gancho_inicio=0", "gancho_fim=0"]
+CLASSE_CONJUNTO = "CONJUNTO"
+COMANDO_LISTA_FERROS = "TRS_LISTAFERROS"
+COMANDO_CONJUNTO_APAGAR = "TRS_CONJUNTOAPAGAR"
+# As cotas vão como texto (o campo é Text desde a rodada 2 da 1B): «56», «394», «56». ``modo=1`` é «Por cotas».
+CAMPOS_U_N96 = ["modo=1", "formato=2", "aco=0", "bitola=4", "a=56", "b=394", "c=56", "gancho_inicio=0", "gancho_fim=0"]
 VERTICES_U_N96 = 22
 PRIMEIRO_U_N96 = [10.0, 20.0, 0.0]
 ULTIMO_U_N96 = [10.0, 23.9275, 0.0]
@@ -1170,7 +1186,7 @@ ULTIMO_U_N96 = [10.0, 23.9275, 0.0]
 
 def a9(base: Base, tmp: Path, ctx: dict) -> str:
     """A9 (Parte 1B): ``TRS_BARRA`` pela janela (Formato U, CA-50, Ø12,5, 56/394/56, sem ganchos) e ponto (10; 20).
-    Confere a mensagem, a ``Polyline3D`` com os vértices e o XDATA ``BARRA_SOLTA``, e um ``undo`` que apaga."""
+    Confere a mensagem, a ``Polyline3D`` com os vértices e o XDATA ``CONJUNTO``, e um ``undo`` que apaga."""
     novo(base)
     antes = historico(base)
     abre_comando(base, COMANDO_BARRA)
@@ -1184,13 +1200,13 @@ def a9(base: Base, tmp: Path, ctx: dict) -> str:
     if resposta.get("ok") is not True:
         fecha_janela_se_aberta(base)
         raise Falha(f"o ponto não foi aceito: {str(resposta.get('error', ''))[:300]}")
-    final = espera_texto(base, antes, ("TRS_BARRA: U ", "não é um número", "venceu", "é interno", "recusou"), PRAZO_PADRAO)
+    final = espera_texto(base, antes, ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou"), PRAZO_PADRAO)
     fecha_janela_se_aberta(base)
     if "C = 500,28 cm" not in final or "corte 500 cm" not in final:
         raise Falha(f"mensagem final sem C = 500,28 cm e corte 500 cm: {final[:300]}")
-    barras = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_BARRA]
+    barras = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_CONJUNTO]
     if len(barras) != 1:
-        raise Falha(f"{len(barras)} Polyline3D BARRA_SOLTA (esperada 1)")
+        raise Falha(f"{len(barras)} Polyline3D CONJUNTO (esperada 1)")
     barra = barras[0]
     if barra.get("layer") != "ARM_12.5":
         raise Falha(f"barra na camada {barra.get('layer')!r} (esperado ARM_12.5)")
@@ -1209,17 +1225,273 @@ def a9(base: Base, tmp: Path, ctx: dict) -> str:
         raise Falha(f"primeiro vértice {pontos[0]} (esperado {PRIMEIRO_U_N96})")
     if not perto(pontos[-1], ULTIMO_U_N96):
         raise Falha(f"último vértice {pontos[-1]} (esperado {ULTIMO_U_N96})")
-    xdata = next((v for v in acha_listas(barra, "values") if v and v[0] == {"String": CLASSE_BARRA}), None)
-    esperado = [{"String": CLASSE_BARRA}, {"Integer16": 1}, {"String": "U|CA-50|12.5|56;394;56|0|0"}]
+    xdata = next((v for v in acha_listas(barra, "values") if v and v[0] == {"String": CLASSE_CONJUNTO}), None)
+    esperado = [{"String": CLASSE_CONJUNTO}, {"Integer16": 1}, {"String": "1"}]
     if xdata != esperado:
         raise Falha(f"XDATA {xdata} (esperado {esperado})")
     base.pede("undo", {"op": "undo"})
     time.sleep(0.5)
-    restantes = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_BARRA]
+    restantes = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_CONJUNTO]
     if restantes:
         raise Falha("o undo não apagou a barra")
     return (f"C = 500,28 cm, corte 500 cm; 1 Polyline3D em ARM_12.5 com {len(pontos)} vértices, "
-            f"1º e último conferidos; XDATA BARRA_SOLTA/1/U|CA-50|12.5|56;394;56|0|0; undo apaga")
+            f"1º e último conferidos; XDATA CONJUNTO/1/1; undo apaga")
+
+
+# ───────────────────────── A10 e A11 (Parte 3B2): TRS_BARRA no contorno, lista e apagar conjunto ─────────────────────────
+
+PONTOS_CONTORNO_A10 = [(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.0, 0.3)]  # metros, fechada, elevação 0
+CAMPOS_U_CONTORNO = ["modo=0", "formato=2", "aco=0", "bitola=4", "a=56", "b=", "c=56", "gancho_inicio=0",
+                     "gancho_fim=0", "cobrimento=5", "peca=3", "espacamento=15", "quantidade="]
+CLIQUE_A10 = [4.02, 0.15, 0.0]
+N_BARRAS_A10 = 21
+VERTICES_CONJUNTO_A10 = 22  # 21 barras de 22 vértices cada (o eixo com arcos em cordas de 10°)
+PASSO_Z_A10 = 0.144375
+TEXTO_FINAL_A10 = "C = 126,28 cm"
+# Segunda passada da A10: o mesmo retângulo no sentido horário, elevação 2, num desenho novo.
+PONTOS_CONTORNO_HORARIO_A10 = [(0.0, 0.0), (0.0, 0.3), (4.0, 0.3), (4.0, 0.0)]
+ELEVACAO_HORARIO_A10 = 2.0
+# Linha do quadro da A11: N, Ø (aparece como «12.5» ou «12,5»), quantidade e C.UNT, na mesma altura (y) e em ordem de x.
+LINHA_QUADRO_A10 = (("N1",), ("12.5", "12,5"), ("21",), ("126",))
+
+
+def extremos_a10(elevacao: float) -> tuple[list[float], list[float], float]:
+    """Extremos esperados da barra de menor z (x 3,39; y 0,05625 ou 0,24375; z = elevação + 0,05625) e o z da barra
+    de maior z (elevação + 2,94375)."""
+    z_menor = elevacao + 0.05625
+    return [3.39, 0.05625, z_menor], [3.39, 0.24375, z_menor], elevacao + 2.94375
+
+
+def cria_polilinha(base: Base, pontos: list[tuple[float, float]], elevacao: float,
+                   bulge_ultimo: float = 0.0) -> str:
+    """Cria uma ``LwPolyline`` FECHADA com elevação e bulge do último vértice; devolve o handle (port de
+    ``plugin_cava.cria_polilinha``: ``records_create`` com as propriedades serde)."""
+    vertices = [{"location": {"x": x, "y": y}, "bulge": bulge_ultimo if i == len(pontos) - 1 else 0.0,
+                 "start_width": 0.0, "end_width": 0.0, "vertex_id": 0}
+                for i, (x, y) in enumerate(pontos)]
+    req: dict = {"op": "records_create", "collection": "entities",
+                 "records": [{"type": "LwPolyline",
+                              "properties": {"vertices": vertices, "is_closed": True, "elevation": elevacao}}],
+                 "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("records_create (polilinha)", req, envelope=True)
+    handles = procura_chave(resposta, "handles")
+    if resposta.get("ok") is not True or not isinstance(handles, list) or not handles:
+        raise Falha(f"polilinha não criada: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return str(handles[0])
+
+
+def entrada_comando(base: Base, rotulo: str, **campos) -> None:
+    """Um ``input`` com envelope (``kind`` = entity, selection, enter...): sem ``ok`` é falha, com a resposta crua."""
+    req: dict = {"op": "input", **campos, "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(rotulo, req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Falha(f"{rotulo} não aceito: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+
+
+def valor_texto(entidade: dict) -> str | None:
+    """Texto de uma entidade ``Text`` (chave ``value`` da ``query`` com ``detail: full``)."""
+    valor = procura_chave(entidade, "value")
+    return valor if isinstance(valor, str) else None
+
+
+def conjunto_no_desenho(base: Base) -> list[dict]:
+    return [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_CONJUNTO]
+
+
+def vertices_de(entidade: dict) -> list[list[float]]:
+    lista = next(acha_listas(entidade, "vertices"), None) or []
+    pontos = []
+    for v in lista:
+        pos = v.get("position", {}) if isinstance(v, dict) else {}
+        pontos.append([_numero(pos.get("x")), _numero(pos.get("y")), _numero(pos.get("z"))])
+    return pontos
+
+
+def perto_ponto(p: list[float], q: list[float]) -> bool:
+    return all(abs(a - b) <= 1e-6 for a, b in zip(p, q))
+
+
+def passa_no_contorno(base: Base, pontos: list[tuple[float, float]],
+                      elevacao: float) -> tuple[str, list[str], list[dict]]:
+    """Uma passada de ``TRS_BARRA`` no modo «No contorno» sobre uma polilinha fechada criada aqui, com o clique no
+    lado (4,02; 0,15). Devolve a mensagem final do comando, as linhas novas do history e as barras CONJUNTO."""
+    h = cria_polilinha(base, pontos, elevacao)
+    antes = historico(base)
+    abre_comando(base, COMANDO_BARRA)
+    if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in CAMPOS_U_CONTORNO:
+        acao(base, campo)
+    acao(base, "submit")
+    time.sleep(0.5)  # o passo do clique entra depois do submit
+    entrada_comando(base, f"clique no lado (polilinha {h})", kind="entity", handle=h, point=CLIQUE_A10)
+    final = espera_texto(base, antes, ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou",
+                                       "não cabe", "cotas inválidas", "não serve", "não existe mais",
+                                       "não é uma polilinha", "com arco", "alinhados", "fora da faixa",
+                                       "cobrimento tem de", "pedido incompleto"), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if not entidades_do_tipo(base, "LwPolyline"):
+        raise Falha("a polilinha do contorno sumiu")
+    return final, novas(antes, historico(base)), conjunto_no_desenho(base)
+
+
+def confere_contorno_a10(final: str, msgs: list[str], barras: list[dict], elevacao: float) -> str:
+    """Confere uma passada da A10: 21 barras CONJUNTO, camada, vértices, XDATA, extremos, z, passo, mensagem, sem
+    aviso. Devolve o resumo da passada."""
+    if TEXTO_FINAL_A10 not in final or f"{N_BARRAS_A10} ×" not in final or "N1," not in final:
+        raise Falha(f"mensagem final sem N1, {N_BARRAS_A10} × e {TEXTO_FINAL_A10}: {final[:300]}")
+    if any("aviso" in m for m in msgs):
+        raise Falha(f"saiu aviso de folga sem ser esperado: {[m for m in msgs if 'aviso' in m]}")
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} Polyline3D CONJUNTO (esperadas {N_BARRAS_A10})")
+    for b in barras:
+        if b.get("layer") != "ARM_12.5":
+            raise Falha(f"barra na camada {b.get('layer')!r} (esperado ARM_12.5)")
+        if len(vertices_de(b)) != VERTICES_CONJUNTO_A10:
+            raise Falha(f"barra com {len(vertices_de(b))} vértices (esperados {VERTICES_CONJUNTO_A10})")
+    xdata = next((v for v in acha_listas(barras[0], "values") if v and v[0] == {"String": CLASSE_CONJUNTO}), None)
+    if xdata is None or xdata[:2] != [{"String": CLASSE_CONJUNTO}, {"Integer16": 1}] or len(xdata) != 3:
+        raise Falha(f"XDATA da barra {xdata} fora do carimbo CONJUNTO/1/<id>")
+    ordenadas = sorted(barras, key=lambda b: vertices_de(b)[0][2])
+    menor, maior = vertices_de(ordenadas[0]), vertices_de(ordenadas[-1])
+    primeiro_menor, ultimo_menor = menor[0], menor[-1]
+    primeiro, ultimo, z_maior = extremos_a10(elevacao)
+    if not ((perto_ponto(primeiro_menor, primeiro) and perto_ponto(ultimo_menor, ultimo))
+            or (perto_ponto(primeiro_menor, ultimo) and perto_ponto(ultimo_menor, primeiro))):
+        raise Falha(f"barra de menor z com extremos {primeiro_menor} e {ultimo_menor} "
+                    f"(esperados {primeiro} e {ultimo}, em qualquer ordem)")
+    if abs(maior[0][2] - z_maior) > 1e-6:
+        raise Falha(f"barra de maior z em {maior[0][2]} (esperado {z_maior})")
+    zs = [vertices_de(b)[0][2] for b in ordenadas]
+    passos = [zs[i + 1] - zs[i] for i in range(len(zs) - 1)]
+    if any(abs(p - PASSO_Z_A10) > 1e-6 for p in passos):
+        raise Falha(f"passo em z fora de {PASSO_Z_A10}: {passos[:3]}")
+    if not any(e.get("handle") is not None for e in barras):
+        raise Falha("as barras não trazem handle na query")
+    return (f"{len(barras)} Polyline3D CONJUNTO em ARM_12.5, 22 vértices cada; menor z com extremos "
+            f"{primeiro_menor} e {ultimo_menor}; maior z {maior[0][2]}; passo {PASSO_Z_A10}; "
+            f"mensagem: «{final}»")
+
+
+def a10(base: Base, tmp: Path, ctx: dict) -> str:
+    """A10 (Parte 3B2): ``TRS_BARRA`` no modo «No contorno», nos dois sentidos. Primeira passada anti-horária
+    (elevação 0) num desenho novo; segunda, horária (elevação 2), noutro desenho novo, que fica aberto para a A11.
+    Cada passada confere 21 barras CONJUNTO, z, vértices, passo, XDATA, ``C = 126,28 cm`` e nenhum aviso."""
+    novo(base)
+    final, msgs, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
+    anti = confere_contorno_a10(final, msgs, barras, 0.0)
+    novo(base)
+    final, msgs, barras = passa_no_contorno(base, PONTOS_CONTORNO_HORARIO_A10, ELEVACAO_HORARIO_A10)
+    horario = confere_contorno_a10(final, msgs, barras, ELEVACAO_HORARIO_A10)
+    return f"anti-horário: {anti}; horário: {horario}"
+
+
+def linha_do_quadro(pares: list[tuple[str, tuple[float, float] | None]]) -> str | None:
+    """Procura N1, Ø, 21 e 126 na mesma altura (y) e em ordem de x crescente; devolve a linha lida ou None."""
+    for texto, ponto in pares:
+        if texto != LINHA_QUADRO_A10[0][0] or ponto is None:
+            continue
+        x_atual, y = ponto
+        achados = [texto]
+        for opcoes in LINHA_QUADRO_A10[1:]:
+            candidatos = [(p[0], t) for t, p in pares
+                          if t in opcoes and p is not None and abs(p[1] - y) <= TOL_XY and p[0] > x_atual]
+            if not candidatos:
+                break
+            x_atual, achado = min(candidatos)
+            achados.append(achado)
+        else:
+            return " | ".join(achados)
+    return None
+
+
+def a11(base: Base, tmp: Path, ctx: dict) -> str:
+    """A11 (Parte 3B2), sobre o desenho horário da A10. ``TRS_LISTAFERROS`` mostra N1, Ø, 21 e 126 na mesma linha do
+    quadro. ``TRS_CONJUNTOAPAGAR`` com a seleção de uma barra apaga o conjunto inteiro e deixa a polilinha; um undo
+    traz as 21. Apagadas as 21 pelo ``entities_delete``, a lista avisa «21 barra(s) no registro e 0 no desenho»;
+    o apagar com a seleção limpa tira o conjunto sem barras; a lista então diz que não há lista."""
+    barras = conjunto_no_desenho(base)
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"A11 precisa das {N_BARRAS_A10} barras da A10 (há {len(barras)})")
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    textos = [e for e in entidades_do_tipo(base, "Text")]
+    pares = [(valor_texto(e) or "", coords_xy(e)) for e in textos]
+    linha = linha_do_quadro(pares)
+    if linha is None:
+        raise Falha(f"quadro sem N1, Ø, 21 e 126 na mesma linha em ordem de x (textos: {pares[:20]})")
+
+    antes = historico(base)  # a partir daqui, só o que o apagar escrever
+    abre_comando(base, COMANDO_CONJUNTO_APAGAR)
+    time.sleep(0.5)
+    alvo = barras[0].get("handle")
+    if alvo is None:
+        raise Falha("a query das barras não trouxe o handle")
+    entrada_comando(base, "selecao de uma barra do conjunto", kind="selection", handles=[alvo])
+    time.sleep(0.5)
+    entrada_comando(base, "enter (apagar)", kind="enter")
+    # O prompt do comando também começa com «TRS_CONJUNTOAPAGAR:»: espera o resultado, não o prompt.
+    msg = espera_texto(base, antes, ("apagado(s)", "é interno", "venceu", "nenhuma", "não "), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if f"1 conjunto(s) apagado(s) (N1), {N_BARRAS_A10} barra(s) do desenho" not in msg:
+        raise Falha(f"mensagem do apagar sem 1 conjunto (N1) e {N_BARRAS_A10} barras: {msg[:300]}")
+    if conjunto_no_desenho(base):
+        raise Falha(f"ainda há {len(conjunto_no_desenho(base))} barras CONJUNTO depois de apagar")
+    if not entidades_do_tipo(base, "LwPolyline"):
+        raise Falha("a polilinha do contorno sumiu junto com o conjunto")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    voltaram = conjunto_no_desenho(base)
+    if len(voltaram) != N_BARRAS_A10:
+        raise Falha(f"o undo trouxe {len(voltaram)} barras (esperadas {N_BARRAS_A10})")
+
+    # Apaga as 21 fora de comando: o registro fica com 21 e nenhuma no desenho.
+    hs = [str(b.get("handle")) for b in voltaram]
+    if any(h == "None" for h in hs):
+        raise Falha("alguma barra do undo não trouxe handle")
+    doc = doc_id(base)
+    req: dict = {"op": "entities_delete", "handles": hs, "client_id": CLIENTE}
+    if doc is not None:
+        req["document_id"] = doc
+    apagadas = base.pede("entities_delete (21 barras do conjunto)", req, envelope=True)
+    if apagadas.get("ok") is not True or procura_chave(apagadas, "erased") != N_BARRAS_A10:
+        raise Falha(f"entities_delete não apagou as {N_BARRAS_A10}: {json.dumps(apagadas, ensure_ascii=False)[:300]}")
+    if conjunto_no_desenho(base):
+        raise Falha("ainda há barras CONJUNTO depois do entities_delete")
+
+    antes = historico(base)
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    avisos = [m for m in novas(antes, historico(base)) if "aviso" in m]
+    if not any(f"{N_BARRAS_A10} barra(s) no registro e 0 no desenho" in m for m in avisos):
+        raise Falha(f"lista sem o aviso de {N_BARRAS_A10} no registro e 0 no desenho: {avisos}")
+
+    limpa_selecao = {"op": "select", "clear": True}
+    doc = doc_id(base)
+    if doc is not None:
+        limpa_selecao["document_id"] = doc
+    base.pede("select (limpar a seleção)", limpa_selecao, envelope=True)
+    antes = historico(base)
+    abre_comando(base, COMANDO_CONJUNTO_APAGAR)
+    time.sleep(0.5)
+    entrada_comando(base, "enter (sem seleção)", kind="enter")
+    msg_limpa = espera_texto(base, antes, ("sem barras tirado", "nenhuma barra de conjunto", "é interno", "venceu"),
+                             PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if "1 conjunto(s) sem barras tirado(s) do registro (N1)" not in msg_limpa:
+        raise Falha(f"o apagar sem seleção não tirou o conjunto sem barras: {msg_limpa[:300]}")
+
+    antes = historico(base)
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    msg_vazia = espera_texto(base, antes, ("nenhuma lista de armaduras",), PRAZO_PADRAO)
+    return (f"quadro: «{linha}»; TRS_CONJUNTOAPAGAR: «{msg}»; undo traz {len(voltaram)} barras; "
+            f"aviso do registro com 0 no desenho; limpeza: «{msg_limpa}»; depois: «{msg_vazia}»")
 
 
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
@@ -1234,8 +1506,14 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A7", "mover um texto de chamada pela automação e TRS_ARMADURACORTEREFAZER: a posição fica", a7),
     ("A8", "SFQ: planta z = 3, escala 50, 203 a 205 chamadas em menos de 20 s; salvar, reabrir e refazer Todos",
      a8),
-    ("A9", "TRS_BARRA pela janela (U, CA-50, Ø12,5, 56/394/56) no ponto (10; 20): C = 500,28 cm, 1 Polyline3D ARM_12.5 "
-           "com 22 vértices e XDATA BARRA_SOLTA; undo apaga", a9),
+    ("A9", "TRS_BARRA por cotas (modo=1; U, CA-50, Ø12,5, 56/394/56) no ponto (10; 20): C = 500,28 cm, 1 Polyline3D "
+           "ARM_12.5 com 22 vértices e XDATA CONJUNTO; undo apaga", a9),
+    ("A10", "TRS_BARRA no contorno (modo=0), anti-horário (elevação 0) e horário (elevação 2), cada um num desenho novo: "
+            "U, Ø12,5, 56/_/56, cobrimento 5, peça 3, espaçamento 15, clique (4,02; 0,15); 21 Polyline3D CONJUNTO, z, "
+            "vértices e C = 126,28 cm conferidos, sem aviso", a10),
+    ("A11", "sobre o desenho horário da A10: TRS_LISTAFERROS (N1, 12.5, 21, 126 na mesma linha); TRS_CONJUNTOAPAGAR pela "
+            "seleção de uma barra apaga as 21 e deixa o contorno; undo traz as 21; entities_delete das 21 faz a lista "
+            "avisar 0 no desenho; apagar com seleção limpa tira o conjunto sem barras; lista diz que não há lista", a11),
 ]
 
 
