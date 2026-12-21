@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 41 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 7; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 42 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 8; "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 41 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 42 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -371,7 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 41 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 42 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -444,6 +444,30 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
 - Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
   tirar um corte do registro.
+
+## Barra solta (`TRS_BARRA`, Parte 1B)
+- Comando de teste do motor de formatos (`aco_catalogo::formato`), acessado pelo módulo `barra`. Abre a janela
+  «TRSul: barra de armadura»: formato (Reta, L, U ou Estribo), aço (CA-50 ou CA-60), bitola (as 11 de
+  `Bitola::TODAS`), cotas a, b e c (cm) e os ganchos de início e de fim (Nenhum, 90°, 135° ou 180°). As cotas são texto: vírgula
+  ou ponto decimal, espaços nas pontas (padrões 100, 30 e 30). Só as cotas que o formato usa são lidas; texto que
+  não é número numa delas dá «TRS_BARRA: "Cota <letra> (cm)" não é um número: «<texto>»», e nada é desenhado.
+- Fluxo: janela → `TRS_BARRA_INSERIR` (valida a receita e pede o ponto) → `TRS_BARRA_EXECUTAR` (desenha).
+  Os dois passos internos, digitados à mão sem pedido válido, dão «é interno; use TRS_BARRA». Pedido vencido
+  (10 s no passo de desenho e no de inserção) dá «o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo».
+  O pedido de ponto é «TRS_BARRA: ponto de inserção (ponta externa do 1º lado, sobre o eixo da barra)».
+- Desenha UMA `Polyline3D` (o eixo) no plano XY, com o 1º lado para +X, a partir do ponto clicado. O desenho
+  está em metros: o motor trabalha em centímetros, escala 0,01. Camada `ARM_<bitola>`, num grupo de desfazer
+  «TRSul: barra de armadura». Ganchos: a ponta do gancho é a mínima da NBR 6118 (Tabela 9.1 na barra, Tabela
+  9.2 no estribo); o estribo usa o gancho do início nas duas pontas e ignora o do fim.
+- XDATA da barra: `[BARRA_SOLTA, Integer16(1), resumo]`, app `TRSUL_CIVIL`; o resumo é
+  `formato|aço|bitola_mm|cotas;|gancho_inicio|gancho_fim` (graus; 0 = nenhum), ex.: `U|CA-50|12.5|56;394;56|0|0`.
+  No estribo, o gancho do fim gravado é o do início (o que foi desenhado).
+- Mensagem final: `TRS_BARRA: <formato> Ø<bitola> <aço>, cotas <a> × <b> × <c> cm, C = <L> cm (corte <L> cm), <massa> kg`,
+  com vírgula decimal; as cotas saem com até 2 casas, sem zeros à direita (56,5 × 394,25 × 56). «(acima de 12 m)»
+  decide pelo corte (cm inteiro arredondado, como a lista de ferros): corte 1200 cm sem aviso, 1201 cm com. Erros do motor (cota que não comporta a
+  dobra, aço sem pino na NBR 6118, cota zero ou negativa) saem como mensagem, sem desenhar nada e sem pedir ponto.
+- Limites: uma barra por vez, solta no desenho. Não entra na lista de ferros, não tem registro nem numeração:
+  é a base do lançamento por seção da Parte 3.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

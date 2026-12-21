@@ -31,6 +31,10 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   automação não mover entidade, o caso sai "pulado" com o motivo.
 - A8 (Parte 2B-2, só com ``TR_GABARITO_SFQ_IFC``): importa o SFQ, dimensiona a janela pelos vértices do modelo,
   planta em z = 3, escala 50: 203 a 205 chamadas em menos de 20 s; salva, reabre e refaz com ``Todos``.
+- A9 (Parte 1B, ``TRS_BARRA``): num desenho novo, a janela com Formato U (índice 2), CA-50 (0), Ø12,5 (4), a = 56,
+  b = 394, c = 56, sem ganchos; ponto (10; 20). Espera a mensagem com ``C = 500,28 cm`` e ``corte 500 cm``; uma
+  ``Polyline3D`` de XDATA ``BARRA_SOLTA`` na camada ``ARM_12.5`` com 22 vértices, o 1º em (10; 20; 0) e o último em
+  (10; 23,9275; 0); um ``undo`` a apaga.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -1154,6 +1158,69 @@ def a8(base: Base, tmp: Path, ctx: dict) -> str:
     return (f"{chamadas} chamadas (planta z = {COTA_PLANO_SFQ}, escala 50) em {t:.2f} s; "
             f"salvo, reaberto e refeito com Todos: {mr.group(1)} chamadas")
 
+COMANDO_BARRA = "TRS_BARRA"
+TITULO_BARRA = "TRSul: barra de armadura"
+CLASSE_BARRA = "BARRA_SOLTA"
+# As cotas vão como texto (o campo é Text desde a rodada 2 da 1B): «56», «394», «56».
+CAMPOS_U_N96 = ["formato=2", "aco=0", "bitola=4", "a=56", "b=394", "c=56", "gancho_inicio=0", "gancho_fim=0"]
+VERTICES_U_N96 = 22
+PRIMEIRO_U_N96 = [10.0, 20.0, 0.0]
+ULTIMO_U_N96 = [10.0, 23.9275, 0.0]
+
+
+def a9(base: Base, tmp: Path, ctx: dict) -> str:
+    """A9 (Parte 1B): ``TRS_BARRA`` pela janela (Formato U, CA-50, Ø12,5, 56/394/56, sem ganchos) e ponto (10; 20).
+    Confere a mensagem, a ``Polyline3D`` com os vértices e o XDATA ``BARRA_SOLTA``, e um ``undo`` que apaga."""
+    novo(base)
+    antes = historico(base)
+    abre_comando(base, COMANDO_BARRA)
+    if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in CAMPOS_U_N96:
+        acao(base, campo)
+    acao(base, "submit")
+    time.sleep(0.5)  # o passo de inserção entra depois do submit
+    resposta = entrada_ponto(base, [10.0, 20.0, 0.0], tolerar_erro=True)
+    if resposta.get("ok") is not True:
+        fecha_janela_se_aberta(base)
+        raise Falha(f"o ponto não foi aceito: {str(resposta.get('error', ''))[:300]}")
+    final = espera_texto(base, antes, ("TRS_BARRA: U ", "não é um número", "venceu", "é interno", "recusou"), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if "C = 500,28 cm" not in final or "corte 500 cm" not in final:
+        raise Falha(f"mensagem final sem C = 500,28 cm e corte 500 cm: {final[:300]}")
+    barras = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_BARRA]
+    if len(barras) != 1:
+        raise Falha(f"{len(barras)} Polyline3D BARRA_SOLTA (esperada 1)")
+    barra = barras[0]
+    if barra.get("layer") != "ARM_12.5":
+        raise Falha(f"barra na camada {barra.get('layer')!r} (esperado ARM_12.5)")
+    vertices = next(acha_listas(barra, "vertices"), None) or []
+    pontos = []
+    for v in vertices:
+        pos = v.get("position", {}) if isinstance(v, dict) else {}
+        pontos.append([_numero(pos.get("x")), _numero(pos.get("y")), _numero(pos.get("z"))])
+    if len(pontos) != VERTICES_U_N96:
+        raise Falha(f"{len(pontos)} vértices (esperados {VERTICES_U_N96})")
+
+    def perto(p: list[float], q: list[float]) -> bool:
+        return all(abs(a - b) <= 1e-6 for a, b in zip(p, q))
+
+    if not perto(pontos[0], PRIMEIRO_U_N96):
+        raise Falha(f"primeiro vértice {pontos[0]} (esperado {PRIMEIRO_U_N96})")
+    if not perto(pontos[-1], ULTIMO_U_N96):
+        raise Falha(f"último vértice {pontos[-1]} (esperado {ULTIMO_U_N96})")
+    xdata = next((v for v in acha_listas(barra, "values") if v and v[0] == {"String": CLASSE_BARRA}), None)
+    esperado = [{"String": CLASSE_BARRA}, {"Integer16": 1}, {"String": "U|CA-50|12.5|56;394;56|0|0"}]
+    if xdata != esperado:
+        raise Falha(f"XDATA {xdata} (esperado {esperado})")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    restantes = [e for e in entidades_do_tipo(base, "Polyline3D") if classe_xdata(e) == CLASSE_BARRA]
+    if restantes:
+        raise Falha("o undo não apagou a barra")
+    return (f"C = 500,28 cm, corte 500 cm; 1 Polyline3D em ARM_12.5 com {len(pontos)} vértices, "
+            f"1º e último conferidos; XDATA BARRA_SOLTA/1/U|CA-50|12.5|56;394;56|0|0; undo apaga")
+
 
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
@@ -1167,6 +1234,8 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A7", "mover um texto de chamada pela automação e TRS_ARMADURACORTEREFAZER: a posição fica", a7),
     ("A8", "SFQ: planta z = 3, escala 50, 203 a 205 chamadas em menos de 20 s; salvar, reabrir e refazer Todos",
      a8),
+    ("A9", "TRS_BARRA pela janela (U, CA-50, Ø12,5, 56/394/56) no ponto (10; 20): C = 500,28 cm, 1 Polyline3D ARM_12.5 "
+           "com 22 vértices e XDATA BARRA_SOLTA; undo apaga", a9),
 ]
 
 

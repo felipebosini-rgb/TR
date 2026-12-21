@@ -14,7 +14,7 @@ use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
-pub use aco_catalogo::{Aco, Bitola, ErroCatalogo, excede_comprimento_padrao};
+pub use aco_catalogo::{Aco, Bitola, ErroCatalogo, excede_comprimento_padrao, formato};
 pub use chamadas::{
     Barra3D, ChamadaAgrupada, CotaExterna, DetalheDobrado, ElementoCorte, ErroChamada, PlanoCorte,
     TipoDobra, agrupar_chamadas, formatar_etiqueta_detalhe, formatar_texto_chamada,
