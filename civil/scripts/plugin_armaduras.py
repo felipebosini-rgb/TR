@@ -21,11 +21,14 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
 - A6 (Parte 2B-2, ``TRS_ARMADURACORTE``): no sintético, pelos passos (ponto A, ponto B, janela, inserção): um
   ``Hatch`` por ponto cortado, um ``Text`` por chamada mais o título; nome repetido e janela sem área dão erro sem
   mudar o desenho; um ``undo`` desfaz o corte inteiro.
-- A7 (Parte 2B-2): move um texto de chamada pela automação (``entities_transform``, ação ``move``) e roda
-  ``TRS_ARMADURACORTEREFAZER``: o texto movido fica na posição e a quantidade de chamadas não muda. Depois
-  move o corte inteiro (todos os handles, 50 m em x) e refaz: o corte fica na posição nova, os textos
-  acompanham e nenhum conta como movido (I2). Por fim move só o título do corte 2 m e refaz: o título volta, linhas e textos não andam e nada conta como
-  movido (I4). Se a automação não mover entidade, o caso sai "pulado" com o motivo.
+- A7 (Parte 2B-2, com as partes I2, I4 e I6): move um texto de chamada pela automação (``entities_transform``,
+  ação ``move``) e roda ``TRS_ARMADURACORTEREFAZER``: o texto movido fica na posição e a quantidade de
+  chamadas não muda. Depois move o corte inteiro (todos os handles, 50 m em x) e refaz: o corte fica na
+  posição nova, os textos acompanham e nenhum conta como movido (I2). Move só o título do corte 2 m e refaz:
+  o título volta, linhas e textos não andam e nada conta como movido (I4). Por fim, num corte novo, move 3
+  textos de chamada (0; 1) e refaz; depois move o corte inteiro 50 m em x e refaz: o corte vai para +50 com o
+  título, nenhum texto fica para trás e os 3 textos movidos seguem com o desvio deles (I6, S13). Se a
+  automação não mover entidade, o caso sai "pulado" com o motivo.
 - A8 (Parte 2B-2, só com ``TR_GABARITO_SFQ_IFC``): importa o SFQ, dimensiona a janela pelos vértices do modelo,
   planta em z = 3, escala 50: 203 a 205 chamadas em menos de 20 s; salva, reabre e refaz com ``Todos``.
 
@@ -879,7 +882,8 @@ def a7(base: Base, tmp: Path, ctx: dict) -> str:
         raise Falha(f"depois do refazer não há texto em {alvo_xy}: o texto movido voltou à posição original")
     resumo_1 = (f"texto movido {VETOR_MOVER} mantido na posição depois do TRS_ARMADURACORTEREFAZER; "
                 f"{len(depois)} textos de chamada iguais; {final_r[final_r.index('refeito'):][:90]}")
-    return resumo_1 + "; " + a7_corte_inteiro(base) + "; " + a7_so_titulo(base)
+    return (resumo_1 + "; " + a7_corte_inteiro(base) + "; " + a7_so_titulo(base) + "; "
+            + a7_textos_e_corte_inteiro(base))
 
 
 def handles_do_corte(base: Base, nome: str) -> list[str]:
@@ -902,9 +906,9 @@ def handles_do_corte(base: Base, nome: str) -> list[str]:
     return list(dict.fromkeys(saida))
 
 
-def textos_do_nome(base: Base, nome: str) -> list[tuple[float, float]]:
-    """Posições dos textos de chamada (``ARMADURA_CORTE_TEXTO``) do corte ``nome``."""
-    saida: list[tuple[float, float]] = []
+def textos_do_nome_com_handle(base: Base, nome: str) -> list[tuple[str, tuple[float, float]]]:
+    """Handle e posição dos textos de chamada (``ARMADURA_CORTE_TEXTO``) do corte ``nome``."""
+    saida: list[tuple[str, tuple[float, float]]] = []
     for e in entidades_do_tipo(base, "Text"):
         if classe_xdata(e) != "ARMADURA_CORTE_TEXTO":
             continue
@@ -912,8 +916,13 @@ def textos_do_nome(base: Base, nome: str) -> list[tuple[float, float]]:
         n = vals[2].get("String") if len(vals) > 2 and isinstance(vals[2], dict) else None
         xy = coords_xy(e)
         if n == nome and xy is not None:
-            saida.append(xy)
+            saida.append((str(e.get("handle")), xy))
     return saida
+
+
+def textos_do_nome(base: Base, nome: str) -> list[tuple[float, float]]:
+    """Posições dos textos de chamada (``ARMADURA_CORTE_TEXTO``) do corte ``nome``."""
+    return [xy for _, xy in textos_do_nome_com_handle(base, nome)]
 
 
 def a7_corte_inteiro(base: Base) -> str:
@@ -1028,6 +1037,70 @@ def a7_so_titulo(base: Base) -> str:
         raise Falha("as linhas do T7 andaram com o título")
     return (f"corte T7 com só o título movido 2 m: o refazer o devolveu ao lugar, {len(depois)} textos e "
             f"{len(linhas_depois)} linhas no lugar, sem 'deslocado' nem texto contado como movido")
+
+
+def a7_textos_e_corte_inteiro(base: Base) -> str:
+    """A7, quarta parte (I6, S13): num corte novo, move 3 textos de chamada (0; 1) e refaz; depois move todos
+    os handles do corte 50 m em x e refaz. O corte e o título vão para +50; nenhum texto fica para trás; os 3
+    textos seguem com o desvio deles; o refazer diz «3 textos movidos mantidos»."""
+    final_m, _, _ = monta_corte(base, "S13", A_SINTETICO, B_SINTETICO, INSERCAO_SINTETICO)
+    if not RESUMO_CORTE.search(final_m):
+        raise Falha(f"o corte S13 não foi desenhado: {final_m[:300]}")
+    alvos = textos_do_nome_com_handle(base, "S13")
+    if len(alvos) < 3:
+        raise Falha(f"o corte S13 tem {len(alvos)} textos de chamada; precisa de 3 para o caso")
+    titulo0 = titulo_do_nome(base, "S13")
+    xy_titulo0 = coords_xy(titulo0) if titulo0 else None
+    if xy_titulo0 is None:
+        raise Falha("o corte S13 não tem título com posição")
+    for handle, _ in alvos[:3]:
+        resposta = move_entidades(base, "mover texto de chamada", [handle], [0.0, 1.0])
+        if resposta.get("ok") is not True:
+            raise Pulado("a automação não move entidade (entities_transform recusou): "
+                         f"{json.dumps(resposta, ensure_ascii=False)[:200]}")
+    final_1, linhas_1 = refaz_corte(base, "S13")
+    if "refeito:" not in final_1:
+        raise Falha(f"o refazer do S13 não refez na 1ª vez: {final_1[:300]}")
+    if not any("3 textos movidos mantidos" in linha for linha in linhas_1):
+        raise Falha(f"o refazer não manteve os 3 textos movidos: {linhas_1}")
+    antes = sorted(textos_do_nome(base, "S13"))
+    hs = handles_do_corte(base, "S13")
+    resposta = move_entidades(base, "mover o corte S13 inteiro", hs, [DESLOCAMENTO_CORTE, 0.0])
+    if resposta.get("ok") is not True:
+        raise Pulado("a automação não move entidade em lote (entities_transform recusou): "
+                     f"{json.dumps(resposta, ensure_ascii=False)[:200]}")
+    final_2, linhas_2 = refaz_corte(base, "S13")
+    if "refeito:" not in final_2:
+        raise Falha(f"o refazer do S13 não refez depois do corte movido: {final_2[:300]}")
+    if any("sem chamada" in linha for linha in linhas_2):
+        raise Falha(f"o refazer do S13 deixou texto para trás: {linhas_2}")
+    if not any("deslocado" in linha for linha in linhas_2):
+        raise Falha(f"o refazer do S13 não avisou que o corte estava deslocado: {linhas_2}")
+    if not any("3 textos movidos mantidos" in linha for linha in linhas_2):
+        raise Falha(f"o refazer do S13 não disse «3 textos movidos mantidos»: {linhas_2}")
+    titulo1 = titulo_do_nome(base, "S13")
+    xy_titulo1 = coords_xy(titulo1) if titulo1 else None
+    if xy_titulo1 is None or not _perto(xy_titulo1, (xy_titulo0[0] + DESLOCAMENTO_CORTE, xy_titulo0[1])):
+        raise Falha(f"o título do S13 ficou em {xy_titulo1}, esperado +{DESLOCAMENTO_CORTE:g} m em x")
+    esperado = sorted((x + DESLOCAMENTO_CORTE, y) for x, y in antes)
+    depois = sorted(textos_do_nome(base, "S13"))
+    if len(depois) != len(esperado):
+        raise Falha(f"o refazer do S13 mudou a quantidade de chamadas de {len(esperado)} para {len(depois)}")
+    for alvo, ponto in zip(esperado, depois):
+        if not _perto(ponto, alvo):
+            raise Falha(f"texto do S13 ficou em {ponto}, esperado {alvo}")
+    return (f"corte S13: 3 textos movidos (0; 1) mantidos; corte inteiro +{DESLOCAMENTO_CORTE:g} m em x: "
+            f"inserção e título em +{DESLOCAMENTO_CORTE:g} m, {len(depois)} textos sem deixar para trás, "
+            "«3 textos movidos mantidos»")
+
+
+def move_entidades(base: Base, rotulo: str, handles: list[str], vetor: list[float]) -> dict:
+    """``entities_transform`` ``move`` com o vetor, nos handles dados; devolve a resposta."""
+    req: dict = {"op": "entities_transform", "handles": handles, "action": "move", "vector": vetor}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    return base.pede(f"entities_transform ({rotulo})", req, envelope=True)
 
 
 def a8(base: Base, tmp: Path, ctx: dict) -> str:

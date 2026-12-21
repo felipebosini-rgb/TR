@@ -54,10 +54,13 @@ Os 41 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 
 - Comandos: `TRS_ARMADURACORTE` (novo corte), `TRS_ARMADURACORTEREFAZER` (refaz um corte gravado, ou `Todos`,
   depois de reimportar o IFC). As barras em 3D vêm antes, com `TRS_ARMADURA3D`.
-- Para mudar o corte de lugar, mova o corte inteiro (título e textos juntos) e refaça: ele fica na posição
-  nova e os textos acompanham. Mover só o título não move o corte: o título volta ao lugar, e as barras e os
-  textos ficam onde estão. Textos que você não moveu acompanham o corte; só conta como movido o texto mexido além do corte. Se uma camada do corte estiver
-  travada, o refazer recusa e não muda nada.
+- Para mudar o corte de lugar, mova o corte inteiro, com as barras (pontos, topos e linhas), e refaça: ele
+  fica na posição nova e os textos que você não moveu acompanham. Mover só o título, ou o título e os textos,
+  não move o corte: o título volta ao lugar, e os textos movidos ficam como estão. Se as barras andaram de
+  modos diferentes (uma a uma, girando ou copiando), o refazer recusa esse corte e não muda nada: desfaça,
+  apague as barras soltas ou a cópia inteira (com os textos e o título) ou mova o corte inteiro, e refaça.
+  Se uma camada do corte estiver travada, o refazer também recusa e não muda nada. Depois de atualizar,
+  rode `TRS_ARMADURACORTEREFAZER` `Todos` uma vez antes de mover cortes antigos.
 - Fluxo: ponto A → ponto B → janela (nome, tipo, profundidade, cota, escala, chamada) → ponto de inserção.
 - Regras de leitura: o tipo Vertical olha para a ESQUERDA de A→B; o tipo Planta olha para baixo. Ponto cortado
   é a barra que cruza o plano a 30° ou mais. Cada fileira de pontos vira uma chamada.

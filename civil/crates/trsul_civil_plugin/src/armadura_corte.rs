@@ -37,6 +37,9 @@ const LIMITE_FAIXA: u32 = 10_000;
 const LARGURA_MINIMA_JANELA: f64 = 0.001;
 /// Esquema do XRecord `ARMADURA_CORTES` (código 70).
 pub(crate) const VERSAO_ESQUEMA_CORTES: i16 = 1;
+/// Versão do XDATA de geometria (`carimbo_geometria`): hachura, círculo e polilinha das barras guardam a
+/// posição de origem. Versão 1 (`carimbo_corte`) é o desenho antes dessa regra.
+pub(crate) const VERSAO_CARIMBO_GEOMETRIA: i16 = 2;
 /// Classe do XDATA das entidades do corte (linhas, pontos, título).
 pub(crate) const CLASSE_CORTE: &str = "ARMADURA_CORTE";
 /// Classe do XDATA dos textos de chamada: nome do corte, id e posição padrão (`orig`) do texto.
@@ -557,7 +560,11 @@ pub(crate) fn entidades_do_corte(
     let camada_pontos = camada_corte("pontos");
     for &(centro, raio) in &desenho.pontos {
         let hachura = EntityType::Hatch(Box::new(circulo_cheio(centro, raio)));
-        saida.push(com_dados(hachura, camada_pontos, carimbo_corte(nome)));
+        saida.push(com_dados(
+            hachura,
+            camada_pontos,
+            carimbo_geometria(nome, centro),
+        ));
     }
     for &([x, y], raio) in &desenho.topos {
         let circulo = Circle {
@@ -568,11 +575,15 @@ pub(crate) fn entidades_do_corte(
         saida.push(com_dados(
             EntityType::Circle(circulo),
             camada_pontos,
-            carimbo_corte(nome),
+            carimbo_geometria(nome, [x, y]),
         ));
     }
     for linha in &desenho.linhas {
-        if let Some(e) = polilinha(camada_corte("barras"), linha, carimbo_corte(nome)) {
+        let carimbo = linha.first().map_or_else(
+            || carimbo_corte(nome),
+            |&origem| carimbo_geometria(nome, origem),
+        );
+        if let Some(e) = polilinha(camada_corte("barras"), linha, carimbo) {
             saida.push(e);
         }
     }
@@ -665,6 +676,59 @@ pub(crate) fn carimbo_corte(nome: &str) -> ExtendedDataRecord {
     r.add_value(XDataValue::Integer16(1));
     r.add_value(XDataValue::String(nome.into()));
     r
+}
+
+/// XDATA das barras do corte (hachura dos pontos, círculo do topo, polilinha da barra), versão 2: classe,
+/// versão, nome e a posição de origem `orig` (centro da hachura ou do círculo; 1º vértice da polilinha),
+/// com 6 casas. É a referência que diz se o corte inteiro foi movido.
+fn carimbo_geometria(nome: &str, orig: [f64; 2]) -> ExtendedDataRecord {
+    let [x, y] = orig;
+    let mut r = ExtendedDataRecord::new(APP_XDATA);
+    r.add_value(XDataValue::String(CLASSE_CORTE.into()));
+    r.add_value(XDataValue::Integer16(VERSAO_CARIMBO_GEOMETRIA));
+    r.add_value(XDataValue::String(nome.into()));
+    r.add_value(XDataValue::String(format!("{x:.6}")));
+    r.add_value(XDataValue::String(format!("{y:.6}")));
+    r
+}
+
+/// Posição atual de uma barra do corte: centro do 1º arco do 1º caminho (hachura), centro (círculo) ou
+/// 1º vértice (polilinha). `None` se o tipo não tem essa leitura.
+pub(crate) fn posicao_da_barra(ent: &EntityType) -> Option<[f64; 2]> {
+    match ent {
+        EntityType::Hatch(h) => h.paths.first()?.edges.iter().find_map(|borda| match borda {
+            BoundaryEdge::CircularArc(arco) => Some([arco.center.x, arco.center.y]),
+            _ => None,
+        }),
+        EntityType::Circle(c) => Some([c.center.x, c.center.y]),
+        EntityType::LwPolyline(p) => p.vertices.first().map(|v| [v.location.x, v.location.y]),
+        _ => None,
+    }
+}
+
+/// Origem gravada no carimbo de geometria versão 2 do corte `nome`. `None` se o carimbo é de outro corte,
+/// é a versão 1 (desenho antigo) ou não se lê.
+pub(crate) fn origem_do_carimbo_geometria(r: &ExtendedDataRecord, nome: &str) -> Option<[f64; 2]> {
+    let (
+        Some(XDataValue::String(classe)),
+        Some(XDataValue::Integer16(VERSAO_CARIMBO_GEOMETRIA)),
+        Some(XDataValue::String(n)),
+        Some(XDataValue::String(ox)),
+        Some(XDataValue::String(oy)),
+    ) = (
+        r.values.first(),
+        r.values.get(1),
+        r.values.get(2),
+        r.values.get(3),
+        r.values.get(4),
+    )
+    else {
+        return None;
+    };
+    if classe != CLASSE_CORTE || n != nome {
+        return None;
+    }
+    Some([ox.parse::<f64>().ok()?, oy.parse::<f64>().ok()?])
 }
 
 /// XDATA `ARMADURA_CORTE_TEXTO`: classe, versão, nome, id e a posição padrão (`orig`, 6 casas).
@@ -1355,6 +1419,33 @@ mod testes {
         c.nome = "  Corte 1 ".into();
         let ok = validar_campos(&c, [0.0; 3], [1.0, 0.0, 0.0], [0.0; 2]).expect("nome");
         assert_eq!(ok.nome, "Corte 1");
+    }
+
+    #[test]
+    fn topo_guarda_o_centro_no_carimbo_v2_e_posicao_da_barra_le_o_mesmo() {
+        // m1 (c): o topo (círculo) do corte. O carimbo v2 guarda o centro como origem, e posicao_da_barra
+        // devolve o mesmo ponto.
+        let el = [conjunto(0.0125, vec![], vec![[1.0, 0.0]], vec![])];
+        let d = desenhar_corte(&el, &[], [0.0, 0.0], 50.0, "A");
+        let ents = entidades_do_corte("A", &d, &BTreeMap::new(), &BTreeMap::new());
+        let circulo = ents
+            .iter()
+            .find(|e| matches!(e, EntityType::Circle(_)))
+            .expect("um topo");
+        let centro = d.topos.first().expect("um topo").0;
+        let lido = posicao_da_barra(circulo).expect("o círculo tem posição");
+        assert!(perto2(lido, centro), "{lido:?} ≠ {centro:?}");
+        let r = circulo
+            .common()
+            .extended_data
+            .records()
+            .first()
+            .expect("carimbo");
+        assert!(
+            matches!(r.values.get(1), Some(XDataValue::Integer16(v)) if *v == VERSAO_CARIMBO_GEOMETRIA),
+            "carimbo versão 2"
+        );
+        assert!(origem_do_carimbo_geometria(r, "A").is_some_and(|o| perto2(o, centro)));
     }
 
     #[test]

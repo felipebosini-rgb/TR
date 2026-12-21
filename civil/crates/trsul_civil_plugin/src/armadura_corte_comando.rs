@@ -28,7 +28,7 @@ use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_corte::{
     CLASSE_CORTE, CLASSE_CORTE_TEXTO, CamposCorte, CorteGravado, Montagem, camada_corte,
     cortes_para_entradas, desenhar_corte, entidades_do_corte, entradas_para_cortes, montar,
-    nome_padrao, seis_casas, validar_campos,
+    nome_padrao, origem_do_carimbo_geometria, posicao_da_barra, seis_casas, validar_campos,
 };
 use crate::armaduras::{self, NOME_XRECORD};
 use crate::canal_escrita::APP_XDATA;
@@ -599,6 +599,11 @@ fn executar_refazer_com(host: &mut dyn HostApi, escolha: &str, instante: Instant
         return;
     }
 
+    if let Err(motivo) = confere_desencontro(host, &alvos) {
+        host.push_error(&format!("{COMANDO_REFAZER}: {motivo}"));
+        return;
+    }
+
     host.begin_undo_group(ROTULO_REFAZER);
     let mut resultado = Ok(());
     for corte in &alvos {
@@ -614,11 +619,36 @@ fn executar_refazer_com(host: &mut dyn HostApi, escolha: &str, instante: Instant
     }
 }
 
-/// Refaz um corte. Primeiro recusa se alguma camada `ARM_CORTE_*` estiver travada (nada é gravado nem
-/// apagado). Depois, o deslocamento do corte inteiro (`deslocamento_do_corte`): se ele existe, a inserção
+/// Recusa do corte cujas barras saíram do lugar de modos diferentes (`Desencontrado`).
+fn mensagem_desencontro(nome: &str) -> String {
+    format!(
+        "as barras do corte {nome} saíram do lugar de modos diferentes (movidas uma a uma, giradas ou \
+         copiadas); desfaça, apague as barras soltas ou a cópia inteira (com os textos e o título) ou \
+         mova o corte inteiro, e refaça"
+    )
+}
+
+/// Confere todos os alvos antes de refazer qualquer um: se algum está `Desencontrado`, recusa com a mensagem
+/// de cada corte, e nada é gravado nem apagado.
+fn confere_desencontro(host: &dyn HostApi, alvos: &[CorteGravado]) -> Result<(), String> {
+    let recusados: Vec<String> = alvos
+        .iter()
+        .filter(|c| matches!(deslocamento_do_corte(host, c), Deslocamento::Desencontrado))
+        .map(|c| mensagem_desencontro(&c.nome))
+        .collect();
+    if recusados.is_empty() {
+        Ok(())
+    } else {
+        Err(recusados.join("; "))
+    }
+}
+
+/// Refaz um corte. Primeiro recusa se alguma camada `ARM_CORTE_*` estiver travada, e recusa se as barras
+/// saíram do lugar de modos diferentes (`Desencontrado`): nada é gravado nem apagado nesses dois casos.
+/// Depois, o deslocamento do corte inteiro (`deslocamento_do_corte`): se ele existe, a inserção
 /// nova (a gravada mais o deslocamento, com 6 casas) vai para o XRecord antes de apagar. Apaga o corte e o
 /// desenha de novo, com os textos movidos na posição deles. Se o desenho for recusado, o XRecord volta à
-/// inserção de antes.
+/// inserção de antes. Só depois do desenho dar certo é que os avisos de deslocamento saem.
 fn refazer_um(
     host: &mut dyn HostApi,
     corte: &CorteGravado,
@@ -627,7 +657,14 @@ fn refazer_um(
     if let Some(camada) = camada_travada(host) {
         return Err(format!("camada {camada} travada; destrave e refaça"));
     }
-    let delta = deslocamento_do_corte(host, corte);
+    let deslocamento = deslocamento_do_corte(host, corte);
+    if matches!(deslocamento, Deslocamento::Desencontrado) {
+        return Err(mensagem_desencontro(&corte.nome));
+    }
+    let delta = match deslocamento {
+        Deslocamento::Corte(d) => Some(d),
+        Deslocamento::Nenhum | Deslocamento::Desencontrado => None,
+    };
     let [dx, dy] = delta.unwrap_or([0.0, 0.0]);
     let [ix, iy] = corte.insercao;
     let atual = CorteGravado {
@@ -638,10 +675,6 @@ fn refazer_um(
     let antes = ler_cortes(host)?;
     if delta.is_some() {
         gravar_insercao(host, &atual)?;
-        host.push_info(&format!(
-            "{COMANDO_REFAZER}: corte {} estava deslocado no desenho; a inserção nova foi gravada",
-            corte.nome
-        ));
     }
     let movidas = movidas_do_corte(host, &corte.nome, [dx, dy]);
     let entidades =
@@ -658,6 +691,12 @@ fn refazer_um(
         }
         return Err(motivo);
     }
+    if delta.is_some() {
+        host.push_info(&format!(
+            "{COMANDO_REFAZER}: corte {} estava deslocado no desenho; a inserção nova foi gravada",
+            corte.nome
+        ));
+    }
     mensagens_do_corte(host, COMANDO_REFAZER, &corte.nome, "refeito", &montagem);
     let preservadas = movidas
         .keys()
@@ -665,7 +704,8 @@ fn refazer_um(
         .count();
     if preservadas > 0 {
         host.push_info(&format!(
-            "{COMANDO_REFAZER}: {preservadas} {} mantido{} na posição",
+            "{COMANDO_REFAZER}: corte {}: {preservadas} {} mantido{} na posição",
+            corte.nome,
             if preservadas == 1 {
                 "texto movido"
             } else {
@@ -725,11 +765,59 @@ fn camada_travada(host: &dyn HostApi) -> Option<&'static str> {
     })
 }
 
-/// Deslocamento do corte inteiro, `None` se ele não saiu do lugar (regra do I4). Δt é o título atual menos
-/// a posição padrão. Se Δt não passa de 0,1 mm, ou se não há título, não há deslocamento. Senão, Δ = Δt
-/// quando o corte não tem textos de chamada ou quando pelo menos a metade deles também saiu de Δt. Caso
-/// contrário o usuário moveu só o título: ele volta ao lugar, e nada se desloca.
-fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Option<[f64; 2]> {
+/// O que o refazer faz com o corte, conforme o que o usuário moveu.
+#[derive(Debug, Clone, Copy)]
+enum Deslocamento {
+    /// Nada saiu do lugar: o corte fica na inserção gravada.
+    Nenhum,
+    /// O corte inteiro saiu deste Δ: a inserção nova é a gravada mais Δ.
+    Corte([f64; 2]),
+    /// As barras andaram de modos diferentes: o refazer recusa o corte, sem gravar nem apagar nada.
+    Desencontrado,
+}
+
+/// Deslocamento do corte inteiro, pelas barras (XDATA versão 2, com a posição de origem). Cada barra dá
+/// o seu desvio (atual menos origem). Se todas ficam a 0,1 mm (no plano) da primeira, Δ é essa primeira
+/// (ou `Nenhum`, se ela não passa de 0,1 mm). Se alguma sai de 0,1 mm dela, `Desencontrado`. Sem barra
+/// legível (corte sem barras ou desenho de antes da versão 2), vale a regra do título
+/// (`deslocamento_pelo_titulo`).
+fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Deslocamento {
+    let desvios = desvios_das_barras(host, &corte.nome);
+    let Some(&primeiro) = desvios.first() else {
+        return match deslocamento_pelo_titulo(host, corte) {
+            Some(d) => Deslocamento::Corte(d),
+            None => Deslocamento::Nenhum,
+        };
+    };
+    if desvios.iter().any(|d| fora(*d, primeiro)) {
+        return Deslocamento::Desencontrado;
+    }
+    let [px, py] = primeiro;
+    if px.hypot(py) <= tol::COMPRIMENTO {
+        Deslocamento::Nenhum
+    } else {
+        Deslocamento::Corte(primeiro)
+    }
+}
+
+/// Desvio (posição atual menos a origem gravada) de cada barra do corte `nome` com carimbo versão 2 legível.
+fn desvios_das_barras(host: &dyn HostApi, nome: &str) -> Vec<[f64; 2]> {
+    host.document()
+        .entities()
+        .filter_map(|ent| {
+            let atual = posicao_da_barra(ent)?;
+            let r = host.read_record(ent.common().handle, APP_XDATA)?;
+            let origem = origem_do_carimbo_geometria(r, nome)?;
+            Some(desvio(atual, origem))
+        })
+        .collect()
+}
+
+/// Regra antiga (I4), para corte sem barras legíveis: Δt é o título atual menos a posição padrão. Se Δt não
+/// passa de 0,1 mm, ou se não há título, não há deslocamento. Senão, Δ = Δt quando o corte não tem textos
+/// de chamada ou quando pelo menos a metade deles também saiu de Δt. Caso contrário o usuário moveu só o
+/// título: ele volta ao lugar, e nada se desloca.
+fn deslocamento_pelo_titulo(host: &dyn HostApi, corte: &CorteGravado) -> Option<[f64; 2]> {
     let [tx, ty] = deslocamento_do_titulo(host, corte)?;
     if tx.hypot(ty) <= tol::COMPRIMENTO {
         return None;
@@ -907,10 +995,12 @@ fn gravar_cortes(host: &mut dyn HostApi, cortes: &[CorteGravado]) -> Result<(), 
 mod testes {
     use std::sync::Mutex as TravaMutex;
 
+    use ocs_plugin_api::host::document::entities::BoundaryEdge;
     use ocs_plugin_api::host::document::types::Vector3;
     use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
 
     use super::*;
+    use crate::armadura_corte::{carimbo_corte, origem_do_carimbo_geometria, posicao_da_barra};
     use crate::armaduras::lista_para_entradas;
     use crate::teste_host::FakeHost;
     use aco_lista::corte::EstiloChamada;
@@ -1857,41 +1947,109 @@ mod testes {
         v
     }
 
-    /// Desloca o corte inteiro `nome` por `(dx, dy)`, como `entities_transform move` com os handles do
-    /// corte. Move textos, linhas e círculos; as hachuras e polilinhas não entram, mas o refazer apaga
-    /// e recria tudo, e o que ele lê (título e textos) é movido. Devolve quantas entidades moveu.
-    fn mover_tudo_do_corte(host: &mut FakeHost, nome: &str, dx: f64, dy: f64) -> usize {
+    /// Desloca uma entidade por `(dx, dy)`, como o usuário faria: texto e linha, círculo, hachura (centro
+    /// de cada arco do contorno) e polilinha (todos os vértices).
+    fn deslocar(ent: &mut EntityType, dx: f64, dy: f64) {
+        match ent {
+            EntityType::Text(t) => {
+                t.insertion_point.x += dx;
+                t.insertion_point.y += dy;
+            }
+            EntityType::Line(l) => {
+                l.start.x += dx;
+                l.start.y += dy;
+                l.end.x += dx;
+                l.end.y += dy;
+            }
+            EntityType::Circle(c) => {
+                c.center.x += dx;
+                c.center.y += dy;
+            }
+            EntityType::Hatch(h) => {
+                for caminho in h.paths.iter_mut() {
+                    for borda in caminho.edges.iter_mut() {
+                        if let BoundaryEdge::CircularArc(arco) = borda {
+                            arco.center.x += dx;
+                            arco.center.y += dy;
+                        }
+                    }
+                }
+            }
+            EntityType::LwPolyline(p) => {
+                for v in p.vertices.iter_mut() {
+                    v.location.x += dx;
+                    v.location.y += dy;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Desloca por `(dx, dy)` as entidades do corte `nome` que passam por `filtro`. Devolve quantas moveu.
+    fn mover_do_corte(
+        host: &mut FakeHost,
+        nome: &str,
+        dx: f64,
+        dy: f64,
+        filtro: impl Fn(&EntityType) -> bool,
+    ) -> usize {
         let alvos: Vec<Handle> = host
             .doc
             .entities()
+            .filter(|e| filtro(e))
             .map(|e| e.common().handle)
             .filter(|h| e_do_corte(host, *h, nome))
             .collect();
         let mut movidas = 0;
         for ent in host.doc.entities_mut() {
-            if !alvos.contains(&ent.common().handle) {
-                continue;
-            }
-            movidas += 1;
-            match ent {
-                EntityType::Text(t) => {
-                    t.insertion_point.x += dx;
-                    t.insertion_point.y += dy;
-                }
-                EntityType::Line(l) => {
-                    l.start.x += dx;
-                    l.start.y += dy;
-                    l.end.x += dx;
-                    l.end.y += dy;
-                }
-                EntityType::Circle(c) => {
-                    c.center.x += dx;
-                    c.center.y += dy;
-                }
-                _ => {}
+            if alvos.contains(&ent.common().handle) {
+                movidas += 1;
+                deslocar(ent, dx, dy);
             }
         }
         movidas
+    }
+
+    /// Desloca o corte inteiro `nome` por `(dx, dy)`, como `entities_transform move` com os handles do
+    /// corte: textos, título, linhas, círculos, hachuras e polilinhas. Devolve quantas entidades moveu.
+    fn mover_tudo_do_corte(host: &mut FakeHost, nome: &str, dx: f64, dy: f64) -> usize {
+        mover_do_corte(host, nome, dx, dy, |_| true)
+    }
+
+    /// `true` se a entidade é uma barra do corte: hachura dos pontos, círculo do topo ou polilinha da camada
+    /// `ARM_CORTE_BARRAS` (não a de chamada).
+    fn e_barra(ent: &EntityType) -> bool {
+        match ent {
+            EntityType::Hatch(_) | EntityType::Circle(_) => true,
+            EntityType::LwPolyline(_) => ent.common().layer == camada_corte("barras"),
+            _ => false,
+        }
+    }
+
+    /// Desloca só as barras do corte `nome` (hachuras, círculos e polilinhas das barras), como o usuário que
+    /// move os pontos e as linhas e deixa os textos e o título. Devolve quantas moveu.
+    fn mover_so_as_barras(host: &mut FakeHost, nome: &str, dx: f64, dy: f64) -> usize {
+        mover_do_corte(host, nome, dx, dy, e_barra)
+    }
+
+    /// Desloca uma única entidade `h` por `(dx, dy)`.
+    fn mover_entidade(host: &mut FakeHost, h: Handle, dx: f64, dy: f64) {
+        for ent in host.doc.entities_mut() {
+            if ent.common().handle == h {
+                deslocar(ent, dx, dy);
+            }
+        }
+    }
+
+    /// Handle da primeira hachura do corte `nome`.
+    fn primeira_hachura(host: &FakeHost, nome: &str) -> Handle {
+        host.doc
+            .entities()
+            .find(|e| {
+                matches!(e, EntityType::Hatch(_)) && e_do_corte(host, e.common().handle, nome)
+            })
+            .map(|e| e.common().handle)
+            .expect("uma hachura")
     }
 
     fn pedido_em(nome: &str, insercao: [f64; 2]) -> Pedido {
@@ -2326,19 +2484,16 @@ mod testes {
         barras
     }
 
-    /// Título e 4 textos; o título e os textos `movidos` saem 2 m em x (a mesma geometria de sempre).
+    /// Título e 2 de 4 textos saem 2 m; as barras ficam. Sem barra movida, o corte não anda (regra das
+    /// barras): o título volta e os 2 textos ficam onde o usuário os deixou.
     #[test]
-    fn titulo_e_metade_dos_textos_juntos_levam_o_corte_inteiro() {
+    fn titulo_e_metade_dos_textos_juntos_nao_levam_o_corte_inteiro() {
         let lista = lista_sintetica();
         let mut host = host_com(&lista);
         executar_corte_com(&mut host, &pedido_vertical("M"));
         let ids = ids_do_corte(&host, "M");
         assert_eq!(ids.len(), 4, "o corte sintético tem 4 chamadas");
-        let ins0 = corte_gravado(&host)
-            .iter()
-            .find(|c| c.nome == "M")
-            .map(|c| c.insercao)
-            .expect("corte M");
+        let ins0 = inser_do(&host, "M");
         let titulo = titulo_do_corte(&host, "M");
         mover_texto_por(&mut host, titulo, 2.0, 0.0);
         for id in &ids[..2] {
@@ -2348,26 +2503,30 @@ mod testes {
         let agora = Instant::now();
         executar_refazer_com(&mut host, "M", agora, agora);
         assert!(host.erros.is_empty(), "{:?}", host.erros);
-        assert!(avisos_de_movidos(&host).is_empty(), "{:?}", host.infos);
-        let m = corte_gravado(&host)
-            .into_iter()
-            .find(|c| c.nome == "M")
-            .expect("corte M");
         assert!(
-            perto2(m.insercao, [ins0[0] + 2.0, ins0[1]]),
+            perto2(inser_do(&host, "M"), ins0),
             "{:?}",
-            m.insercao
+            inser_do(&host, "M")
+        );
+        assert!(!avisa(&host, "deslocado"), "{:?}", host.infos);
+        assert!(
+            avisa(&host, "2 textos movidos mantidos"),
+            "{:?}",
+            host.infos
         );
         let mut referencia = host_com(&lista);
-        executar_corte_com(&mut referencia, &pedido_em("M", [ins0[0] + 2.0, ins0[1]]));
-        let esperado = posicoes_do_corte(&referencia, "M", "");
-        let obtido = posicoes_do_corte(&host, "M", "");
-        assert_eq!(esperado.len(), obtido.len());
-        for (a, b) in esperado.iter().zip(&obtido) {
-            assert!(
-                perto2(*a, *b),
-                "os textos não tocados têm de vir junto: {a:?} ≠ {b:?}"
-            );
+        executar_corte_com(&mut referencia, &pedido_em("M", ins0));
+        let titulo_ref = pos_do_texto(&referencia, titulo_de(&referencia, "M").expect("título"));
+        assert!(perto2(
+            pos_do_texto(&host, titulo_de(&host, "M").expect("título")),
+            titulo_ref
+        ));
+        for (i, id) in ids.iter().enumerate() {
+            let hr = texto_do_corte(&referencia, "M", id).expect("texto de referência");
+            let [x, y] = pos_do_texto(&referencia, hr);
+            let esperado = if i < 2 { [x + 2.0, y] } else { [x, y] };
+            let hm = texto_do_corte(&host, "M", id).expect("texto");
+            assert!(perto2(pos_do_texto(&host, hm), esperado), "chamada {id}");
         }
     }
 
@@ -2493,6 +2652,8 @@ mod testes {
         }
         let h2 = texto_do_corte(&host, "M", &ids[2]).expect("texto");
         mover_texto_por(&mut host, h2, 3.0, 0.0);
+        // Só as barras andam 2 m: o corte vai para +2, e o texto 1 m a mais continua contando.
+        assert!(mover_so_as_barras(&mut host, "M", 2.0, 0.0) > 0);
         let agora = Instant::now();
         executar_refazer_com(&mut host, "M", agora, agora);
         assert!(host.erros.is_empty(), "{:?}", host.erros);
@@ -2724,7 +2885,7 @@ mod testes {
     }
 
     #[test]
-    fn titulo_e_metade_dos_textos_juntos_movem_o_corte() {
+    fn titulo_e_metade_dos_textos_juntos_nao_movem_o_corte() {
         let lista = lista_sintetica();
         let mut host = host_com(&lista);
         executar_corte_com(&mut host, &pedido_vertical("M"));
@@ -2743,9 +2904,14 @@ mod testes {
         refazer_agora(&mut host, "M");
         assert!(host.erros.is_empty(), "{:?}", host.erros);
         assert!(
-            perto2(inser_do(&host, "M"), [2.0, 0.0]),
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
             "{:?}",
             inser_do(&host, "M")
+        );
+        assert!(
+            avisa(&host, "2 textos movidos mantidos"),
+            "{:?}",
+            host.infos
         );
     }
 
@@ -2882,34 +3048,41 @@ mod testes {
 
     #[test]
     fn camada_travada_recusa_o_refazer_sem_mexer_em_nada() {
-        let lista = lista_sintetica();
-        let mut host = host_com(&lista);
-        executar_corte_com(&mut host, &pedido_vertical("M"));
-        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
-        let mut camada = ocs_plugin_api::host::document::Layer::new("ARM_CORTE_CHAMADAS");
-        camada.flags.locked = true;
-        host.doc.layers.add(camada).expect("camada");
-        let entidades = host.doc.entities().count();
-        let titulo = pos_do_texto(&host, titulo_de(&host, "M").expect("título"));
-        refazer_agora(&mut host, "M");
-        assert!(
-            host.erros
-                .iter()
-                .any(|e| e.contains("camada ARM_CORTE_CHAMADAS travada; destrave e refaça")),
-            "{:?}",
-            host.erros
-        );
-        assert_eq!(
-            host.doc.entities().count(),
-            entidades,
-            "nenhuma entidade muda"
-        );
-        let depois = pos_do_texto(&host, titulo_de(&host, "M").expect("título"));
-        assert!(perto2(depois, titulo), "o título não anda");
-        assert!(
-            perto2(inser_do(&host, "M"), [0.0, 0.0]),
-            "o XRecord não muda"
-        );
+        // Cada uma das três camadas do corte, travada: uma delas com o nome em minúsculas (a trava não
+        // diferencia maiúsculas). A mensagem traz o nome em maiúsculas.
+        for (criada, mostrada) in [
+            ("ARM_CORTE_BARRAS", "ARM_CORTE_BARRAS"),
+            ("arm_corte_pontos", "ARM_CORTE_PONTOS"),
+            ("ARM_CORTE_CHAMADAS", "ARM_CORTE_CHAMADAS"),
+        ] {
+            let lista = lista_sintetica();
+            let mut host = host_com(&lista);
+            executar_corte_com(&mut host, &pedido_vertical("M"));
+            mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+            let mut camada = ocs_plugin_api::host::document::Layer::new(criada);
+            camada.flags.locked = true;
+            host.doc.layers.add(camada).expect("camada");
+            let entidades = host.doc.entities().count();
+            let titulo = pos_do_texto(&host, titulo_de(&host, "M").expect("título"));
+            refazer_agora(&mut host, "M");
+            let recusa = format!("camada {mostrada} travada; destrave e refaça");
+            assert!(
+                host.erros.iter().any(|e| e.contains(&recusa)),
+                "{criada}: {:?}",
+                host.erros
+            );
+            assert_eq!(
+                host.doc.entities().count(),
+                entidades,
+                "{criada}: nenhuma entidade muda"
+            );
+            let depois = pos_do_texto(&host, titulo_de(&host, "M").expect("título"));
+            assert!(perto2(depois, titulo), "{criada}: o título não anda");
+            assert!(
+                perto2(inser_do(&host, "M"), [0.0, 0.0]),
+                "{criada}: o XRecord não muda"
+            );
+        }
     }
 
     #[test]
@@ -3027,5 +3200,433 @@ mod testes {
             inser_do(&host, "Z")
         );
         assert!(!avisa(&host, "deslocado"), "{:?}", host.infos);
+    }
+
+    #[test]
+    fn textos_ja_movidos_nao_votam_contra_o_corte_movido() {
+        // S13: três textos já movidos num refazer anterior; depois o corte inteiro sai 50 m. As barras
+        // andam juntas, então o corte vai; os três textos (desvio 0; 1) seguem com o desvio deles.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        let ids = ids_do_corte(&host, "M");
+        let ins0 = inser_do(&host, "M");
+        for id in &ids[..3] {
+            let h = texto_do_corte(&host, "M", id).expect("texto");
+            mover_texto_por(&mut host, h, 0.0, 1.0);
+        }
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            avisa(&host, "corte M: 3 textos movidos mantidos"),
+            "{:?}",
+            host.infos
+        );
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        host.infos.clear();
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            perto2(inser_do(&host, "M"), [ins0[0] + 50.0, ins0[1]]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        // m2: o título vai para +50 com o corte (sua posição padrão na inserção nova).
+        let escala = corte_gravado(&host)
+            .into_iter()
+            .find(|c| c.nome == "M")
+            .expect("corte M")
+            .escala;
+        let padrao0 = titulo_padrao(ins0, escala);
+        let th = titulo_de(&host, "M").expect("título de M");
+        assert!(
+            perto2(pos_do_texto(&host, th), [padrao0[0] + 50.0, padrao0[1]]),
+            "{:?}",
+            pos_do_texto(&host, th)
+        );
+        assert!(
+            avisa(&host, "3 textos movidos mantidos"),
+            "{:?}",
+            host.infos
+        );
+        assert!(avisa(&host, "deslocado"), "{:?}", host.infos);
+        let mut referencia = host_com(&lista);
+        executar_corte_com(&mut referencia, &pedido_em("M", [ins0[0] + 50.0, ins0[1]]));
+        for (i, id) in ids.iter().enumerate() {
+            let hr = texto_do_corte(&referencia, "M", id).expect("texto de referência");
+            let [x, y] = pos_do_texto(&referencia, hr);
+            let esperado = if i < 3 { [x, y + 1.0] } else { [x, y] };
+            let hm = texto_do_corte(&host, "M", id).expect("texto");
+            assert!(perto2(pos_do_texto(&host, hm), esperado), "chamada {id}");
+        }
+    }
+
+    #[test]
+    fn so_o_titulo_com_textos_ja_movidos_nao_move_o_corte() {
+        // T2: os quatro textos foram movidos antes (desvio 0; 1). Só o título sai 2 m: o título volta, e o
+        // corte não anda (nenhuma barra se moveu).
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        let ids = ids_do_corte(&host, "M");
+        for id in &ids {
+            let h = texto_do_corte(&host, "M", id).expect("texto");
+            mover_texto_por(&mut host, h, 0.0, 1.0);
+        }
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        mover_titulo(&mut host, "M", 2.0, 0.0);
+        host.infos.clear();
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(!avisa(&host, "deslocado"), "{:?}", host.infos);
+        let mut referencia = host_com(&lista);
+        executar_corte_com(&mut referencia, &pedido_vertical("M"));
+        let padrao = pos_do_texto(&referencia, titulo_de(&referencia, "M").expect("título"));
+        let agora = pos_do_texto(&host, titulo_de(&host, "M").expect("título"));
+        assert!(perto2(agora, padrao), "o título volta à posição padrão");
+    }
+
+    #[test]
+    fn so_as_barras_movidas_movem_o_corte_e_os_textos_seguem() {
+        // T4: só as barras saem 50 m. O corte vai para +50; os textos e o título, que ninguém tocou,
+        // ficam na posição padrão nova, e nada conta como movido.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        assert!(mover_so_as_barras(&mut host, "M", 50.0, 0.0) > 0);
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            perto2(inser_do(&host, "M"), [50.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(avisos_de_movidos(&host).is_empty(), "{:?}", host.infos);
+        igual_ao_desenhado_em(&host, &lista, "M", [50.0, 0.0]);
+    }
+
+    /// Handles de todas as entidades do desenho, na ordem em que aparecem. Serve para ver que nada mudou.
+    fn handles_de(host: &FakeHost) -> Vec<Handle> {
+        host.doc.entities().map(|e| e.common().handle).collect()
+    }
+
+    /// Gira 90° (anti-horário) em torno de `centro` todas as entidades do corte `nome`, como
+    /// `entities_transform rotate`. Devolve quantas girou.
+    fn girar_tudo_do_corte(host: &mut FakeHost, nome: &str, centro: [f64; 2]) -> usize {
+        let alvos: Vec<Handle> = host
+            .doc
+            .entities()
+            .map(|e| e.common().handle)
+            .filter(|h| e_do_corte(host, *h, nome))
+            .collect();
+        let mut giradas = 0;
+        for ent in host.doc.entities_mut() {
+            if alvos.contains(&ent.common().handle) {
+                giradas += 1;
+                girar90(ent, centro);
+            }
+        }
+        giradas
+    }
+
+    /// Gira 90° (anti-horário) em torno de `c` os pontos de uma entidade (texto, linha, círculo, arcos da
+    /// hachura e vértices da polilinha).
+    fn girar90(ent: &mut EntityType, c: [f64; 2]) {
+        let gira = |x: &mut f64, y: &mut f64| {
+            let (dx, dy) = (*x - c[0], *y - c[1]);
+            *x = c[0] - dy;
+            *y = c[1] + dx;
+        };
+        match ent {
+            EntityType::Text(t) => gira(&mut t.insertion_point.x, &mut t.insertion_point.y),
+            EntityType::Line(l) => {
+                gira(&mut l.start.x, &mut l.start.y);
+                gira(&mut l.end.x, &mut l.end.y);
+            }
+            EntityType::Circle(ci) => gira(&mut ci.center.x, &mut ci.center.y),
+            EntityType::Hatch(h) => {
+                for caminho in h.paths.iter_mut() {
+                    for borda in caminho.edges.iter_mut() {
+                        if let BoundaryEdge::CircularArc(arco) = borda {
+                            gira(&mut arco.center.x, &mut arco.center.y);
+                        }
+                    }
+                }
+            }
+            EntityType::LwPolyline(p) => {
+                for v in p.vertices.iter_mut() {
+                    gira(&mut v.location.x, &mut v.location.y);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn barras_andando_de_modos_diferentes_recusam_o_refazer() {
+        // T5: o corte inteiro sai 50 m e depois uma hachura sai mais 1 m em y. As barras não andaram juntas:
+        // o refazer recusa com a saída, sem gravar nem apagar nada (entidades, handles e XRecord iguais).
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        let hachura = primeira_hachura(&host, "M");
+        mover_entidade(&mut host, hachura, 0.0, 1.0);
+        let handles_antes = handles_de(&host);
+        host.infos.clear();
+        refazer_agora(&mut host, "M");
+        assert!(
+            host.erros.iter().any(|e| e.contains(
+                "as barras do corte M saíram do lugar de modos diferentes (movidas uma a uma, giradas ou \
+                 copiadas); desfaça, apague as barras soltas ou a cópia inteira (com os textos e o título) \
+                 ou mova o corte inteiro, e refaça"
+            )),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(handles_de(&host), handles_antes);
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(host.infos.is_empty(), "{:?}", host.infos);
+    }
+
+    #[test]
+    fn refazer_um_chamado_direto_com_barras_desencontradas_recusa_sem_gravar_nem_apagar() {
+        // m1: a 2ª camada da recusa (dentro de `refazer_um`), sem passar pela conferência do `Todos`.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        let hachura = primeira_hachura(&host, "M");
+        mover_entidade(&mut host, hachura, 0.0, 1.0);
+        let handles = handles_de(&host);
+        host.infos.clear();
+        let corte = corte_gravado(&host)
+            .into_iter()
+            .find(|c| c.nome == "M")
+            .expect("M");
+        let lista_lida = ler_lista(&host).expect("lista");
+        let r = refazer_um(&mut host, &corte, &lista_lida);
+        assert!(r.is_err_and(|e| e.contains("as barras do corte M saíram do lugar")));
+        assert_eq!(handles_de(&host), handles);
+        assert!(perto2(inser_do(&host, "M"), [0.0, 0.0]));
+        assert!(host.infos.is_empty(), "{:?}", host.infos);
+    }
+
+    #[test]
+    fn todos_com_um_desencontrado_nao_refaz_nenhum() {
+        // M sai 50 m inteiro (refazível) e o N tem uma hachura 1 m fora das outras: o Todos confere os dois
+        // antes do laço e recusa; nada muda em nenhum dos dois.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        executar_corte_com(&mut host, &pedido_em("N", [100.0, 0.0]));
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        let hachura = primeira_hachura(&host, "N");
+        mover_entidade(&mut host, hachura, 0.0, 1.0);
+        let handles_antes = handles_de(&host);
+        host.infos.clear();
+        host.eventos.clear();
+        host.sujo = false;
+        refazer_agora(&mut host, "Todos");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("as barras do corte N saíram do lugar de modos diferentes")),
+            "{:?}",
+            host.erros
+        );
+        // m3: a recusa sai antes de abrir o grupo de desfazer: nenhum evento, e o desenho não fica sujo.
+        assert!(host.eventos.is_empty(), "{:?}", host.eventos);
+        assert!(!host.sujo);
+        assert_eq!(handles_de(&host), handles_antes);
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(
+            perto2(inser_do(&host, "N"), [100.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "N")
+        );
+        assert!(host.infos.is_empty(), "{:?}", host.infos);
+    }
+
+    #[test]
+    fn corte_inteiro_girado_90_graus_recusa_o_refazer() {
+        // Corte inteiro girado 90° em torno de um ponto: todas as barras giram, mas cada uma tem um desvio
+        // diferente. Não é deslocamento do corte, e o refazer recusa sem mexer em nada.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        assert!(girar_tudo_do_corte(&mut host, "M", [20.0, 20.0]) > 0);
+        let handles_antes = handles_de(&host);
+        refazer_agora(&mut host, "M");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("as barras do corte M saíram do lugar de modos diferentes")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(handles_de(&host), handles_antes);
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+    }
+
+    #[test]
+    fn corte_inteiro_mais_uma_polilinha_das_barras_recusa() {
+        // m1 (b): o corte sai 50 m e uma polilinha das barras sai mais 1 m em y. As barras andaram de modos
+        // diferentes: recusa.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        let polilinha = host
+            .doc
+            .entities()
+            .find(|e| {
+                matches!(e, EntityType::LwPolyline(_))
+                    && e_barra(e)
+                    && e_do_corte(&host, e.common().handle, "M")
+            })
+            .map(|e| e.common().handle)
+            .expect("uma polilinha das barras");
+        mover_entidade(&mut host, polilinha, 0.0, 1.0);
+        refazer_agora(&mut host, "M");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("saíram do lugar de modos diferentes")),
+            "{:?}",
+            host.erros
+        );
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+    }
+
+    #[test]
+    fn dois_cortes_com_barras_so_o_movido_inteiro_anda() {
+        // m1 (a): dois cortes com barras; só M sai 50 m inteiro. O Todos leva M para +50 e deixa N parado.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        executar_corte_com(&mut host, &pedido_em("N", [100.0, 0.0]));
+        assert!(mover_tudo_do_corte(&mut host, "M", 50.0, 0.0) > 0);
+        refazer_agora(&mut host, "Todos");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            perto2(inser_do(&host, "M"), [50.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(
+            perto2(inser_do(&host, "N"), [100.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "N")
+        );
+    }
+
+    #[test]
+    fn desenho_antigo_sem_origem_segue_a_regra_do_titulo() {
+        // T6: as barras têm o carimbo da versão 1 (desenho de antes desta regra). Título e metade dos textos
+        // saem 2 m: vale a regra do título, e o corte anda 2 m.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        let barras: Vec<Handle> = host
+            .doc
+            .entities()
+            .filter(|e| e_barra(e))
+            .map(|e| e.common().handle)
+            .collect();
+        assert!(!barras.is_empty(), "o corte tem barras");
+        for h in barras {
+            assert!(host.write_record(h, carimbo_corte("M")));
+        }
+        let ids = ids_do_corte(&host, "M");
+        let titulo = titulo_do_corte(&host, "M");
+        mover_texto_por(&mut host, titulo, 2.0, 0.0);
+        for id in &ids[..2] {
+            let h = texto_do_corte(&host, "M", id).expect("texto");
+            mover_texto_por(&mut host, h, 2.0, 0.0);
+        }
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            perto2(inser_do(&host, "M"), [2.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+    }
+
+    #[test]
+    fn desenho_recusado_nao_diz_deslocado() {
+        // T7 (m15): o corte saiu 50 m, o refazer não consegue desenhar. O XRecord volta à inserção de
+        // antes e nenhum aviso de deslocamento sai.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        mover_tudo_do_corte(&mut host, "M", 50.0, 0.0);
+        host.recusa_entidades = true;
+        refazer_agora(&mut host, "M");
+        assert!(
+            host.erros.iter().any(|e| e.contains("recusou")),
+            "{:?}",
+            host.erros
+        );
+        assert!(
+            perto2(inser_do(&host, "M"), [0.0, 0.0]),
+            "{:?}",
+            inser_do(&host, "M")
+        );
+        assert!(!avisa(&host, "deslocado"), "{:?}", host.infos);
+    }
+
+    #[test]
+    fn carimbo_das_barras_guarda_a_posicao_desenhada() {
+        // T9: toda hachura, círculo e polilinha de barra leva o carimbo versão 2 com a posição de
+        // origem igual à posição em que foi desenhada.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        let mut hachuras = 0;
+        let mut polilinhas = 0;
+        for ent in host.doc.entities() {
+            if !e_barra(ent) {
+                continue;
+            }
+            let r = host
+                .read_record(ent.common().handle, APP_XDATA)
+                .expect("carimbo das barras");
+            let origem = origem_do_carimbo_geometria(r, "M").expect("versão 2 com origem");
+            let atual = posicao_da_barra(ent).expect("posição da barra");
+            assert!(perto2(origem, atual), "{origem:?} ≠ {atual:?}");
+            match ent {
+                EntityType::Hatch(_) => hachuras += 1,
+                EntityType::LwPolyline(_) => polilinhas += 1,
+                _ => {}
+            }
+        }
+        assert!(
+            hachuras > 0 && polilinhas > 0,
+            "hachuras {hachuras}, polilinhas {polilinhas}"
+        );
     }
 }
