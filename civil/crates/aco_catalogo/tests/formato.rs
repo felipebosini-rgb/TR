@@ -1508,3 +1508,35 @@ fn polilinha_3d_recusa_escala_nao_positiva_e_eixo_nulo_mas_aceita_paralelos() {
     // Eixos paralelos são aceitos: quem chama responde pela geometria.
     assert!(d02.polilinha_3d(passo_10(), origem, x, x, 1.0).is_ok());
 }
+
+#[test]
+fn polilinha_3d_limite_do_comprimento_do_eixo_e_escala_minuscula() {
+    let d02 = eixo_do("D02");
+    let recusa = Some(ErroFormato::ReceitaInvalida);
+    let origem = Ponto3::novo(0.0, 0.0, 0.0);
+    let x = Vetor3::novo(1.0, 0.0, 0.0);
+    let y = Vetor3::novo(0.0, 1.0, 0.0);
+    // Eixo com comprimento exatamente igual a tol::COMPRIMENTO é recusado; o dobro passa.
+    let x_limite = Vetor3::novo(tol::COMPRIMENTO, 0.0, 0.0);
+    let x_dobro = Vetor3::novo(2.0 * tol::COMPRIMENTO, 0.0, 0.0);
+    let y_limite = Vetor3::novo(0.0, tol::COMPRIMENTO, 0.0);
+    let y_dobro = Vetor3::novo(0.0, 2.0 * tol::COMPRIMENTO, 0.0);
+    assert_eq!(
+        d02.polilinha_3d(passo_10(), origem, x_limite, y, 1.0).err(),
+        recusa
+    );
+    assert!(
+        d02.polilinha_3d(passo_10(), origem, x_dobro, y, 1.0)
+            .is_ok()
+    );
+    assert_eq!(
+        d02.polilinha_3d(passo_10(), origem, x, y_limite, 1.0).err(),
+        recusa
+    );
+    assert!(
+        d02.polilinha_3d(passo_10(), origem, x, y_dobro, 1.0)
+            .is_ok()
+    );
+    // Escala minúscula, mas positiva, é aceita.
+    assert!(d02.polilinha_3d(passo_10(), origem, x, y, 0.00001).is_ok());
+}

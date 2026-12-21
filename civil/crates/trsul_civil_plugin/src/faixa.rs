@@ -11,6 +11,7 @@ use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, Ribb
 use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
+use crate::barra;
 use crate::barragem;
 use crate::barragem_secoes;
 use crate::barragem_volumes;
@@ -381,6 +382,13 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../assets/icons/armadura_corte_refazer.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_BARRA",
+                rotulo: "Barra",
+                comando: barra::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/barra.svg"),
+            },
         ],
     },
 ];
@@ -481,8 +489,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 7]);
-        assert_eq!(contagens.iter().sum::<usize>(), 41);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 8]);
+        assert_eq!(contagens.iter().sum::<usize>(), 42);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -588,6 +596,7 @@ mod tests {
                     ("Barras 3D", armadura_3d::COMANDO),
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
+                    ("Barra", barra::COMANDO),
                 ],
             ),
         ];

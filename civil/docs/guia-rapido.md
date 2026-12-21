@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 41 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 42 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -22,7 +22,7 @@ Os 41 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -65,6 +65,16 @@ Os 41 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Gancho para o fluxo do Revit (nomes do Revit a confirmar): «No Revit: vista de Corte + Identificar por
   categoria + Anotação de vários vergalhões. No TRSul: TRS_ARMADURA3D para ver as barras, TRS_ARMADURACORTE
   para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
+
+## Barra de armadura (`TRS_BARRA`)
+
+- Comando: `TRS_BARRA` abre a janela (formato, aço, bitola, cotas a, b, c e os ganchos). As cotas são texto:
+  vírgula ou ponto decimal (padrões 100, 30 e 30). Clique um ponto e o
+  TRSul desenha UMA barra (o eixo) como linha 3D no plano do desenho, na camada `ARM_<bitola>`. A barra sai solta:
+  não entra na lista de ferros, e um `undo` a apaga.
+- Cotas são externas. Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b e o gancho do início nas duas pontas.
+- Gancho do Revit: «no Revit era Estrutura > Vergalhão, escolhendo o formato no navegador de formatos; no TRSul é
+  TRS_BARRA (por enquanto uma barra por vez, solta no desenho)».
 
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 

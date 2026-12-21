@@ -10,6 +10,7 @@ mod armadura_3d;
 mod armadura_corte;
 mod armadura_corte_comando;
 mod armaduras;
+mod barra;
 mod barragem;
 mod barragem_secoes;
 mod barragem_volumes;

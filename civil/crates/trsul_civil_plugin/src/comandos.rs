@@ -6,6 +6,7 @@ use crate::acesso;
 use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
+use crate::barra;
 use crate::barragem;
 use crate::barragem_secoes;
 use crate::barragem_volumes;
@@ -78,6 +79,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
     armadura_3d::COMANDO,
+    barra::COMANDO,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
 ];
@@ -397,6 +399,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armadura_3d::COMANDO_EXECUTAR) {
         armadura_3d::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barra::COMANDO) {
+        barra::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barra::COMANDO_INSERIR) {
+        barra::despachar_inserir(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(barra::COMANDO_EXECUTAR) {
+        barra::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO) {

@@ -21,6 +21,7 @@ e exportação CSV no padrão `POS.;BIT.;QUANT.;C.UNT.;C.Tot.;OBS.` + `RESUMO`.
   detalhes dobrados (`Reta`, `L`, `U`, `EstriboFechado`).
 
 Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão (`#![forbid(unsafe_code)]`).
+Reexporta na raiz `Aco`, `Bitola`, `ErroCatalogo`, `excede_comprimento_padrao` e o módulo `formato` (de `aco_catalogo`), para o plugin usar pelo mesmo caminho; quando o plugin depender de `aco_catalogo` direto (Parte 3), o reexport sai.
 
 ## Módulo `corte` (Parte 2A: corte por plano e chamadas)
 Biblioteca pura, sem CAD. Unidades em metros. O espelho do protótipo do diretor está em
