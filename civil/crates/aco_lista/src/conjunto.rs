@@ -176,7 +176,7 @@ impl ConjuntoModelado {
         Ok(saida)
     }
 
-    /// Nome do formato (regra D1 da rodada 3). Lê os valores inteiros de [`Inteiros`], a mesma base
+    /// Nome do formato (regra D1 da rodada 3). Lê os valores inteiros de `Inteiros`, a mesma base
     /// da chave: o nome e o N nunca discordam. «90°» quer dizer desvio de 9000 centésimos de grau em
     /// módulo (comparação exata de inteiros, sem tolerância de ângulo).
     /// - `"Reta"`: 1 cota e nenhum gancho.
@@ -198,7 +198,7 @@ impl ConjuntoModelado {
     }
 
     /// Cotas arredondadas ao cm (`round`), com letras a partir de `A` na ordem das cotas. No
-    /// `"Estribo"`: só `A` = cotas[0], `B` = cotas[1] e `C` = ponta reta do gancho de início. No
+    /// `"Estribo"`: só `A` = `cotas[0]`, `B` = `cotas[1]` e `C` = ponta reta do gancho de início. No
     /// `"Livre"`: todas as cotas, ganchos não entram.
     pub fn parametros_cm(&self) -> Vec<(char, i32)> {
         let cotas: Vec<i32> = self
