@@ -411,6 +411,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         barra::despachar_inserir(host);
         return true;
     }
+    if cmd.eq_ignore_ascii_case(barra::COMANDO_REFERENCIA) {
+        barra::despachar_referencia(host);
+        return true;
+    }
     if cmd.eq_ignore_ascii_case(barra::COMANDO_EXECUTAR) {
         barra::executar(host);
         return true;

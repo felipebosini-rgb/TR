@@ -6,7 +6,10 @@
 //!
 //! Dois modos na janela. «Por cotas» (`PorCotas`): ponto de inserção e cotas digitadas. «No contorno»
 //! (`NoContorno`, Parte 3B2): o usuário clica num lado de uma polilinha fechada e a barra encosta nela com o
-//! cobrimento; a conta do encosto fica em [`crate::barra_contorno`].
+//! cobrimento; a conta do encosto fica em [`crate::barra_contorno`]. No contorno há três planos (Parte 3C): no
+//! lugar (repete em Z, a polilinha é planta), e corte vertical com nova referência (3 pontos: R no desenho, A e B
+//! na planta, e a cota de R) ou com a última referência da sessão. A referência de corte vertical fica no static
+//! `ULTIMA_REFERENCIA` até fechar o programa.
 //!
 //! Encadeado por `Dispatch` (a janela só abre no início de um comando): janela → `TRS_BARRA_INSERIR` (valida a
 //! receita e pede o ponto de inserção, ou o clique no lado) → `TRS_BARRA_EXECUTAR` (desenha e grava o conjunto).
@@ -30,7 +33,7 @@ use ocs_plugin_api::host::{CommandStep, EntityType, Handle, HostApi, Interactive
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_corte::camada_bitola;
-use crate::barra_contorno::{self, Lancamento};
+use crate::barra_contorno::{self, Lancamento, Referencia};
 use crate::conjunto_dwg;
 use crate::projeto::vencido;
 
@@ -38,6 +41,8 @@ use crate::projeto::vencido;
 pub(crate) const COMANDO: &str = "TRS_BARRA";
 /// Passo interno: pede o ponto de inserção (depois de validar a receita).
 pub(crate) const COMANDO_INSERIR: &str = "TRS_BARRA_INSERIR";
+/// Passo interno: pede os três pontos da referência do corte vertical (depois do clique no lado).
+pub(crate) const COMANDO_REFERENCIA: &str = "TRS_BARRA_REFERENCIA";
 /// Passo interno: desenha a barra.
 pub(crate) const COMANDO_EXECUTAR: &str = "TRS_BARRA_EXECUTAR";
 
@@ -48,6 +53,8 @@ pub(crate) const EIXO_X: [f64; 3] = [1.0, 0.0, 0.0];
 pub(crate) const EIXO_Y: [f64; 3] = [0.0, 1.0, 0.0];
 
 const ID_MODO: &str = "modo";
+const ID_PLANO: &str = "plano";
+const ID_COTA_REF: &str = "cota_ref";
 const ID_FORMATO: &str = "formato";
 const ID_ACO: &str = "aco";
 const ID_BITOLA: &str = "bitola";
@@ -70,14 +77,28 @@ const ESTRIBO_SEM_GANCHO: &str =
 /// Cota negativa (a receita não fecha com ela): a mesma mensagem que o motor dá para cota não positiva.
 const COTAS_INVALIDAS: &str = "TRS_BARRA: cotas inválidas (use valores maiores que zero)";
 const COBRIMENTO_ZERO: &str = "TRS_BARRA: cobrimento tem de ser maior que zero";
+const SEM_REFERENCIA: &str = "TRS_BARRA: ainda não há referência de corte vertical nesta sessão; escolha \"nova referência\"";
 /// Índice da opção «Por cotas» na janela; qualquer outro valor (ou campo ausente) é «No contorno».
 const INDICE_POR_COTAS: usize = 1;
+/// Índices das opções de plano na janela (0 = no lugar, o padrão).
+const INDICE_VERTICAL_NOVA: usize = 1;
+const INDICE_VERTICAL_MESMA: usize = 2;
 
 /// Lançamento da janela: no contorno (clique num lado da polilinha) ou por cotas (ponto de inserção).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Modo {
     NoContorno,
     PorCotas,
+}
+
+/// Plano do contorno (só no modo «No contorno»). `NoLugar`: a polilinha é desenhada em planta e o conjunto repete
+/// em +Z. `VerticalNova`: a polilinha é o desenho de um corte vertical, e a barra vai para a posição real, com
+/// uma referência de 3 pontos digitada agora. `VerticalMesma`: a mesma referência do último lançamento vertical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plano {
+    NoLugar,
+    VerticalNova,
+    VerticalMesma,
 }
 
 /// Formato da barra, na ordem da janela.
@@ -131,6 +152,10 @@ pub(crate) struct Peca {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Escolhas {
     pub modo: Modo,
+    /// Plano do contorno (`NoLugar` no modo por cotas e quando a janela não o diz).
+    pub plano: Plano,
+    /// Cota real de R (m), lida só com `VerticalNova` (0 nos outros casos).
+    pub cota_ref_m: f64,
     pub formato: Formato,
     pub aco: Aco,
     pub bitola: Bitola,
@@ -176,9 +201,15 @@ pub(crate) struct Pedido {
     pub ponto: Option<[f64; 3]>,
     /// Lado clicado: handle da polilinha e o ponto do clique (modo no contorno).
     pub alvo: Option<(Handle, [f64; 3])>,
+    /// Pontos R, A e B da referência do corte vertical (`VerticalNova`), na ordem em que foram dados.
+    pub referencia_pontos: Option<[[f64; 3]; 3]>,
 }
 
 static PENDENTE: Mutex<Option<(Instant, Pedido)>> = Mutex::new(None);
+
+/// Última referência de corte vertical da sessão (vale até fechar o programa). Só a casca de cada passo lê e grava;
+/// as funções testadas recebem a referência por parâmetro.
+static ULTIMA_REFERENCIA: Mutex<Option<Referencia>> = Mutex::new(None);
 
 fn guardar_em(instante: Instant, pedido: Pedido) {
     if let Ok(mut guarda) = PENDENTE.lock() {
@@ -188,6 +219,21 @@ fn guardar_em(instante: Instant, pedido: Pedido) {
 
 fn consumir() -> Option<(Instant, Pedido)> {
     PENDENTE.lock().ok().and_then(|mut g| g.take())
+}
+
+fn ultima_referencia() -> Option<Referencia> {
+    ULTIMA_REFERENCIA.lock().ok().and_then(|g| *g)
+}
+
+fn guardar_referencia(referencia: Referencia) {
+    if let Ok(mut guarda) = ULTIMA_REFERENCIA.lock() {
+        *guarda = Some(referencia);
+    }
+}
+
+/// Mensagem do pedido que não tem o que falta (o clique, os três pontos, o alvo).
+fn incompleto() -> String {
+    format!("{COMANDO}: pedido incompleto; rode {COMANDO} de novo")
 }
 
 /// Janela de `TRS_BARRA`: formato, aço, bitola, cotas a, b, c e os dois ganchos.
@@ -214,6 +260,21 @@ impl InteractiveCommand for JanelaBarra {
                         "Por cotas (ponto de inserção)".to_owned(),
                     ],
                     default_index: 0,
+                }))
+                .with_row(DialogRow::single(DialogControl::Choice {
+                    id: ID_PLANO.into(),
+                    label: "Plano do contorno".into(),
+                    options: vec![
+                        "Planta ou desenho no lugar (repete em Z)".to_owned(),
+                        "Corte vertical: nova referência (3 pontos)".to_owned(),
+                        "Corte vertical: mesma referência do último lançamento".to_owned(),
+                    ],
+                    default_index: 0,
+                }))
+                .with_row(DialogRow::single(DialogControl::Text {
+                    id: ID_COTA_REF.into(),
+                    label: "Corte vertical: cota real do ponto de referência (m)".into(),
+                    default: "0".into(),
                 }))
                 .with_row(DialogRow::single(DialogControl::Choice {
                     id: ID_FORMATO.into(),
@@ -286,7 +347,7 @@ impl InteractiveCommand for JanelaBarra {
                     default: String::new(),
                 }))
                 .with_row(DialogRow::single(DialogControl::InfoText {
-                    text: "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Cotas externas. A ponta do gancho é a mínima da NBR 6118.".into(),
+                    text: "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Cotas externas. A ponta do gancho é a mínima da NBR 6118. Corte vertical: depois do lado, clique R (ponto do desenho do corte), A (lugar real de R na planta) e B (outro ponto da linha de corte na planta, no sentido do +X do desenho); a peça segue para a esquerda de A→B.".into(),
                     align_h: None,
                 })),
         )
@@ -301,6 +362,7 @@ impl InteractiveCommand for JanelaBarra {
                         escolhas: escolhas_de(&mapa),
                         ponto: None,
                         alvo: None,
+                        referencia_pontos: None,
                     },
                 );
                 CommandStep::Dispatch(COMANDO_INSERIR.into())
@@ -353,8 +415,45 @@ impl InteractiveCommand for PegarLado {
     fn on_object_pick(&mut self, handle: Handle, pt: [f64; 3]) -> CommandStep {
         let mut pedido = self.pedido.clone();
         pedido.alvo = Some((handle, pt));
+        // Corte vertical com nova referência: antes do desenho, pede R, A e B. Os outros planos desenham já.
+        let proximo = if pedido.escolhas.plano == Plano::VerticalNova {
+            COMANDO_REFERENCIA
+        } else {
+            COMANDO_EXECUTAR
+        };
         guardar_em(Instant::now(), pedido);
-        CommandStep::Dispatch(COMANDO_EXECUTAR.into())
+        CommandStep::Dispatch(proximo.into())
+    }
+}
+
+/// Passo 3 do corte vertical com nova referência: pede os pontos R, A e B (nessa ordem). Como o `PegarLado`, leva o
+/// pedido dentro do comando; o terceiro ponto guarda o pedido com a hora dele.
+struct PegarReferencia {
+    pedido: Pedido,
+    pontos: Vec<[f64; 3]>,
+}
+
+impl InteractiveCommand for PegarReferencia {
+    fn prompt(&self) -> String {
+        match self.pontos.len() {
+            0 => "TRS_BARRA: ponto R (ponto do desenho do corte)".into(),
+            1 => "TRS_BARRA: ponto A (lugar real de R na planta)".into(),
+            _ => "TRS_BARRA: ponto B (outro ponto da linha de corte, sentido do +X do desenho)"
+                .into(),
+        }
+    }
+
+    fn on_point(&mut self, pt: [f64; 3]) -> CommandStep {
+        self.pontos.push(pt);
+        match self.pontos.as_slice() {
+            [r, a, b] => {
+                let mut pedido = self.pedido.clone();
+                pedido.referencia_pontos = Some([*r, *a, *b]);
+                guardar_em(Instant::now(), pedido);
+                CommandStep::Dispatch(COMANDO_EXECUTAR.into())
+            }
+            _ => CommandStep::NeedPoint,
+        }
     }
 }
 
@@ -374,6 +473,16 @@ fn despachar_inserir_em(
     guardado: Option<(Instant, Pedido)>,
     agora: Instant,
 ) {
+    despachar_inserir_em_com(host, guardado, agora, ultima_referencia());
+}
+
+/// Como `despachar_inserir_em`, com a última referência de corte vertical por parâmetro.
+fn despachar_inserir_em_com(
+    host: &mut dyn HostApi,
+    guardado: Option<(Instant, Pedido)>,
+    agora: Instant,
+    ultima: Option<Referencia>,
+) {
     let Some((instante, pedido)) = guardado else {
         host.push_error(&format!("{COMANDO_INSERIR} é interno; use {COMANDO}"));
         return;
@@ -388,7 +497,8 @@ fn despachar_inserir_em(
     // No contorno, a receita depende da polilinha: aqui só o que não depende dela.
     let validacao = match modo {
         Modo::PorCotas => montar(&pedido.escolhas).map(|_| ()),
-        Modo::NoContorno => validar_sem_contorno(&pedido.escolhas),
+        Modo::NoContorno => validar_sem_contorno(&pedido.escolhas)
+            .and_then(|()| validar_referencia(&pedido.escolhas, ultima)),
     };
     if let Err(motivo) = validacao {
         host.push_error(&motivo);
@@ -401,14 +511,26 @@ fn despachar_inserir_em(
     }
 }
 
-/// Passo `TRS_BARRA_EXECUTAR`: desenha a barra com o pedido guardado.
-pub(crate) fn executar(host: &mut dyn HostApi) {
-    executar_com(host, consumir(), Instant::now());
+/// «Mesma referência» sem referência guardada não tem o que desenhar: o erro sai antes do clique.
+fn validar_referencia(e: &Escolhas, ultima: Option<Referencia>) -> Result<(), String> {
+    match (e.plano, ultima) {
+        (Plano::VerticalMesma, None) => Err(SEM_REFERENCIA.to_owned()),
+        _ => Ok(()),
+    }
 }
 
-fn executar_com(host: &mut dyn HostApi, guardado: Option<(Instant, Pedido)>, agora: Instant) {
+/// Passo `TRS_BARRA_REFERENCIA`: consome o pedido do clique no lado e começa a pedir R, A e B.
+pub(crate) fn despachar_referencia(host: &mut dyn HostApi) {
+    despachar_referencia_em(host, consumir(), Instant::now());
+}
+
+fn despachar_referencia_em(
+    host: &mut dyn HostApi,
+    guardado: Option<(Instant, Pedido)>,
+    agora: Instant,
+) {
     let Some((instante, pedido)) = guardado else {
-        host.push_error(&format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
+        host.push_error(&format!("{COMANDO_REFERENCIA} é interno; use {COMANDO}"));
         return;
     };
     if vencido(instante, agora) {
@@ -417,15 +539,62 @@ fn executar_com(host: &mut dyn HostApi, guardado: Option<(Instant, Pedido)>, ago
         ));
         return;
     }
-    let incompleto = format!("{COMANDO}: pedido incompleto; rode {COMANDO} de novo");
+    host.start_interactive(Box::new(PegarReferencia {
+        pedido,
+        pontos: Vec::new(),
+    }));
+}
+
+/// Passo `TRS_BARRA_EXECUTAR`: desenha a barra com o pedido guardado.
+pub(crate) fn executar(host: &mut dyn HostApi) {
+    executar_com(host, consumir(), Instant::now());
+}
+
+fn executar_com(host: &mut dyn HostApi, guardado: Option<(Instant, Pedido)>, agora: Instant) {
+    if let Some(nova) = executar_com_ref(host, guardado, agora, ultima_referencia()) {
+        guardar_referencia(nova);
+    }
+}
+
+/// Desenha com o pedido guardado. Devolve a referência nova, só quando o corte vertical com nova referência criou o
+/// conjunto (quem chama a guarda). Com «mesma referência», a guardada não muda.
+fn executar_com_ref(
+    host: &mut dyn HostApi,
+    guardado: Option<(Instant, Pedido)>,
+    agora: Instant,
+    ultima: Option<Referencia>,
+) -> Option<Referencia> {
+    let Some((instante, pedido)) = guardado else {
+        host.push_error(&format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
+        return None;
+    };
+    if vencido(instante, agora) {
+        host.push_error(&format!(
+            "o pedido de {COMANDO} venceu; rode {COMANDO} de novo"
+        ));
+        return None;
+    }
     match pedido.escolhas.modo {
-        Modo::PorCotas => match pedido.ponto {
-            Some(ponto) => desenhar(host, &pedido.escolhas, ponto),
-            None => host.push_error(&incompleto),
-        },
+        Modo::PorCotas => {
+            match pedido.ponto {
+                Some(ponto) => desenhar(host, &pedido.escolhas, ponto),
+                None => host.push_error(&incompleto()),
+            }
+            None
+        }
         Modo::NoContorno => match pedido.alvo {
-            Some((handle, pt)) => desenhar_no_contorno(host, &pedido.escolhas, handle, pt),
-            None => host.push_error(&incompleto),
+            Some((handle, pt)) => desenhar_no_contorno_com(
+                host,
+                &pedido.escolhas,
+                handle,
+                pt,
+                pedido.referencia_pontos,
+                ultima,
+            ),
+            None => {
+                host.push_error(&incompleto());
+                None
+            }
         },
     }
 }
@@ -481,9 +650,19 @@ fn escolhas_de(mapa: &HashMap<String, DialogValue>) -> Escolhas {
             )
         }
     };
-    let erro_cota = erro_cotas.or(erro_peca).or(erro_cobrimento);
+    let plano = plano_de(mapa, modo);
+    let (cota_ref_m, erro_cota_ref) = match cota_ref_de(mapa, plano) {
+        Ok(cota) => (cota, None),
+        Err(motivo) => (0.0, Some(motivo)),
+    };
+    let erro_cota = erro_cotas
+        .or(erro_peca)
+        .or(erro_cobrimento)
+        .or(erro_cota_ref);
     Escolhas {
         modo,
+        plano,
+        cota_ref_m,
         formato,
         aco: indice_de(mapa, ID_ACO)
             .and_then(|i| ACOS.get(i).copied())
@@ -513,6 +692,33 @@ fn modo_de(mapa: &HashMap<String, DialogValue>) -> Modo {
         Some(INDICE_POR_COTAS) => Modo::PorCotas,
         _ => Modo::NoContorno,
     }
+}
+
+/// Plano da janela: só no modo «No contorno»; no modo por cotas vale `NoLugar`. Índice ausente, de tipo errado ou
+/// fora das opções é `NoLugar`.
+fn plano_de(mapa: &HashMap<String, DialogValue>, modo: Modo) -> Plano {
+    match modo {
+        Modo::PorCotas => Plano::NoLugar,
+        Modo::NoContorno => match indice_de(mapa, ID_PLANO) {
+            Some(INDICE_VERTICAL_NOVA) => Plano::VerticalNova,
+            Some(INDICE_VERTICAL_MESMA) => Plano::VerticalMesma,
+            _ => Plano::NoLugar,
+        },
+    }
+}
+
+/// Cota real de R, lida só com `VerticalNova`: aceita vírgula ou ponto e negativa; texto que não é número dá erro.
+fn cota_ref_de(mapa: &HashMap<String, DialogValue>, plano: Plano) -> Result<f64, String> {
+    if plano != Plano::VerticalNova {
+        return Ok(0.0);
+    }
+    let texto = texto_de(mapa, ID_COTA_REF);
+    numero_cota(&texto).ok_or_else(|| {
+        format!(
+            "TRS_BARRA: cota de referência \"{}\" não é um número",
+            texto.trim()
+        )
+    })
 }
 
 /// Pontas do modo no contorno (mapa das pontas): Reta = (a, —); L = (a, b); U = (a, c); Estribo = (—, —).
@@ -785,14 +991,33 @@ pub(crate) fn ganchos_de(
 /// Desenho por cotas: monta a receita pelo motor e segue para o desenho comum, no ponto de inserção.
 fn desenhar(host: &mut dyn HostApi, e: &Escolhas, ponto: [f64; 3]) {
     match montar(e) {
-        Ok(montagem) => desenhar_montagem(host, e, &montagem, ponto, EIXO_X, EIXO_Y, None),
+        Ok(montagem) => {
+            desenhar_montagem(host, e, &montagem, ponto, EIXO_X, EIXO_Y, None);
+        }
         Err(motivo) => host.push_error(&motivo),
     }
 }
 
+/// Desenho no contorno, sem referência: o modo no lugar (teste). A casca de produção é `desenhar_no_contorno_com`.
+#[cfg(test)]
+fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt: [f64; 3]) {
+    desenhar_no_contorno_com(host, e, handle, pt, None, ultima_referencia());
+}
+
 /// Desenho no contorno: o clique diz qual lado; a polilinha clicada dá o contorno e a elevação. Se a entidade
 /// não existe mais, ou não é polilinha fechada de lados retos, sai a mensagem e nada é criado.
-fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt: [f64; 3]) {
+///
+/// O plano escolhe a conta: `NoLugar` (a elevação da polilinha, o conjunto em +Z); `VerticalNova` (a referência
+/// dos três pontos `pontos`, com a cota do campo); `VerticalMesma` (a referência `ultima`, com a cota dela). Devolve
+/// a referência nova só quando o corte vertical com nova referência criou o conjunto; em erro, nada muda.
+fn desenhar_no_contorno_com(
+    host: &mut dyn HostApi,
+    e: &Escolhas,
+    handle: Handle,
+    pt: [f64; 3],
+    pontos: Option<[[f64; 3]; 3]>,
+    ultima: Option<Referencia>,
+) -> Option<Referencia> {
     let lido = match host.document().get_entity(handle) {
         Some(entidade) => barra_contorno::contorno_cm(entidade),
         None => Err("TRS_BARRA: o contorno clicado não existe mais".to_owned()),
@@ -801,22 +1026,37 @@ fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt
         Ok(lido) => lido,
         Err(motivo) => {
             host.push_error(&motivo);
-            return;
+            return None;
         }
     };
     let [x, y, _] = pt;
-    let lancamento: Lancamento = match barra_contorno::lancar(&contorno, elevacao_m, [x, y], e) {
-        Ok(lancamento) => lancamento,
+    let clique = [x, y];
+    let escolhido: Result<(Lancamento, Option<Referencia>), String> = match e.plano {
+        Plano::NoLugar => {
+            barra_contorno::lancar(&contorno, elevacao_m, clique, e).map(|l| (l, None))
+        }
+        Plano::VerticalNova => referencia_nova(pontos, e).and_then(|rf| {
+            barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, Some(rf)))
+        }),
+        Plano::VerticalMesma => match ultima {
+            Some(rf) => {
+                barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, None))
+            }
+            None => Err(SEM_REFERENCIA.to_owned()),
+        },
+    };
+    let (lancamento, nova_referencia) = match escolhido {
+        Ok(par) => par,
         Err(motivo) => {
             host.push_error(&motivo);
-            return;
+            return None;
         }
     };
     let distribuicao = match distribuicao_de(e) {
         Ok((distribuicao, _)) => distribuicao,
         Err(motivo) => {
             host.push_error(&motivo);
-            return;
+            return None;
         }
     };
     let montagem = Montagem {
@@ -829,7 +1069,7 @@ fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt
         cobrimento_cm: e.cobrimento_contorno,
     };
     let aviso = barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno);
-    desenhar_montagem(
+    let criou = desenhar_montagem(
         host,
         e,
         &montagem,
@@ -838,12 +1078,21 @@ fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt
         lancamento.eixo_y,
         aviso,
     );
+    if criou { nova_referencia } else { None }
+}
+
+/// Referência nova a partir dos três pontos do pedido (`VerticalNova`). Sem os três, o pedido está incompleto.
+fn referencia_nova(pontos: Option<[[f64; 3]; 3]>, e: &Escolhas) -> Result<Referencia, String> {
+    match pontos {
+        Some([r, a, b]) => barra_contorno::referencia_de(r, a, b, e.cota_ref_m),
+        None => Err(incompleto()),
+    }
 }
 
 /// Desenha o conjunto: uma `Polyline3D` por barra (na camada da bitola, com o carimbo `CONJUNTO`) e o registro
 /// de conjuntos, num só grupo de desfazer. Se o desenho recusar alguma barra, ou o registro não gravar, as barras
 /// já criadas saem de novo: nada fica pela metade. Os dois modos passam por aqui; o `aviso` (folga) sai depois
-/// da mensagem final e não impede o lançamento.
+/// da mensagem final e não impede o lançamento. Devolve `true` só se o conjunto foi criado e gravado.
 fn desenhar_montagem(
     host: &mut dyn HostApi,
     e: &Escolhas,
@@ -852,19 +1101,19 @@ fn desenhar_montagem(
     eixo_x: [f64; 3],
     eixo_y: [f64; 3],
     aviso: Option<String>,
-) {
+) -> bool {
     let lista = match conjunto_dwg::lista_do_desenho(host) {
         Ok(lista) => lista.unwrap_or_default(),
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}; nada foi criado"));
-            return;
+            return false;
         }
     };
     let mut registro = match conjunto_dwg::ler_registro(host) {
         Ok(registro) => registro,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}; nada foi criado"));
-            return;
+            return false;
         }
     };
     let novo = NovoConjunto {
@@ -882,14 +1131,14 @@ fn desenhar_montagem(
         Ok(par) => par,
         Err(erro) => {
             host.push_error(&format!("{COMANDO}: {erro}"));
-            return;
+            return false;
         }
     };
     let eixos = match eixos_do_conjunto(&registro, id) {
         Ok(eixos) => eixos,
         Err(motivo) => {
             host.push_error(&motivo);
-            return;
+            return false;
         }
     };
     let camada = camada_bitola(e.bitola.diametro_mm() / 1000.0);
@@ -932,12 +1181,13 @@ fn desenhar_montagem(
     }
     if let Some(motivo) = erro {
         host.push_error(&format!("{COMANDO}: {motivo}"));
-        return;
+        return false;
     }
     host.push_info(&mensagem_final(e, montagem, pos));
     if let Some(aviso) = aviso {
         host.push_info(&aviso);
     }
+    true
 }
 
 /// Eixos 3D (m) de cada barra do conjunto `id`, recalculados da receita do registro.
@@ -1068,6 +1318,8 @@ mod testes {
     ) -> Escolhas {
         Escolhas {
             modo: Modo::PorCotas,
+            plano: Plano::NoLugar,
+            cota_ref_m: 0.0,
             formato,
             aco,
             bitola,
@@ -1103,6 +1355,7 @@ mod testes {
                 escolhas: e,
                 ponto,
                 alvo: None,
+                referencia_pontos: None,
             },
         ))
     }
@@ -1722,7 +1975,7 @@ mod testes {
         assert_eq!(def.title, "TRSul: barra de armadura");
         let controles: Vec<&DialogControl> =
             def.rows.iter().flat_map(|r| r.controls.iter()).collect();
-        assert_eq!(controles.len(), 14, "13 controles e o texto de ajuda");
+        assert_eq!(controles.len(), 16, "15 controles e o texto de ajuda");
         let ids: Vec<&str> = controles
             .iter()
             .filter_map(|c| match c {
@@ -1736,6 +1989,8 @@ mod testes {
             ids,
             vec![
                 "modo",
+                "plano",
+                "cota_ref",
                 "formato",
                 "aco",
                 "bitola",
@@ -1773,13 +2028,37 @@ mod testes {
                 default_index,
                 ..
             } => {
+                assert_eq!(options.len(), 3);
+                assert_eq!(
+                    options[*default_index],
+                    "Planta ou desenho no lugar (repete em Z)"
+                );
+            }
+            _ => panic!("plano deve ser Choice"),
+        }
+        match controles[2] {
+            DialogControl::Text { label, default, .. } => {
+                assert_eq!(
+                    label,
+                    "Corte vertical: cota real do ponto de referência (m)"
+                );
+                assert_eq!(default, "0");
+            }
+            _ => panic!("cota de referência deve ser Text"),
+        }
+        match controles[3] {
+            DialogControl::Choice {
+                options,
+                default_index,
+                ..
+            } => {
                 let textos: Vec<&str> = options.iter().map(String::as_str).collect();
                 assert_eq!(textos, vec!["Reta", "L", "U", "Estribo"]);
                 assert_eq!(*default_index, 1);
             }
             _ => panic!("formato deve ser Choice"),
         }
-        match controles[3] {
+        match controles[5] {
             DialogControl::Choice {
                 options,
                 default_index,
@@ -1790,7 +2069,7 @@ mod testes {
             }
             _ => panic!("bitola deve ser Choice"),
         }
-        match controles[2] {
+        match controles[4] {
             DialogControl::Choice {
                 options,
                 default_index,
@@ -1803,9 +2082,9 @@ mod testes {
         }
         // Cotas com padrão vazio (m1 da revisão): no modo no contorno, vazia é a ponta no cobrimento.
         let cotas = [
-            (4, "Cota a (cm)", ""),
-            (5, "Cota b (cm)", ""),
-            (6, "Cota c (cm)", ""),
+            (6, "Cota a (cm)", ""),
+            (7, "Cota b (cm)", ""),
+            (8, "Cota c (cm)", ""),
         ];
         for (indice, rotulo, padrao) in cotas {
             match controles.get(indice) {
@@ -1816,7 +2095,7 @@ mod testes {
                 _ => panic!("cota deve ser Text"),
             }
         }
-        for indice in [7, 8] {
+        for indice in [9, 10] {
             match controles.get(indice) {
                 Some(DialogControl::Choice {
                     options,
@@ -2253,6 +2532,7 @@ mod testes {
             escolhas: u_n96(),
             ponto: None,
             alvo: None,
+            referencia_pontos: None,
         }
     }
 
@@ -2295,6 +2575,7 @@ mod testes {
                 ),
                 ponto: None,
                 alvo: None,
+                referencia_pontos: None,
             },
         );
         let mut passo = InserirBarra {
@@ -2339,6 +2620,8 @@ mod testes_conjunto {
     fn escolha_u(peca: Option<Peca>) -> Escolhas {
         Escolhas {
             modo: Modo::PorCotas,
+            plano: Plano::NoLugar,
+            cota_ref_m: 0.0,
             formato: Formato::U,
             aco: Aco::CA50,
             bitola: Bitola::D12_5,
@@ -2373,6 +2656,7 @@ mod testes_conjunto {
                     escolhas: e,
                     ponto: Some(ponto),
                     alvo: None,
+                    referencia_pontos: None,
                 },
             )),
             Instant::now(),
@@ -2837,6 +3121,8 @@ mod testes_contorno {
     fn escolha_u_contorno(peca: Option<Peca>) -> Escolhas {
         Escolhas {
             modo: Modo::NoContorno,
+            plano: Plano::NoLugar,
+            cota_ref_m: 0.0,
             formato: Formato::U,
             aco: Aco::CA50,
             bitola: Bitola::D12_5,
@@ -2897,6 +3183,7 @@ mod testes_contorno {
                 escolhas: e,
                 ponto: None,
                 alvo,
+                referencia_pontos: None,
             },
         ))
     }
@@ -3018,6 +3305,7 @@ mod testes_contorno {
                 escolhas: escolha_u_contorno(None),
                 ponto: None,
                 alvo: None,
+                referencia_pontos: None,
             },
         }
     }
@@ -3053,6 +3341,7 @@ mod testes_contorno {
                 escolhas: u_n96(),
                 ponto: None,
                 alvo: None,
+                referencia_pontos: None,
             },
         );
         let _ = pegar_lado().on_object_pick(Handle::new(7), [1.0, 2.0, 0.0]);
@@ -3420,5 +3709,530 @@ mod testes_contorno {
             Some("TRS_BARRA: aviso: a barra encosta ou sai do contorno")
         );
         assert_eq!(barras_do_conjunto(&host).len(), 1);
+    }
+
+    // ---- Parte 3C: corte vertical (plano, referência de 3 pontos, mesma referência) ----
+
+    /// Pontos do A12 (m): R no canto do desenho (100; 50), A e B na planta UTM, a linha de corte em +Y.
+    fn pontos_a12() -> [[f64; 3]; 3] {
+        [
+            [100.0, 50.0, 0.0],
+            [650000.0, 7000000.0, 0.0],
+            [650000.0, 7000010.0, 0.0],
+        ]
+    }
+
+    /// Desenho do A12: o contorno 4 × 0,3 m em (100; 50) m, com elevação 7 (que o corte vertical ignora).
+    fn a12_no_desenho(host: &mut FakeHost) -> Handle {
+        let mut p = LwPolyline::from_points(vec![
+            Vector2::new(100.0, 50.0),
+            Vector2::new(104.0, 50.0),
+            Vector2::new(104.0, 50.3),
+            Vector2::new(100.0, 50.3),
+        ]);
+        p.is_closed = true;
+        p.elevation = 7.0;
+        host.add_entity(EntityType::LwPolyline(p))
+    }
+
+    /// Escolhas do corte vertical: U 56/56 com cobrimento 5, a peça dada, o plano e a cota do campo.
+    fn escolha_vertical(plano: Plano, peca: Option<Peca>, cota_m: f64) -> Escolhas {
+        Escolhas {
+            plano,
+            cota_ref_m: cota_m,
+            peca,
+            ..escolha_u_contorno(None)
+        }
+    }
+
+    /// Pedido de um corte vertical: o clique (650000+; 7000000+) no lado do A12, e os pontos da referência, se houver.
+    fn pedido_vertical(
+        e: Escolhas,
+        alvo: Handle,
+        clique: [f64; 3],
+        pontos: Option<[[f64; 3]; 3]>,
+    ) -> Option<(Instant, Pedido)> {
+        Some((
+            Instant::now(),
+            Pedido {
+                escolhas: e,
+                ponto: None,
+                alvo: Some((alvo, clique)),
+                referencia_pontos: pontos,
+            },
+        ))
+    }
+
+    /// Clique do A12 no lado da direita (104,02; 50,15) m, à altura 102,5.
+    const CLIQUE_A12: [f64; 3] = [104.02, 50.15, 102.5];
+
+    #[test]
+    fn plano_e_cota_da_janela_so_valem_no_contorno_e_com_a_opcao_certa() {
+        let mut m = mapa_contorno(2, "56", "394", "56", "5", "");
+        // Sem o campo de plano, vale «no lugar»; com o índice 1, a nova referência.
+        assert_eq!(escolhas_de(&m).plano, Plano::NoLugar);
+        m.insert(
+            ID_PLANO.to_owned(),
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        );
+        m.insert(ID_COTA_REF.to_owned(), DialogValue::Text("102,5".into()));
+        let nova = escolhas_de(&m);
+        assert_eq!(nova.plano, Plano::VerticalNova);
+        assert!(perto(nova.cota_ref_m, 102.5, 1e-9), "{}", nova.cota_ref_m);
+        assert!(nova.erro_cota.is_none(), "{:?}", nova.erro_cota);
+        m.insert(ID_COTA_REF.to_owned(), DialogValue::Text("-3.25".into()));
+        assert!(perto(escolhas_de(&m).cota_ref_m, -3.25, 1e-9));
+        m.insert(ID_COTA_REF.to_owned(), DialogValue::Text("abc".into()));
+        assert_eq!(
+            escolhas_de(&m).erro_cota.as_deref(),
+            Some("TRS_BARRA: cota de referência \"abc\" não é um número")
+        );
+        // A cota não é lida nas outras opções: «mesma referência», «no lugar» e «por cotas».
+        m.insert(
+            ID_PLANO.to_owned(),
+            DialogValue::Choice {
+                index: 2,
+                text: String::new(),
+            },
+        );
+        assert_eq!(escolhas_de(&m).plano, Plano::VerticalMesma);
+        assert!(escolhas_de(&m).erro_cota.is_none());
+        m.insert(
+            ID_PLANO.to_owned(),
+            DialogValue::Choice {
+                index: 0,
+                text: String::new(),
+            },
+        );
+        assert!(escolhas_de(&m).erro_cota.is_none());
+        m.insert(
+            ID_PLANO.to_owned(),
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        );
+        m.insert(
+            ID_MODO.to_owned(),
+            DialogValue::Choice {
+                index: INDICE_POR_COTAS,
+                text: String::new(),
+            },
+        );
+        let por_cotas = escolhas_de(&m);
+        assert_eq!(por_cotas.plano, Plano::NoLugar);
+        assert!(por_cotas.erro_cota.is_none());
+    }
+
+    #[test]
+    fn plano_ausente_ou_de_tipo_errado_vale_no_lugar() {
+        let mut m = mapa_contorno(2, "56", "394", "56", "5", "");
+        m.insert(ID_PLANO.to_owned(), DialogValue::Text("1".into()));
+        assert_eq!(escolhas_de(&m).plano, Plano::NoLugar);
+        m.insert(
+            ID_PLANO.to_owned(),
+            DialogValue::Choice {
+                index: 7,
+                text: String::new(),
+            },
+        );
+        assert_eq!(escolhas_de(&m).plano, Plano::NoLugar);
+    }
+
+    #[test]
+    fn clique_no_lado_com_nova_referencia_pede_os_tres_pontos_antes_do_desenho() {
+        let _t = trava();
+        consumir();
+        let pedido_de = |plano: Plano| Pedido {
+            escolhas: escolha_vertical(plano, peca_3m_15(), 102.5),
+            ponto: None,
+            alvo: None,
+            referencia_pontos: None,
+        };
+        let mut nova = PegarLado {
+            pedido: pedido_de(Plano::VerticalNova),
+        };
+        let proximo = nova.on_object_pick(Handle::new(5), CLIQUE_A12);
+        assert!(
+            matches!(proximo, CommandStep::Dispatch(ref c) if c.as_str() == COMANDO_REFERENCIA)
+        );
+        assert!(consumir().is_some(), "o clique guarda o pedido");
+        // «Mesma» e «no lugar» desenham logo.
+        for plano in [Plano::VerticalMesma, Plano::NoLugar] {
+            let mut passo = PegarLado {
+                pedido: pedido_de(plano),
+            };
+            let proximo = passo.on_object_pick(Handle::new(5), CLIQUE_A12);
+            assert!(
+                matches!(proximo, CommandStep::Dispatch(ref c) if c.as_str() == COMANDO_EXECUTAR)
+            );
+            consumir();
+        }
+    }
+
+    #[test]
+    fn passo_de_referencia_pede_r_a_b_e_guarda_no_terceiro() {
+        let _t = trava();
+        consumir();
+        let mut host = FakeHost::default();
+        let pedido = Pedido {
+            escolhas: escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+            ponto: None,
+            alvo: Some((Handle::new(5), CLIQUE_A12)),
+            referencia_pontos: None,
+        };
+        despachar_referencia_em(&mut host, Some((Instant::now(), pedido)), Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
+        let mut passo = host.janela_aberta.take().expect("passo de referência");
+        let [r, a, b] = pontos_a12();
+        assert_eq!(
+            passo.prompt(),
+            "TRS_BARRA: ponto R (ponto do desenho do corte)"
+        );
+        assert!(matches!(passo.on_point(r), CommandStep::NeedPoint));
+        assert_eq!(
+            passo.prompt(),
+            "TRS_BARRA: ponto A (lugar real de R na planta)"
+        );
+        assert!(matches!(passo.on_point(a), CommandStep::NeedPoint));
+        assert_eq!(
+            passo.prompt(),
+            "TRS_BARRA: ponto B (outro ponto da linha de corte, sentido do +X do desenho)"
+        );
+        let fim = passo.on_point(b);
+        assert!(matches!(fim, CommandStep::Dispatch(ref c) if c.as_str() == COMANDO_EXECUTAR));
+        let (instante, guardado) = consumir().expect("pedido guardado pelo terceiro ponto");
+        assert!(
+            !vencido(instante, Instant::now()),
+            "a hora é a do terceiro ponto"
+        );
+        assert_eq!(guardado.referencia_pontos, Some(pontos_a12()));
+        assert_eq!(guardado.alvo, Some((Handle::new(5), CLIQUE_A12)));
+    }
+
+    #[test]
+    fn passo_de_referencia_sem_pedido_ou_vencido_da_erro_e_nao_inicia() {
+        let mut host = FakeHost::default();
+        despachar_referencia_em(&mut host, None, Instant::now());
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA_REFERENCIA é interno; use TRS_BARRA".to_owned()]
+        );
+        let mut host = FakeHost::default();
+        let pedido = Pedido {
+            escolhas: escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+            ponto: None,
+            alvo: Some((Handle::new(5), CLIQUE_A12)),
+            referencia_pontos: None,
+        };
+        let agora = Instant::now();
+        despachar_referencia_em(
+            &mut host,
+            Some((agora, pedido)),
+            agora + Duration::from_secs(11),
+        );
+        assert_eq!(
+            host.erros,
+            vec!["o pedido de TRS_BARRA venceu; rode TRS_BARRA de novo".to_owned()]
+        );
+        assert_eq!(host.janelas, 0);
+    }
+
+    #[test]
+    fn mesma_referencia_sem_guardada_da_erro_no_passo_de_insercao() {
+        let _t = trava();
+        consumir();
+        let mut host = FakeHost::default();
+        let e = escolha_vertical(Plano::VerticalMesma, peca_3m_15(), 0.0);
+        despachar_inserir_em_com(
+            &mut host,
+            pedido_contorno(e.clone(), None),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(host.erros, vec![SEM_REFERENCIA.to_owned()]);
+        assert_eq!(host.janelas, 0, "nada iniciado");
+        // Com uma referência guardada, o passo de inserção segue para o clique no lado.
+        let mut host = FakeHost::default();
+        let rf =
+            barra_contorno::referencia_de(pontos_a12()[0], pontos_a12()[1], pontos_a12()[2], 2.0)
+                .expect("referência");
+        despachar_inserir_em_com(
+            &mut host,
+            pedido_contorno(e, None),
+            Instant::now(),
+            Some(rf),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
+        consumir();
+    }
+
+    #[test]
+    fn corte_vertical_a12_com_nova_referencia_bate_com_o_prototipo() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let e = escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5);
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(e, h, CLIQUE_A12, Some(pontos_a12())),
+            Instant::now(),
+            None,
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(perto(nova.expect("referência nova").cota_m, 102.5, 1e-9));
+        // Uma mensagem, sem aviso de folga; N1; 21 barras; C = 126,28 cm.
+        assert_eq!(host.infos.len(), 1, "{:?}", host.infos);
+        assert!(
+            host.infos[0].contains("N1, 21 × U Ø12.5 CA-50, cotas 56 × 20 × 56 cm, C = 126,28 cm"),
+            "{:?}",
+            host.infos
+        );
+        let barras = barras_do_conjunto(&host);
+        assert_eq!(barras.len(), 21);
+        for b in &barras {
+            assert_eq!(b.len(), 22);
+            // Cada barra fica num x só, e a 1ª e a última estão em y = 7000003,39 com z 0,05625 e 0,24375 sobre 102,5.
+            let x0 = b[0][0];
+            assert!(b.iter().all(|v| perto(v[0], x0, 1e-6)), "{b:?}");
+            assert!(perto(b[0][1], 7000003.39, 1e-6), "{:?}", b[0]);
+            assert!(perto(b[21][1], 7000003.39, 1e-6), "{:?}", b[21]);
+            let (z1, z2) = (b[0][2], b[21][2]);
+            assert!(
+                (perto(z1, 102.55625, 1e-6) && perto(z2, 102.74375, 1e-6))
+                    || (perto(z1, 102.74375, 1e-6) && perto(z2, 102.55625, 1e-6)),
+                "{z1} {z2}"
+            );
+        }
+        // x do 1º eixo: 649997,05625 (menor), 649999,94375 (maior), passo 0,144375.
+        let mut xs: Vec<f64> = barras.iter().map(|b| b[0][0]).collect();
+        xs.sort_by(f64::total_cmp);
+        assert!(perto(xs[0], 649997.05625, 1e-6), "{}", xs[0]);
+        assert!(perto(xs[20], 649999.94375, 1e-6), "{}", xs[20]);
+        for par in xs.windows(2) {
+            assert!(perto(par[1] - par[0], 0.144375, 1e-6), "{par:?}");
+        }
+        let registro = conjunto_dwg::ler_registro(&host).expect("registro");
+        assert_eq!(registro.conjuntos.len(), 1);
+        assert_eq!(
+            host.sequencia
+                .iter()
+                .filter(|s| s.starts_with("begin:"))
+                .count(),
+            1,
+            "um grupo de desfazer"
+        );
+    }
+
+    #[test]
+    fn segundo_lancamento_com_mesma_referencia_usa_a_cota_guardada_e_nao_troca_a_referencia() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let primeiro = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+                h,
+                CLIQUE_A12,
+                Some(pontos_a12()),
+            ),
+            Instant::now(),
+            None,
+        );
+        let rf = primeiro.expect("referência");
+        // Reta sem peça, no lado de baixo (y = 50 m), com a cota do campo (9) que não vale: a guardada é que vale.
+        let reta = Escolhas {
+            formato: Formato::Reta,
+            pontas: (None, None),
+            ..escolha_vertical(Plano::VerticalMesma, None, 9.0)
+        };
+        let mut h2 = host;
+        let nova = executar_com_ref(
+            &mut h2,
+            pedido_vertical(reta, h, [102.0, 49.98, 0.0], None),
+            Instant::now(),
+            Some(rf),
+        );
+        assert!(nova.is_none(), "«mesma» não troca a referência");
+        assert!(h2.erros.is_empty(), "{:?}", h2.erros);
+        assert!(h2.infos[1].contains("N2, 1 × Reta"), "{:?}", h2.infos);
+        let barras = barras_do_conjunto(&h2);
+        assert_eq!(barras.len(), 22);
+        let nova_barra = barras.iter().find(|b| b.len() == 2).expect("a Reta");
+        let (p1, p2) = (nova_barra[0], nova_barra[1]);
+        let esperado_1 = [650000.0, 7000000.05, 102.55625];
+        let esperado_2 = [650000.0, 7000003.95, 102.55625];
+        assert!(
+            (perto3(p1, esperado_1) && perto3(p2, esperado_2))
+                || (perto3(p1, esperado_2) && perto3(p2, esperado_1)),
+            "{p1:?} {p2:?}"
+        );
+    }
+
+    /// Compara duas posições 3D (m) com a tolerância do protótipo.
+    fn perto3(p: [f64; 3], q: [f64; 3]) -> bool {
+        p.iter().zip(q.iter()).all(|(a, b)| perto(*a, *b, 1e-6))
+    }
+
+    #[test]
+    fn mesma_com_cota_guardada_de_2_m_sai_em_z_2_e_nao_na_cota_do_campo() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let rf =
+            barra_contorno::referencia_de(pontos_a12()[0], pontos_a12()[1], pontos_a12()[2], 2.0)
+                .expect("referência");
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalMesma, peca_3m_15(), 9.0),
+                h,
+                CLIQUE_A12,
+                None,
+            ),
+            Instant::now(),
+            Some(rf),
+        );
+        assert!(nova.is_none());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let barras = barras_do_conjunto(&host);
+        assert_eq!(barras.len(), 21);
+        let menor = barras.iter().map(|b| b[0][2]).fold(f64::MAX, f64::min);
+        assert!(perto(menor, 2.05625, 1e-6), "{menor}");
+    }
+
+    #[test]
+    fn corte_vertical_que_nao_cabe_nao_troca_a_referencia_nem_desenha() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let mut e = escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5);
+        e.cobrimento_contorno = 16.0;
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(e, h, CLIQUE_A12, Some(pontos_a12())),
+            Instant::now(),
+            None,
+        );
+        assert!(nova.is_none());
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: a barra não cabe no contorno com cobrimento de 16 cm".to_owned()]
+        );
+        assert!(barras_do_conjunto(&host).is_empty());
+    }
+
+    #[test]
+    fn nova_referencia_sem_os_tres_pontos_da_pedido_incompleto() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+                h,
+                CLIQUE_A12,
+                None,
+            ),
+            Instant::now(),
+            None,
+        );
+        assert!(nova.is_none());
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: pedido incompleto; rode TRS_BARRA de novo".to_owned()]
+        );
+        assert!(barras_do_conjunto(&host).is_empty());
+    }
+
+    #[test]
+    fn nova_referencia_com_a_igual_b_da_erro_e_nao_desenha() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let mut pontos = pontos_a12();
+        pontos[2] = pontos[1];
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+                h,
+                CLIQUE_A12,
+                Some(pontos),
+            ),
+            Instant::now(),
+            None,
+        );
+        assert!(nova.is_none());
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: os pontos A e B da linha de corte coincidem".to_owned()]
+        );
+        assert!(barras_do_conjunto(&host).is_empty());
+    }
+
+    #[test]
+    fn mesma_sem_referencia_no_passo_de_desenho_da_erro() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalMesma, peca_3m_15(), 0.0),
+                h,
+                CLIQUE_A12,
+                None,
+            ),
+            Instant::now(),
+            None,
+        );
+        assert!(nova.is_none());
+        assert_eq!(host.erros, vec![SEM_REFERENCIA.to_owned()]);
+        assert!(barras_do_conjunto(&host).is_empty());
+    }
+
+    #[test]
+    fn executar_guarda_a_referencia_nova_na_casca() {
+        let _t = trava();
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        let pedido = pedido_vertical(
+            escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+            h,
+            CLIQUE_A12,
+            Some(pontos_a12()),
+        );
+        executar_com(&mut host, pedido, Instant::now());
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let guardada = ultima_referencia().expect("a casca grava a referência");
+        assert!(perto(guardada.cota_m, 102.5, 1e-9));
+        // Restaura o estado global para os outros testes.
+        if let Ok(mut g) = ULTIMA_REFERENCIA.lock() {
+            *g = None;
+        }
+    }
+
+    #[test]
+    fn corte_vertical_recusado_pelo_desenho_nao_troca_a_referencia() {
+        let mut host = FakeHost::default();
+        let h = a12_no_desenho(&mut host);
+        host.recusa_entidades = true;
+        let nova = executar_com_ref(
+            &mut host,
+            pedido_vertical(
+                escolha_vertical(Plano::VerticalNova, peca_3m_15(), 102.5),
+                h,
+                CLIQUE_A12,
+                Some(pontos_a12()),
+            ),
+            Instant::now(),
+            None,
+        );
+        assert!(nova.is_none(), "recusado não guarda a referência");
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: o desenho recusou 21 de 21 barras".to_owned()]
+        );
     }
 }

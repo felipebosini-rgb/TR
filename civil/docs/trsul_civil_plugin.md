@@ -445,7 +445,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
   tirar um corte do registro.
 
-## Barra e conjunto (`TRS_BARRA`, Partes 1B, 3B1 e 3B2)
+## Barra e conjunto (`TRS_BARRA`, Partes 1B, 3B1, 3B2 e 3C)
 - Abre a janela «TRSul: barra de armadura». A primeira linha, «Lançamento», escolhe o modo: **No contorno** (padrão;
   campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U ou Estribo), aço
   (CA-50 ou CA-60), bitola (as 11 de `Bitola::TODAS`), cotas a, b e c (cm, padrão vazio), ganchos de início e de fim (Nenhum, 90°,
@@ -463,12 +463,38 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   duas pontas. No estribo, os ganchos ficam no vértice mais perto do clique e a barra anda no sentido dos vértices:
   com a polilinha no sentido horário, os ganchos mudam de canto (medido: anti-horário (3,8355; 0,1114) e horário
   (3,8355; 0,1886), mesmo C). As cotas externas saem da biblioteca (`aco_lista::encosto`), a partir do contorno e do cobrimento. O
-  conjunto repete em +Z a partir da elevação da polilinha (a cota z do plano do contorno).
+  conjunto repete em +Z a partir da elevação da polilinha (a cota z do plano do contorno). Isso vale para o plano
+  «Planta ou desenho no lugar» (padrão); os cortes verticais têm plano próprio (abaixo).
   No Revit, o vergalhão era esboçado no plano de trabalho com restrição ao cobrimento do hospedeiro; no TRSul é clicar
   no lado do contorno (os nomes do Revit a confirmar com o Edsãn).
 - Fluxo no contorno: janela → `TRS_BARRA_INSERIR` (valida o que não depende do contorno: cotas, cobrimento, peça e
   distribuição) → pede «TRS_BARRA: clique num lado do contorno (polilinha fechada)» → `TRS_BARRA_EXECUTAR`. Clique no
   vazio pede de novo. Os ganchos, o raio e os trechos da receita só são conferidos no clique.
+- **Plano do contorno** (Parte 3C; campo «Plano do contorno», só no modo No contorno; no modo por cotas vale o plano
+  no lugar). Três opções: **«Planta ou desenho no lugar (repete em Z)»** (padrão, o plano de antes); **«Corte vertical:
+  nova referência (3 pontos)»**; **«Corte vertical: mesma referência do último lançamento»**. Índice ausente ou de tipo
+  errado vale «no lugar».
+- **Corte vertical com nova referência.** A polilinha é o desenho do corte, rebatido em XY, e a barra vai para a
+  posição real em 3D: de pé, no plano vertical que passa pela linha de corte da planta. Depois do lado, o usuário dá
+  três pontos: **R** (um ponto do desenho do corte, por exemplo um canto do contorno), **A** (o lugar real de R na
+  planta, x e y) e **B** (outro ponto da linha de corte na planta; A→B é a direção real do +X do desenho). A cota real
+  de R vem do campo «Corte vertical: cota real do ponto de referência (m)» (padrão 0; vírgula ou ponto, negativa
+  também). Texto que não é número dá «TRS_BARRA: cota de referência "<texto>" não é um número» no passo de inserção.
+  O +Y do desenho é o +Z real. A peça segue para a ESQUERDA de A→B: a origem fica o comprimento da peça à esquerda de
+  A, o conjunto repete para a direita de A→B, e a linha A→B fica na face da peça onde a distribuição começa (a folga
+  é igual nas duas faces). A elevação da polilinha é ignorada no corte vertical. R, A e B usam só x e y (o z é ignorado).
+- Fluxo: clique no lado → `TRS_BARRA_REFERENCIA` (pede, nessa ordem: «TRS_BARRA: ponto R (ponto do desenho do corte)»,
+  «TRS_BARRA: ponto A (lugar real de R na planta)», «TRS_BARRA: ponto B (outro ponto da linha de corte, sentido do +X
+  do desenho)») → `TRS_BARRA_EXECUTAR`. O prazo de 10 s vale para cada salto (do clique para o passo dos pontos, e
+  dele para o desenho); a espera entre os pontos não conta. Se A e B coincidem em XY: «TRS_BARRA:
+  os pontos A e B da linha de corte coincidem»; coordenada não finita: «TRS_BARRA: ponto de referência inválido».
+- **Corte vertical com mesma referência.** Usa a última referência vertical da sessão, com a cota dela (o campo da cota
+  não vale). Sem referência guardada, o erro «TRS_BARRA: ainda não há referência de corte vertical nesta sessão;
+  escolha "nova referência"» sai já no passo de inserção, antes do clique. A referência vale até fechar o programa e
+  fica na memória do plugin (não é gravada no desenho). Lançamento que falha (não cabe, contorno inválido) não troca a
+  última referência, e um conjunto que o desenho recusa também não.
+- No Revit o vergalhão já nasce no plano de trabalho do corte; no TRSul o corte é um desenho, e a referência diz onde
+  ele fica (nomes do Revit a confirmar com o Edsãn).
 - Erros do contorno (prefixo «TRS_BARRA: »): o objeto clicado não é polilinha fechada; o contorno tem arco («contorno
   com arco ainda não é aceito (só lados retos)»); o contorno não serve (menos de 3 lados ou área nula); dois lados
   seguidos estão alinhados («junte-os num lado só»); o contorno não tem lados suficientes para o formato; a barra não

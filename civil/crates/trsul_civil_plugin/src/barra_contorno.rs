@@ -2,8 +2,10 @@
 //!
 //! Funções puras, sem `HostApi`. [`contorno_cm`] lê a entidade clicada (só `LwPolyline` fechada, lados retos);
 //! [`lancar`] escolhe os lados pelo clique, encosta a barra com o cobrimento e devolve a receita, a pose no plano
-//! (`+Z` = elevação da polilinha) e a folga, que só avisa. A conta é da biblioteca (`aco_lista::encosto` e
-//! `aco_lista::conjunto`); o desenho e a janela ficam em `barra.rs`.
+//! (`+Z` = elevação da polilinha) e a folga, que só avisa. [`lancar_vertical`] faz a mesma conta, mas para um corte
+//! vertical: o contorno é rebatido em XY, e a referência ([`Referencia`]) leva o plano para a posição real em 3D
+//! (Parte 3C). A conta é da biblioteca (`aco_lista::encosto` e `aco_lista::conjunto`); o desenho e a janela ficam
+//! em `barra.rs`.
 
 use aco_lista::conjunto::referencial_do_encosto;
 use aco_lista::encosto::{
@@ -28,6 +30,8 @@ const POLILINHA_2D: &str =
 const CONTORNO_ARCO: &str = "TRS_BARRA: contorno com arco ainda não é aceito (só lados retos)";
 const CONTORNO_NORMAL: &str =
     "TRS_BARRA: o contorno tem de estar no plano XY do desenho (normal +Z)";
+const PONTOS_COINCIDEM: &str = "TRS_BARRA: os pontos A e B da linha de corte coincidem";
+const REFERENCIA_INVALIDA: &str = "TRS_BARRA: ponto de referência inválido";
 
 /// O que sai do contorno e do clique: a receita e a pose (`origem_m`, eixos em 3D, em metros) e a folga.
 #[derive(Debug, Clone)]
@@ -80,6 +84,57 @@ pub(crate) fn contorno_cm(entidade: &EntityType) -> Result<(Vec<Ponto2>, f64), S
     Ok((pontos, linha.elevation))
 }
 
+/// Referência do corte vertical: liga o desenho do corte à posição real. `r` é o ponto R no desenho (m), `a` o lugar
+/// real de R na planta (m), `u` a direção unitária real do +X do desenho (A→B, no plano XY) e `cota_m` a cota real
+/// de R. Só o XY de R, A e B entra; o z dos pontos é ignorado.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Referencia {
+    /// Ponto R do desenho do corte (m, x e y).
+    pub r: [f64; 2],
+    /// Lugar real de R na planta (m, x e y).
+    pub a: [f64; 2],
+    /// Direção real unitária do +X do desenho do corte, no plano XY.
+    pub u: [f64; 2],
+    /// Cota real de R (m): o campo «cota» da janela.
+    pub cota_m: f64,
+}
+
+/// Referência a partir dos três pontos digitados (m) e da cota de R (m).
+///
+/// # Erros
+/// Coordenada não finita: «ponto de referência inválido». A e B no mesmo lugar (em XY): «os pontos A e B da linha
+/// de corte coincidem».
+pub(crate) fn referencia_de(
+    r: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    cota_m: f64,
+) -> Result<Referencia, String> {
+    let finitos = r
+        .iter()
+        .chain(a.iter())
+        .chain(b.iter())
+        .all(|v| v.is_finite())
+        && cota_m.is_finite();
+    if !finitos {
+        return Err(REFERENCIA_INVALIDA.to_owned());
+    }
+    let [ax, ay, _] = a;
+    let [bx, by, _] = b;
+    let (dx, dy) = (bx - ax, by - ay);
+    let comprimento = dx.hypot(dy);
+    if comprimento <= tol::COMPRIMENTO {
+        return Err(PONTOS_COINCIDEM.to_owned());
+    }
+    let [rx, ry, _] = r;
+    Ok(Referencia {
+        r: [rx, ry],
+        a: [ax, ay],
+        u: [dx / comprimento, dy / comprimento],
+        cota_m,
+    })
+}
+
 /// Lançamento da barra no contorno: `clique_m` é o ponto clicado no lado (m, plano do desenho).
 ///
 /// # Erros
@@ -91,8 +146,67 @@ pub(crate) fn lancar(
     e: &Escolhas,
 ) -> Result<Lancamento, String> {
     let [x, y] = clique_m;
-    let (encosto, raio) =
-        encosto_do_clique(contorno_cm, Ponto2::novo(x * CM_POR_M, y * CM_POR_M), e)?;
+    let medidas = medidas_do_encosto(contorno_cm, Ponto2::novo(x * CM_POR_M, y * CM_POR_M), e)?;
+    let (origem_m, eixo_x, eixo_y) =
+        referencial_do_encosto(&medidas.encosto, [0.0, 0.0, elevacao_m], EIXO_X, EIXO_Y);
+    Ok(lancamento_de(medidas, e, origem_m, eixo_x, eixo_y))
+}
+
+/// Lançamento da barra num corte vertical (Parte 3C): o contorno é o desenho do corte, rebatido em XY, e a barra vai
+/// para a posição real. `contorno_cm_abs` são os vértices em cm como `contorno_cm` os devolve; `clique_m` é o
+/// clique no lado (m). A elevação da polilinha é ignorada aqui.
+///
+/// O plano do formato parte de `A + L·esq` com cota `rf.cota_m` (`esq` é a esquerda de A→B, `L` a peça em m, 0 sem
+/// peça), com `U = u` no XY e `V = +Z`. O conjunto repete em `U × V`, que é a direita de A→B: partindo da face de
+/// trás (a `L` para a esquerda), as barras ocupam a peça entre a linha de corte e `L` à esquerda.
+///
+/// # Erros
+/// As do `lancar` (contorno, lados, encaixe e formato), com o contorno e o clique já relativos a R.
+pub(crate) fn lancar_vertical(
+    contorno_cm_abs: &[Ponto2],
+    clique_m: [f64; 2],
+    e: &Escolhas,
+    rf: &Referencia,
+) -> Result<Lancamento, String> {
+    let [rx, ry] = rf.r;
+    let (r_x_cm, r_y_cm) = (rx * CM_POR_M, ry * CM_POR_M);
+    let relativo_a_r = |p: Ponto2| Ponto2::novo(p.x - r_x_cm, p.y - r_y_cm);
+    let contorno: Vec<Ponto2> = contorno_cm_abs.iter().copied().map(relativo_a_r).collect();
+    let [cx, cy] = clique_m;
+    let clique = relativo_a_r(Ponto2::novo(cx * CM_POR_M, cy * CM_POR_M));
+    let medidas = medidas_do_encosto(&contorno, clique, e)?;
+    let [ux, uy] = rf.u;
+    let [ax, ay] = rf.a;
+    let comprimento_peca_m = e.peca.map_or(0.0, |p| p.peca_m);
+    // esq = (−u.y; u.x; 0): a origem fica `L` para a esquerda de A.
+    let origem_plano_m = [
+        ax - comprimento_peca_m * uy,
+        ay + comprimento_peca_m * ux,
+        rf.cota_m,
+    ];
+    let (origem_m, eixo_x, eixo_y) = referencial_do_encosto(
+        &medidas.encosto,
+        origem_plano_m,
+        [ux, uy, 0.0],
+        [0.0, 0.0, 1.0],
+    );
+    Ok(lancamento_de(medidas, e, origem_m, eixo_x, eixo_y))
+}
+
+/// O que a conta do encosto dá antes do referencial: o encosto, o comprimento do eixo e a folga (cm).
+struct Medidas {
+    encosto: Encosto,
+    comprimento_cm: f64,
+    folga_cm: Option<f64>,
+}
+
+/// Encosto, comprimento e folga, com o contorno e o clique já em cm e no mesmo referencial.
+fn medidas_do_encosto(
+    contorno_cm: &[Ponto2],
+    clique: Ponto2,
+    e: &Escolhas,
+) -> Result<Medidas, String> {
+    let (encosto, raio) = encosto_do_clique(contorno_cm, clique, e)?;
     let diametro = e.bitola.diametro_cm();
     let eixo = encosto
         .eixo(raio, diametro)
@@ -102,18 +216,31 @@ pub(crate) fn lancar(
         .map_err(|erro| mensagem_encosto(erro, e))?;
     let folga_cm =
         folga_minima_cm(contorno_cm, &polilinha).map_err(|erro| mensagem_encosto(erro, e))?;
-    let (origem_m, eixo_x, eixo_y) =
-        referencial_do_encosto(&encosto, [0.0, 0.0, elevacao_m], EIXO_X, EIXO_Y);
-    Ok(Lancamento {
-        receita: encosto.receita.clone(),
+    Ok(Medidas {
+        encosto,
+        comprimento_cm: eixo.comprimento_cm,
+        folga_cm,
+    })
+}
+
+/// Junta as medidas com o referencial já escolhido (no lugar ou no corte vertical).
+fn lancamento_de(
+    medidas: Medidas,
+    e: &Escolhas,
+    origem_m: [f64; 3],
+    eixo_x: [f64; 3],
+    eixo_y: [f64; 3],
+) -> Lancamento {
+    Lancamento {
+        receita: medidas.encosto.receita.clone(),
         uso: uso_de(e.formato),
         origem_m,
         eixo_x,
         eixo_y,
-        comprimento_cm: eixo.comprimento_cm,
-        folga_cm,
-        cotas: encosto.receita.cotas_cm.clone(),
-    })
+        comprimento_cm: medidas.comprimento_cm,
+        folga_cm: medidas.folga_cm,
+        cotas: medidas.encosto.receita.cotas_cm.clone(),
+    }
 }
 
 /// Aviso da folga (linha própria da mensagem): `None` se a folga não pede aviso. Sem folga (a barra encosta ou
@@ -214,6 +341,9 @@ fn mensagem_encosto(erro: ErroEncosto, e: &Escolhas) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
+    use crate::barra::{Peca, Plano};
+    use aco_lista::conjunto::ConjuntoModelado;
+    use aco_lista::encosto::{Distribuicao, RegraDistribuicao, distribuir};
     use aco_lista::formato::AnguloGancho;
     use aco_lista::{Aco, Bitola};
     use ocs_plugin_api::host::document::entities::{Line, LwPolyline, Polyline2D};
@@ -246,6 +376,8 @@ mod testes {
         Escolhas {
             formato,
             modo: crate::barra::Modo::NoContorno,
+            plano: crate::barra::Plano::NoLugar,
+            cota_ref_m: 0.0,
             aco: Aco::CA50,
             bitola: Bitola::D12_5,
             a: 0.0,
@@ -620,6 +752,241 @@ mod testes {
                 .err()
                 .as_deref(),
             Some("TRS_BARRA: valor fora da faixa")
+        );
+    }
+
+    // ---- Parte 3C: corte vertical (referência de 3 pontos) ----
+
+    /// Contorno do A12 em cm absolutos: 4 × 0,3 m em (100; 50) m, anti-horário.
+    fn contorno_a12_cm() -> Vec<Ponto2> {
+        vec![
+            Ponto2::novo(10000.0, 5000.0),
+            Ponto2::novo(10400.0, 5000.0),
+            Ponto2::novo(10400.0, 5030.0),
+            Ponto2::novo(10000.0, 5030.0),
+        ]
+    }
+
+    /// Mesmo contorno, no sentido horário.
+    fn contorno_a12_horario_cm() -> Vec<Ponto2> {
+        vec![
+            Ponto2::novo(10000.0, 5000.0),
+            Ponto2::novo(10000.0, 5030.0),
+            Ponto2::novo(10400.0, 5030.0),
+            Ponto2::novo(10400.0, 5000.0),
+        ]
+    }
+
+    /// Referência do A12 (R (100; 50) m, A (10; 20) m, B (13; 24) m), com a cota dada.
+    fn referencia_a12(cota_m: f64) -> Referencia {
+        referencia_de(
+            [100.0, 50.0, 0.0],
+            [10.0, 20.0, 0.0],
+            [13.0, 24.0, 0.0],
+            cota_m,
+        )
+        .expect("referência")
+    }
+
+    /// U 56 × 20 × 56 de Ø12,5 no corte vertical com nova referência, com a peça dada.
+    fn vertical(peca: Option<Peca>) -> Escolhas {
+        let mut e = escolhas(Formato::U, (Some(56.0), Some(56.0)), 5.0);
+        e.peca = peca;
+        e.plano = Plano::VerticalNova;
+        e
+    }
+
+    fn peca_3m() -> Option<Peca> {
+        Some(Peca {
+            peca_m: 3.0,
+            cobrimento_cm: 5.0,
+            regra: RegraDistribuicao::Espacamento(15.0),
+        })
+    }
+
+    /// Conjunto de teste com a pose do lançamento e a distribuição dada, para ler os eixos 3D.
+    fn conjunto_do(l: &Lancamento, distribuicao: Distribuicao) -> ConjuntoModelado {
+        ConjuntoModelado {
+            id: 1,
+            pos: 1,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            uso: l.uso,
+            receita: l.receita.clone(),
+            origem_m: l.origem_m,
+            eixo_x: l.eixo_x,
+            eixo_y: l.eixo_y,
+            distribuicao,
+            cobrimento_cm: 5.0,
+        }
+    }
+
+    fn perto3(p: [f64; 3], q: [f64; 3]) -> bool {
+        p.iter()
+            .zip(q.iter())
+            .all(|(a, b)| (a - b).abs() <= TOL_PROTOTIPO)
+    }
+
+    #[test]
+    fn referencia_de_tira_a_direcao_do_xy_e_ignora_o_z() {
+        let r = referencia_de(
+            [100.0, 50.0, 3.0],
+            [10.0, 20.0, 0.0],
+            [13.0, 24.0, 7.0],
+            2.5,
+        )
+        .expect("referência");
+        assert!((r.u[0] - 0.6).abs() <= TOL_PROTOTIPO, "{:?}", r.u);
+        assert!((r.u[1] - 0.8).abs() <= TOL_PROTOTIPO, "{:?}", r.u);
+        assert!(perto3([r.r[0], r.r[1], 0.0], [100.0, 50.0, 0.0]));
+        assert!(perto3([r.a[0], r.a[1], 0.0], [10.0, 20.0, 0.0]));
+        assert!((r.cota_m - 2.5).abs() <= TOL_PROTOTIPO);
+    }
+
+    #[test]
+    fn referencia_de_recusa_a_igual_b_e_coordenada_nao_finita() {
+        assert_eq!(
+            referencia_de([0.0; 3], [1.0, 1.0, 0.0], [1.0, 1.0, 5.0], 0.0)
+                .err()
+                .as_deref(),
+            Some(PONTOS_COINCIDEM)
+        );
+        assert_eq!(
+            referencia_de([f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], 0.0)
+                .err()
+                .as_deref(),
+            Some(REFERENCIA_INVALIDA)
+        );
+        assert_eq!(
+            referencia_de([0.0; 3], [f64::INFINITY, 0.0, 0.0], [2.0, 0.0, 0.0], 0.0)
+                .err()
+                .as_deref(),
+            Some(REFERENCIA_INVALIDA)
+        );
+        assert_eq!(
+            referencia_de([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], f64::NAN)
+                .err()
+                .as_deref(),
+            Some(REFERENCIA_INVALIDA)
+        );
+    }
+
+    #[test]
+    fn lancar_vertical_a12_sem_peca_tem_o_eixo_na_posicao_real() {
+        let l = lancar_vertical(
+            &contorno_a12_cm(),
+            [104.02, 50.15],
+            &vertical(None),
+            &referencia_a12(0.0),
+        )
+        .expect("lançamento");
+        // O conjunto repete em U × V = (0,8; −0,6; 0): a direita de A→B.
+        assert!(perto3(l.eixo_x, [0.6, 0.8, 0.0]), "{:?}", l.eixo_x);
+        assert!(perto3(l.eixo_y, [0.0, 0.0, 1.0]), "{:?}", l.eixo_y);
+        let barras = conjunto_do(&l, Distribuicao::unica())
+            .eixos_m(PASSO_GRAUS.to_radians())
+            .expect("eixos");
+        assert_eq!(barras.len(), 1);
+        let pontos = barras.first().expect("barra");
+        let (primeiro, ultimo) = (pontos[0], pontos[pontos.len() - 1]);
+        // 3,39 m ao longo de A→B e 5,625 / 24,375 cm de altura (sobre a cota 0).
+        let (p1, p2) = ([12.034, 22.712, 0.05625], [12.034, 22.712, 0.24375]);
+        assert!(
+            (perto3(primeiro, p1) && perto3(ultimo, p2))
+                || (perto3(primeiro, p2) && perto3(ultimo, p1)),
+            "{primeiro:?} {ultimo:?}"
+        );
+        assert!(
+            l.folga_cm
+                .is_some_and(|f| (f - 5.625).abs() <= TOL_PROTOTIPO)
+        );
+    }
+
+    #[test]
+    fn lancar_vertical_com_peca_de_3_m_deixa_o_conjunto_a_esquerda_de_a_b() {
+        let l = lancar_vertical(
+            &contorno_a12_cm(),
+            [104.02, 50.15],
+            &vertical(peca_3m()),
+            &referencia_a12(0.0),
+        )
+        .expect("lançamento");
+        // A posição da peça (L = 3 m à esquerda de A) sai na distância com sinal abaixo.
+        let distribuicao = distribuir(300.0, 5.0, 1.25, RegraDistribuicao::Espacamento(15.0))
+            .expect("distribuição");
+        let barras = conjunto_do(&l, distribuicao)
+            .eixos_m(PASSO_GRAUS.to_radians())
+            .expect("eixos");
+        assert_eq!(barras.len(), 21);
+        // Distância com sinal (P − A)·esq: a mais distante à esquerda está a 2,94375 m; a mais perto, 0,05625 m.
+        let (mut mais_longe, mut mais_perto) = (f64::MIN, f64::MAX);
+        for p in barras.iter().flatten() {
+            let d = (p[0] - 10.0) * -0.8 + (p[1] - 20.0) * 0.6;
+            mais_longe = mais_longe.max(d);
+            mais_perto = mais_perto.min(d);
+        }
+        assert!(
+            (mais_longe - 2.94375).abs() <= TOL_PROTOTIPO,
+            "{mais_longe}"
+        );
+        assert!(
+            (mais_perto - 0.05625).abs() <= TOL_PROTOTIPO,
+            "{mais_perto}"
+        );
+    }
+
+    #[test]
+    fn lancar_vertical_contorno_horario_da_as_mesmas_barras_e_a_mesma_folga() {
+        let e = vertical(peca_3m());
+        let rf = referencia_a12(0.0);
+        let anti = lancar_vertical(&contorno_a12_cm(), [104.02, 50.15], &e, &rf).expect("anti");
+        let horo =
+            lancar_vertical(&contorno_a12_horario_cm(), [104.02, 50.15], &e, &rf).expect("horário");
+        assert!((anti.comprimento_cm - horo.comprimento_cm).abs() <= TOL_PROTOTIPO);
+        assert!((anti.comprimento_cm - 126.280972).abs() <= TOL_PROTOTIPO);
+        assert_eq!(anti.cotas, horo.cotas);
+        assert!(
+            anti.folga_cm
+                .is_some_and(|f| (f - 5.625).abs() <= TOL_PROTOTIPO)
+        );
+        assert!(
+            horo.folga_cm
+                .is_some_and(|f| (f - 5.625).abs() <= TOL_PROTOTIPO)
+        );
+        let distribuicao =
+            || distribuir(300.0, 5.0, 1.25, RegraDistribuicao::Espacamento(15.0)).expect("d");
+        let pontas = |l: &Lancamento| -> Vec<[f64; 3]> {
+            conjunto_do(l, distribuicao())
+                .eixos_m(PASSO_GRAUS.to_radians())
+                .expect("eixos")
+                .iter()
+                .flat_map(|b| [b[0], b[b.len() - 1]])
+                .collect()
+        };
+        let (pa, ph) = (pontas(&anti), pontas(&horo));
+        assert_eq!(pa.len(), ph.len());
+        for p in &pa {
+            assert!(
+                ph.iter().any(|q| perto3(*p, *q)),
+                "{p:?} não está no horário"
+            );
+        }
+    }
+
+    #[test]
+    fn lancar_vertical_u_com_cobrimento_16_nao_cabe() {
+        let mut e = vertical(None);
+        e.cobrimento_contorno = 16.0;
+        assert_eq!(
+            lancar_vertical(
+                &contorno_a12_cm(),
+                [104.02, 50.15],
+                &e,
+                &referencia_a12(0.0)
+            )
+            .err()
+            .as_deref(),
+            Some("TRS_BARRA: a barra não cabe no contorno com cobrimento de 16 cm")
         );
     }
 }
