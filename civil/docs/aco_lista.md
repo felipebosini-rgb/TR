@@ -102,3 +102,108 @@ na raiz da crate: use `aco_lista::corte::…`.
 De onde vem: no Revit, a vista de Corte, depois «Identificar por categoria» e «Anotação de vários
 vergalhões», uma chamada por vez (nomes a confirmar com o Edsãn). No TRSul, `TRS_ARMADURACORTE`
 (Parte 2B) corta e chama tudo de uma vez.
+
+## Módulo `encosto` (Parte 3A1: encosto da barra no contorno e distribuição)
+
+Biblioteca pura, em centímetros, no plano 2D do contorno. Segue o protótipo do diretor
+(`prototipo/encosto.py`) linha a linha, exceto nos três pontos corrigidos na revisão da rodada 2:
+lado do meio com projeção com sinal, área do contorno relativa ao primeiro vértice e teto de
+barras. Não é reexportado na raiz: use `aco_lista::encosto::…`.
+
+- Cobrimento: distância da face do concreto à face da barra. O eixo da barra anda sobre o
+  contorno deslocado para dentro de `e = cobrimento + Ø/2` (a face da barra fica a um
+  cobrimento da face do concreto, e o eixo, a meio diâmetro dela).
+- Lado de dentro: `σ = +1` quando o contorno é anti-horário e não se inverte (ou horário e
+  invertido). A normal para dentro de um lado de direção `d` é `σ · (−d.y, d.x)`.
+- Canto: o vértice do eixo é o cruzamento das retas do eixo de dois lados seguidos. O desvio
+  do canto é o ângulo entre as direções, com sinal.
+- Cota externa de um lado: o trecho da reta do eixo até o vértice, menos `r · tan(|θ|/2)`,
+  mais o ajuste do motor (`ajuste_cota_cm`). Vale por canto em cada ponta do lado.
+- Lado do meio (de uma barra de três lados ou mais): a cota é a PROJEÇÃO COM SINAL de
+  `A_j − A_{j−1}` sobre a direção do lado, mais as sobras dos dois cantos (não é a distância).
+  Assim, um lado que não cabe dá projeção não positiva e o erro é `NaoCabe`, e não uma barra que
+  parece caber (regra D2 abaixo).
+- Lado que não cabe (regra D2 da rodada 3): no 1º lado com ponta no cobrimento, nos lados do meio e no
+  último lado com ponta no cobrimento, a projeção com sinal é testada ANTES de somar as sobras dos
+  cantos. Se ela não passa de `tol::COMPRIMENTO`, o erro é `NaoCabe`, e não uma cota positiva que o
+  motor recusa depois como `TrechoCurto`. Cota digitada não passa por essa conta.
+- Ponta livre «no cobrimento»: a ponta termina a um cobrimento da reta do lado vizinho (o
+  lado que vem antes do primeiro, ou depois do último). O ponto `G` é esse cruzamento no
+  início.
+  - Ponta no cobrimento só é exata em canto reto: em canto agudo, o gancho ou a ponta do estribo
+    pode entrar no cobrimento; o comando avisa pela folga mínima.
+  - Com vizinho reentrante, a ponta no cobrimento passa um cobrimento além do canto, para dentro
+    da outra perna da peça.
+- Ponta livre com cota digitada: a cota externa do lado vale o número digitado, contado a
+  partir do canto. Numa barra de um lado só, a cota de fim não é aceita.
+- Ganchos: o ângulo entra positivo no pedido; o encosto põe o sinal (vira para dentro do
+  contorno).
+- Distribuição (`distribuir`): `D = comprimento − 2·cobrimento − Ø` (as barras de ponta com a
+  face no cobrimento). Com espaçamento máximo `s`, `n = teto(D/s) + 1`, regra medida no Revit.
+  Com quantidade `n`, o passo é `D/(n − 1)`. O início é `cobrimento + Ø/2`. Uma barra só dá
+  passo zero. `D` negativo dentro de `tol::COMPRIMENTO` vale zero; abaixo disso a peça não
+  comporta a barra.
+- Teto de barras: `MAX_BARRAS_CONJUNTO` (10 000). `distribuir` devolve `ValorInvalido` se o número
+  de barras, calculado ou pedido, passar do teto. A conta é feita em `f64` e comparada ANTES da
+  conversão para inteiro, para que um espaçamento minúsculo não aloque milhões de eixos.
+- Área do contorno (`limpar_contorno`): a área com sinal é calculada em coordenadas relativas ao
+  primeiro vértice. Em coordenadas de UTM, o produto em coordenadas absolutas perderia a
+  precisão. Os vértices devolvidos não mudam.
+- Clique (`escolher_lados`): o lado de referência é o mais perto do clique, comparado na grade
+  de `tol::QUANTUM_ORDEM_CORTE`; empate vai para o menor índice.
+- `folga_minima_cm`: menor distância entre a polilinha do eixo e a borda do contorno. Devolve
+  `None` se a polilinha cruza a borda ou tem vértice fora do contorno. Serve só para AVISAR:
+  a barra de arranque pode sair do contorno de propósito.
+- Tolerâncias: todas vêm de `civil_base::tol` (`ANGULO`, `HV`, `COMPRIMENTO`, `AREA`,
+  `QUANTUM_ORDEM_CORTE`, `FOLGA_ARREDONDAMENTO_CORTE`). Nenhum número de tolerância fica no módulo.
+
+## Módulo `conjunto` (Parte 3A2)
+
+Biblioteca pura. Não é reexportado na raiz: use `aco_lista::conjunto::…`. Um conjunto modelado é
+uma barra lançada no TRSul e repetida `n` vezes na direção perpendicular ao seu plano. O registro
+guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
+
+- Chave de posição: aço, bitola, uso, cotas em décimos de mm, desvios em centésimos de grau e, para
+  cada gancho, o desvio em centésimos de grau e a ponta em décimos de mm. Se o primeiro desvio da
+  sequência [gancho de início, cantos, gancho de fim] for negativo, o sinal de todos é trocado: a
+  barra espelhada é a mesma barra virada. A ordem dos lados não se normaliza (L de 100 × 20 e L de
+  20 × 100 são posições diferentes).
+- Numeração (N) de um conjunto novo: se já existe conjunto com a mesma chave, o N dele. Senão, o
+  maior entre o maior N já usado por conjunto (não desce ao remover), o maior N da lista e o maior
+  N dos conjuntos, mais um. Conjunto modelado nunca casa com posição da lista, mesmo com medidas
+  iguais.
+- Registro em texto: a primeira linha é `H|maior_pos|maior_id`; depois, uma `J|…` por conjunto, com
+  os campos separados por `|`. Os números são escritos com a precisão de ida e volta do Rust, então
+  a leitura reproduz o registro exato. Linha que não se lê, ou que falha na validação, vira erro.
+- Composição (`compor`): a saída é a lista atual mais uma posição por N dos conjuntos, em ordem de
+  N. A quantidade é a soma dos `n`; o comprimento unitário vem do eixo arredondado ao cm; cada
+  barra tem o seu eixo 3D. Se um N de conjunto já existe na lista, o erro é `PosicaoRepetida`.
+  Barra acima de 12 m gera o mesmo aviso de `adicionar_avulsa`.
+- Piso da numeração da lista: `ListaDeFerros::adicionar_avulsa_com_piso` e
+  `ListaDeFerros::mesclar_reimportacao_com_piso` numeram as posições novas a partir de
+  `max(maior N da lista, piso) + 1`, com `piso` vindo de `RegistroConjuntos::piso()`. Com piso 0,
+  o comportamento é o de sempre. Numa mescla com lista antiga vazia e piso maior que zero, as
+  posições novas são renumeradas em sequência a partir de `piso + 1`.
+- Validação (`validar`): tudo finito; `id` e `pos` não nulos (regra D3: `id 0` ou `N 0` é
+  `ValorInvalido`, e na leitura `LinhaInvalida`); `1 <= n <= MAX_BARRAS_CONJUNTO` (10 000); passo `>= 0`;
+  cobrimento `>= 0`; `|eixo_x|` e `|eixo_y|` a menos de `tol::HV` de 1; `|eixo_x · eixo_y| <= tol::HV`.
+- Nome do formato (`formato`). Lê os mesmos valores inteiros da chave (cotas em décimos de mm, desvios
+  em centésimos de grau), então nome e N nunca discordam: dois conjuntos com a mesma chave têm sempre o
+  mesmo nome. «90°» = desvio de 9000 centésimos de grau em módulo, comparação exata de inteiros, sem
+  `tol::ANGULO` (em UTM, o ruído de ponto flutuante não pode fazer um estribo virar «Livre», regra D1
+  da rodada 3). Canto de 90° de 90,004° passa; de 90,006° não.
+  - "Reta": 1 cota e nenhum gancho. Parâmetros: A.
+  - "L": 2 cotas, um desvio de 90°, nenhum gancho. Parâmetros: A, B.
+  - "U": 3 cotas, dois desvios de 90° de mesmo sinal, nenhum gancho. Parâmetros: A, B, C.
+  - "Estribo": 4 cotas, três desvios de 90° de mesmo sinal, gancho nas duas pontas, e as cotas
+    opostas iguais em décimos de mm (`cotas[2] = cotas[0]` e `cotas[3] = cotas[1]`). Parâmetros:
+    A = cota 1, B = cota 2, C = ponta do gancho de início.
+  - "Livre": todo o resto. Parâmetros: todas as cotas, com letras a partir de A; ganchos não entram.
+  - Formato "Livre" ainda não tem detalhe de dobra desenhado.
+- Leitura do registro (`de_linha` e `de_linhas`): `de_linha` também monta o eixo, então a linha
+  que a composição recusaria depois já é recusada na leitura. `de_linhas` apara cada linha (tira o
+  `\r` do fim e os espaços das pontas) antes de ler. Dois conjuntos com o mesmo N e chaves
+  diferentes são `LinhaInvalida`.
+
+Limite conhecido: conjunto modelado não se funde com posição lida do Revit de mesmas medidas; cada
+origem tem o seu N (rever na parte de transição).

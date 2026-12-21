@@ -2,11 +2,16 @@
 //! (`N1..Nn`), posições avulsas, ajustes do projetista (`VAR.`), resumo por aço e bitola
 //! com perda configurável e exportação CSV.
 //!
+//! `encosto`: encosto da barra no contorno, cobrimento, distribuição das barras e folga
+//! do eixo ao contorno (Parte 3A1).
+//! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
 pub mod chamadas;
+pub mod conjunto;
 pub mod corte;
+pub mod encosto;
 mod ifc;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -383,6 +388,16 @@ impl ListaDeFerros {
 
     /// Adiciona uma posição avulsa com numeração estável (`max_pos + 1`) e marcada como `avulsa`.
     pub fn adicionar_avulsa(&mut self, nova: NovaAvulsa) -> Result<u32, ErroLista> {
+        self.adicionar_avulsa_com_piso(nova, 0)
+    }
+
+    /// Como [`ListaDeFerros::adicionar_avulsa`], mas o N novo é `max(maior N da lista, piso) + 1`.
+    /// O `piso` vem do registro de conjuntos modelados (`maior_pos`), para que o N não repita.
+    pub fn adicionar_avulsa_com_piso(
+        &mut self,
+        nova: NovaAvulsa,
+        piso: u32,
+    ) -> Result<u32, ErroLista> {
         if nova.quantidade == 0 {
             return Err(ErroLista::QuantidadeInvalida);
         }
@@ -407,6 +422,7 @@ impl ListaDeFerros {
             .map(|p| p.pos)
             .max()
             .unwrap_or(0)
+            .max(piso)
             .saturating_add(1);
         self.posicoes.push(PosicaoLista {
             pos: prox,
@@ -609,14 +625,38 @@ impl ListaDeFerros {
     /// vai ao fim, com N acima do maior N da lista antiga; a que sumiu do modelo sai e é avisada.
     #[must_use]
     pub fn mesclar_reimportacao(&self, nova: ListaDeFerros) -> (ListaDeFerros, RelatorioMescla) {
+        self.mesclar_reimportacao_com_piso(nova, 0)
+    }
+
+    /// Como [`ListaDeFerros::mesclar_reimportacao`], com piso para a numeração das posições novas:
+    /// `maior_antigo = max(maior N de self, piso)`. Com `self` vazia e `piso > 0`, a nova é ordenada
+    /// por N e renumerada em sequência a partir de `piso + 1`; com `piso == 0`, vale como antes.
+    #[must_use]
+    pub fn mesclar_reimportacao_com_piso(
+        &self,
+        nova: ListaDeFerros,
+        piso: u32,
+    ) -> (ListaDeFerros, RelatorioMescla) {
         let mut relatorio = RelatorioMescla::default();
         if self.posicoes.is_empty() {
             let mut nova = nova;
             nova.posicoes.sort_by_key(|p| p.pos);
+            if piso > 0 {
+                for (k, p) in nova.posicoes.iter_mut().enumerate() {
+                    let deslocado = u32::try_from(k + 1).unwrap_or(u32::MAX);
+                    p.pos = piso.saturating_add(deslocado);
+                }
+            }
             return (nova, relatorio);
         }
 
-        let maior_antigo = self.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+        let maior_antigo = self
+            .posicoes
+            .iter()
+            .map(|p| p.pos)
+            .max()
+            .unwrap_or(0)
+            .max(piso);
         let mut saida: Vec<PosicaoLista> =
             self.posicoes.iter().filter(|p| p.avulsa).cloned().collect();
 
@@ -1778,5 +1818,76 @@ END-ISO-10303-21;
             vec![2],
             "posição nova leva os seus"
         );
+    }
+
+    #[test]
+    fn avulsa_com_piso_pega_o_maior_entre_lista_e_piso() {
+        let base = nova_de(vec![
+            p_mescla(1, Bitola::D10, 100, "00", 1, &[('A', 100)]),
+            p_mescla(2, Bitola::D10, 100, "00", 1, &[('A', 100)]),
+            p_mescla(3, Bitola::D10, 100, "00", 1, &[('A', 100)]),
+        ]);
+        let nova = NovaAvulsa {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            quantidade: 1,
+            c_unt_cm: 100,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 100)],
+        };
+        let mut com_piso = base.clone();
+        assert_eq!(com_piso.adicionar_avulsa_com_piso(nova.clone(), 7), Ok(8));
+        let mut sem_piso = base.clone();
+        assert_eq!(sem_piso.adicionar_avulsa_com_piso(nova.clone(), 0), Ok(4));
+        let mut padrao = base;
+        assert_eq!(padrao.adicionar_avulsa(nova), Ok(4));
+    }
+
+    #[test]
+    fn mescla_com_piso_numera_a_nova_acima_do_piso() {
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 10, &[('A', 200)]),
+            p_mescla(2, Bitola::D10, 200, "00", 10, &[('A', 200)]),
+            p_mescla(3, Bitola::D10, 200, "00", 10, &[('A', 200)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            1,
+            Bitola::D8,
+            100,
+            "21",
+            2,
+            &[('A', 50), ('B', 50), ('C', 50)],
+        )]);
+        let (com_piso, _) = antiga.mesclar_reimportacao_com_piso(nova.clone(), 7);
+        assert_eq!(numeros(&com_piso), vec![8]);
+        let (sem_piso, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&sem_piso), vec![4]);
+    }
+
+    #[test]
+    fn mescla_com_antiga_vazia_renumera_a_partir_do_piso() {
+        let nova = nova_de(vec![
+            p_mescla(2, Bitola::D10, 100, "00", 1, &[('A', 100)]),
+            p_mescla(1, Bitola::D8, 200, "00", 1, &[('A', 200)]),
+        ]);
+        let (com_piso, _) = ListaDeFerros::default().mesclar_reimportacao_com_piso(nova.clone(), 7);
+        assert_eq!(numeros(&com_piso), vec![8, 9]);
+        assert_eq!(
+            com_piso.posicoes.first().map(|p| p.bitola),
+            Some(Bitola::D8)
+        );
+        let (sem_piso, _) = ListaDeFerros::default().mesclar_reimportacao_com_piso(nova, 0);
+        assert_eq!(numeros(&sem_piso), vec![1, 2]);
+    }
+
+    #[test]
+    fn mescla_com_antiga_vazia_e_piso_1_renumera_a_partir_de_2() {
+        // Revisão T01: piso exatamente 1 também vale (a renumeração só começa com piso > 0).
+        let nova = nova_de(vec![
+            p_mescla(2, Bitola::D10, 100, "00", 1, &[('A', 100)]),
+            p_mescla(1, Bitola::D8, 200, "00", 1, &[('A', 200)]),
+        ]);
+        let (com_piso_1, _) = ListaDeFerros::default().mesclar_reimportacao_com_piso(nova, 1);
+        assert_eq!(numeros(&com_piso_1), vec![2, 3]);
     }
 }

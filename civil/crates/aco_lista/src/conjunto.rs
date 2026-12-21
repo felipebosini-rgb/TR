@@ -1,0 +1,2116 @@
+//! Conjunto modelado (Parte 3A2 do módulo de armaduras).
+//!
+//! Um conjunto modelado é uma barra lançada no TRSul e repetida `n` vezes na direção
+//! perpendicular ao seu plano. O registro guarda a RECEITA (não o eixo): aço, bitola, uso, cotas,
+//! desvios, ganchos, o referencial 3D do formato e a distribuição. O eixo de cada barra é
+//! recalculado da receita ([`ConjuntoModelado::eixos_m`]). A lista completa do desenho é a
+//! composição da lista existente com os conjuntos ([`RegistroConjuntos::compor`]). A numeração N
+//! é uma sequência só para o desenho inteiro.
+//!
+//! Biblioteca pura, sem janela. Cotas e coordenadas do plano em centímetros; coordenadas 3D em
+//! metros, como as posições da lista.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
+
+use aco_catalogo::formato::{self, EixoPlano, ErroFormato, Gancho, Receita, UsoDobra};
+use civil_base::{Ponto3, Vetor3, tol};
+
+use crate::encosto::{Distribuicao, Encosto, MAX_BARRAS_CONJUNTO};
+use crate::{Aco, Bitola, ListaDeFerros, PosicaoLista, excede_comprimento_padrao};
+
+/// Fator de conversão de centímetros para metros (o eixo 3D e a origem ficam em metros).
+const CM_PARA_M: f64 = 0.01;
+
+/// Erros do conjunto modelado, do registro e da composição.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErroConjunto {
+    /// Número não finito, `n = 0`, passo negativo, cobrimento negativo, ou eixos do referencial
+    /// não unitários ou não perpendiculares.
+    ValorInvalido,
+    /// Erro do motor de formatos (inclui `SemPinoNaNorma`).
+    Formato(ErroFormato),
+    /// Texto do registro que não se lê.
+    LinhaInvalida,
+    /// O mesmo N numa posição da lista e num conjunto modelado (na composição).
+    PosicaoRepetida(u32),
+    /// Dois conjuntos com o mesmo id ao ler o registro.
+    IdRepetido(u32),
+}
+
+impl fmt::Display for ErroConjunto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ValorInvalido => f.write_str(
+                "valor inválido no conjunto modelado: número não finito, n zero, passo ou cobrimento negativo, ou eixo do referencial que não é unitário ou perpendicular",
+            ),
+            Self::Formato(e) => write!(f, "motor de formatos: {e}"),
+            Self::LinhaInvalida => f.write_str("linha do registro de conjuntos inválida"),
+            Self::PosicaoRepetida(n) => {
+                write!(f, "N{n} já existe na lista e também como conjunto modelado")
+            }
+            Self::IdRepetido(id) => write!(f, "id {id} repetido no registro de conjuntos"),
+        }
+    }
+}
+
+impl std::error::Error for ErroConjunto {}
+
+/// Um conjunto modelado: receita, pose 3D e distribuição de uma barra repetida `n` vezes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConjuntoModelado {
+    /// Identificador do conjunto no desenho (nunca reaproveitado).
+    pub id: u32,
+    /// Número da posição (N).
+    pub pos: u32,
+    /// Categoria do aço.
+    pub aco: Aco,
+    /// Bitola da barra.
+    pub bitola: Bitola,
+    /// Uso da dobra: barra longitudinal ou estribo.
+    pub uso: UsoDobra,
+    /// Cotas em cm, desvios em radianos com sinal e ganchos com sinal.
+    pub receita: Receita,
+    /// Ponto 3D (m) da origem do plano do formato.
+    pub origem_m: [f64; 3],
+    /// Direção 3D unitária do 1º lado.
+    pub eixo_x: [f64; 3],
+    /// Direção 3D unitária da esquerda do 1º lado; `w = eixo_x × eixo_y`.
+    pub eixo_y: [f64; 3],
+    /// Início e passo, em cm, ao longo de `+w`; `n` barras.
+    pub distribuicao: Distribuicao,
+    /// Cobrimento, em cm. Só informação (0 quando não houve contorno).
+    pub cobrimento_cm: f64,
+}
+
+impl ConjuntoModelado {
+    /// Confere os números: tudo finito; `id` e `pos` não nulos (regra D3); `1 <= n <= MAX_BARRAS_CONJUNTO`;
+    /// passo `>= 0`; `|eixo_x|` e `|eixo_y|` a menos de `tol::HV` de 1; `|eixo_x · eixo_y| <= tol::HV`;
+    /// cobrimento `>= 0`.
+    ///
+    /// # Errors
+    /// `ValorInvalido` quando algum desses números falha.
+    pub fn validar(&self) -> Result<(), ErroConjunto> {
+        let r = &self.receita;
+        let finitos = self.origem_m.iter().all(|v| v.is_finite())
+            && self.eixo_x.iter().all(|v| v.is_finite())
+            && self.eixo_y.iter().all(|v| v.is_finite())
+            && [
+                self.cobrimento_cm,
+                self.distribuicao.inicio_cm,
+                self.distribuicao.passo_cm,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+            && r.cotas_cm.iter().all(|v| v.is_finite())
+            && r.desvios_rad.iter().all(|v| v.is_finite())
+            && gancho_finito(r.gancho_inicio)
+            && gancho_finito(r.gancho_fim);
+        if !finitos
+            || self.id == 0
+            || self.pos == 0
+            || self.distribuicao.n == 0
+            || self.distribuicao.n > MAX_BARRAS_CONJUNTO
+            || self.distribuicao.passo_cm < 0.0
+            || self.cobrimento_cm < 0.0
+        {
+            return Err(ErroConjunto::ValorInvalido);
+        }
+        let ex = vetor(self.eixo_x);
+        let ey = vetor(self.eixo_y);
+        if (ex.comprimento() - 1.0).abs() > tol::HV
+            || (ey.comprimento() - 1.0).abs() > tol::HV
+            || ex.escalar(ey).abs() > tol::HV
+        {
+            return Err(ErroConjunto::ValorInvalido);
+        }
+        Ok(())
+    }
+
+    /// Eixo plano: `eixo_plano(&receita, raio_eixo_cm(bitola, aco, uso)?, bitola.diametro_cm())`.
+    ///
+    /// # Errors
+    /// `Formato` quando o motor recusa a receita ou a combinação de aço e bitola não tem pino.
+    pub fn eixo(&self) -> Result<EixoPlano, ErroConjunto> {
+        let raio = formato::raio_eixo_cm(self.bitola, self.aco, self.uso)
+            .map_err(ErroConjunto::Formato)?;
+        formato::eixo_plano(&self.receita, raio, self.bitola.diametro_cm())
+            .map_err(ErroConjunto::Formato)
+    }
+
+    /// Comprimento unitário da lista: comprimento do eixo arredondado ao cm mais próximo (`round`),
+    /// no mínimo 1.
+    ///
+    /// # Errors
+    /// Os mesmos de [`ConjuntoModelado::eixo`].
+    pub fn c_unt_cm(&self) -> Result<u32, ErroConjunto> {
+        let cm = self.eixo()?.comprimento_cm.round().max(1.0);
+        Ok(cm as u32)
+    }
+
+    /// Eixo 3D de cada barra, em metros. Barra `k` (0..n): origem_k = origem_m + 0,01·(inicio_cm +
+    /// k·passo_cm)·w; pontos = `polilinha_3d(passo_rad, origem_k, eixo_x, eixo_y, 0.01)`.
+    ///
+    /// # Errors
+    /// `Formato` pelo eixo ou pelo passo do arco (`passo_rad` precisa ser finito e positivo).
+    pub fn eixos_m(&self, passo_rad: f64) -> Result<Vec<Vec<[f64; 3]>>, ErroConjunto> {
+        let eixo = self.eixo()?;
+        let ex = vetor(self.eixo_x);
+        let ey = vetor(self.eixo_y);
+        let w = ex.vetorial(ey);
+        let [o0, o1, o2] = self.origem_m;
+        let mut saida = Vec::new();
+        for k in 0..self.distribuicao.n {
+            let desloc = (self.distribuicao.inicio_cm + f64::from(k) * self.distribuicao.passo_cm)
+                * CM_PARA_M;
+            let origem = Ponto3::novo(o0 + desloc * w.x, o1 + desloc * w.y, o2 + desloc * w.z);
+            let pontos = eixo
+                .polilinha_3d(passo_rad, origem, ex, ey, CM_PARA_M)
+                .map_err(ErroConjunto::Formato)?;
+            saida.push(pontos.into_iter().map(|p| [p.x, p.y, p.z]).collect());
+        }
+        Ok(saida)
+    }
+
+    /// Nome do formato (regra D1 da rodada 3). Lê os valores inteiros de [`Inteiros`], a mesma base
+    /// da chave: o nome e o N nunca discordam. «90°» quer dizer desvio de 9000 centésimos de grau em
+    /// módulo (comparação exata de inteiros, sem tolerância de ângulo).
+    /// - `"Reta"`: 1 cota e nenhum gancho.
+    /// - `"L"`: 2 cotas, um desvio de 90°, nenhum gancho.
+    /// - `"U"`: 3 cotas, dois desvios de 90° de mesmo sinal, nenhum gancho.
+    /// - `"Estribo"`: 4 cotas, três desvios de 90° de mesmo sinal, gancho nas duas pontas,
+    ///   `cotas[2] = cotas[0]` e `cotas[3] = cotas[1]` em décimos de mm.
+    /// - `"Livre"`: o resto (sem detalhe de dobra desenhado).
+    pub fn formato(&self) -> &'static str {
+        let i = Inteiros::de(&self.receita, 1.0);
+        let sem_ganchos = i.gancho_inicio.is_none() && i.gancho_fim.is_none();
+        match i.cotas.len() {
+            1 if sem_ganchos && i.desvios.is_empty() => "Reta",
+            2 if sem_ganchos && cantos_retos(&i.desvios, 1) => "L",
+            3 if sem_ganchos && cantos_retos(&i.desvios, 2) => "U",
+            4 if estribo_ok(&i) => "Estribo",
+            _ => "Livre",
+        }
+    }
+
+    /// Cotas arredondadas ao cm (`round`), com letras a partir de `A` na ordem das cotas. No
+    /// `"Estribo"`: só `A` = cotas[0], `B` = cotas[1] e `C` = ponta reta do gancho de início. No
+    /// `"Livre"`: todas as cotas, ganchos não entram.
+    pub fn parametros_cm(&self) -> Vec<(char, i32)> {
+        let cotas: Vec<i32> = self
+            .receita
+            .cotas_cm
+            .iter()
+            .map(|c| arredonda_cm(*c))
+            .collect();
+        if self.formato() == "Estribo" {
+            let a = cotas.first().copied().unwrap_or(0);
+            let b = cotas.get(1).copied().unwrap_or(0);
+            let c = self
+                .receita
+                .gancho_inicio
+                .map_or(0, |g| arredonda_cm(g.ponta_cm));
+            return vec![('A', a), ('B', b), ('C', c)];
+        }
+        cotas
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (letra(i), v))
+            .collect()
+    }
+
+    /// Chave da posição: aço, bitola, uso, cotas em décimos de mm, desvios em centésimos de grau e,
+    /// para cada gancho, o desvio em centésimos de grau e a ponta em décimos de mm. Se o primeiro
+    /// desvio de [gancho de início, cantos, gancho de fim] for negativo, troca-se o sinal de todos.
+    pub fn chave(&self) -> ChaveModelado {
+        let i = Inteiros::de(&self.receita, sinal_da_chave(&self.receita));
+        ChaveModelado {
+            aco: self.aco,
+            bitola: self.bitola,
+            uso: self.uso,
+            cotas: i.cotas,
+            desvios: i.desvios,
+            gancho_inicio: i.gancho_inicio,
+            gancho_fim: i.gancho_fim,
+        }
+    }
+
+    /// Uma linha de texto do registro: `J|id|pos|aco|bitola_mm|uso|cotas|desvios|g_ini|g_fim|
+    /// origem|eixo_x|eixo_y|inicio|passo|n|cobrimento`.
+    pub fn para_linha(&self) -> String {
+        let r = &self.receita;
+        let uso = match self.uso {
+            UsoDobra::Barra => "B",
+            UsoDobra::Estribo => "E",
+        };
+        format!(
+            "J|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.id,
+            self.pos,
+            self.aco.nome(),
+            self.bitola.diametro_mm(),
+            uso,
+            junta(&r.cotas_cm),
+            junta(&r.desvios_rad),
+            texto_gancho(r.gancho_inicio),
+            texto_gancho(r.gancho_fim),
+            junta(&self.origem_m),
+            junta(&self.eixo_x),
+            junta(&self.eixo_y),
+            self.distribuicao.inicio_cm,
+            self.distribuicao.passo_cm,
+            self.distribuicao.n,
+            self.cobrimento_cm,
+        )
+    }
+
+    /// Lê uma linha `J|…` do registro. Já chama [`ConjuntoModelado::validar`].
+    ///
+    /// # Errors
+    /// `LinhaInvalida` quando o número de campos, um campo ou a validação falham.
+    pub fn de_linha(linha: &str) -> Result<Self, ErroConjunto> {
+        let campos: Vec<&str> = linha.split('|').collect();
+        let [
+            j,
+            id,
+            pos,
+            aco,
+            bitola,
+            uso,
+            cotas,
+            desvios,
+            g_ini,
+            g_fim,
+            origem,
+            eixo_x,
+            eixo_y,
+            inicio,
+            passo,
+            n,
+            cobrimento,
+        ] = campos.as_slice()
+        else {
+            return Err(ErroConjunto::LinhaInvalida);
+        };
+        if *j != "J" {
+            return Err(ErroConjunto::LinhaInvalida);
+        }
+        let bitola_mm: f64 = ler(bitola)?;
+        let conjunto = Self {
+            id: ler(id)?,
+            pos: ler(pos)?,
+            aco: ler_aco(aco)?,
+            bitola: Bitola::de_mm(bitola_mm).map_err(|_| ErroConjunto::LinhaInvalida)?,
+            uso: ler_uso(uso)?,
+            receita: Receita {
+                cotas_cm: numeros(cotas)?,
+                desvios_rad: if desvios.is_empty() {
+                    Vec::new()
+                } else {
+                    numeros(desvios)?
+                },
+                gancho_inicio: ler_gancho(g_ini)?,
+                gancho_fim: ler_gancho(g_fim)?,
+            },
+            origem_m: ler_vetor3(origem)?,
+            eixo_x: ler_vetor3(eixo_x)?,
+            eixo_y: ler_vetor3(eixo_y)?,
+            distribuicao: Distribuicao {
+                inicio_cm: ler(inicio)?,
+                passo_cm: ler(passo)?,
+                n: ler(n)?,
+            },
+            cobrimento_cm: ler(cobrimento)?,
+        };
+        conjunto
+            .validar()
+            .map_err(|_| ErroConjunto::LinhaInvalida)?;
+        // O motor precisa montar o eixo: linha que o `compor` recusaria depois é recusada já aqui
+        // (revisão M3).
+        conjunto.eixo().map_err(|_| ErroConjunto::LinhaInvalida)?;
+        Ok(conjunto)
+    }
+}
+
+/// Chave de posição de um conjunto modelado. Dois conjuntos com a mesma chave têm o mesmo N.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChaveModelado {
+    aco: Aco,
+    bitola: Bitola,
+    uso: UsoDobra,
+    cotas: Vec<i64>,
+    desvios: Vec<i64>,
+    gancho_inicio: Option<(i64, i64)>,
+    gancho_fim: Option<(i64, i64)>,
+}
+
+/// Leva o encosto 2D (cm, coordenadas do contorno) ao referencial 3D do formato.
+///
+/// `origem_plano_m` é o ponto 3D da origem das coordenadas do contorno; `u` e `v` são os eixos
+/// unitários do plano. `origem_m = origem_plano_m + 0,01·(G.x·u + G.y·v)`;
+/// `eixo_x = d.x·u + d.y·v`; `eixo_y = −d.y·u + d.x·v`.
+pub fn referencial_do_encosto(
+    encosto: &Encosto,
+    origem_plano_m: [f64; 3],
+    u: [f64; 3],
+    v: [f64; 3],
+) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let g = encosto.origem;
+    let d = encosto.direcao;
+    let origem = soma(origem_plano_m, escala(CM_PARA_M, combina(g.x, u, g.y, v)));
+    let eixo_x = combina(d.x, u, d.y, v);
+    let eixo_y = combina(-d.y, u, d.x, v);
+    (origem, eixo_x, eixo_y)
+}
+
+/// Dados de um conjunto novo (sem id nem N, que o registro dá).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NovoConjunto {
+    /// Categoria do aço.
+    pub aco: Aco,
+    /// Bitola da barra.
+    pub bitola: Bitola,
+    /// Uso da dobra.
+    pub uso: UsoDobra,
+    /// Receita do formato.
+    pub receita: Receita,
+    /// Ponto 3D (m) da origem do plano do formato.
+    pub origem_m: [f64; 3],
+    /// Direção 3D unitária do 1º lado.
+    pub eixo_x: [f64; 3],
+    /// Direção 3D unitária da esquerda do 1º lado.
+    pub eixo_y: [f64; 3],
+    /// Distribuição das barras.
+    pub distribuicao: Distribuicao,
+    /// Cobrimento, em cm (só informação).
+    pub cobrimento_cm: f64,
+}
+
+/// Registro dos conjuntos modelados de um desenho.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RegistroConjuntos {
+    /// Conjuntos, em ordem crescente de id.
+    pub conjuntos: Vec<ConjuntoModelado>,
+    /// Maior N já usado por um conjunto modelado (não desce ao remover).
+    pub maior_pos: u32,
+    /// Maior id já usado (não desce ao remover).
+    pub maior_id: u32,
+}
+
+impl RegistroConjuntos {
+    /// Insere um conjunto: valida (inclusive [`ConjuntoModelado::eixo`]), dá `id = maior_id + 1` e
+    /// o N da regra 4. Devolve `(id, pos)`.
+    ///
+    /// Se já existe conjunto com a mesma chave, o N é o dele. Senão, o N é
+    /// `max(maior_pos, maior N de lista.posicoes, maior N dos conjuntos) + 1`.
+    ///
+    /// # Errors
+    /// `ValorInvalido` pela validação; `Formato` pelo eixo.
+    pub fn inserir(
+        &mut self,
+        lista: &ListaDeFerros,
+        novo: NovoConjunto,
+    ) -> Result<(u32, u32), ErroConjunto> {
+        let id = self
+            .maior_id
+            .checked_add(1)
+            .ok_or(ErroConjunto::ValorInvalido)?;
+        let conjunto = ConjuntoModelado {
+            id,
+            // N provisório, só para `validar` (que exige N não nulo, regra D3). O N definitivo sai abaixo.
+            pos: 1,
+            aco: novo.aco,
+            bitola: novo.bitola,
+            uso: novo.uso,
+            receita: novo.receita,
+            origem_m: novo.origem_m,
+            eixo_x: novo.eixo_x,
+            eixo_y: novo.eixo_y,
+            distribuicao: novo.distribuicao,
+            cobrimento_cm: novo.cobrimento_cm,
+        };
+        conjunto.validar()?;
+        conjunto.eixo()?;
+        let chave = conjunto.chave();
+        let pos = match self.conjuntos.iter().find(|c| c.chave() == chave) {
+            Some(existente) => existente.pos,
+            None => {
+                let maior_lista = lista.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+                let maior_conjunto = self.conjuntos.iter().map(|c| c.pos).max().unwrap_or(0);
+                self.maior_pos
+                    .max(maior_lista)
+                    .max(maior_conjunto)
+                    .checked_add(1)
+                    .ok_or(ErroConjunto::ValorInvalido)?
+            }
+        };
+        self.maior_pos = self.maior_pos.max(pos);
+        self.maior_id = id;
+        self.conjuntos.push(ConjuntoModelado { pos, ..conjunto });
+        Ok((id, pos))
+    }
+
+    /// Remove o conjunto `id`. `true` se existia. `maior_pos` e `maior_id` não mudam.
+    pub fn remover(&mut self, id: u32) -> bool {
+        let antes = self.conjuntos.len();
+        self.conjuntos.retain(|c| c.id != id);
+        self.conjuntos.len() < antes
+    }
+
+    /// Piso para a numeração da lista: `maior_pos`.
+    pub const fn piso(&self) -> u32 {
+        self.maior_pos
+    }
+
+    /// Lista completa (regra 6): cópia das posições da lista mais uma posição por N dos conjuntos,
+    /// em ordem crescente de N.
+    ///
+    /// # Errors
+    /// `PosicaoRepetida` se um N de conjunto já existe na lista; `Formato` ou `ValorInvalido` de
+    /// algum conjunto.
+    pub fn compor(
+        &self,
+        lista: &ListaDeFerros,
+        passo_rad: f64,
+    ) -> Result<ListaDeFerros, ErroConjunto> {
+        let existentes: BTreeSet<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        let mut ordenados: Vec<&ConjuntoModelado> = self.conjuntos.iter().collect();
+        ordenados.sort_by_key(|c| c.id);
+        let mut grupos: BTreeMap<u32, Vec<&ConjuntoModelado>> = BTreeMap::new();
+        for c in ordenados {
+            grupos.entry(c.pos).or_default().push(c);
+        }
+        let mut posicoes = lista.posicoes.clone();
+        let mut avisos = lista.avisos.clone();
+        for (n, grupo) in &grupos {
+            if existentes.contains(n) {
+                return Err(ErroConjunto::PosicaoRepetida(*n));
+            }
+            let Some(primeiro) = grupo.first() else {
+                continue;
+            };
+            let c_unt = primeiro.c_unt_cm()?;
+            let mut eixos = Vec::new();
+            let mut conjuntos = Vec::new();
+            let mut quantidade: u32 = 0;
+            for c in grupo {
+                eixos.extend(c.eixos_m(passo_rad)?);
+                conjuntos.push(c.distribuicao.n);
+                quantidade = quantidade.saturating_add(c.distribuicao.n);
+            }
+            if excede_comprimento_padrao(c_unt) {
+                avisos.push(format!("Barra com comprimento > 12 m ({c_unt} cm)"));
+            }
+            posicoes.push(PosicaoLista {
+                pos: *n,
+                aco: primeiro.aco,
+                bitola: primeiro.bitola,
+                quantidade,
+                c_unt_cm: c_unt,
+                formato: primeiro.formato().to_owned(),
+                parametros_cm: primeiro.parametros_cm(),
+                avulsa: false,
+                ajustada: false,
+                quant_modelo: None,
+                c_unt_modelo_cm: None,
+                bitola_modelo: None,
+                eixos,
+                conjuntos,
+            });
+        }
+        posicoes.sort_by_key(|p| p.pos);
+        Ok(ListaDeFerros { posicoes, avisos })
+    }
+
+    /// Linhas do registro: a 1ª é `H|maior_pos|maior_id`; depois uma `J|…` por conjunto.
+    pub fn para_linhas(&self) -> Vec<String> {
+        let mut linhas = vec![format!("H|{}|{}", self.maior_pos, self.maior_id)];
+        linhas.extend(self.conjuntos.iter().map(ConjuntoModelado::para_linha));
+        linhas
+    }
+
+    /// Lê as linhas. Sem linhas = registro vazio. Linha em branco é ignorada. A 1ª linha tem de
+    /// ser `H|`. `maior_pos` e `maior_id` lidos sobem para o maior dos conjuntos, se for o caso.
+    ///
+    /// # Errors
+    /// `LinhaInvalida` para linha que não se lê, ou para dois conjuntos com o mesmo N e chaves
+    /// diferentes; `IdRepetido` para dois conjuntos com o mesmo id.
+    pub fn de_linhas(linhas: &[String]) -> Result<Self, ErroConjunto> {
+        // Cada linha é aparada (tira `\r` do fim de CRLF e espaços das pontas) antes de ler.
+        let mut uteis = linhas.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
+        let Some(cabecalho) = uteis.next() else {
+            return Ok(Self::default());
+        };
+        let partes: Vec<&str> = cabecalho.split('|').collect();
+        let (maior_pos, maior_id): (u32, u32) = match partes.as_slice() {
+            ["H", pos, id] => (ler(pos)?, ler(id)?),
+            _ => return Err(ErroConjunto::LinhaInvalida),
+        };
+        let mut conjuntos = Vec::new();
+        for linha in uteis {
+            conjuntos.push(ConjuntoModelado::de_linha(linha)?);
+        }
+        conjuntos.sort_by_key(|c| c.id);
+        for par in conjuntos.windows(2) {
+            if let [a, b] = par
+                && a.id == b.id
+            {
+                return Err(ErroConjunto::IdRepetido(a.id));
+            }
+        }
+        // Dois conjuntos com o mesmo N têm de ter a mesma chave (revisão M4): senão o `compor`
+        // fundiria formatos diferentes numa só posição.
+        let mut chaves: BTreeMap<u32, ChaveModelado> = BTreeMap::new();
+        for c in &conjuntos {
+            let chave = c.chave();
+            let guardada = chaves.entry(c.pos).or_insert_with(|| chave.clone());
+            if *guardada != chave {
+                return Err(ErroConjunto::LinhaInvalida);
+            }
+        }
+        let maior_pos = conjuntos.iter().map(|c| c.pos).fold(maior_pos, u32::max);
+        let maior_id = conjuntos.iter().map(|c| c.id).fold(maior_id, u32::max);
+        Ok(Self {
+            conjuntos,
+            maior_pos,
+            maior_id,
+        })
+    }
+}
+
+/// Vetor 3D a partir do vetor de três números.
+fn vetor(a: [f64; 3]) -> Vetor3 {
+    let [x, y, z] = a;
+    Vetor3::novo(x, y, z)
+}
+
+/// `a·p + b·q`, componente a componente.
+fn combina(a: f64, p: [f64; 3], b: f64, q: [f64; 3]) -> [f64; 3] {
+    let [p0, p1, p2] = p;
+    let [q0, q1, q2] = q;
+    [a * p0 + b * q0, a * p1 + b * q1, a * p2 + b * q2]
+}
+
+/// Soma de dois vetores de três números.
+fn soma(p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+    let [p0, p1, p2] = p;
+    let [q0, q1, q2] = q;
+    [p0 + q0, p1 + q1, p2 + q2]
+}
+
+/// Vetor de três números multiplicado por `k`.
+fn escala(k: f64, p: [f64; 3]) -> [f64; 3] {
+    let [p0, p1, p2] = p;
+    [k * p0, k * p1, k * p2]
+}
+
+/// Gancho, se houver, com desvio e ponta finitos.
+fn gancho_finito(g: Option<Gancho>) -> bool {
+    g.is_none_or(|g| g.desvio_rad.is_finite() && g.ponta_cm.is_finite())
+}
+
+/// Ângulo de 90° em centésimos de grau (9000), a régua exata do nome do formato (regra D1).
+const NOVENTA_GRAUS_CENTESIMOS: u64 = 9000;
+
+/// Valores inteiros de uma receita: a base comum do nome do formato e da chave (regra D1), para que
+/// os dois nunca discordem. Cotas e pontas dos ganchos em décimos de mm; desvios e ângulos dos
+/// ganchos em centésimos de grau, já multiplicados pelo `sinal` dado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Inteiros {
+    cotas: Vec<i64>,
+    desvios: Vec<i64>,
+    gancho_inicio: Option<(i64, i64)>,
+    gancho_fim: Option<(i64, i64)>,
+}
+
+impl Inteiros {
+    /// Valores inteiros da receita, com o `sinal` (+1 ou −1) aplicado aos ângulos.
+    fn de(r: &Receita, sinal: f64) -> Self {
+        Self {
+            cotas: r.cotas_cm.iter().map(|c| decimos_mm(*c)).collect(),
+            desvios: r
+                .desvios_rad
+                .iter()
+                .map(|d| centesimos_grau(sinal * d))
+                .collect(),
+            gancho_inicio: r.gancho_inicio.map(|g| {
+                (
+                    centesimos_grau(sinal * g.desvio_rad),
+                    decimos_mm(g.ponta_cm),
+                )
+            }),
+            gancho_fim: r.gancho_fim.map(|g| {
+                (
+                    centesimos_grau(sinal * g.desvio_rad),
+                    decimos_mm(g.ponta_cm),
+                )
+            }),
+        }
+    }
+}
+
+/// Sinal da chave: −1 quando o primeiro desvio de [gancho de início, cantos, gancho de fim] é
+/// negativo (então os ângulos da chave são espelhados e ganchos espelhados viram a mesma posição).
+fn sinal_da_chave(r: &Receita) -> f64 {
+    let primeiro = r
+        .gancho_inicio
+        .map(|g| g.desvio_rad)
+        .or_else(|| r.desvios_rad.first().copied())
+        .or_else(|| r.gancho_fim.map(|g| g.desvio_rad));
+    if primeiro.is_some_and(|d| d < 0.0) {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// `true` se há `n` desvios, todos de 90° (módulo de 9000 centésimos de grau) e de mesmo sinal.
+fn cantos_retos(desvios: &[i64], n: usize) -> bool {
+    let mesmo_sinal = desvios
+        .first()
+        .is_some_and(|p| desvios.iter().all(|d| d.signum() == p.signum()));
+    desvios.len() == n
+        && desvios
+            .iter()
+            .all(|d| d.unsigned_abs() == NOVENTA_GRAUS_CENTESIMOS)
+        && (n == 1 || mesmo_sinal)
+}
+
+/// Estribo: quatro cotas, três desvios de 90° de mesmo sinal, gancho nas duas pontas e as cotas
+/// opostas iguais (`cotas[2] = cotas[0]` e `cotas[3] = cotas[1]` em décimos de mm).
+fn estribo_ok(i: &Inteiros) -> bool {
+    if i.gancho_inicio.is_none() || i.gancho_fim.is_none() {
+        return false;
+    }
+    let fechado = match i.cotas.as_slice() {
+        [a0, b0, a1, b1] => a0 == a1 && b0 == b1,
+        _ => false,
+    };
+    fechado && cantos_retos(&i.desvios, 3)
+}
+
+/// Cota em cm arredondada ao inteiro mais próximo.
+fn arredonda_cm(cm: f64) -> i32 {
+    cm.round() as i32
+}
+
+/// Letra da cota de índice `i`, a partir de `A`.
+fn letra(i: usize) -> char {
+    let deslocado = u32::try_from(i).unwrap_or(0);
+    char::from_u32(u32::from('A') + deslocado).unwrap_or('?')
+}
+
+/// Cota em décimos de milímetro (1 cm = 100 décimos).
+fn decimos_mm(cm: f64) -> i64 {
+    (cm * 100.0).round() as i64
+}
+
+/// Ângulo em centésimos de grau.
+fn centesimos_grau(rad: f64) -> i64 {
+    (rad.to_degrees() * 100.0).round() as i64
+}
+
+/// Lista de números separada por `;`, com a precisão de ida e volta do `Display` do Rust.
+fn junta(valores: &[f64]) -> String {
+    valores
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Texto de um gancho: `-` quando não há, senão `desvio;ponta`.
+fn texto_gancho(g: Option<Gancho>) -> String {
+    match g {
+        None => "-".to_owned(),
+        Some(g) => format!("{};{}", g.desvio_rad, g.ponta_cm),
+    }
+}
+
+/// Lê um campo com `FromStr`; erro vira `LinhaInvalida`.
+fn ler<T: FromStr>(texto: &str) -> Result<T, ErroConjunto> {
+    texto.parse::<T>().map_err(|_| ErroConjunto::LinhaInvalida)
+}
+
+/// Lê números separados por `;`.
+fn numeros(texto: &str) -> Result<Vec<f64>, ErroConjunto> {
+    texto.split(';').map(ler::<f64>).collect()
+}
+
+/// Lê três números separados por `;`.
+fn ler_vetor3(texto: &str) -> Result<[f64; 3], ErroConjunto> {
+    let valores = numeros(texto)?;
+    match valores.as_slice() {
+        [x, y, z] => Ok([*x, *y, *z]),
+        _ => Err(ErroConjunto::LinhaInvalida),
+    }
+}
+
+/// Lê um gancho: `-` ou `desvio;ponta`.
+fn ler_gancho(texto: &str) -> Result<Option<Gancho>, ErroConjunto> {
+    if texto == "-" {
+        return Ok(None);
+    }
+    let valores = numeros(texto)?;
+    match valores.as_slice() {
+        [desvio, ponta] => Ok(Some(Gancho {
+            desvio_rad: *desvio,
+            ponta_cm: *ponta,
+        })),
+        _ => Err(ErroConjunto::LinhaInvalida),
+    }
+}
+
+/// Lê o aço pelo nome exato.
+fn ler_aco(texto: &str) -> Result<Aco, ErroConjunto> {
+    match texto {
+        "CA-50" => Ok(Aco::CA50),
+        "CA-60" => Ok(Aco::CA60),
+        _ => Err(ErroConjunto::LinhaInvalida),
+    }
+}
+
+/// Lê o uso: `B` (barra) ou `E` (estribo).
+fn ler_uso(texto: &str) -> Result<UsoDobra, ErroConjunto> {
+    match texto {
+        "B" => Ok(UsoDobra::Barra),
+        "E" => Ok(UsoDobra::Estribo),
+        _ => Err(ErroConjunto::LinhaInvalida),
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    use civil_base::{Ponto2, Vetor2};
+
+    use super::*;
+    use crate::encosto::{PedidoEncosto, Ponta, encostar};
+
+    /// Tolerância dos números do protótipo (1e-6 m, como no briefing).
+    const TOL: f64 = 1e-6;
+
+    fn perto(a: f64, b: f64) -> bool {
+        (a - b).abs() <= TOL
+    }
+
+    /// Tolerância da faixa do referencial (±1e-9, como no briefing).
+    fn perto_fino_ponto(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= 1e-9)
+    }
+
+    fn perto_ponto(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| perto(*x, *y))
+    }
+
+    /// Conjunto mínimo para testes de chave e de texto (a pose não entra na chave).
+    fn modelo(receita: Receita, bitola: Bitola, uso: UsoDobra) -> ConjuntoModelado {
+        ConjuntoModelado {
+            id: 1,
+            pos: 1,
+            aco: Aco::CA50,
+            bitola,
+            uso,
+            receita,
+            origem_m: [0.0, 0.0, 0.0],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao::unica(),
+            cobrimento_cm: 0.0,
+        }
+    }
+
+    /// U de 56 × 20 × 56 com os desvios dados (nos dois cantos).
+    fn receita_u(desvio: f64) -> Receita {
+        Receita {
+            desvios_rad: vec![desvio, desvio],
+            ..Receita::u(56.0, 20.0, 56.0)
+        }
+    }
+
+    /// Dados de um U de Ø12,5 CA-50, uso barra, origem do protótipo C1.
+    fn novo_u(desvio: f64, n: u32) -> NovoConjunto {
+        NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            uso: UsoDobra::Barra,
+            receita: receita_u(desvio),
+            origem_m: [650003.39, 7000000.05625, 102.5],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao {
+                inicio_cm: 5.625,
+                passo_cm: 14.4375,
+                n,
+            },
+            cobrimento_cm: 5.0,
+        }
+    }
+
+    /// Reta de 250 cm, Ø12,5 CA-50, uma barra.
+    fn novo_reta(n: u32) -> NovoConjunto {
+        NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            uso: UsoDobra::Barra,
+            receita: Receita::reta(250.0),
+            origem_m: [650000.0, 7000000.0, 102.5],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao {
+                inicio_cm: 0.0,
+                passo_cm: 0.0,
+                n,
+            },
+            cobrimento_cm: 0.0,
+        }
+    }
+
+    /// Estribo 34 × 54, Ø10 CA-50, ganchos de 135° com ponta de 5 cm.
+    fn novo_estribo(origem: [f64; 3], n: u32) -> NovoConjunto {
+        NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            uso: UsoDobra::Estribo,
+            receita: Receita::estribo(
+                34.0,
+                54.0,
+                Gancho {
+                    desvio_rad: 0.75 * PI,
+                    ponta_cm: 5.0,
+                },
+            ),
+            origem_m: origem,
+            eixo_x: [0.0, 1.0, 0.0],
+            eixo_y: [0.0, 0.0, 1.0],
+            distribuicao: Distribuicao {
+                inicio_cm: 3.5,
+                passo_cm: 243.0 / 11.0,
+                n,
+            },
+            cobrimento_cm: 3.0,
+        }
+    }
+
+    fn posicao(pos: u32) -> PosicaoLista {
+        PosicaoLista {
+            pos,
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            quantidade: 1,
+            c_unt_cm: 100,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 100)],
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+            eixos: Vec::new(),
+            conjuntos: Vec::new(),
+        }
+    }
+
+    fn lista_com(posicoes: &[u32]) -> ListaDeFerros {
+        ListaDeFerros {
+            posicoes: posicoes.iter().map(|p| posicao(*p)).collect(),
+            avisos: Vec::new(),
+        }
+    }
+
+    /// Troca o campo `idx` (0 = `J`) de uma linha `J|…`.
+    fn trocar(linha: &str, idx: usize, novo: &str) -> String {
+        let mut campos: Vec<String> = linha.split('|').map(str::to_owned).collect();
+        if let Some(c) = campos.get_mut(idx) {
+            *c = novo.to_owned();
+        }
+        campos.join("|")
+    }
+
+    #[test]
+    fn c1_u_de_12_5_confere_com_o_prototipo() {
+        let c = ConjuntoModelado {
+            id: 1,
+            pos: 3,
+            aco: Aco::CA50,
+            bitola: Bitola::D12_5,
+            uso: UsoDobra::Barra,
+            receita: Receita::u(56.0, 20.0, 56.0),
+            origem_m: [650003.39, 7000000.05625, 102.5],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao {
+                inicio_cm: 5.625,
+                passo_cm: 14.4375,
+                n: 21,
+            },
+            cobrimento_cm: 5.0,
+        };
+        assert_eq!(c.validar(), Ok(()));
+        let barras = c.eixos_m(PI / 18.0).expect("eixos de C1");
+        assert_eq!(barras.len(), 21);
+        assert!(barras.iter().all(|b| b.len() == 22));
+        let b0 = barras.first().expect("barra 0");
+        let b20 = barras.last().expect("barra 20");
+        assert!(perto_ponto(
+            *b0.first().expect("1º ponto"),
+            [650003.39, 7000000.05625, 102.55625]
+        ));
+        assert!(perto_ponto(
+            *b0.last().expect("último ponto"),
+            [650003.39, 7000000.24375, 102.55625]
+        ));
+        assert!(perto(b20.first().expect("1º ponto")[2], 105.44375));
+        assert!(perto(b20.last().expect("último ponto")[2], 105.44375));
+        // Valor medido 126,280972450961727 cm. Conta: retos 51,625 + 11,25 + 51,625 = 114,5 cm,
+        // mais dois cantos de 90° com raio de eixo 3,75 cm: 2 · (π/2) · 3,75 = 3,75·π cm.
+        let comprimento = c.eixo().expect("eixo").comprimento_cm;
+        assert!(perto(comprimento, 126.28097245096173));
+        assert_eq!(c.c_unt_cm(), Ok(126));
+        assert_eq!(c.formato(), "U");
+    }
+
+    #[test]
+    fn c2_estribo_confere_com_o_prototipo() {
+        let c = modelo(
+            Receita::estribo(
+                34.0,
+                54.0,
+                Gancho {
+                    desvio_rad: 0.75 * PI,
+                    ponta_cm: 5.0,
+                },
+            ),
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        let c = ConjuntoModelado {
+            origem_m: [10.0, 20.03, 5.035],
+            eixo_x: [0.0, 1.0, 0.0],
+            eixo_y: [0.0, 0.0, 1.0],
+            distribuicao: Distribuicao {
+                inicio_cm: 3.5,
+                passo_cm: 243.0 / 11.0,
+                n: 12,
+            },
+            cobrimento_cm: 3.0,
+            ..c
+        };
+        assert_eq!(c.validar(), Ok(()));
+        let barras = c.eixos_m(PI / 18.0).expect("eixos de C2");
+        assert_eq!(barras.len(), 12);
+        assert!(barras.iter().all(|b| b.len() == 62));
+        let b0 = barras.first().expect("barra 0");
+        let b11 = barras.last().expect("barra 11");
+        // Valores medidos com todas as casas. Contas, em relação à origem (10; 20,03; 5,035):
+        // 1º ponto, y = 0,01·(2,5 + 1,5√2) e z = 0,01·(2 + 3,5√2); último, y = 0,01·(2,5 + 3,5√2)
+        // e z = 0,01·(2 + 1,5√2). Conferido: as diferenças batem com as medidas até 1e-15.
+        assert!(perto_ponto(
+            *b0.first().expect("1º ponto"),
+            [10.035, 20.076_213_203_435_596, 5.104_497_474_683_058]
+        ));
+        assert!(perto_ponto(
+            *b0.last().expect("último ponto"),
+            [10.035, 20.10449747468306, 5.076213203435596]
+        ));
+        assert!(perto(b11.first().expect("1º ponto")[0], 12.465));
+        assert!(perto(b11.last().expect("último ponto")[0], 12.465));
+        // Valor medido 184,849555921538752 cm. Conta: retos 156 cm, mais 3 cantos de 90° (raio 2 cm:
+        // 3π), mais 2 ganchos de 135° (raio 2 cm, 3π/4 cada: 3π), mais 2 pontas de 5 cm: 156 + 6π + 10.
+        assert!(perto(
+            c.eixo().expect("eixo").comprimento_cm,
+            184.84955592153875
+        ));
+        assert_eq!(c.c_unt_cm(), Ok(185));
+        assert_eq!(c.formato(), "Estribo");
+        assert_eq!(c.parametros_cm(), vec![('A', 34), ('B', 54), ('C', 5)]);
+    }
+
+    #[test]
+    fn referencial_do_caso_e09_da_3a1() {
+        // Encosto E09 da 3A1: U na ponta direita da parede 400 × 30, pernas 56, cobrimento 5, Ø12,5.
+        let parede = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(400.0, 0.0),
+            Ponto2::novo(400.0, 30.0),
+            Ponto2::novo(0.0, 30.0),
+        ];
+        let pedido = crate::encosto::PedidoEncosto {
+            primeiro: 0,
+            n_lados: 3,
+            inverter: false,
+            cobrimento_cm: 5.0,
+            diametro_cm: 1.25,
+            raio_eixo_cm: 3.75,
+            ponta_inicio: crate::encosto::Ponta::Cota(56.0),
+            ponta_fim: crate::encosto::Ponta::Cota(56.0),
+            gancho_inicio: None,
+            gancho_fim: None,
+        };
+        let enc = crate::encosto::encostar(&parede, &pedido).expect("E09");
+        let (origem, ex, ey) = referencial_do_encosto(
+            &enc,
+            [650000.0, 7000000.0, 102.5],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+        assert!(perto_fino_ponto(origem, [650003.39, 7000000.05625, 102.5]));
+        assert!(perto_fino_ponto(ex, [1.0, 0.0, 0.0]));
+        assert!(perto_fino_ponto(ey, [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn referencial_com_direcao_inclinada_e_plano_girado() {
+        // Só origem e direção importam: G = (10; 20) cm, d = (0,6; 0,8).
+        let enc = Encosto {
+            receita: Receita::reta(1.0),
+            origem: Ponto2::novo(10.0, 20.0),
+            direcao: Vetor2::novo(0.6, 0.8),
+            dentro_a_esquerda: true,
+        };
+        let (origem, ex, ey) =
+            referencial_do_encosto(&enc, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(perto_fino_ponto(origem, [0.1, 0.2, 0.0]));
+        assert!(perto_fino_ponto(ex, [0.6, 0.8, 0.0]));
+        assert!(perto_fino_ponto(ey, [-0.8, 0.6, 0.0]));
+        // Plano girado: u = (0;1;0), v = (0;0;1), origem 3D (5; 5; 5).
+        let (origem2, ex2, ey2) =
+            referencial_do_encosto(&enc, [5.0, 5.0, 5.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(perto_fino_ponto(origem2, [5.0, 5.1, 5.2]));
+        assert!(perto_fino_ponto(ex2, [0.0, 0.6, 0.8]));
+        assert!(perto_fino_ponto(ey2, [0.0, -0.8, 0.6]));
+    }
+
+    #[test]
+    fn formato_e_parametros_por_contagem_de_cotas() {
+        let reta = modelo(Receita::reta(250.0), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(reta.formato(), "Reta");
+        assert_eq!(reta.parametros_cm(), vec![('A', 250)]);
+
+        let l = modelo(Receita::l(100.0, 20.0), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(l.formato(), "L");
+        assert_eq!(l.parametros_cm(), vec![('A', 100), ('B', 20)]);
+
+        let u = modelo(Receita::u(56.0, 20.0, 56.0), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(u.formato(), "U");
+        assert_eq!(u.parametros_cm(), vec![('A', 56), ('B', 20), ('C', 56)]);
+
+        let livre = modelo(
+            Receita {
+                cotas_cm: vec![30.0, 40.0, 50.0, 60.0],
+                desvios_rad: vec![FRAC_PI_2, FRAC_PI_2, FRAC_PI_2],
+                gancho_inicio: None,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(livre.formato(), "Livre");
+        assert_eq!(
+            livre.parametros_cm(),
+            vec![('A', 30), ('B', 40), ('C', 50), ('D', 60)]
+        );
+    }
+
+    #[test]
+    fn formato_quatro_cotas_com_um_gancho_ou_desvios_mistos_e_livre() {
+        let gancho = Some(Gancho {
+            desvio_rad: 0.75 * PI,
+            ponta_cm: 5.0,
+        });
+        let so_um_gancho = modelo(
+            Receita {
+                cotas_cm: vec![34.0, 54.0, 34.0, 54.0],
+                desvios_rad: vec![FRAC_PI_2, FRAC_PI_2, FRAC_PI_2],
+                gancho_inicio: gancho,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        assert_eq!(so_um_gancho.formato(), "Livre");
+        let mistos = modelo(
+            Receita {
+                cotas_cm: vec![34.0, 54.0, 34.0, 54.0],
+                desvios_rad: vec![FRAC_PI_2, -FRAC_PI_2, FRAC_PI_2],
+                gancho_inicio: gancho,
+                gancho_fim: gancho,
+            },
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        assert_eq!(mistos.formato(), "Livre");
+    }
+
+    #[test]
+    fn parametros_arredondam_ao_cm_mais_proximo() {
+        let c = modelo(Receita::l(56.4, 56.6), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(c.parametros_cm(), vec![('A', 56), ('B', 57)]);
+    }
+
+    #[test]
+    fn chave_ignora_o_sinal_dos_desvios_em_u() {
+        let mais = modelo(receita_u(FRAC_PI_2), Bitola::D12_5, UsoDobra::Barra);
+        let menos = modelo(receita_u(-FRAC_PI_2), Bitola::D12_5, UsoDobra::Barra);
+        assert_eq!(mais.chave(), menos.chave());
+    }
+
+    #[test]
+    fn chave_distingue_ordem_de_lados_bitola_uso_e_cotas() {
+        let l1 = modelo(Receita::l(100.0, 20.0), Bitola::D10, UsoDobra::Barra);
+        let l2 = modelo(Receita::l(20.0, 100.0), Bitola::D10, UsoDobra::Barra);
+        assert_ne!(l1.chave(), l2.chave());
+
+        let d10 = modelo(Receita::l(100.0, 20.0), Bitola::D10, UsoDobra::Barra);
+        let d125 = modelo(Receita::l(100.0, 20.0), Bitola::D12_5, UsoDobra::Barra);
+        assert_ne!(d10.chave(), d125.chave());
+
+        let barra = modelo(Receita::reta(250.0), Bitola::D10, UsoDobra::Barra);
+        let estribo = modelo(Receita::reta(250.0), Bitola::D10, UsoDobra::Estribo);
+        assert_ne!(barra.chave(), estribo.chave());
+
+        let cota56 = modelo(Receita::reta(56.0), Bitola::D10, UsoDobra::Barra);
+        let cota5602 = modelo(Receita::reta(56.02), Bitola::D10, UsoDobra::Barra);
+        assert_ne!(cota56.chave(), cota5602.chave());
+    }
+
+    #[test]
+    fn chave_arredonda_cotas_em_decimos_de_mm() {
+        let cota56 = modelo(Receita::reta(56.0), Bitola::D10, UsoDobra::Barra);
+        let cota56004 = modelo(Receita::reta(56.004), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(cota56.chave(), cota56004.chave());
+        let cota56006 = modelo(Receita::reta(56.006), Bitola::D10, UsoDobra::Barra);
+        assert_ne!(cota56.chave(), cota56006.chave());
+    }
+
+    #[test]
+    fn numeracao_de_insercao_e_remocao() {
+        let lista = lista_com(&[1, 2, 3, 4, 5]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, novo_u(FRAC_PI_2, 21)), Ok((1, 6)));
+        assert_eq!(reg.piso(), 6);
+        // Espelhado: mesma chave, mesmo N.
+        let espelho = NovoConjunto {
+            receita: Receita {
+                desvios_rad: vec![-FRAC_PI_2, -FRAC_PI_2],
+                ..Receita::u(56.0, 20.0, 56.0)
+            },
+            ..novo_u(FRAC_PI_2, 21)
+        };
+        assert_eq!(reg.inserir(&lista, espelho), Ok((2, 6)));
+        let l = NovoConjunto {
+            receita: Receita::l(100.0, 20.0),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(reg.inserir(&lista, l), Ok((3, 7)));
+        assert!(reg.remover(3));
+        assert!(!reg.remover(3));
+        assert_eq!(reg.inserir(&lista, novo_reta(1)), Ok((4, 8)));
+        assert_eq!(reg.maior_pos, 8);
+        assert_eq!(reg.maior_id, 4);
+    }
+
+    #[test]
+    fn numeracao_com_registro_e_lista_vazios() {
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.inserir(&ListaDeFerros::default(), novo_u(FRAC_PI_2, 1)),
+            Ok((1, 1))
+        );
+    }
+
+    #[test]
+    fn compor_junta_posicoes_e_conjuntos_em_ordem() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, novo_u(FRAC_PI_2, 21)), Ok((1, 3)));
+        assert_eq!(reg.inserir(&lista, novo_u(FRAC_PI_2, 5)), Ok((2, 3)));
+        assert_eq!(reg.inserir(&lista, novo_reta(1)), Ok((3, 4)));
+        let composta = reg.compor(&lista, PI / 18.0).expect("composição");
+        let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(posicoes, vec![1, 2, 3, 4]);
+        let n3 = composta.posicoes.get(2).expect("N3");
+        assert_eq!(n3.quantidade, 26);
+        assert_eq!(n3.conjuntos, vec![21, 5]);
+        assert_eq!(n3.eixos.len(), 26);
+        assert_eq!(n3.formato, "U");
+        assert_eq!(n3.c_unt_cm, 126);
+        assert_eq!(lista.posicoes.len(), 2);
+    }
+
+    #[test]
+    fn compor_com_n_repetido_da_erro() {
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.inserir(&lista_com(&[1, 2]), novo_u(FRAC_PI_2, 1)),
+            Ok((1, 3))
+        );
+        assert_eq!(
+            reg.compor(&lista_com(&[1, 2, 3]), PI / 18.0),
+            Err(ErroConjunto::PosicaoRepetida(3))
+        );
+    }
+
+    #[test]
+    fn compor_avisa_barra_de_mais_de_12_m() {
+        let mut reg = RegistroConjuntos::default();
+        let vazia = ListaDeFerros::default();
+        let reta = NovoConjunto {
+            receita: Receita::reta(1250.0),
+            ..novo_reta(1)
+        };
+        assert_eq!(reg.inserir(&vazia, reta), Ok((1, 1)));
+        let composta = reg.compor(&vazia, PI / 18.0).expect("composição");
+        assert_eq!(
+            composta.avisos,
+            vec!["Barra com comprimento > 12 m (1250 cm)".to_owned()]
+        );
+    }
+
+    #[test]
+    fn compor_nao_avisa_barra_de_exatos_12_m() {
+        let mut reg = RegistroConjuntos::default();
+        let vazia = ListaDeFerros::default();
+        let reta = NovoConjunto {
+            receita: Receita::reta(1200.0),
+            ..novo_reta(1)
+        };
+        assert_eq!(reg.inserir(&vazia, reta), Ok((1, 1)));
+        let composta = reg.compor(&vazia, PI / 18.0).expect("composição");
+        assert!(composta.avisos.is_empty());
+    }
+
+    #[test]
+    fn linhas_fazem_ida_e_volta_exata() {
+        let lista = lista_com(&[5]);
+        let mut reg = RegistroConjuntos::default();
+        assert!(reg.inserir(&lista, novo_u(FRAC_PI_2, 21)).is_ok());
+        let estribo = novo_estribo([0.1 + 0.2, 1.0 / 3.0, 5.035], 12);
+        assert!(reg.inserir(&lista, estribo).is_ok());
+        let reta = NovoConjunto {
+            origem_m: [1.0 / 3.0, 0.1 + 0.2, 0.0],
+            ..novo_reta(1)
+        };
+        assert!(reg.inserir(&lista, reta).is_ok());
+        let extra = NovoConjunto {
+            receita: Receita::reta(300.0),
+            ..novo_reta(1)
+        };
+        let (id_extra, _) = reg.inserir(&lista, extra).expect("extra");
+        assert!(reg.remover(id_extra));
+        assert_eq!(reg.conjuntos.len(), 3);
+        let linhas = reg.para_linhas();
+        assert_eq!(RegistroConjuntos::de_linhas(&linhas), Ok(reg));
+    }
+
+    #[test]
+    fn linhas_vazias_e_em_branco() {
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&[]),
+            Ok(RegistroConjuntos::default())
+        );
+        let so_cabecalho = vec!["H|4|2".to_owned(), "   ".to_owned()];
+        let lido = RegistroConjuntos::de_linhas(&so_cabecalho).expect("cabeçalho");
+        assert_eq!(lido.maior_pos, 4);
+        assert_eq!(lido.maior_id, 2);
+        assert!(lido.conjuntos.is_empty());
+    }
+
+    #[test]
+    fn linhas_invalidas_viram_erro() {
+        let mut reg = RegistroConjuntos::default();
+        assert!(reg.inserir(&lista_com(&[]), novo_u(FRAC_PI_2, 21)).is_ok());
+        let linhas = reg.para_linhas();
+        let cabecalho = linhas.first().expect("cabeçalho").clone();
+        let j = linhas.get(1).expect("linha J").clone();
+        let caso = |nova: &str| -> Result<RegistroConjuntos, ErroConjunto> {
+            RegistroConjuntos::de_linhas(&[cabecalho.clone(), nova.to_owned()])
+        };
+        // Campo a menos.
+        let sem_ultimo = j
+            .rsplit_once('|')
+            .map(|(a, _)| a.to_owned())
+            .expect("campo");
+        assert_eq!(caso(&sem_ultimo), Err(ErroConjunto::LinhaInvalida));
+        // Aço fora da lista.
+        assert_eq!(
+            caso(&trocar(&j, 3, "CA-70")),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+        // Bitola 11 mm não existe.
+        assert_eq!(caso(&trocar(&j, 4, "11")), Err(ErroConjunto::LinhaInvalida));
+        // Uso desconhecido.
+        assert_eq!(caso(&trocar(&j, 5, "X")), Err(ErroConjunto::LinhaInvalida));
+        // n = 0.
+        assert_eq!(caso(&trocar(&j, 15, "0")), Err(ErroConjunto::LinhaInvalida));
+        // eixo_x não unitário.
+        assert_eq!(
+            caso(&trocar(&j, 11, "2;0;0")),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+        // Primeira linha que não é H.
+        assert_eq!(
+            RegistroConjuntos::de_linhas(std::slice::from_ref(&j)),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+        // Dois conjuntos com o mesmo id.
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&[cabecalho.clone(), j.clone(), j.clone()]),
+            Err(ErroConjunto::IdRepetido(1))
+        );
+    }
+
+    #[test]
+    fn invalidos_na_insercao() {
+        let lista = lista_com(&[]);
+        let mut reg = RegistroConjuntos::default();
+        let sem_barras = NovoConjunto {
+            distribuicao: Distribuicao {
+                inicio_cm: 5.625,
+                passo_cm: 14.4375,
+                n: 0,
+            },
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(
+            reg.inserir(&lista, sem_barras),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let passo_negativo = NovoConjunto {
+            distribuicao: Distribuicao {
+                inicio_cm: 5.625,
+                passo_cm: -1.0,
+                n: 2,
+            },
+            ..novo_u(FRAC_PI_2, 2)
+        };
+        assert_eq!(
+            reg.inserir(&lista, passo_negativo),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let nao_perpendicular = NovoConjunto {
+            eixo_y: [0.6, 0.8, 0.0],
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(
+            reg.inserir(&lista, nao_perpendicular),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let origem_nan = NovoConjunto {
+            origem_m: [f64::NAN, 0.0, 0.0],
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(
+            reg.inserir(&lista, origem_nan),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let sem_pino = NovoConjunto {
+            aco: Aco::CA60,
+            uso: UsoDobra::Estribo,
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(
+            reg.inserir(&lista, sem_pino),
+            Err(ErroConjunto::Formato(ErroFormato::SemPinoNaNorma))
+        );
+        assert!(reg.conjuntos.is_empty());
+        assert_eq!(reg.maior_id, 0);
+    }
+
+    #[test]
+    fn eixos_m_recusa_passo_de_arco_invalido() {
+        let c = modelo(Receita::u(56.0, 20.0, 56.0), Bitola::D12_5, UsoDobra::Barra);
+        assert!(matches!(c.eixos_m(0.0), Err(ErroConjunto::Formato(_))));
+    }
+
+    #[test]
+    fn invalidos_eixo_de_comprimento_menor_que_um() {
+        let mut reg = RegistroConjuntos::default();
+        let curto = NovoConjunto {
+            eixo_x: [0.5, 0.0, 0.0],
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(
+            reg.inserir(&lista_com(&[]), curto),
+            Err(ErroConjunto::ValorInvalido)
+        );
+    }
+
+    #[test]
+    fn c_unt_minimo_de_um_cm() {
+        let c = modelo(Receita::reta(0.4), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(c.c_unt_cm(), Ok(1));
+    }
+
+    #[test]
+    fn chave_do_espelho_com_desvios_de_sinais_mistos_e_igual() {
+        let cotas = vec![30.0, 40.0, 50.0];
+        let direta = modelo(
+            Receita {
+                cotas_cm: cotas.clone(),
+                desvios_rad: vec![FRAC_PI_2, -FRAC_PI_2],
+                gancho_inicio: None,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        let espelho = modelo(
+            Receita {
+                cotas_cm: cotas,
+                desvios_rad: vec![-FRAC_PI_2, FRAC_PI_2],
+                gancho_inicio: None,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(direta.chave(), espelho.chave());
+    }
+
+    #[test]
+    fn de_linha_recusa_primeiro_campo_que_nao_e_j() {
+        let mut reg = RegistroConjuntos::default();
+        assert!(reg.inserir(&lista_com(&[]), novo_u(FRAC_PI_2, 1)).is_ok());
+        let linha = reg.para_linhas().get(1).expect("linha J").clone();
+        assert!(ConjuntoModelado::de_linha(&linha).is_ok());
+        assert_eq!(
+            ConjuntoModelado::de_linha(&trocar(&linha, 0, "H")),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+    }
+
+    #[test]
+    fn compor_usa_o_conjunto_de_menor_id_do_grupo() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let primeiro = NovoConjunto {
+            receita: Receita::reta(56.4995),
+            ..novo_reta(1)
+        };
+        let segundo = NovoConjunto {
+            receita: Receita::reta(56.5005),
+            ..novo_reta(1)
+        };
+        assert_eq!(reg.inserir(&vazia, primeiro), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, segundo), Ok((2, 1)));
+        let composta = reg.compor(&vazia, PI / 18.0).expect("composição");
+        let n1 = composta.posicoes.first().expect("N1");
+        assert_eq!(n1.parametros_cm, vec![('A', 56)]);
+        assert_eq!(n1.c_unt_cm, 56);
+        assert_eq!(n1.quantidade, 2);
+    }
+
+    #[test]
+    fn compor_ordena_por_n_mesmo_com_posicao_da_lista_depois() {
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.inserir(&lista_com(&[1, 2]), novo_u(FRAC_PI_2, 1)),
+            Ok((1, 3))
+        );
+        let composta = reg
+            .compor(&lista_com(&[1, 2, 5]), PI / 18.0)
+            .expect("composição");
+        let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(posicoes, vec![1, 2, 3, 5]);
+    }
+
+    #[test]
+    fn remover_tira_so_o_id_pedido() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 1)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((2, 2)));
+        assert!(reg.remover(1));
+        let ids: Vec<u32> = reg.conjuntos.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![2]);
+        assert_eq!(reg.maior_id, 2);
+        assert_eq!(reg.maior_pos, 2);
+    }
+
+    #[test]
+    fn de_linhas_aceita_linhas_fora_de_ordem() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 1)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((2, 2)));
+        let linhas = reg.para_linhas();
+        let trocadas = vec![linhas[0].clone(), linhas[2].clone(), linhas[1].clone()];
+        assert_eq!(RegistroConjuntos::de_linhas(&trocadas), Ok(reg));
+    }
+
+    /// Gancho de `graus` (em graus, com sinal) e ponta de `ponta_cm`.
+    fn gancho_graus(graus: f64, ponta_cm: f64) -> Option<Gancho> {
+        Some(Gancho {
+            desvio_rad: graus.to_radians(),
+            ponta_cm,
+        })
+    }
+
+    #[test]
+    fn formato_livre_para_z_l_com_gancho_reta_com_ganchos_e_trapezio() {
+        // Regra de 3A2 (revisão I3): o que não tem a forma exata cai em "Livre", sem detalhe.
+        let z = modelo(
+            Receita {
+                cotas_cm: vec![50.0, 20.0, 50.0],
+                desvios_rad: vec![FRAC_PI_2, -FRAC_PI_2],
+                gancho_inicio: None,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(z.formato(), "Livre");
+        assert_eq!(z.parametros_cm(), vec![('A', 50), ('B', 20), ('C', 50)]);
+
+        let l135 = modelo(
+            Receita {
+                cotas_cm: vec![100.0, 20.0],
+                desvios_rad: vec![0.75 * PI],
+                gancho_inicio: None,
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(l135.formato(), "Livre");
+        assert_eq!(l135.parametros_cm(), vec![('A', 100), ('B', 20)]);
+
+        let reta_com_ganchos = modelo(
+            Receita {
+                cotas_cm: vec![390.0],
+                desvios_rad: Vec::new(),
+                gancho_inicio: gancho_graus(90.0, 10.0),
+                gancho_fim: gancho_graus(90.0, 10.0),
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(reta_com_ganchos.formato(), "Livre");
+        assert_eq!(reta_com_ganchos.parametros_cm(), vec![('A', 390)]);
+
+        let trapezio = modelo(
+            Receita {
+                cotas_cm: vec![60.0, 97.0, 50.0, 100.0],
+                desvios_rad: vec![1.0, 1.2, 0.9],
+                gancho_inicio: gancho_graus(90.0, 10.0),
+                gancho_fim: gancho_graus(90.0, 10.0),
+            },
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        assert_eq!(trapezio.formato(), "Livre");
+        assert_eq!(
+            trapezio.parametros_cm(),
+            vec![('A', 60), ('B', 97), ('C', 50), ('D', 100)]
+        );
+    }
+
+    #[test]
+    fn formato_estribo_de_contorno_horario_e_estribo() {
+        // Três desvios de −90° e ganchos negativos (revisão S13): é estribo, como o anti-horário.
+        let horario = modelo(
+            Receita {
+                cotas_cm: vec![34.0, 54.0, 34.0, 54.0],
+                desvios_rad: vec![-FRAC_PI_2; 3],
+                gancho_inicio: gancho_graus(-135.0, 5.0),
+                gancho_fim: gancho_graus(-135.0, 5.0),
+            },
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        assert_eq!(horario.formato(), "Estribo");
+        assert_eq!(
+            horario.parametros_cm(),
+            vec![('A', 34), ('B', 54), ('C', 5)]
+        );
+    }
+
+    #[test]
+    fn formato_estribo_com_cotas_opostas_diferentes_e_livre() {
+        let aberto = modelo(
+            Receita {
+                cotas_cm: vec![34.0, 54.0, 40.0, 54.0],
+                desvios_rad: vec![FRAC_PI_2; 3],
+                gancho_inicio: gancho_graus(135.0, 5.0),
+                gancho_fim: gancho_graus(135.0, 5.0),
+            },
+            Bitola::D10,
+            UsoDobra::Estribo,
+        );
+        assert_eq!(aberto.formato(), "Livre");
+    }
+
+    #[test]
+    fn parametros_do_estribo_tiram_c_do_gancho_de_inicio() {
+        // Revisão S14: C é a ponta do gancho de INÍCIO, mesmo que o de fim tenha outra ponta.
+        let mut receita = Receita::estribo(
+            34.0,
+            54.0,
+            Gancho {
+                desvio_rad: 0.75 * PI,
+                ponta_cm: 5.0,
+            },
+        );
+        receita.gancho_fim = gancho_graus(135.0, 7.0);
+        let c = modelo(receita, Bitola::D10, UsoDobra::Estribo);
+        assert_eq!(c.formato(), "Estribo");
+        assert_eq!(c.parametros_cm(), vec![('A', 34), ('B', 54), ('C', 5)]);
+    }
+
+    #[test]
+    fn chave_distingue_a_ponta_de_cada_gancho() {
+        // Revisão S02: a ponta do gancho entra na chave, no início e no fim.
+        let com_pontas = |ini: f64, fim: f64| Receita {
+            cotas_cm: vec![250.0],
+            desvios_rad: Vec::new(),
+            gancho_inicio: Some(Gancho {
+                desvio_rad: FRAC_PI_2,
+                ponta_cm: ini,
+            }),
+            gancho_fim: Some(Gancho {
+                desvio_rad: FRAC_PI_2,
+                ponta_cm: fim,
+            }),
+        };
+        let base_c = modelo(com_pontas(10.0, 10.0), Bitola::D10, UsoDobra::Barra);
+        let ponta_ini = modelo(com_pontas(12.0, 10.0), Bitola::D10, UsoDobra::Barra);
+        let ponta_fim = modelo(com_pontas(10.0, 12.0), Bitola::D10, UsoDobra::Barra);
+        assert_ne!(base_c.chave(), ponta_ini.chave());
+        assert_ne!(base_c.chave(), ponta_fim.chave());
+    }
+
+    #[test]
+    fn chave_normaliza_ganchos_espelhados() {
+        // Revisão S03: uma reta com ganchos de −90° é a mesma posição que a de +90°.
+        let com_ganchos = |d: f64| Receita {
+            cotas_cm: vec![250.0],
+            desvios_rad: Vec::new(),
+            gancho_inicio: Some(Gancho {
+                desvio_rad: d,
+                ponta_cm: 10.0,
+            }),
+            gancho_fim: Some(Gancho {
+                desvio_rad: d,
+                ponta_cm: 10.0,
+            }),
+        };
+        let direta = modelo(com_ganchos(FRAC_PI_2), Bitola::D10, UsoDobra::Barra);
+        let espelho = modelo(com_ganchos(-FRAC_PI_2), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(direta.chave(), espelho.chave());
+    }
+
+    #[test]
+    fn validar_recusa_produto_escalar_negativo_e_cobrimento_negativo() {
+        // Revisão S15 (produto escalar sem módulo) e S18 (cobrimento entre −1 e 0).
+        let ok = modelo(Receita::reta(250.0), Bitola::D10, UsoDobra::Barra);
+        let obliquo = ConjuntoModelado {
+            eixo_y: [-0.6, 0.8, 0.0],
+            ..ok.clone()
+        };
+        assert_eq!(obliquo.validar(), Err(ErroConjunto::ValorInvalido));
+        let cobrimento = ConjuntoModelado {
+            cobrimento_cm: -0.5,
+            ..ok.clone()
+        };
+        assert_eq!(cobrimento.validar(), Err(ErroConjunto::ValorInvalido));
+        assert_eq!(ok.validar(), Ok(()));
+    }
+
+    #[test]
+    fn teto_de_barras_na_insercao() {
+        // Revisão M2: acima de MAX_BARRAS_CONJUNTO não entra; no teto, entra.
+        let vazia = lista_com(&[]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.inserir(&vazia, novo_u(FRAC_PI_2, 10_001)),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 10_000)), Ok((1, 1)));
+    }
+
+    #[test]
+    fn numeracao_nao_volta_ao_reusar_a_chave_depois_de_remover() {
+        // Revisão S04: U (N1), L (N2), remove L, U espelhado (N1) e reta → N3, não N2.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 1)), Ok((1, 1)));
+        let l = NovoConjunto {
+            receita: Receita::l(100.0, 20.0),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(reg.inserir(&vazia, l), Ok((2, 2)));
+        assert!(reg.remover(2));
+        let espelho = NovoConjunto {
+            receita: Receita {
+                desvios_rad: vec![-FRAC_PI_2, -FRAC_PI_2],
+                ..Receita::u(56.0, 20.0, 56.0)
+            },
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        assert_eq!(reg.inserir(&vazia, espelho), Ok((3, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((4, 3)));
+        assert_eq!(reg.maior_pos, 3);
+    }
+
+    #[test]
+    fn compor_ordena_os_conjuntos_do_grupo_pelo_id() {
+        // Revisão S06: o registro guarda os conjuntos fora de ordem de id; o compor ordena.
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, novo_u(FRAC_PI_2, 21)), Ok((1, 3)));
+        assert_eq!(reg.inserir(&lista, novo_u(FRAC_PI_2, 5)), Ok((2, 3)));
+        reg.conjuntos.reverse();
+        let composta = reg.compor(&lista, PI / 18.0).expect("composição");
+        let n3 = composta.posicoes.get(2).expect("N3");
+        assert_eq!(n3.conjuntos, vec![21, 5]);
+    }
+
+    #[test]
+    fn compor_mantem_os_avisos_da_lista_na_frente() {
+        // Revisão S07: os avisos da lista antiga ficam, na frente dos novos.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let reta = NovoConjunto {
+            receita: Receita::reta(1250.0),
+            ..novo_reta(1)
+        };
+        assert_eq!(reg.inserir(&vazia, reta), Ok((1, 1)));
+        let com_aviso = ListaDeFerros {
+            posicoes: Vec::new(),
+            avisos: vec!["antigo".to_owned()],
+        };
+        let composta = reg.compor(&com_aviso, PI / 18.0).expect("composição");
+        assert_eq!(
+            composta.avisos,
+            vec![
+                "antigo".to_owned(),
+                "Barra com comprimento > 12 m (1250 cm)".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn dois_conjuntos_no_mesmo_n_fazem_ida_e_volta() {
+        // Revisão S12: o mesmo N com a mesma chave é o caso normal do compor; não é id repetido.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 21)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 5)), Ok((2, 1)));
+        assert_eq!(RegistroConjuntos::de_linhas(&reg.para_linhas()), Ok(reg));
+    }
+
+    #[test]
+    fn de_linhas_sobe_o_maior_id_do_cabecalho() {
+        // Revisão S11: cabeçalho com maior_id menor que o id dos conjuntos é corrigido na leitura.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 1)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((2, 2)));
+        let mut linhas = reg.para_linhas();
+        if let Some(cabecalho) = linhas.first_mut() {
+            *cabecalho = "H|2|0".to_owned();
+        }
+        let lido = RegistroConjuntos::de_linhas(&linhas).expect("registro");
+        assert_eq!(lido.maior_id, 2);
+        assert_eq!(lido.maior_pos, 2);
+    }
+
+    #[test]
+    fn linhas_com_crlf_e_espacos_nas_pontas_lem_bem() {
+        let mut reg = RegistroConjuntos::default();
+        assert!(reg.inserir(&lista_com(&[]), novo_u(FRAC_PI_2, 21)).is_ok());
+        let crlf: Vec<String> = reg
+            .para_linhas()
+            .into_iter()
+            .map(|l| format!("{l}\r"))
+            .collect();
+        assert_eq!(RegistroConjuntos::de_linhas(&crlf), Ok(reg.clone()));
+        let com_espacos: Vec<String> = reg
+            .para_linhas()
+            .into_iter()
+            .map(|l| format!("  {l} \r\n"))
+            .collect();
+        assert_eq!(RegistroConjuntos::de_linhas(&com_espacos), Ok(reg));
+    }
+
+    #[test]
+    fn linha_com_ponta_de_gancho_negativa_e_recusada_na_leitura() {
+        // Revisão M3: lê campo a campo, mas o motor recusa a ponta; a leitura já recusa.
+        let mut reg = RegistroConjuntos::default();
+        assert!(reg.inserir(&lista_com(&[]), novo_u(FRAC_PI_2, 1)).is_ok());
+        let linha = reg.para_linhas().get(1).expect("linha J").clone();
+        let ponta_negativa = trocar(&linha, 8, "1.5707963267948966;-1");
+        assert_eq!(
+            ConjuntoModelado::de_linha(&ponta_negativa),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+    }
+
+    #[test]
+    fn mesmo_n_com_chaves_diferentes_e_linha_invalida() {
+        // Revisão M4: um U e uma reta com o mesmo N não podem ser lidos juntos.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&vazia, novo_u(FRAC_PI_2, 1)), Ok((1, 1)));
+        assert_eq!(reg.inserir(&vazia, novo_reta(1)), Ok((2, 2)));
+        let linhas = reg.para_linhas();
+        let cabecalho = linhas.first().expect("cabeçalho").clone();
+        let u = linhas.get(1).expect("linha do U").clone();
+        let reta_em_n1 = trocar(linhas.get(2).expect("linha da reta"), 2, "1");
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&[cabecalho, u, reta_em_n1]),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+    }
+
+    /// Gira os pontos (cm) de `graus`, no sentido anti-horário, em torno de `origem` (cm).
+    fn girado(pontos: &[(f64, f64)], origem: (f64, f64), graus: f64) -> Vec<Ponto2> {
+        let (seno, cosseno) = graus.to_radians().sin_cos();
+        pontos
+            .iter()
+            .map(|(x, y)| {
+                Ponto2::novo(
+                    origem.0 + cosseno * x - seno * y,
+                    origem.1 + seno * x + cosseno * y,
+                )
+            })
+            .collect()
+    }
+
+    /// Origem UTM do desenho (cm), a mesma da revisão 2.
+    const ORIGEM_UTM: (f64, f64) = (65_001_234.5, 740_004_567.8);
+
+    #[test]
+    fn estribo_girado_em_utm_continua_estribo() {
+        // Regra D1: pilar 40 × 60 girado em UTM. A rotação não muda o nome nem as cotas A, B e C.
+        let pilar = [(0.0, 0.0), (40.0, 0.0), (40.0, 60.0), (0.0, 60.0)];
+        for graus in [1.0, 31.0, 61.5] {
+            let contorno = girado(&pilar, ORIGEM_UTM, graus);
+            let pedido = PedidoEncosto {
+                primeiro: 0,
+                n_lados: 4,
+                inverter: false,
+                cobrimento_cm: 2.5,
+                diametro_cm: 0.5,
+                raio_eixo_cm: 1.0,
+                ponta_inicio: Ponta::Cobrimento,
+                ponta_fim: Ponta::Cobrimento,
+                gancho_inicio: Some(Gancho {
+                    desvio_rad: 0.75 * PI,
+                    ponta_cm: 5.0,
+                }),
+                gancho_fim: Some(Gancho {
+                    desvio_rad: 0.75 * PI,
+                    ponta_cm: 5.0,
+                }),
+            };
+            let encosto = encostar(&contorno, &pedido).expect("estribo");
+            let (origem_m, eixo_x, eixo_y) =
+                referencial_do_encosto(&encosto, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let mut registro = RegistroConjuntos::default();
+            registro
+                .inserir(
+                    &lista_com(&[]),
+                    NovoConjunto {
+                        aco: Aco::CA60,
+                        bitola: Bitola::D5,
+                        uso: UsoDobra::Estribo,
+                        receita: encosto.receita.clone(),
+                        origem_m,
+                        eixo_x,
+                        eixo_y,
+                        distribuicao: Distribuicao::unica(),
+                        cobrimento_cm: 2.5,
+                    },
+                )
+                .expect("insere");
+            let c = registro.conjuntos.first().expect("conjunto");
+            assert_eq!(c.formato(), "Estribo", "{graus}°");
+            assert_eq!(
+                c.parametros_cm(),
+                vec![('A', 35), ('B', 55), ('C', 5)],
+                "{graus}°"
+            );
+        }
+    }
+
+    #[test]
+    fn u_girado_em_utm_continua_u() {
+        // Regra D1: parede 400 × 20 girada 13° em UTM, U com pernas 56 (Ø12,5, raio 3,75, cobrimento 5).
+        let parede = [(0.0, 0.0), (400.0, 0.0), (400.0, 20.0), (0.0, 20.0)];
+        let contorno = girado(&parede, ORIGEM_UTM, 13.0);
+        let pedido = PedidoEncosto {
+            primeiro: 0,
+            n_lados: 3,
+            inverter: false,
+            cobrimento_cm: 5.0,
+            diametro_cm: 1.25,
+            raio_eixo_cm: 3.75,
+            ponta_inicio: Ponta::Cota(56.0),
+            ponta_fim: Ponta::Cota(56.0),
+            gancho_inicio: None,
+            gancho_fim: None,
+        };
+        let encosto = encostar(&contorno, &pedido).expect("U");
+        let (origem_m, eixo_x, eixo_y) =
+            referencial_do_encosto(&encosto, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut registro = RegistroConjuntos::default();
+        registro
+            .inserir(
+                &lista_com(&[]),
+                NovoConjunto {
+                    aco: Aco::CA50,
+                    bitola: Bitola::D12_5,
+                    uso: UsoDobra::Barra,
+                    receita: encosto.receita.clone(),
+                    origem_m,
+                    eixo_x,
+                    eixo_y,
+                    distribuicao: Distribuicao::unica(),
+                    cobrimento_cm: 5.0,
+                },
+            )
+            .expect("insere");
+        let c = registro.conjuntos.first().expect("conjunto");
+        assert_eq!(c.formato(), "U");
+        assert_eq!(c.parametros_cm(), vec![('A', 56), ('B', 10), ('C', 56)]);
+    }
+
+    #[test]
+    fn mesma_chave_tem_o_mesmo_nome() {
+        // Regra D1: U exato e U com desvios de π/2 + 5e-9 têm a mesma chave, logo o mesmo nome.
+        let exato = modelo(receita_u(FRAC_PI_2), Bitola::D12_5, UsoDobra::Barra);
+        let desviado = modelo(receita_u(FRAC_PI_2 + 5e-9), Bitola::D12_5, UsoDobra::Barra);
+        assert_eq!(exato.chave(), desviado.chave());
+        assert_eq!(exato.formato(), "U");
+        assert_eq!(desviado.formato(), "U");
+    }
+
+    #[test]
+    fn borda_de_noventa_graus_pela_regra_de_centesimos() {
+        // Regra D1: 9000 centésimos de grau em módulo. 90,004° e 89,996° viram 9000 ("L"); 90,006° e
+        // 89,994° viram 9001 e 8999 ("Livre"). O sinal não muda o nome.
+        let l = |graus: f64| {
+            modelo(
+                Receita {
+                    cotas_cm: vec![100.0, 20.0],
+                    desvios_rad: vec![graus.to_radians()],
+                    gancho_inicio: None,
+                    gancho_fim: None,
+                },
+                Bitola::D10,
+                UsoDobra::Barra,
+            )
+        };
+        assert_eq!(l(90.004).formato(), "L");
+        assert_eq!(l(-90.004).formato(), "L");
+        assert_eq!(l(89.996).formato(), "L");
+        assert_eq!(l(90.006).formato(), "Livre");
+        assert_eq!(l(89.994).formato(), "Livre");
+    }
+
+    #[test]
+    fn ganchos_so_numa_ponta_viram_livre() {
+        // Revisão N2 (rodada 3): L e U com gancho numa só ponta são "Livre"; reta com gancho só no
+        // início ou só no fim também. Sem ganchos, continuam "L", "U" e "Reta".
+        let l_ini = modelo(
+            Receita {
+                cotas_cm: vec![100.0, 20.0],
+                desvios_rad: vec![FRAC_PI_2],
+                gancho_inicio: gancho_graus(90.0, 10.0),
+                gancho_fim: None,
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(l_ini.formato(), "Livre");
+        let l_fim = modelo(
+            Receita {
+                gancho_inicio: None,
+                gancho_fim: gancho_graus(90.0, 10.0),
+                ..l_ini.receita.clone()
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(l_fim.formato(), "Livre");
+
+        let u_ini = modelo(
+            Receita {
+                gancho_inicio: gancho_graus(90.0, 10.0),
+                ..receita_u(FRAC_PI_2)
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(u_ini.formato(), "Livre");
+        let u_fim = modelo(
+            Receita {
+                gancho_fim: gancho_graus(90.0, 10.0),
+                ..receita_u(FRAC_PI_2)
+            },
+            Bitola::D10,
+            UsoDobra::Barra,
+        );
+        assert_eq!(u_fim.formato(), "Livre");
+        let u_sem = modelo(receita_u(FRAC_PI_2), Bitola::D10, UsoDobra::Barra);
+        assert_eq!(u_sem.formato(), "U");
+
+        let reta = |ini: Option<Gancho>, fim: Option<Gancho>| {
+            modelo(
+                Receita {
+                    cotas_cm: vec![250.0],
+                    desvios_rad: Vec::new(),
+                    gancho_inicio: ini,
+                    gancho_fim: fim,
+                },
+                Bitola::D10,
+                UsoDobra::Barra,
+            )
+        };
+        assert_eq!(reta(gancho_graus(90.0, 10.0), None).formato(), "Livre");
+        assert_eq!(reta(None, gancho_graus(90.0, 10.0)).formato(), "Livre");
+        assert_eq!(reta(None, None).formato(), "Reta");
+    }
+
+    #[test]
+    fn estribo_com_so_a_cota_b_oposta_diferente_e_livre() {
+        // Revisão N11 (rodada 3): cotas[2] = cotas[0], mas cotas[3] ≠ cotas[1]: "Livre".
+        let receita = Receita {
+            cotas_cm: vec![34.0, 54.0, 34.0, 55.0],
+            desvios_rad: vec![FRAC_PI_2; 3],
+            gancho_inicio: gancho_graus(135.0, 5.0),
+            gancho_fim: gancho_graus(135.0, 5.0),
+        };
+        assert_eq!(
+            modelo(receita, Bitola::D10, UsoDobra::Estribo).formato(),
+            "Livre"
+        );
+    }
+
+    #[test]
+    fn id_e_n_zero_viram_linha_invalida() {
+        // Revisão M-N2 (rodada 3): id 0 e N 0 não são conjunto válido (regra D3). A linha original lê.
+        let base_c = modelo(Receita::reta(250.0), Bitola::D10, UsoDobra::Barra);
+        let linha = base_c.para_linha();
+        assert!(ConjuntoModelado::de_linha(&linha).is_ok());
+        assert_eq!(
+            ConjuntoModelado::de_linha(&trocar(&linha, 1, "0")),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+        assert_eq!(
+            ConjuntoModelado::de_linha(&trocar(&linha, 2, "0")),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+        let id_zero = ConjuntoModelado {
+            id: 0,
+            ..base_c.clone()
+        };
+        assert_eq!(id_zero.validar(), Err(ErroConjunto::ValorInvalido));
+        let pos_zero = ConjuntoModelado { pos: 0, ..base_c };
+        assert_eq!(pos_zero.validar(), Err(ErroConjunto::ValorInvalido));
+    }
+}
