@@ -18,6 +18,7 @@ use crate::cava_janela;
 use crate::cava_secao;
 use crate::cava_volumes;
 use crate::conjunto_apagar;
+use crate::conjunto_editar;
 use crate::conjunto_sincronizar;
 use crate::ensecadeira;
 use crate::ensecadeira_3d;
@@ -83,6 +84,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armadura_3d::COMANDO,
     barra::COMANDO,
     conjunto_apagar::COMANDO,
+    conjunto_editar::COMANDO,
     conjunto_sincronizar::COMANDO,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
@@ -427,6 +429,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(conjunto_apagar::COMANDO_EXECUTAR) {
         conjunto_apagar::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(conjunto_editar::COMANDO) {
+        conjunto_editar::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(conjunto_editar::COMANDO_JANELA) {
+        conjunto_editar::despachar_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(conjunto_editar::COMANDO_EXECUTAR) {
+        conjunto_editar::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(conjunto_sincronizar::COMANDO) {

@@ -20,10 +20,12 @@ use crate::barra::{
     EIXO_X, EIXO_Y, Escolhas, Formato, cota_texto, gancho, ganchos_de, mensagem_erro,
 };
 use crate::conjunto_dwg::PASSO_GRAUS;
+use crate::conjunto_janela::LadosEscolhidos;
 
 /// Metros para centímetros: a biblioteca de encosto trabalha em cm.
 const CM_POR_M: f64 = 100.0;
 
+const LADOS_MUDOU: &str = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
 const NAO_POLILINHA: &str = "TRS_BARRA: o objeto clicado não é uma polilinha fechada";
 const POLILINHA_2D: &str =
     "TRS_BARRA: polilinha 2D antiga não é aceita; converta para polilinha leve (LWPOLYLINE)";
@@ -52,6 +54,8 @@ pub(crate) struct Lancamento {
     pub folga_cm: Option<f64>,
     /// Cotas externas da receita, em cm (as que a mensagem mostra).
     pub cotas: Vec<f64>,
+    /// Lados usados: os que o clique escolheu, ou os guardados (a edição). É o que a janela grava.
+    pub lados: LadosEscolhidos,
 }
 
 /// Contorno (em cm) e elevação (m) de um objeto clicado. Só `LwPolyline` fechada, com lados retos (todo bulge
@@ -135,7 +139,8 @@ pub(crate) fn referencia_de(
     })
 }
 
-/// Lançamento da barra no contorno: `clique_m` é o ponto clicado no lado (m, plano do desenho).
+/// Lançamento da barra no contorno: `clique_m` é o ponto clicado no lado (m, plano do desenho). Com `lados` `None`, os
+/// lados saem do clique (lançamento novo). Com `Some`, usa esses lados e o clique não é lido (edição).
 ///
 /// # Erros
 /// Mensagens com prefixo «TRS_BARRA: » (contorno, lados, encaixe e formato).
@@ -144,9 +149,15 @@ pub(crate) fn lancar(
     elevacao_m: f64,
     clique_m: [f64; 2],
     e: &Escolhas,
+    lados: Option<LadosEscolhidos>,
 ) -> Result<Lancamento, String> {
     let [x, y] = clique_m;
-    let medidas = medidas_do_encosto(contorno_cm, Ponto2::novo(x * CM_POR_M, y * CM_POR_M), e)?;
+    let medidas = medidas_do_encosto(
+        contorno_cm,
+        Ponto2::novo(x * CM_POR_M, y * CM_POR_M),
+        e,
+        lados,
+    )?;
     let (origem_m, eixo_x, eixo_y) =
         referencial_do_encosto(&medidas.encosto, [0.0, 0.0, elevacao_m], EIXO_X, EIXO_Y);
     Ok(lancamento_de(medidas, e, origem_m, eixo_x, eixo_y))
@@ -154,7 +165,7 @@ pub(crate) fn lancar(
 
 /// Lançamento da barra num corte vertical (Parte 3C): o contorno é o desenho do corte, rebatido em XY, e a barra vai
 /// para a posição real. `contorno_cm_abs` são os vértices em cm como `contorno_cm` os devolve; `clique_m` é o
-/// clique no lado (m). A elevação da polilinha é ignorada aqui.
+/// clique no lado (m). A elevação da polilinha é ignorada aqui. `lados` como em [`lancar`].
 ///
 /// O plano do formato parte de `A + L·esq` com cota `rf.cota_m` (`esq` é a esquerda de A→B, `L` a peça em m, 0 sem
 /// peça), com `U = u` no XY e `V = +Z`. O conjunto repete em `U × V`, que é a direita de A→B: partindo da face de
@@ -167,6 +178,7 @@ pub(crate) fn lancar_vertical(
     clique_m: [f64; 2],
     e: &Escolhas,
     rf: &Referencia,
+    lados: Option<LadosEscolhidos>,
 ) -> Result<Lancamento, String> {
     let [rx, ry] = rf.r;
     let (r_x_cm, r_y_cm) = (rx * CM_POR_M, ry * CM_POR_M);
@@ -174,7 +186,7 @@ pub(crate) fn lancar_vertical(
     let contorno: Vec<Ponto2> = contorno_cm_abs.iter().copied().map(relativo_a_r).collect();
     let [cx, cy] = clique_m;
     let clique = relativo_a_r(Ponto2::novo(cx * CM_POR_M, cy * CM_POR_M));
-    let medidas = medidas_do_encosto(&contorno, clique, e)?;
+    let medidas = medidas_do_encosto(&contorno, clique, e, lados)?;
     let [ux, uy] = rf.u;
     let [ax, ay] = rf.a;
     let comprimento_peca_m = e.peca.map_or(0.0, |p| p.peca_m);
@@ -193,11 +205,12 @@ pub(crate) fn lancar_vertical(
     Ok(lancamento_de(medidas, e, origem_m, eixo_x, eixo_y))
 }
 
-/// O que a conta do encosto dá antes do referencial: o encosto, o comprimento do eixo e a folga (cm).
+/// O que a conta do encosto dá antes do referencial: o encosto, o comprimento do eixo, a folga (cm) e os lados usados.
 struct Medidas {
     encosto: Encosto,
     comprimento_cm: f64,
     folga_cm: Option<f64>,
+    lados: LadosEscolhidos,
 }
 
 /// Encosto, comprimento e folga, com o contorno e o clique já em cm e no mesmo referencial.
@@ -205,8 +218,9 @@ fn medidas_do_encosto(
     contorno_cm: &[Ponto2],
     clique: Ponto2,
     e: &Escolhas,
+    lados: Option<LadosEscolhidos>,
 ) -> Result<Medidas, String> {
-    let (encosto, raio) = encosto_do_clique(contorno_cm, clique, e)?;
+    let (encosto, raio, lados) = encosto_do_clique(contorno_cm, clique, e, lados)?;
     let diametro = e.bitola.diametro_cm();
     let eixo = encosto
         .eixo(raio, diametro)
@@ -220,6 +234,7 @@ fn medidas_do_encosto(
         encosto,
         comprimento_cm: eixo.comprimento_cm,
         folga_cm,
+        lados,
     })
 }
 
@@ -240,6 +255,7 @@ fn lancamento_de(
         comprimento_cm: medidas.comprimento_cm,
         folga_cm: medidas.folga_cm,
         cotas: medidas.encosto.receita.cotas_cm.clone(),
+        lados: medidas.lados,
     }
 }
 
@@ -257,15 +273,25 @@ pub(crate) fn aviso_folga(folga_cm: Option<f64>, cobrimento_cm: f64) -> Option<S
     }
 }
 
-/// Encosto da barra pelo clique (em cm) e o raio do eixo (cm). Usado pelo `lancar` e pelos testes.
+/// Encosto da barra (em cm), o raio do eixo (cm) e os lados usados. Os lados vêm do clique (`lados` `None`) ou do
+/// guardado (`Some`): nesse caso, se o guardado não cabe no contorno de hoje, o erro é o de «mudou de número de lados».
 fn encosto_do_clique(
     contorno_cm: &[Ponto2],
     clique: Ponto2,
     e: &Escolhas,
-) -> Result<(Encosto, f64), String> {
-    let (primeiro, n_lados, inverter) =
-        escolher_lados(contorno_cm, clique, formato_clique(e.formato))
-            .map_err(|erro| mensagem_encosto(erro, e))?;
+    lados: Option<LadosEscolhidos>,
+) -> Result<(Encosto, f64, LadosEscolhidos), String> {
+    let (primeiro, n_lados, inverter) = match lados {
+        None => escolher_lados(contorno_cm, clique, formato_clique(e.formato))
+            .map_err(|erro| mensagem_encosto(erro, e))?,
+        Some((primeiro, n_lados, inverter)) => {
+            let cabe = primeiro < contorno_cm.len() && (1..=contorno_cm.len()).contains(&n_lados);
+            if !cabe {
+                return Err(LADOS_MUDOU.to_owned());
+            }
+            (primeiro, n_lados, inverter)
+        }
+    };
     let uso = uso_de(e.formato);
     let raio = formato::raio_eixo_cm(e.bitola, e.aco, uso)
         .map_err(|erro| mensagem_erro(erro, e.aco, e.bitola))?;
@@ -287,8 +313,12 @@ fn encosto_do_clique(
         gancho_inicio: gancho_inicio.map(|g| gancho(g, e.bitola, uso)),
         gancho_fim: gancho_fim.map(|g| gancho(g, e.bitola, uso)),
     };
-    let encosto = encostar(contorno_cm, &pedido).map_err(|erro| mensagem_encosto(erro, e))?;
-    Ok((encosto, raio))
+    // Lados guardados que a biblioteca recusa (o contorno perdeu lados na limpeza): mesma mensagem de «mudou».
+    let encosto = encostar(contorno_cm, &pedido).map_err(|erro| match (lados, erro) {
+        (Some(_), ErroEncosto::LadosInvalidos) => LADOS_MUDOU.to_owned(),
+        (_, outro) => mensagem_encosto(outro, e),
+    })?;
+    Ok((encosto, raio, (primeiro, n_lados, inverter)))
 }
 
 /// Forma do clique que a janela escolheu, para `escolher_lados`.
@@ -402,10 +432,11 @@ mod testes {
 
     /// Primeiro e último ponto do eixo (cm), no plano do contorno.
     fn extremos(contorno: &[Ponto2], clique_m: [f64; 2], e: &Escolhas) -> (Ponto2, Ponto2) {
-        let (encosto, raio) = encosto_do_clique(
+        let (encosto, raio, _) = encosto_do_clique(
             contorno,
             Ponto2::novo(clique_m[0] * CM_POR_M, clique_m[1] * CM_POR_M),
             e,
+            None,
         )
         .expect("encosto");
         let pontos = encosto
@@ -470,7 +501,7 @@ mod testes {
     #[test]
     fn u_no_contorno_bate_com_o_prototipo() {
         let e = u_56_56(5.0);
-        let l = lancar(&retangulo(), 0.0, [4.02, 0.15], &e).expect("lançamento");
+        let l = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("lançamento");
         assert!(
             (l.comprimento_cm - 126.280972).abs() <= TOL_PROTOTIPO,
             "{}",
@@ -489,7 +520,7 @@ mod testes {
     #[test]
     fn l_e_reta_no_contorno_batem_com_o_prototipo() {
         let l = escolhas(Formato::L, (None, Some(20.0)), 5.0);
-        let lancado = lancar(&retangulo(), 0.0, [3.90, -0.01], &l).expect("L");
+        let lancado = lancar(&retangulo(), 0.0, [3.90, -0.01], &l, None).expect("L");
         assert!(
             (lancado.comprimento_cm - 407.140486).abs() <= TOL_PROTOTIPO,
             "{}",
@@ -506,7 +537,7 @@ mod testes {
         );
 
         let reta = escolhas(Formato::Reta, (None, None), 5.0);
-        let lancada = lancar(&retangulo(), 0.0, [1.00, -0.02], &reta).expect("reta");
+        let lancada = lancar(&retangulo(), 0.0, [1.00, -0.02], &reta, None).expect("reta");
         assert!((lancada.comprimento_cm - 390.0).abs() <= TOL_PROTOTIPO);
         let (primeiro, ultimo) = extremos(&retangulo(), [1.00, -0.02], &reta);
         assert!(perto(primeiro, 5.0, 5.625), "{primeiro:?}");
@@ -518,7 +549,7 @@ mod testes {
         );
 
         let com_a = escolhas(Formato::Reta, (Some(150.0), None), 5.0);
-        let parcial = lancar(&retangulo(), 0.0, [1.00, -0.02], &com_a).expect("reta com a");
+        let parcial = lancar(&retangulo(), 0.0, [1.00, -0.02], &com_a, None).expect("reta com a");
         assert!((parcial.comprimento_cm - 150.0).abs() <= TOL_PROTOTIPO);
         let (primeiro, ultimo) = extremos(&retangulo(), [1.00, -0.02], &com_a);
         assert!(perto(primeiro, 5.0, 5.625), "{primeiro:?}");
@@ -528,8 +559,8 @@ mod testes {
     #[test]
     fn contorno_horario_da_as_mesmas_cotas_e_os_mesmos_pontos() {
         let e = u_56_56(5.0);
-        let anti = lancar(&retangulo(), 0.0, [4.02, 0.15], &e).expect("anti-horário");
-        let horo = lancar(&retangulo_horario(), 0.0, [4.02, 0.15], &e).expect("horário");
+        let anti = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("anti-horário");
+        let horo = lancar(&retangulo_horario(), 0.0, [4.02, 0.15], &e, None).expect("horário");
         assert!((anti.comprimento_cm - horo.comprimento_cm).abs() <= TOL_PROTOTIPO);
         assert_eq!(anti.cotas, horo.cotas);
         let (p1, u1) = extremos(&retangulo(), [4.02, 0.15], &e);
@@ -543,7 +574,7 @@ mod testes {
 
     #[test]
     fn elevacao_2_m_leva_o_z_da_origem_e_o_eixo_no_plano_xy() {
-        let l = lancar(&retangulo(), 2.0, [4.02, 0.15], &u_56_56(5.0)).expect("lançamento");
+        let l = lancar(&retangulo(), 2.0, [4.02, 0.15], &u_56_56(5.0), None).expect("lançamento");
         assert!((l.origem_m[2] - 2.0).abs() <= TOL_PROTOTIPO);
         let [ax, ay, az] = l.eixo_x;
         let [bx, by, bz] = l.eixo_y;
@@ -554,7 +585,7 @@ mod testes {
 
     #[test]
     fn u_com_pontas_56_e_cobrimento_16_nao_cabe() {
-        let erro = lancar(&retangulo(), 0.0, [4.02, 0.15], &u_56_56(16.0)).err();
+        let erro = lancar(&retangulo(), 0.0, [4.02, 0.15], &u_56_56(16.0), None).err();
         assert_eq!(
             erro.as_deref(),
             Some("TRS_BARRA: a barra não cabe no contorno com cobrimento de 16 cm")
@@ -566,7 +597,7 @@ mod testes {
         let so_dois = vec![Ponto2::novo(0.0, 0.0), Ponto2::novo(400.0, 0.0)];
         let e = u_56_56(5.0);
         assert_eq!(
-            lancar(&so_dois, 0.0, [4.0, 0.0], &e).err().as_deref(),
+            lancar(&so_dois, 0.0, [4.0, 0.0], &e, None).err().as_deref(),
             Some("TRS_BARRA: o contorno não serve (menos de 3 lados ou área nula)")
         );
         let alinhado = vec![
@@ -578,7 +609,9 @@ mod testes {
         ];
         let reta = escolhas(Formato::Reta, (None, None), 5.0);
         assert_eq!(
-            lancar(&alinhado, 0.0, [1.0, 0.0], &reta).err().as_deref(),
+            lancar(&alinhado, 0.0, [1.0, 0.0], &reta, None)
+                .err()
+                .as_deref(),
             Some(
                 "TRS_BARRA: dois lados seguidos do contorno estão alinhados; junte-os num lado só"
             )
@@ -589,7 +622,7 @@ mod testes {
     fn gancho_do_fim_do_l_vai_so_para_a_ponta_do_fim() {
         let mut e = escolhas(Formato::L, (None, Some(20.0)), 5.0);
         e.gancho_fim = Some(AnguloGancho::G90);
-        let l = lancar(&retangulo(), 0.0, [3.90, -0.01], &e).expect("L com gancho");
+        let l = lancar(&retangulo(), 0.0, [3.90, -0.01], &e, None).expect("L com gancho");
         assert!(l.receita.gancho_inicio.is_none());
         assert!(
             l.receita
@@ -603,7 +636,7 @@ mod testes {
     fn estribo_no_contorno_tem_o_gancho_do_inicio_nas_duas_pontas() {
         let mut e = escolhas(Formato::Estribo, (None, None), 5.0);
         e.gancho_inicio = Some(AnguloGancho::G90);
-        let l = lancar(&retangulo(), 0.0, [4.02, 0.15], &e).expect("estribo");
+        let l = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).expect("estribo");
         let inicio = l.receita.gancho_inicio.expect("gancho do início");
         let fim = l.receita.gancho_fim.expect("gancho do fim");
         assert!((inicio.desvio_rad.abs() - AnguloGancho::G90.radianos()).abs() <= TOL_PROTOTIPO);
@@ -741,14 +774,14 @@ mod testes {
     fn cobrimento_negativo_e_clique_nao_finito_dao_valor_fora_da_faixa() {
         let negativo = escolhas(Formato::Reta, (None, None), -1.0);
         assert_eq!(
-            lancar(&retangulo(), 0.0, [1.0, -0.02], &negativo)
+            lancar(&retangulo(), 0.0, [1.0, -0.02], &negativo, None)
                 .err()
                 .as_deref(),
             Some("TRS_BARRA: valor fora da faixa")
         );
         let normal = escolhas(Formato::Reta, (None, None), 5.0);
         assert_eq!(
-            lancar(&retangulo(), 0.0, [f64::NAN, 0.0], &normal)
+            lancar(&retangulo(), 0.0, [f64::NAN, 0.0], &normal, None)
                 .err()
                 .as_deref(),
             Some("TRS_BARRA: valor fora da faixa")
@@ -878,6 +911,7 @@ mod testes {
             [104.02, 50.15],
             &vertical(None),
             &referencia_a12(0.0),
+            None,
         )
         .expect("lançamento");
         // O conjunto repete em U × V = (0,8; −0,6; 0): a direita de A→B.
@@ -909,6 +943,7 @@ mod testes {
             [104.02, 50.15],
             &vertical(peca_3m()),
             &referencia_a12(0.0),
+            None,
         )
         .expect("lançamento");
         // A posição da peça (L = 3 m à esquerda de A) sai na distância com sinal abaixo.
@@ -939,9 +974,10 @@ mod testes {
     fn lancar_vertical_contorno_horario_da_as_mesmas_barras_e_a_mesma_folga() {
         let e = vertical(peca_3m());
         let rf = referencia_a12(0.0);
-        let anti = lancar_vertical(&contorno_a12_cm(), [104.02, 50.15], &e, &rf).expect("anti");
-        let horo =
-            lancar_vertical(&contorno_a12_horario_cm(), [104.02, 50.15], &e, &rf).expect("horário");
+        let anti =
+            lancar_vertical(&contorno_a12_cm(), [104.02, 50.15], &e, &rf, None).expect("anti");
+        let horo = lancar_vertical(&contorno_a12_horario_cm(), [104.02, 50.15], &e, &rf, None)
+            .expect("horário");
         assert!((anti.comprimento_cm - horo.comprimento_cm).abs() <= TOL_PROTOTIPO);
         assert!((anti.comprimento_cm - 126.280972).abs() <= TOL_PROTOTIPO);
         assert_eq!(anti.cotas, horo.cotas);
@@ -982,11 +1018,148 @@ mod testes {
                 &contorno_a12_cm(),
                 [104.02, 50.15],
                 &e,
-                &referencia_a12(0.0)
+                &referencia_a12(0.0),
+                None
             )
             .err()
             .as_deref(),
             Some("TRS_BARRA: a barra não cabe no contorno com cobrimento de 16 cm")
+        );
+    }
+
+    #[test]
+    fn lados_guardados_seguem_o_clique_antigo_quando_o_contorno_mudou() {
+        // U do A10 com os vértices 1 e 2 em x = 5 (perna de 500 cm). O clique antigo (4,02; 0,15) cairia no lado de baixo.
+        let novo = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(500.0, 0.0),
+            Ponto2::novo(500.0, 30.0),
+            Ponto2::novo(0.0, 30.0),
+        ];
+        let e = u_56_56(5.0);
+        let guardado = lancar(&novo, 0.0, [4.02, 0.15], &e, Some((0, 3, false))).expect("guardado");
+        let pelo_clique = lancar(&novo, 0.0, [4.02, 0.15], &e, None).expect("clique");
+        assert_eq!(guardado.lados, (0, 3, false));
+        // Com os lados guardados, as pontas ficam em x = 439 cm (4,39 m): 500 − 5 − 56.
+        let eixo = conjunto_do(&guardado, Distribuicao::unica())
+            .eixos_m(PASSO_GRAUS.to_radians())
+            .expect("eixos");
+        let primeiro = eixo
+            .first()
+            .and_then(|b| b.first())
+            .copied()
+            .expect("1º ponto");
+        let ultimo = eixo
+            .first()
+            .and_then(|b| b.last())
+            .copied()
+            .expect("último ponto");
+        assert!(perto3(primeiro, [4.39, 0.05625, 0.0]), "{primeiro:?}");
+        assert!(perto3(ultimo, [4.39, 0.24375, 0.0]), "{ultimo:?}");
+        // Pelo clique, o lado escolhido é outro: a barra cai em outro lugar.
+        assert_ne!(pelo_clique.lados, guardado.lados);
+        let eixo_clique = conjunto_do(&pelo_clique, Distribuicao::unica())
+            .eixos_m(PASSO_GRAUS.to_radians())
+            .expect("eixos");
+        assert_ne!(
+            eixo_clique.first().and_then(|b| b.first()).copied(),
+            Some(primeiro)
+        );
+    }
+
+    #[test]
+    fn lados_que_nao_cabem_vencem_o_erro_do_gancho() {
+        let mudou = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
+        // Estribo sem gancho é erro, mas com lados fora da faixa o contorno mudou sai primeiro.
+        let e = escolhas(Formato::Estribo, (None, None), 5.0);
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((4, 3, false)))
+                .err()
+                .as_deref(),
+            Some(mudou)
+        );
+        let sem_lados = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, None).err();
+        assert!(
+            sem_lados
+                .as_deref()
+                .is_some_and(|m| m.contains("estribo pede gancho")),
+            "{sem_lados:?}"
+        );
+    }
+
+    #[test]
+    fn lados_com_todos_os_lados_do_contorno_nao_dao_mudou() {
+        let e = u_56_56(5.0);
+        // Os 4 lados do retângulo cabem na conta: o que sair sai do encosto, não de «mudou».
+        let erro = lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 4, false))).err();
+        assert_ne!(
+            erro.as_deref(),
+            Some(
+                "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo"
+            )
+        );
+    }
+
+    #[test]
+    fn contorno_no_lugar_com_plano_vertical_sem_referencia_da_o_erro_da_referencia() {
+        let e = Escolhas {
+            plano: crate::barra::Plano::VerticalMesma,
+            ..escolhas(Formato::U, (Some(56.0), Some(56.0)), 5.0)
+        };
+        let erro = crate::barra::planejar_no_contorno(
+            &e,
+            &retangulo(),
+            0.0,
+            [4.02, 0.15, 0.0],
+            None,
+            None,
+        )
+        .err();
+        assert!(
+            erro.as_deref().is_some_and(
+                |m| m.starts_with("TRS_BARRA: ainda não há referência de corte vertical")
+            ),
+            "{erro:?}"
+        );
+    }
+
+    #[test]
+    fn lados_guardados_que_nao_cabem_dao_o_erro_de_mudou() {
+        let mudou = "TRS_BARRA: o contorno mudou de número de lados desde o lançamento; apague o conjunto e lance de novo";
+        let e = u_56_56(5.0);
+        // 1º lado fora do contorno (4 lados: índices 0 a 3).
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((4, 3, false)))
+                .err()
+                .as_deref(),
+            Some(mudou)
+        );
+        // Mais lados do que o contorno tem.
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 5, false)))
+                .err()
+                .as_deref(),
+            Some(mudou)
+        );
+        // Zero lados não é lançamento.
+        assert_eq!(
+            lancar(&retangulo(), 0.0, [4.02, 0.15], &e, Some((0, 0, false)))
+                .err()
+                .as_deref(),
+            Some(mudou)
+        );
+        // No corte vertical, a mesma regra.
+        assert_eq!(
+            lancar_vertical(
+                &contorno_a12_cm(),
+                [104.02, 50.15],
+                &vertical(None),
+                &referencia_a12(0.0),
+                Some((9, 3, false))
+            )
+            .err()
+            .as_deref(),
+            Some(mudou)
         );
     }
 }

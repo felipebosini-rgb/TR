@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 43 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 9, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 45 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 11, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 43 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 45 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -555,7 +555,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   diferente de 1 dá «esquema de conjuntos <v> desconhecido (esperado 1)»; linha que não se lê dá «registro de conjuntos
   ilegível (<motivo>)».
 - **XRecord `ARMADURA_CONJUNTOS_JANELA`** (Parte 3D1, `conjunto_janela.rs`): no `TRSUL_CIVIL`, esquema 1 (código 70 = 1
-  na primeira entrada, como o registro), e uma linha de texto `W|id|campos|alvo|ref` por conjunto, com o mesmo id do
+  na primeira entrada, como o registro), e uma linha de texto `W|id|campos|alvo|ref|lados` por conjunto, com o mesmo id do
   registro. Guarda o que foi digitado e clicado no lançamento, para a edição (Parte 3D2) reabrir a janela:
   - `campos`: os valores da janela (Choice pelo índice, Text pelo texto), `chave=i:<índice>` ou `chave=t:<texto>`,
     separados por `;`, em ordem alfabética da chave. Em chave e texto, `%`, `|`, `;`, `=` e quebras de linha vão como
@@ -564,6 +564,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     no contorno).
   - `ref`: `-` ou `rx,ry,ax,ay,ux,uy,cota` (a referência do corte vertical usada no lançamento; `-` no plano «no lugar»
     e no modo por cotas).
+  - `lados` (Parte 3D2): `-` (por cotas) ou `primeiro,n,0|1`: o 1º lado, o número de lados e o sentido que o clique
+    escolheu. Guardados para a edição usar os mesmos lados mesmo que o contorno tenha mudado. Linha com 5 campos é ilegível.
   - Número com `{}` (ida e volta exata); número que não é finito é recusado, na escrita e na leitura.
   - `TRS_BARRA` acrescenta a linha do conjunto novo e tira as linhas de ids que não estão mais no registro.
     `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1 ou linha ilegível
@@ -634,6 +636,36 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     registro (use TRS_CONJUNTOAPAGAR)`.
   - Registro vazio: erro «TRS_CONJUNTOSINCRONIZAR: o desenho não tem conjuntos modelados». Registro ilegível: erro com o
     motivo, e nada muda.
+- **`TRS_CONJUNTOEDITAR`** (Parte 3D2, `conjunto_editar.rs`): o clique numa barra de um conjunto (com `needs_object_pick`)
+  abre a janela do `TRS_BARRA` com o que foi digitado no lançamento, lido de `ARMADURA_CONJUNTOS_JANELA`. O usuário muda o
+  que quiser (bitola, cotas, ganchos, cobrimento, peça, espaçamento, quantidade, formato) e o conjunto é refeito no mesmo
+  lugar. Três passos: `TRS_CONJUNTOEDITAR` (clique na barra), `TRS_CONJUNTOEDITAR_JANELA` e `TRS_CONJUNTOEDITAR_EXECUTAR`
+  (internos, com o prazo de 10 s entre os saltos, como os outros comandos de conjunto; a janela pode ficar aberta o tempo que
+  o usuário quiser).
+  - **O que se edita**: tudo o que a janela do `TRS_BARRA` tem. **O que não se troca**: o modo (por cotas ou no contorno)
+    e o plano (no lugar, ou corte vertical; a nova e a mesma referência contam como corte vertical). Trocar um deles dá
+    «o lançamento (modo e plano) não se troca na edição; apague e lance de novo». No corte vertical vale sempre a referência
+    guardada no lançamento: o campo «cota real» da janela é ignorado.
+  - **Contorno**: o conjunto segue a polilinha do lançamento (pelo handle guardado) e os lados guardados. Se um vértice
+    mudou, a barra segue o contorno novo. Se a polilinha sumiu, ou deixou de ser fechada de lados retos, o erro é «o
+    contorno do conjunto não existe mais ou não serve (…); apague e lance de novo». Se o contorno perdeu lados, de modo
+    que os guardados não cabem, o erro é «o contorno mudou de número de lados desde o lançamento; apague o conjunto e
+    lance de novo».
+  - **Número N**: o id não muda. O número fica se só este conjunto o usa ou se a barra não mudou; passa ao número de
+    outro conjunto igual, se a nova forma já existe; senão ganha número novo (regra da biblioteca, `substituir`).
+  - **Desfazer**: a edição é um só grupo de desfazer («TRSul: editar conjunto»): um desfazer volta ao conjunto anterior,
+    barras e registro.
+  - **Erros sem mudança**: objeto que não é barra de conjunto («o objeto clicado não é barra de conjunto»); barra órfã
+    (o conjunto saiu do registro: «use TRS_CONJUNTOAPAGAR»); conjunto sem dados da janela (lançado por versão anterior:
+    «apague e lance de novo»); registro ou dados ilegíveis, com o motivo; camada travada («o desenho recusou apagar k
+    barra(s) (camada travada?); nada mudou no registro», com o complemento de quantas já saíram, se houver).
+  - **Falha depois de apagar** (criar barras ou gravar o registro): a mensagem traz o motivo e «desfaça (undo) para
+    voltar ao conjunto anterior». Falha só nos dados da janela é aviso: a edição vale.
+  - **Dados da janela**: depois da edição, a linha `W|` do conjunto guarda os campos novos, o mesmo alvo, a referência e
+    os lados. Conjuntos sem essa linha (antes da Parte 3D1) não se editam.
+  - **Mensagem**: a mesma linha do `TRS_BARRA` para o conjunto novo, com o prefixo `TRS_CONJUNTOEDITAR` (por exemplo
+    `TRS_CONJUNTOEDITAR: N1, 30 × U Ø12.5 CA-50, …`), e o aviso de folga quando couber.
+  - **De onde vem**: no Revit era selecionar o vergalhão e mudar as propriedades (a confirmar com o Edsãn).
 - **De onde vem**: no Revit, o conjunto de vergalhões com "Espaçamento máximo" ou "Número fixo" (nomes a confirmar com o Edsãn).
 
 ## Testes

@@ -636,6 +636,7 @@ mod testes {
             campos: Vec::new(),
             alvo: crate::conjunto_janela::Alvo::Ponto([0.0, 0.0, 0.0]),
             referencia: None,
+            lados: None,
         }
     }
 

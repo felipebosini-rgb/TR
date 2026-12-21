@@ -3,11 +3,13 @@
 //! cada lançamento, para a edição reabrir a janela (Parte 3D2). Não é a receita: a receita está no registro
 //! ([`crate::conjunto_dwg`]). Uma linha `W|` por conjunto, com o mesmo id do registro.
 //!
-//! Formato da linha: `W|id|campos|alvo|ref`.
+//! Formato da linha: `W|id|campos|alvo|ref|lados` (6 campos; a Parte 3D2 acrescentou `lados`).
 //! - `campos`: itens `chave=i:<índice>` (Choice) ou `chave=t:<texto>` (Text), separados por `;`, na ordem em que vieram.
 //!   Em chave e texto, `%`, `|`, `;`, `=` e as quebras de linha vão escritos como `%25`, `%7C`, `%3B`, `%3D`, `%0A`, `%0D`.
 //! - `alvo`: `P,x,y,z` (ponto de inserção) ou `L,<handle em hexadecimal>,x,y,z` (lado clicado e o ponto do clique).
 //! - `ref`: `-` ou `rx,ry,ax,ay,ux,uy,cota` (referência do corte vertical usada no lançamento).
+//! - `lados`: `-` (por cotas) ou `primeiro,n,0|1` (o 1º lado, o número de lados e o sentido escolhidos no clique).
+//!   Quem é `L` em `alvo` tem `lados`, e quem é `P` não tem.
 //!
 //! Todo número sai com `{}` (ida e volta exata) e é recusado se não for finito, nos dois sentidos.
 
@@ -40,14 +42,20 @@ pub(crate) enum Alvo {
     Lado { handle: Handle, clique: [f64; 3] },
 }
 
-/// Dados de um conjunto para a janela: o id do conjunto no registro, os campos, o alvo e a referência do corte
-/// vertical (quando o lançamento usou uma).
+/// Lados escolhidos no clique: o 1º lado, o número de lados e o sentido (`inverter`). Guardados para a edição usar os
+/// mesmos lados, mesmo que o contorno tenha mudado desde o lançamento.
+pub(crate) type LadosEscolhidos = (usize, usize, bool);
+
+/// Dados de um conjunto para a janela: o id do conjunto no registro, os campos, o alvo, a referência do corte
+/// vertical (quando o lançamento usou uma) e os lados (só no lançamento pelo contorno).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DadosJanela {
     pub id: u32,
     pub campos: Vec<(String, CampoJanela)>,
     pub alvo: Alvo,
     pub referencia: Option<Referencia>,
+    /// `None` no lançamento por cotas; no contorno, os lados que o clique escolheu.
+    pub lados: Option<LadosEscolhidos>,
 }
 
 /// Mensagem de dados ilegíveis, com o motivo entre parênteses.
@@ -205,6 +213,35 @@ fn escreve_referencia(referencia: Option<Referencia>) -> Result<String, String> 
     }
 }
 
+fn escreve_lados(lados: Option<LadosEscolhidos>) -> String {
+    match lados {
+        None => "-".to_owned(),
+        Some((primeiro, n, inverter)) => format!("{primeiro},{n},{}", u8::from(inverter)),
+    }
+}
+
+fn ler_lados(texto: &str) -> Result<Option<LadosEscolhidos>, String> {
+    if texto == "-" {
+        return Ok(None);
+    }
+    let partes: Vec<&str> = texto.split(',').collect();
+    let [primeiro, n, inverter] = partes.as_slice() else {
+        return Err(format!("lados com campos a mais ou a menos «{texto}»"));
+    };
+    let primeiro: usize = primeiro
+        .parse()
+        .map_err(|_| format!("lado inicial inválido «{primeiro}»"))?;
+    let n: usize = n
+        .parse()
+        .map_err(|_| format!("número de lados inválido «{n}»"))?;
+    let inverter = match *inverter {
+        "0" => false,
+        "1" => true,
+        outro => return Err(format!("sentido de lados inválido «{outro}»")),
+    };
+    Ok(Some((primeiro, n, inverter)))
+}
+
 fn ler_referencia(texto: &str) -> Result<Option<Referencia>, String> {
     if texto == "-" {
         return Ok(None);
@@ -233,22 +270,24 @@ impl DadosJanela {
             .map(|(chave, campo)| escreve_campo(chave, campo))
             .collect();
         Ok(format!(
-            "W|{}|{}|{}|{}",
+            "W|{}|{}|{}|{}|{}",
             self.id,
             campos.join(";"),
             escreve_alvo(self.alvo)?,
-            escreve_referencia(self.referencia)?
+            escreve_referencia(self.referencia)?,
+            escreve_lados(self.lados)
         ))
     }
 
     /// Lê uma linha `W|…`. Campo a mais ou a menos, campo que não se lê e alvo ou referência desconhecidos são erro.
+    /// Lado clicado sem `lados`, ou `lados` com alvo por cotas, também são erro (linha que não bate com o lançamento).
     ///
     /// # Errors
     /// `String` com o motivo.
     pub(crate) fn de_linha(linha: &str) -> Result<Self, String> {
         let partes: Vec<&str> = linha.split('|').collect();
-        let [w, id, campos, alvo, referencia] = partes.as_slice() else {
-            return Err(format!("linha com {} campo(s) em vez de 5", partes.len()));
+        let [w, id, campos, alvo, referencia, lados] = partes.as_slice() else {
+            return Err(format!("linha com {} campo(s) em vez de 6", partes.len()));
         };
         if *w != "W" {
             return Err("linha que não começa por W".to_owned());
@@ -262,11 +301,19 @@ impl DadosJanela {
                 .map(ler_campo)
                 .collect::<Result<Vec<_>, String>>()?
         };
+        let alvo = ler_alvo(alvo)?;
+        let lados = ler_lados(lados)?;
+        match (alvo, lados) {
+            (Alvo::Lado { .. }, None) => return Err("lado clicado sem lados".to_owned()),
+            (Alvo::Ponto(_), Some(_)) => return Err("lados num alvo por cotas".to_owned()),
+            _ => {}
+        }
         Ok(Self {
             id,
             campos,
-            alvo: ler_alvo(alvo)?,
+            alvo,
             referencia: ler_referencia(referencia)?,
+            lados,
         })
     }
 }
@@ -323,7 +370,8 @@ pub(crate) fn gravar(host: &mut dyn HostApi, dados: &[DadosJanela]) -> Result<()
         .map_err(|e| format!("não gravou os dados da janela: {e}"))
 }
 
-/// Lê os dados, tira os que não têm conjunto no registro, acrescenta o `novo` (se houver) e grava.
+/// Lê os dados, tira os que não têm conjunto no registro, acrescenta o `novo` (se houver) e grava. Se o `novo` é de
+/// um id que já tinha linha (edição), a linha antiga sai: fica uma linha por id.
 pub(crate) fn atualizar(
     host: &mut dyn HostApi,
     registro: &RegistroConjuntos,
@@ -331,6 +379,9 @@ pub(crate) fn atualizar(
 ) -> Result<(), String> {
     let mut dados = ler(host)?;
     dados.retain(|d| registro.conjuntos.iter().any(|c| c.id == d.id));
+    if let Some(novo) = &novo {
+        dados.retain(|d| d.id != novo.id);
+    }
     dados.extend(novo);
     gravar(host, &dados)
 }
@@ -385,7 +436,12 @@ mod testes {
         r
     }
 
+    /// Dados de exemplo: lados (0, 3, sem inverter) quando o alvo é um lado; nenhum quando é ponto.
     fn dados(id: u32, alvo: Alvo, referencia: Option<Referencia>) -> DadosJanela {
+        let lados = match alvo {
+            Alvo::Lado { .. } => Some((0, 3, false)),
+            Alvo::Ponto(_) => None,
+        };
         DadosJanela {
             id,
             campos: vec![
@@ -394,6 +450,7 @@ mod testes {
             ],
             alvo,
             referencia,
+            lados,
         }
     }
 
@@ -420,10 +477,11 @@ mod testes {
             ],
             alvo: Alvo::Ponto([1.5, -0.25, 0.0]),
             referencia: None,
+            lados: None,
         };
         let linha = d.para_linha().expect("linha");
         assert!(!linha.contains('\n') && !linha.contains('\r'), "{linha}");
-        assert_eq!(linha.split('|').count(), 5, "{linha}");
+        assert_eq!(linha.split('|').count(), 6, "{linha}");
         assert_eq!(DadosJanela::de_linha(&linha), Ok(d));
     }
 
@@ -442,6 +500,7 @@ mod testes {
             linha.contains("|L,ABCDEF,4.02,0.15,0.30000000000000004|"),
             "{linha}"
         );
+        assert!(linha.ends_with("|0,3,0"), "{linha}");
         assert_eq!(DadosJanela::de_linha(&linha), Ok(d));
     }
 
@@ -452,9 +511,28 @@ mod testes {
             campos: Vec::new(),
             alvo: Alvo::Ponto([0.0, 0.0, 0.0]),
             referencia: None,
+            lados: None,
         };
-        assert_eq!(d.para_linha(), Ok("W|1||P,0,0,0|-".to_owned()));
-        assert_eq!(DadosJanela::de_linha("W|1||P,0,0,0|-"), Ok(d));
+        assert_eq!(d.para_linha(), Ok("W|1||P,0,0,0|-|-".to_owned()));
+        assert_eq!(DadosJanela::de_linha("W|1||P,0,0,0|-|-"), Ok(d));
+    }
+
+    #[test]
+    fn lados_com_sentido_invertido_vao_e_voltam() {
+        let d = DadosJanela {
+            lados: Some((2, 3, true)),
+            ..dados(
+                5,
+                Alvo::Lado {
+                    handle: Handle::new(0x10),
+                    clique: [1.0, 0.0, 0.0],
+                },
+                None,
+            )
+        };
+        let linha = d.para_linha().expect("linha");
+        assert!(linha.ends_with("|2,3,1"), "{linha}");
+        assert_eq!(DadosJanela::de_linha(&linha), Ok(d));
     }
 
     #[test]
@@ -483,20 +561,36 @@ mod testes {
 
     #[test]
     fn linhas_que_nao_se_leem_viram_erro() {
-        assert!(DadosJanela::de_linha("W|1|a=i:1|P,0,0,0|-").is_ok());
+        assert!(DadosJanela::de_linha("W|1|a=i:1|P,0,0,0|-|-").is_ok());
+        assert!(DadosJanela::de_linha("W|1|a=i:1|L,1,0,0,0|-|0,1,0").is_ok());
+        assert_eq!(
+            DadosJanela::de_linha("W|1|a=i:1|P,0,0,0").err().as_deref(),
+            Some("linha com 4 campo(s) em vez de 6")
+        );
         for ruim in [
             "W|1|a=i:1|P,0,0,0",
-            "W|1|a=i:x|P,0,0,0|-",
-            "W|1|a=i:1|X,0,0,0|-",
-            "W|1|a=i:1|P,NaN,0,0|-",
-            "W|1|a=i:1|P,abc,0,0|-",
-            "W|1|a=i:1|L,zz,0,0,0|-",
-            "W|1|a=i:1|P,0,0,0|1,2,3,4,5,6",
-            "W|1|a=q:1|P,0,0,0|-",
-            "W|1|a%ZZ=i:1|P,0,0,0|-",
-            "X|1|a=i:1|P,0,0,0|-",
-            "W|x|a=i:1|P,0,0,0|-",
-            "W|1|sem_igual|P,0,0,0|-",
+            // 5 campos: o formato de 5 nunca foi publicado, e não se lê.
+            "W|1|a=i:1|P,0,0,0|-",
+            "W|1|a=i:x|P,0,0,0|-|-",
+            "W|1|a=i:1|X,0,0,0|-|-",
+            "W|1|a=i:1|P,NaN,0,0|-|-",
+            "W|1|a=i:1|P,abc,0,0|-|-",
+            "W|1|a=i:1|L,zz,0,0,0|-|0,1,0",
+            "W|1|a=i:1|P,0,0,0|1,2,3,4,5,6|-",
+            "W|1|a=q:1|P,0,0,0|-|-",
+            "W|1|a%ZZ=i:1|P,0,0,0|-|-",
+            "X|1|a=i:1|P,0,0,0|-|-",
+            "W|x|a=i:1|P,0,0,0|-|-",
+            "W|1|sem_igual|P,0,0,0|-|-",
+            // Lados: campos a mais ou a menos, número que não se lê, sentido que não é 0 nem 1.
+            "W|1|a=i:1|P,0,0,0|-|1,2",
+            "W|1|a=i:1|P,0,0,0|-|1,2,0,9",
+            "W|1|a=i:1|P,0,0,0|-|x,2,0",
+            "W|1|a=i:1|P,0,0,0|-|1,y,0",
+            "W|1|a=i:1|P,0,0,0|-|1,2,2",
+            // Lado clicado sem lados, e lados num alvo por cotas.
+            "W|1|a=i:1|L,1,0,0,0|-|-",
+            "W|1|a=i:1|P,0,0,0|-|0,1,0",
         ] {
             assert!(DadosJanela::de_linha(ruim).is_err(), "{ruim}");
         }
@@ -620,7 +714,7 @@ mod testes {
             NOME_JANELA.to_owned(),
             vec![
                 XRecordEntry::int16(70, 1),
-                XRecordEntry::string(1, "W|1|a=i:1|X|-".to_owned()),
+                XRecordEntry::string(1, "W|1|a=i:1|X|-|-".to_owned()),
             ],
         );
         assert!(
@@ -628,6 +722,18 @@ mod testes {
                 .unwrap_err()
                 .starts_with("dados da janela ilegíveis (alvo desconhecido")
         );
+    }
+
+    #[test]
+    fn atualizar_com_id_que_ja_tem_linha_fica_so_com_a_nova() {
+        let mut host = FakeHost::default();
+        gravar(&mut host, &[dados(1, Alvo::Ponto([0.0, 0.0, 0.0]), None)]).expect("gravar");
+        let novo = DadosJanela {
+            campos: vec![("a".to_owned(), CampoJanela::Texto("70".to_owned()))],
+            ..dados(1, Alvo::Ponto([0.0, 0.0, 0.0]), None)
+        };
+        atualizar(&mut host, &registro_com(1), Some(novo.clone())).expect("atualizar");
+        assert_eq!(ler(&host), Ok(vec![novo]));
     }
 
     #[test]

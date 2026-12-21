@@ -25,7 +25,7 @@ use aco_lista::conjunto::{ConjuntoModelado, NovoConjunto};
 use aco_lista::encosto::{Distribuicao, ErroEncosto, RegraDistribuicao, distribuir};
 use aco_lista::formato::{self, AnguloGancho, ErroFormato, Gancho, Receita, UsoDobra};
 use aco_lista::{Aco, Bitola, excede_comprimento_padrao};
-use civil_base::tol;
+use civil_base::{Ponto2, tol};
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::document::entities::Polyline3D;
 use ocs_plugin_api::host::document::types::Vector3;
@@ -33,9 +33,9 @@ use ocs_plugin_api::host::{CommandStep, EntityType, Handle, HostApi, Interactive
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_corte::camada_bitola;
-use crate::barra_contorno::{self, Lancamento, Referencia};
+use crate::barra_contorno::{self, Referencia};
 use crate::conjunto_dwg;
-use crate::conjunto_janela::{self, Alvo, CampoJanela, DadosJanela};
+use crate::conjunto_janela::{self, Alvo, CampoJanela, DadosJanela, LadosEscolhidos};
 use crate::projeto::vencido;
 
 /// Comando do usuário: abre a janela.
@@ -211,19 +211,32 @@ pub(crate) struct Pedido {
 /// Pose do lançamento: origem (m) e os dois eixos 3D do formato. Vai junto para o desenho comum não ter argumentos
 /// demais.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Pose {
-    origem_m: [f64; 3],
-    eixo_x: [f64; 3],
-    eixo_y: [f64; 3],
+pub(crate) struct Pose {
+    pub origem_m: [f64; 3],
+    pub eixo_x: [f64; 3],
+    pub eixo_y: [f64; 3],
 }
 
-/// O que a janela e o clique deixam para o desenho guardar em `ARMADURA_CONJUNTOS_JANELA`: campos, alvo e a
-/// referência do corte vertical (quando o lançamento usou uma).
+/// O que a janela e o clique deixam para o desenho guardar em `ARMADURA_CONJUNTOS_JANELA`: campos, alvo, a
+/// referência do corte vertical (quando o lançamento usou uma) e os lados (só no contorno).
 #[derive(Debug, Clone, PartialEq)]
 struct JanelaDoLancamento {
     campos: Vec<(String, CampoJanela)>,
     alvo: Alvo,
     referencia: Option<Referencia>,
+    lados: Option<LadosEscolhidos>,
+}
+
+/// Conta de um lançamento, sem desenhar: a montagem, a pose, o aviso de folga, a referência usada (só no corte
+/// vertical) e os lados escolhidos (só no contorno). O `TRS_BARRA` desenha isso; o `TRS_CONJUNTOEDITAR` refaz com os
+/// mesmos valores e troca o conjunto.
+#[derive(Debug)]
+pub(crate) struct Planejado {
+    pub montagem: Montagem,
+    pub pose: Pose,
+    pub aviso: Option<String>,
+    pub referencia: Option<Referencia>,
+    pub lados: Option<LadosEscolhidos>,
 }
 
 static PENDENTE: Mutex<Option<(Instant, Pedido)>> = Mutex::new(None);
@@ -260,6 +273,183 @@ fn incompleto() -> String {
 /// Janela de `TRS_BARRA`: formato, aço, bitola, cotas a, b, c e os dois ganchos.
 pub(crate) struct JanelaBarra;
 
+/// Texto do rodapé da janela (a ajuda dos dois modos e do corte vertical).
+const AJUDA_JANELA: &str = "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Cotas externas. A ponta do gancho é a mínima da NBR 6118. Corte vertical: depois do lado, clique R (ponto do desenho do corte), A (lugar real de R na planta) e B (outro ponto da linha de corte na planta, no sentido do +X do desenho); a peça segue para a esquerda de A→B.";
+
+/// Índice da opção de um Choice guardado como padrão, se ele existe e cabe nas `opcoes` do controle.
+fn padrao_indice(padroes: &[(String, CampoJanela)], id: &str, opcoes: usize) -> Option<usize> {
+    padroes
+        .iter()
+        .find(|(chave, _)| chave == id)
+        .and_then(|(_, campo)| match campo {
+            CampoJanela::Indice(i) if *i < opcoes => Some(*i),
+            _ => None,
+        })
+}
+
+/// Texto guardado como padrão de um Text, se ele existe com esse tipo.
+fn padrao_texto(padroes: &[(String, CampoJanela)], id: &str) -> Option<String> {
+    padroes
+        .iter()
+        .find(|(chave, _)| chave == id)
+        .and_then(|(_, campo)| match campo {
+            CampoJanela::Texto(t) => Some(t.clone()),
+            CampoJanela::Indice(_) => None,
+        })
+}
+
+/// Controle de escolha: o valor guardado (se cabe) ou o padrão da janela.
+fn escolha(
+    padroes: &[(String, CampoJanela)],
+    id: &str,
+    label: &str,
+    options: Vec<String>,
+    padrao: usize,
+) -> DialogControl {
+    let default_index = padrao_indice(padroes, id, options.len()).unwrap_or(padrao);
+    DialogControl::Choice {
+        id: id.into(),
+        label: label.into(),
+        options,
+        default_index,
+    }
+}
+
+/// Controle de texto: o valor guardado (se é texto) ou o padrão da janela.
+fn campo_texto(
+    padroes: &[(String, CampoJanela)],
+    id: &str,
+    label: &str,
+    padrao: &str,
+) -> DialogControl {
+    DialogControl::Text {
+        id: id.into(),
+        label: label.into(),
+        default: padrao_texto(padroes, id).unwrap_or_else(|| padrao.to_owned()),
+    }
+}
+
+/// Janela de `TRS_BARRA` (e de `TRS_CONJUNTOEDITAR`, com os valores do lançamento em `padroes`). Cada controle usa o
+/// valor de `padroes` com o seu id quando existe e é do tipo certo (índice dentro das opções para Choice, texto para
+/// Text); senão, o padrão de sempre. Sem `padroes`, é a janela de `TRS_BARRA` de antes.
+pub(crate) fn janela_barra(titulo: &str, padroes: &[(String, CampoJanela)]) -> DialogDef {
+    let angulos: Vec<String> = TEXTOS_ANGULOS.iter().map(|t| (*t).to_owned()).collect();
+    DialogDef::new(titulo)
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_MODO,
+            "Lançamento",
+            vec![
+                "No contorno (clicar num lado da polilinha)".to_owned(),
+                "Por cotas (ponto de inserção)".to_owned(),
+            ],
+            0,
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_PLANO,
+            "Plano do contorno",
+            vec![
+                "Planta ou desenho no lugar (repete em Z)".to_owned(),
+                "Corte vertical: nova referência (3 pontos)".to_owned(),
+                "Corte vertical: mesma referência do último lançamento".to_owned(),
+            ],
+            0,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_COTA_REF,
+            "Corte vertical: cota real do ponto de referência (m)",
+            "0",
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_FORMATO,
+            "Formato",
+            FORMATOS.iter().map(|f| f.nome().to_owned()).collect(),
+            1,
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_ACO,
+            "Aço",
+            ACOS.iter().map(|a| a.nome().to_owned()).collect(),
+            0,
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_BITOLA,
+            "Bitola",
+            Bitola::TODAS
+                .iter()
+                .map(|b| format!("Ø{} mm", b.diametro_mm()))
+                .collect(),
+            INDICE_D10,
+        )))
+        // Padrões vazios (m1 da revisão): no modo no contorno, cota vazia leva a ponta ao cobrimento; no modo
+        // por cotas, cota usada vazia dá o erro de cota de sempre.
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_A,
+            "Cota a (cm)",
+            "",
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_B,
+            "Cota b (cm)",
+            "",
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_C,
+            "Cota c (cm)",
+            "",
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_GANCHO_INICIO,
+            "Gancho no início",
+            angulos.clone(),
+            0,
+        )))
+        .with_row(DialogRow::single(escolha(
+            padroes,
+            ID_GANCHO_FIM,
+            "Gancho no fim",
+            angulos,
+            0,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_COBRIMENTO,
+            "Cobrimento (cm)",
+            PADRAO_COBRIMENTO,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_PECA,
+            "Comprimento da peça (m); vazio = uma barra só",
+            "",
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_ESPACAMENTO,
+            "Espaçamento máximo (cm)",
+            PADRAO_ESPACAMENTO,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            ID_QUANTIDADE,
+            "Quantidade (se preenchida, vale no lugar do espaçamento)",
+            "",
+        )))
+        .with_row(DialogRow::single(DialogControl::InfoText {
+            text: AJUDA_JANELA.into(),
+            align_h: None,
+        }))
+}
+
 impl InteractiveCommand for JanelaBarra {
     fn prompt(&self) -> String {
         COMANDO.into()
@@ -270,108 +460,7 @@ impl InteractiveCommand for JanelaBarra {
     }
 
     fn modal_dialog(&self) -> Option<DialogDef> {
-        let angulos: Vec<String> = TEXTOS_ANGULOS.iter().map(|t| (*t).to_owned()).collect();
-        Some(
-            DialogDef::new("TRSul: barra de armadura")
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_MODO.into(),
-                    label: "Lançamento".into(),
-                    options: vec![
-                        "No contorno (clicar num lado da polilinha)".to_owned(),
-                        "Por cotas (ponto de inserção)".to_owned(),
-                    ],
-                    default_index: 0,
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_PLANO.into(),
-                    label: "Plano do contorno".into(),
-                    options: vec![
-                        "Planta ou desenho no lugar (repete em Z)".to_owned(),
-                        "Corte vertical: nova referência (3 pontos)".to_owned(),
-                        "Corte vertical: mesma referência do último lançamento".to_owned(),
-                    ],
-                    default_index: 0,
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_COTA_REF.into(),
-                    label: "Corte vertical: cota real do ponto de referência (m)".into(),
-                    default: "0".into(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_FORMATO.into(),
-                    label: "Formato".into(),
-                    options: FORMATOS.iter().map(|f| f.nome().to_owned()).collect(),
-                    default_index: 1,
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_ACO.into(),
-                    label: "Aço".into(),
-                    options: ACOS.iter().map(|a| a.nome().to_owned()).collect(),
-                    default_index: 0,
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_BITOLA.into(),
-                    label: "Bitola".into(),
-                    options: Bitola::TODAS
-                        .iter()
-                        .map(|b| format!("Ø{} mm", b.diametro_mm()))
-                        .collect(),
-                    default_index: INDICE_D10,
-                }))
-                // Padrões vazios (m1 da revisão): no modo no contorno, cota vazia leva a ponta ao cobrimento; no modo
-                // por cotas, cota usada vazia dá o erro de cota de sempre.
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_A.into(),
-                    label: "Cota a (cm)".into(),
-                    default: String::new(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_B.into(),
-                    label: "Cota b (cm)".into(),
-                    default: String::new(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_C.into(),
-                    label: "Cota c (cm)".into(),
-                    default: String::new(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_GANCHO_INICIO.into(),
-                    label: "Gancho no início".into(),
-                    options: angulos.clone(),
-                    default_index: 0,
-                }))
-                .with_row(DialogRow::single(DialogControl::Choice {
-                    id: ID_GANCHO_FIM.into(),
-                    label: "Gancho no fim".into(),
-                    options: angulos,
-                    default_index: 0,
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_COBRIMENTO.into(),
-                    label: "Cobrimento (cm)".into(),
-                    default: PADRAO_COBRIMENTO.into(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_PECA.into(),
-                    label: "Comprimento da peça (m); vazio = uma barra só".into(),
-                    default: String::new(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_ESPACAMENTO.into(),
-                    label: "Espaçamento máximo (cm)".into(),
-                    default: PADRAO_ESPACAMENTO.into(),
-                }))
-                .with_row(DialogRow::single(DialogControl::Text {
-                    id: ID_QUANTIDADE.into(),
-                    label: "Quantidade (se preenchida, vale no lugar do espaçamento)".into(),
-                    default: String::new(),
-                }))
-                .with_row(DialogRow::single(DialogControl::InfoText {
-                    text: "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Cotas externas. A ponta do gancho é a mínima da NBR 6118. Corte vertical: depois do lado, clique R (ponto do desenho do corte), A (lugar real de R na planta) e B (outro ponto da linha de corte na planta, no sentido do +X do desenho); a peça segue para a esquerda de A→B.".into(),
-                    align_h: None,
-                })),
-        )
+        Some(janela_barra("TRSul: barra de armadura", &[]))
     }
 
     fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
@@ -624,7 +713,7 @@ fn executar_com_ref(
 
 /// Lê os campos da janela. Choice pelo índice: ausente ou de tipo errado vale o padrão da janela. Cota em texto:
 /// só é lida e validada se o formato a usa (cota que sobra não é lida).
-fn escolhas_de(mapa: &HashMap<String, DialogValue>) -> Escolhas {
+pub(crate) fn escolhas_de(mapa: &HashMap<String, DialogValue>) -> Escolhas {
     let formato = indice_de(mapa, ID_FORMATO)
         .and_then(|i| FORMATOS.get(i).copied())
         .unwrap_or(PADRAO_FORMATO);
@@ -1011,26 +1100,83 @@ pub(crate) fn ganchos_de(
     Ok((e.gancho_inicio, e.gancho_fim))
 }
 
-/// Desenho por cotas: monta a receita pelo motor e segue para o desenho comum, no ponto de inserção.
-fn desenhar(
+/// Conta por cotas no ponto de inserção: a receita pelo motor e a pose (eixos X e Y do desenho).
+pub(crate) fn planejar_por_cotas(e: &Escolhas, ponto: [f64; 3]) -> Result<Planejado, String> {
+    let montagem = montar(e)?;
+    Ok(Planejado {
+        montagem,
+        pose: Pose {
+            origem_m: ponto,
+            eixo_x: EIXO_X,
+            eixo_y: EIXO_Y,
+        },
+        aviso: None,
+        referencia: None,
+        lados: None,
+    })
+}
+
+/// Conta no contorno, sem desenhar. O plano escolhe a conta: `NoLugar` (a elevação da polilinha, o conjunto em +Z) ou
+/// corte vertical com a `referencia` dada (a referência é ignorada no `NoLugar`). `lados` `None` = escolhe pelo clique
+/// (`clique` é o ponto do lado); `Some` = usa esses lados (edição). Os erros saem com o prefixo de `TRS_BARRA`.
+pub(crate) fn planejar_no_contorno(
+    e: &Escolhas,
+    contorno: &[Ponto2],
+    elevacao_m: f64,
+    clique: [f64; 3],
+    lados: Option<LadosEscolhidos>,
+    referencia: Option<Referencia>,
+) -> Result<Planejado, String> {
+    let [x, y, _] = clique;
+    let usada = if e.plano == Plano::NoLugar {
+        None
+    } else {
+        referencia
+    };
+    let lancamento = match (e.plano, referencia) {
+        (Plano::NoLugar, _) => barra_contorno::lancar(contorno, elevacao_m, [x, y], e, lados)?,
+        (_, Some(rf)) => barra_contorno::lancar_vertical(contorno, [x, y], e, &rf, lados)?,
+        (_, None) => return Err(SEM_REFERENCIA.to_owned()),
+    };
+    let distribuicao = distribuicao_de(e)?.0;
+    let montagem = Montagem {
+        comprimento_cm: lancamento.comprimento_cm,
+        cotas_usadas: lancamento.cotas.clone(),
+        ganchos: ganchos_de(e).unwrap_or_default(),
+        receita: lancamento.receita.clone(),
+        uso: lancamento.uso,
+        distribuicao,
+        cobrimento_cm: e.cobrimento_contorno,
+    };
+    Ok(Planejado {
+        montagem,
+        pose: Pose {
+            origem_m: lancamento.origem_m,
+            eixo_x: lancamento.eixo_x,
+            eixo_y: lancamento.eixo_y,
+        },
+        aviso: barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno),
+        referencia: usada,
+        lados: Some(lancamento.lados),
+    })
+}
+
+/// Desenho por cotas: conta pelo motor e segue para o desenho comum, no ponto de inserção.
+pub(crate) fn desenhar(
     host: &mut dyn HostApi,
     e: &Escolhas,
     ponto: [f64; 3],
     campos: Vec<(String, CampoJanela)>,
 ) {
-    match montar(e) {
-        Ok(montagem) => {
-            let pose = Pose {
-                origem_m: ponto,
-                eixo_x: EIXO_X,
-                eixo_y: EIXO_Y,
-            };
+    match planejar_por_cotas(e, ponto) {
+        Ok(planejado) => {
             let janela = JanelaDoLancamento {
                 campos,
                 alvo: Alvo::Ponto(ponto),
                 referencia: None,
+                lados: None,
             };
-            desenhar_montagem(host, e, &montagem, pose, None, janela);
+            desenhar_montagem(host, e, &planejado.montagem, planejado.pose, None, janela);
         }
         Err(motivo) => host.push_error(&motivo),
     }
@@ -1048,7 +1194,7 @@ fn desenhar_no_contorno(host: &mut dyn HostApi, e: &Escolhas, handle: Handle, pt
 /// O plano escolhe a conta: `NoLugar` (a elevação da polilinha, o conjunto em +Z); `VerticalNova` (a referência
 /// dos três pontos `pontos`, com a cota do campo); `VerticalMesma` (a referência `ultima`, com a cota dela). Devolve
 /// a referência nova só quando o corte vertical com nova referência criou o conjunto; em erro, nada muda.
-fn desenhar_no_contorno_com(
+pub(crate) fn desenhar_no_contorno_com(
     host: &mut dyn HostApi,
     e: &Escolhas,
     handle: Handle,
@@ -1068,25 +1214,17 @@ fn desenhar_no_contorno_com(
             return None;
         }
     };
-    let [x, y, _] = pt;
-    let clique = [x, y];
-    // `usada`: a referência do corte vertical que este lançamento usou (nova ou a mesma); `None` no plano.
-    let escolhido: Result<(Lancamento, Option<Referencia>), String> = match e.plano {
-        Plano::NoLugar => {
-            barra_contorno::lancar(&contorno, elevacao_m, clique, e).map(|l| (l, None))
-        }
-        Plano::VerticalNova => referencia_nova(pontos, e).and_then(|rf| {
-            barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, Some(rf)))
-        }),
-        Plano::VerticalMesma => match ultima {
-            Some(rf) => {
-                barra_contorno::lancar_vertical(&contorno, clique, e, &rf).map(|l| (l, Some(rf)))
-            }
-            None => Err(SEM_REFERENCIA.to_owned()),
-        },
+    // A referência do corte vertical que este lançamento usa: a nova (dos três pontos), a mesma (a guardada) ou
+    // nenhuma no plano. Sem ela, o erro sai antes da conta.
+    let referencia: Result<Option<Referencia>, String> = match e.plano {
+        Plano::NoLugar => Ok(None),
+        Plano::VerticalNova => referencia_nova(pontos, e).map(Some),
+        Plano::VerticalMesma => ultima.map(Some).ok_or_else(|| SEM_REFERENCIA.to_owned()),
     };
-    let (lancamento, usada) = match escolhido {
-        Ok(par) => par,
+    let planejado =
+        referencia.and_then(|rf| planejar_no_contorno(e, &contorno, elevacao_m, pt, None, rf));
+    let planejado = match planejado {
+        Ok(planejado) => planejado,
         Err(motivo) => {
             host.push_error(&motivo);
             return None;
@@ -1094,38 +1232,24 @@ fn desenhar_no_contorno_com(
     };
     // Só a referência nova sai para a casca guardar; a mesma continua a guardada.
     let nova_referencia = if e.plano == Plano::VerticalNova {
-        usada
+        planejado.referencia
     } else {
         None
-    };
-    let distribuicao = match distribuicao_de(e) {
-        Ok((distribuicao, _)) => distribuicao,
-        Err(motivo) => {
-            host.push_error(&motivo);
-            return None;
-        }
-    };
-    let montagem = Montagem {
-        comprimento_cm: lancamento.comprimento_cm,
-        cotas_usadas: lancamento.cotas.clone(),
-        ganchos: ganchos_de(e).unwrap_or_default(),
-        receita: lancamento.receita.clone(),
-        uso: lancamento.uso,
-        distribuicao,
-        cobrimento_cm: e.cobrimento_contorno,
-    };
-    let aviso = barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno);
-    let pose = Pose {
-        origem_m: lancamento.origem_m,
-        eixo_x: lancamento.eixo_x,
-        eixo_y: lancamento.eixo_y,
     };
     let janela = JanelaDoLancamento {
         campos,
         alvo: Alvo::Lado { handle, clique: pt },
-        referencia: usada,
+        referencia: planejado.referencia,
+        lados: planejado.lados,
     };
-    let criou = desenhar_montagem(host, e, &montagem, pose, aviso, janela);
+    let criou = desenhar_montagem(
+        host,
+        e,
+        &planejado.montagem,
+        planejado.pose,
+        planejado.aviso,
+        janela,
+    );
     if criou { nova_referencia } else { None }
 }
 
@@ -1201,6 +1325,7 @@ fn desenhar_montagem(
         campos: janela.campos,
         alvo: janela.alvo,
         referencia: janela.referencia,
+        lados: janela.lados,
     };
 
     host.begin_undo_group(ROTULO_DESFAZER);
@@ -1230,7 +1355,7 @@ fn desenhar_montagem(
         host.push_error(&format!("{COMANDO}: {motivo}"));
         return false;
     }
-    host.push_info(&mensagem_final(e, montagem, pos));
+    host.push_info(&mensagem_final(COMANDO, e, montagem, pos));
     if let Some(aviso) = aviso {
         host.push_info(&aviso);
     }
@@ -1271,13 +1396,13 @@ pub(crate) fn entidades_do_conjunto(
 
 /// Apaga do desenho as barras do conjunto `id` (retrocesso de uma criação ou gravação que falhou). Devolve quantas
 /// barras ficaram, que a base recusou apagar.
-fn apagar_do_conjunto(host: &mut dyn HostApi, id: u32) -> usize {
+pub(crate) fn apagar_do_conjunto(host: &mut dyn HostApi, id: u32) -> usize {
     let alvo = conjunto_dwg::handles_dos_conjuntos(host, &[id]);
     conjunto_dwg::apagar_entidades(host, &alvo).recusou
 }
 
 /// Acrescenta ao erro, quando o retrocesso não apagou tudo, quantas barras ficaram no desenho sem conjunto.
-fn com_ficaram(motivo: String, ficaram: usize) -> String {
+pub(crate) fn com_ficaram(motivo: String, ficaram: usize) -> String {
     if ficaram == 0 {
         motivo
     } else {
@@ -1286,7 +1411,7 @@ fn com_ficaram(motivo: String, ficaram: usize) -> String {
 }
 
 /// Mensagem de criação que a base recusou: uma barra, ou quantas faltaram.
-fn mensagem_recusa(total: usize, criadas: usize) -> String {
+pub(crate) fn mensagem_recusa(total: usize, criadas: usize) -> String {
     if total == 1 {
         "o desenho recusou a barra".to_owned()
     } else {
@@ -1316,7 +1441,7 @@ pub(crate) fn cota_texto(valor: f64) -> String {
 
 /// Mensagem final: N da posição, número de barras, formato, bitola, aço, cotas, C, corte, passo (com mais de uma
 /// barra) e massa total.
-fn mensagem_final(e: &Escolhas, m: &Montagem, pos: u32) -> String {
+pub(crate) fn mensagem_final(comando: &str, e: &Escolhas, m: &Montagem, pos: u32) -> String {
     let cotas = m
         .cotas_usadas
         .iter()
@@ -1338,7 +1463,7 @@ fn mensagem_final(e: &Escolhas, m: &Montagem, pos: u32) -> String {
         String::new()
     };
     format!(
-        "{COMANDO}: N{pos}, {n} × {} Ø{} {}, cotas {cotas} cm, C = {} cm (corte {} cm){passo}, {} kg{acima}",
+        "{comando}: N{pos}, {n} × {} Ø{} {}, cotas {cotas} cm, C = {} cm (corte {} cm){passo}, {} kg{acima}",
         e.formato.nome(),
         e.bitola.diametro_mm(),
         e.aco.nome(),
@@ -4449,11 +4574,12 @@ mod testes_dados_janela {
                 campos: campos_exemplo(),
                 alvo: Alvo::Ponto([1.0, 2.0, 0.0]),
                 referencia: None,
+                lados: None,
             }]
         );
         // A linha tem o formato de texto que a edição vai ler.
         let linha = dados[0].para_linha().expect("linha");
-        assert_eq!(linha, "W|1|a=t:56;formato=i:2|P,1,2,0|-");
+        assert_eq!(linha, "W|1|a=t:56;formato=i:2|P,1,2,0|-|-");
     }
 
     #[test]
@@ -4464,6 +4590,7 @@ mod testes_dados_janela {
             campos: campos_exemplo(),
             alvo: Alvo::Ponto([9.0, 9.0, 0.0]),
             referencia: None,
+            lados: None,
         };
         conjunto_janela::gravar(&mut host, &[antigo]).expect("gravar");
         executar_com(
@@ -4576,6 +4703,7 @@ mod testes_dados_janela {
                 campos: campos_exemplo(),
                 alvo: Alvo::Lado { handle: h, clique },
                 referencia: None,
+                lados: Some((0, 3, false)),
             }]
         );
     }
@@ -4651,5 +4779,93 @@ mod testes_dados_janela {
         assert_eq!(entidades.len(), 1);
         assert_eq!(conjunto_dwg::id_do_carimbo(&entidades[0]), Some(1));
         assert_eq!(entidades[0].common().layer, camada_bitola(0.0125));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes_janela_padroes {
+    use super::*;
+
+    /// Índice padrão de um Choice da janela (`None` se o id não existe ou não é Choice).
+    fn padrao_de_choice(def: &DialogDef, id: &str) -> Option<usize> {
+        def.rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Choice {
+                    id: i,
+                    default_index,
+                    ..
+                } if i == id => Some(*default_index),
+                _ => None,
+            })
+    }
+
+    /// Texto padrão de um Text da janela.
+    fn padrao_de_texto(def: &DialogDef, id: &str) -> Option<String> {
+        def.rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Text { id: i, default, .. } if i == id => Some(default.clone()),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn sem_padroes_a_janela_e_a_de_sempre() {
+        let def = janela_barra("TRSul: barra de armadura", &[]);
+        assert_eq!(Some(def), JanelaBarra.modal_dialog());
+    }
+
+    #[test]
+    fn indice_igual_ao_numero_de_opcoes_cai_no_padrao() {
+        let padroes = vec![("bitola".to_owned(), CampoJanela::Indice(4))];
+        assert_eq!(padrao_indice(&padroes, "bitola", 4), None);
+        assert_eq!(padrao_indice(&padroes, "bitola", 5), Some(4));
+    }
+
+    #[test]
+    fn padroes_trocam_indice_e_texto_do_que_cabe() {
+        let padroes = vec![
+            ("formato".to_owned(), CampoJanela::Indice(2)),
+            ("bitola".to_owned(), CampoJanela::Indice(4)),
+            ("a".to_owned(), CampoJanela::Texto("56".to_owned())),
+            ("peca".to_owned(), CampoJanela::Texto("3".to_owned())),
+        ];
+        let def = janela_barra("T", &padroes);
+        assert_eq!(padrao_de_choice(&def, "formato"), Some(2));
+        assert_eq!(padrao_de_choice(&def, "bitola"), Some(4));
+        assert_eq!(padrao_de_texto(&def, "a").as_deref(), Some("56"));
+        assert_eq!(padrao_de_texto(&def, "peca").as_deref(), Some("3"));
+        // Os que não estão nos padrões seguem o padrão de sempre.
+        assert_eq!(padrao_de_choice(&def, "aco"), Some(0));
+        assert_eq!(padrao_de_texto(&def, "cobrimento").as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn indice_fora_das_opcoes_e_tipo_errado_caem_no_padrao() {
+        let padroes = vec![
+            ("formato".to_owned(), CampoJanela::Indice(9)),
+            ("modo".to_owned(), CampoJanela::Texto("1".to_owned())),
+            ("a".to_owned(), CampoJanela::Indice(1)),
+            (
+                "espacamento".to_owned(),
+                CampoJanela::Texto("20".to_owned()),
+            ),
+            ("plano".to_owned(), CampoJanela::Indice(2)),
+        ];
+        let def = janela_barra("T", &padroes);
+        // Formato: 4 opções, o índice 9 não cabe: padrão L (1).
+        assert_eq!(padrao_de_choice(&def, "formato"), Some(1));
+        // Modo é Choice: texto guardado não serve, padrão 0.
+        assert_eq!(padrao_de_choice(&def, "modo"), Some(0));
+        // A é Text: índice guardado não serve, padrão vazio.
+        assert_eq!(padrao_de_texto(&def, "a").as_deref(), Some(""));
+        // Espaçamento é Text com texto guardado: vale o texto.
+        assert_eq!(padrao_de_texto(&def, "espacamento").as_deref(), Some("20"));
+        // Plano tem 3 opções: o índice 2 cabe.
+        assert_eq!(padrao_de_choice(&def, "plano"), Some(2));
     }
 }
