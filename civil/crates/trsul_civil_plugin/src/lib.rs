@@ -71,6 +71,7 @@ mod conjunto_dwg;
 mod conjunto_editar;
 mod conjunto_janela;
 mod conjunto_sincronizar;
+mod conjuntos_ifc;
 mod csv_saida;
 mod desenho_barragem;
 mod desenho_canal;

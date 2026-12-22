@@ -484,9 +484,15 @@ pub struct ListaDeFerros {
 impl ListaDeFerros {
     /// Lê um arquivo IFC (STEP) do disco e consolida as posições de armadura.
     pub fn ler_arquivo(caminho: &Path) -> Result<Self, ErroLista> {
+        Self::ler_arquivo_com_origem(caminho).map(|(lista, _)| lista)
+    }
+
+    /// Como [`ListaDeFerros::ler_arquivo`], e diz se o N veio gravado no arquivo (ver
+    /// [`ler_ifc_armaduras_com_origem`]).
+    pub fn ler_arquivo_com_origem(caminho: &Path) -> Result<(Self, bool), ErroLista> {
         let conteudo = fs::read_to_string(caminho)
             .map_err(|e| ErroLista::LeituraArquivo(format!("{}: {e}", caminho.display())))?;
-        ler_ifc_armaduras(&conteudo)
+        ler_ifc_armaduras_com_origem(&conteudo)
     }
 
     /// Adiciona uma posição avulsa com numeração estável (`max_pos + 1`) e marcada como `avulsa`.

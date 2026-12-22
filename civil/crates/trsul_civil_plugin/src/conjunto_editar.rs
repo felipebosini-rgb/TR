@@ -234,6 +234,8 @@ fn editar(
     dados: &DadosJanela,
     mapa: &HashMap<String, DialogValue>,
 ) -> Result<(), String> {
+    // Nome da peça conferido antes de qualquer troca (o campo vem da janela, como no lançamento).
+    conjunto_janela::validar_nome_nos_campos(&conjunto_janela::campos_do_mapa(mapa), COMANDO)?;
     let e = barra::escolhas_de_edicao(mapa, dados.referencia.is_some());
     let planejado = planejar(host, dados, &e)?;
     let lista = conjunto_dwg::lista_do_desenho(host).map_err(|motivo| sem_troca(&motivo))?;
@@ -491,6 +493,41 @@ mod testes {
             Some((Instant::now(), (dados, mapa.clone()))),
             Instant::now(),
         );
+    }
+
+    #[test]
+    fn nome_da_peca_se_guarda_relê_e_se_mantem_na_edicao() {
+        let mut host = FakeHost::default();
+        let h = contorno_a10(&mut host);
+        let mapa = mapa_u(&[(
+            conjunto_janela::ID_NOME_PECA,
+            DialogValue::Text("BL-1".to_owned()),
+        )]);
+        lancar_u(&mut host, h, &mapa);
+        let nomes = crate::conjuntos_ifc::nomes_de_peca(&host).expect("nomes");
+        assert_eq!(nomes.get(&1).map(String::as_str), Some("BL-1"));
+        // A edição reabre a janela com o nome do lançamento e, confirmada sem troca, mantém o mesmo nome.
+        let (dados, _) = dados_da_barra(&host, handle_da_barra(&host, 1)).expect("dados");
+        assert_eq!(conjunto_janela::nome_dos_campos(&dados.campos), "BL-1");
+        editar_barra(&mut host, 1, &mapa);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let nomes = crate::conjuntos_ifc::nomes_de_peca(&host).expect("nomes");
+        assert_eq!(nomes.get(&1).map(String::as_str), Some("BL-1"));
+        // Nome com separador recusa a edição antes de qualquer troca.
+        let ruim = mapa_u(&[(
+            conjunto_janela::ID_NOME_PECA,
+            DialogValue::Text("BL;1".to_owned()),
+        )]);
+        let antes = barras(&host, 1);
+        editar_barra(&mut host, 1, &ruim);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.starts_with("TRS_CONJUNTOEDITAR: nome da peça")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(barras(&host, 1), antes);
     }
 
     /// Barras (polilinhas) com o carimbo do id: vértices e camada de cada uma, em ordem fixa (a ordem do desenho muda

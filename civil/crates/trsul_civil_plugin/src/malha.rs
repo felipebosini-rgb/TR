@@ -246,6 +246,12 @@ pub(crate) fn janela_malha(
             ID_MINIMO,
             ROTULO_MINIMO,
             "30",
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            conjunto_janela::ID_NOME_PECA,
+            conjunto_janela::ROTULO_NOME_PECA,
+            "",
         )));
     if edicao {
         def = def.with_row(DialogRow::single(escolha(
@@ -297,6 +303,8 @@ impl InteractiveCommand for JanelaMalha {
 /// Pedido a partir do mapa da janela: as escolhas validadas (ou o erro) e os campos.
 fn pedido_da_janela(mapa: &HashMap<String, DialogValue>) -> Result<Pedido, String> {
     let escolhas = malha_plano::escolhas_de(mapa, COMANDO, false)?;
+    // O nome da peça é conferido já na janela: o erro sai antes do clique no contorno.
+    conjunto_janela::nome_da_peca(mapa, COMANDO)?;
     Ok(Pedido {
         escolhas,
         campos: conjunto_janela::campos_do_mapa(mapa),

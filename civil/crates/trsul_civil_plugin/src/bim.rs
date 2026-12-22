@@ -22,7 +22,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use civil_base::tol;
 use civil_bim::{
     ElementoBim, MalhaBim, MaterialConcreto, OpcoesIfc, ProjetoBim, QuantitativoElemento,
-    ResumoProjetoBim, VersaoIfc, exportar_ifc_com_opcoes, gerar_malha, normalizar_epsg,
+    ResumoProjetoBim, VersaoIfc, exportar_ifc_de_conjuntos, gerar_malha, normalizar_epsg,
     resumir_projeto,
 };
 use civil_xlsx::{Aba, Celula, Formato};
@@ -37,10 +37,12 @@ use ocs_plugin_api::host::{
 };
 
 use crate::bim_prancha::CLASSE_BIM_PRANCHA;
+use crate::conjuntos_ifc;
 use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, gravar_xlsx_ao_lado, nome_do_desenho};
 use crate::painel::{marcar_falha, mostrar};
 use crate::projeto::vencido;
 use crate::projeto_dwg::DICIONARIO;
+use crate::pulso::com_pulso;
 
 /// Aplicação XDATA para carimbo dos elementos BIM no desenho.
 pub(crate) const APP_XDATA_BIM: &str = "TRSBIM";
@@ -86,6 +88,11 @@ type Pendente<T> = Mutex<Option<(Instant, Result<T, String>)>>;
 
 static PENDENTE_ELEMENTO: Pendente<ElementoBim> = Mutex::new(None);
 static PENDENTE_IFC: Pendente<PedidoIfc> = Mutex::new(None);
+/// Escolha «Só as lançadas no TRSul» da janela, guardada junto do pedido de IFC (`false` = «Todas»).
+static PENDENTE_SO_TRSUL: Mutex<bool> = Mutex::new(false);
+/// Mensagem de desenho sem peça BIM e sem armadura.
+const MSG_SEM_NADA: &str = "desenho sem elementos BIM nem armaduras; crie elementos com TRS_PILAR, \
+     TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO, ou lance armaduras com TRS_BARRA";
 
 fn guardar_elemento(res: Result<ElementoBim, String>) {
     if let Ok(mut g) = PENDENTE_ELEMENTO.lock() {
@@ -109,6 +116,32 @@ fn tirar_ifc() -> Result<Option<Result<PedidoIfc, String>>, ()> {
     let mut g = PENDENTE_IFC.lock().map_err(|_| ())?;
     let item = g.take();
     Ok(item.and_then(|(quando, r)| (!vencido(quando, Instant::now())).then_some(r)))
+}
+
+fn guardar_so_trsul(so_trsul: bool) {
+    if let Ok(mut g) = PENDENTE_SO_TRSUL.lock() {
+        *g = so_trsul;
+    }
+}
+
+/// Tira a escolha de barras do pedido (`false` se não há ou a trava estragou: vale «Todas»).
+fn tirar_so_trsul() -> bool {
+    PENDENTE_SO_TRSUL
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or(false)
+}
+
+/// Projeto do IFC: o do desenho, com os elementos que existem. Sem projeto BIM (só armadura), vale o padrão, sem
+/// elementos. Outro erro (projeto ilegível, id repetido) segue como erro.
+fn projeto_para_exportar(host: &dyn HostApi) -> Result<ProjetoBim, String> {
+    match carregar_projeto_ativo(host) {
+        Ok(projeto) => Ok(projeto),
+        Err(erro) => match ler_projeto_xrecord(host)? {
+            None => Ok(projeto_bim_padrao()),
+            Some(_) => Err(erro),
+        },
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -200,23 +233,29 @@ pub(crate) fn executar_quantitativos(host: &mut dyn HostApi) {
 }
 
 pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
-    let projeto = match carregar_projeto_ativo(host) {
+    // Com peça BIM ou com armadura (qualquer uma das duas basta); sem nenhuma, o erro sai antes da janela.
+    let projeto = match projeto_para_exportar(host) {
         Ok(p) => p,
         Err(erro) => {
             host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
             return;
         }
     };
-    if projeto.elementos.is_empty() {
-        host.push_error(&format!(
-            "{COMANDO_EXPORTAR_IFC}: desenho sem elementos BIM; crie elementos com TRS_PILAR, \
-             TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO"
-        ));
+    let conjuntos = match conjuntos_ifc::conjuntos_do_desenho(host, false) {
+        Ok(c) => c,
+        Err(erro) => {
+            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
+            return;
+        }
+    };
+    if projeto.elementos.is_empty() && conjuntos.is_empty() {
+        host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {MSG_SEM_NADA}"));
         return;
     }
 
     if let Some((caminho, versao, epsg)) = ler_config_exportacao_xrecord(host) {
-        if let Err(erro) = exportar_ifc_para_arquivo(host, &projeto, &caminho, versao, &epsg) {
+        let so_trsul = ler_so_trsul_xrecord(host);
+        if let Err(erro) = exportar_ifc_para_arquivo(host, &caminho, versao, &epsg, so_trsul) {
             host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
         }
         return;
@@ -254,14 +293,8 @@ pub(crate) fn executar_exportar_ifc(host: &mut dyn HostApi) {
         Some(Ok(par)) => par,
     };
 
-    let projeto = match carregar_projeto_ativo(host) {
-        Ok(p) => p,
-        Err(erro) => {
-            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
-            return;
-        }
-    };
-    match exportar_ifc_para_arquivo(host, &projeto, &caminho, versao, &epsg) {
+    let so_trsul = tirar_so_trsul();
+    match exportar_ifc_para_arquivo(host, &caminho, versao, &epsg, so_trsul) {
         Err(erro) => host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}")),
         Ok(()) => {
             let lembrado = normalizar_epsg(&epsg).unwrap_or_default();
@@ -930,39 +963,58 @@ fn montar_painel_bim(projeto: &ProjetoBim, resumo: &ResumoProjetoBim, situacao: 
         })
 }
 
+/// Grava o IFC do desenho. Elementos BIM e conjuntos de armadura (`so_trsul`: só os modelados) saem juntos; sem
+/// nenhum dos dois, o erro sai antes de gravar. A conta roda no pulso dos comandos longos. Erro devolve o motivo,
+/// sem o prefixo do comando, e nada é gravado.
 pub(crate) fn exportar_ifc_para_arquivo(
     host: &mut dyn HostApi,
-    projeto: &ProjetoBim,
     caminho: &Path,
     versao: VersaoIfc,
     epsg: &str,
+    so_trsul: bool,
 ) -> Result<(), String> {
-    // Erro de leitura da lista sai com o nome do comando; a exportação segue sem as barras do Revit (como antes).
-    let barras = match crate::bim_prancha::barras_do_desenho(host) {
-        Ok(barras) => barras,
-        Err(motivo) => {
-            host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {motivo}"));
-            Vec::new()
-        }
-    };
+    let projeto = projeto_para_exportar(host)?;
+    let conjuntos = conjuntos_ifc::conjuntos_do_desenho(host, so_trsul)?;
+    if projeto.elementos.is_empty() && conjuntos.is_empty() {
+        return Err(MSG_SEM_NADA.to_owned());
+    }
     let opcoes = OpcoesIfc {
         versao,
         carimbo_unix: agora_unix(),
         codigo_epsg: epsg.to_owned(),
     };
-    let conteudo = exportar_ifc_com_opcoes(projeto, &barras, &opcoes).map_err(|e| e.to_string())?;
+    let n_elementos = projeto.elementos.len();
+    let n_conjuntos = conjuntos.len();
+    let tem_pecas = n_elementos > 0;
+    let conta = com_pulso(host, "exportando IFC", move || {
+        exportar_ifc_de_conjuntos(&projeto, &conjuntos, &opcoes)
+    })
+    .ok_or_else(|| "a conta do IFC foi interrompida".to_owned())?;
+    let (conteudo, resumo) = conta.map_err(|e| e.to_string())?;
     gravar_arquivo_atomico(caminho, conteudo.as_bytes())?;
     let sistema = match normalizar_epsg(epsg) {
         Ok(codigo) if !codigo.is_empty() => format!("sistema de coordenadas {codigo}"),
         _ => "sem sistema de coordenadas".to_owned(),
     };
+    let armadura = if n_conjuntos > 0 {
+        format!(
+            ", {n_conjuntos} conjunto(s) de armadura: {} pelo nome, {} pela posição, {} em grupo, {} sem peça",
+            resumo.por_nome, resumo.pela_posicao, resumo.em_grupo, resumo.soltos
+        )
+    } else {
+        String::new()
+    };
     host.push_info(&format!(
-        "TRSul BIM: IFC {} exportado em «{}» ({} elemento(s), {} grupo(s) de armadura; {sistema})",
+        "TRSul BIM: IFC {} exportado em «{}» ({n_elementos} elemento(s){armadura}; {sistema})",
         versao.schema(),
         caminho.display(),
-        projeto.elementos.len(),
-        barras.len()
     ));
+    if tem_pecas && resumo.soltos > 0 {
+        host.push_info(&format!(
+            "TRSul BIM: aviso: {} conjunto(s) fora de todas as peças",
+            resumo.soltos
+        ));
+    }
     Ok(())
 }
 
@@ -1037,6 +1089,11 @@ fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoI
                 versao = VersaoIfc::Ifc4;
             } else if t.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("EPSG:")) {
                 epsg = Some(t.to_owned());
+            } else if t
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("BARRAS:"))
+            {
+                // Escolha de barras («BARRAS:TRSUL»): lida por `ler_so_trsul_xrecord`.
             } else if !t.is_empty() && caminho.is_none() {
                 caminho = Some(PathBuf::from(t));
             }
@@ -1044,6 +1101,16 @@ fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoI
     }
     let epsg = epsg.unwrap_or_else(|| ler_georref_xrecord(host));
     caminho.map(|c| (c, versao, epsg))
+}
+
+/// `true` quando a configuração por XRecord pede só as barras lançadas no TRSul (texto `BARRAS:TRSUL`).
+fn ler_so_trsul_xrecord(host: &dyn HostApi) -> bool {
+    host.read_xrecord(DICIONARIO, XRECORD_BIM_EXPORTAR)
+        .is_ok_and(|entradas| {
+            entradas.iter().any(|e| {
+                matches!(&e.value, XRecordValue::String(s) if s.trim().eq_ignore_ascii_case("BARRAS:TRSUL"))
+            })
+        })
 }
 
 /// Sistema de coordenadas lembrado (`TRS_BIM_GEORREF`: esquema `"1"` e depois o EPSG normalizado).
@@ -2147,8 +2214,9 @@ impl InteractiveCommand for JanelaExportarIfc {
         Some(
             DialogDef::new("TRSul BIM: exportar IFC")
                 .with_row(DialogRow::single(DialogControl::InfoText {
-                    text: "Exporta os elementos BIM do desenho para arquivo STEP Physical File \
-                           (.ifc) com Pset_TRSulQuantitativos."
+                    text: "Exporta os elementos BIM e as barras de armadura do desenho para \
+                           arquivo STEP Physical File (.ifc), com Pset_TRSulQuantitativos e \
+                           Pset_TRSulArmadura. Sem peça BIM, exporta só as armaduras."
                         .to_owned(),
                     align_h: None,
                 }))
@@ -2156,6 +2224,13 @@ impl InteractiveCommand for JanelaExportarIfc {
                     id: "versao".to_owned(),
                     label: "Esquema IFC".to_owned(),
                     options: vec!["IFC4".to_owned(), "IFC2X3".to_owned()],
+                    default_index: 0,
+                    horizontal: true,
+                }))
+                .with_row(DialogRow::single(DialogControl::RadioGroup {
+                    id: "barras".to_owned(),
+                    label: "Barras de armadura".to_owned(),
+                    options: vec!["Todas".to_owned(), "Só as lançadas no TRSul".to_owned()],
                     default_index: 0,
                     horizontal: true,
                 }))
@@ -2181,6 +2256,7 @@ impl InteractiveCommand for JanelaExportarIfc {
             DialogResponse::Submitted(mapa) => {
                 let res = parse_exportar_ifc(&mapa);
                 guardar_ifc(res);
+                guardar_so_trsul(parse_so_trsul(&mapa));
                 CommandStep::Dispatch(COMANDO_EXPORTAR_IFC_EXECUTAR.to_owned())
             }
             DialogResponse::Cancelled => CommandStep::Cancel,
@@ -2215,6 +2291,14 @@ fn parse_exportar_ifc(
     Ok((caminho, versao, epsg))
 }
 
+/// Barras pedidas na janela: `true` só com a segunda opção («Só as lançadas no TRSul»); o padrão é «Todas».
+fn parse_so_trsul(mapa: &HashMap<String, DialogValue>) -> bool {
+    matches!(
+        mapa.get("barras"),
+        Some(DialogValue::Choice { index: 1, .. })
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
@@ -2230,6 +2314,48 @@ mod testes {
 
     fn trava_ifc() -> std::sync::MutexGuard<'static, ()> {
         TRAVA_IFC.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn parse_so_trsul_so_vale_a_segunda_opcao_da_janela() {
+        let escolha = |index: usize| DialogValue::Choice {
+            index,
+            text: String::new(),
+        };
+        let mut mapa: HashMap<String, DialogValue> = HashMap::new();
+        mapa.insert("barras".to_owned(), escolha(1));
+        assert!(parse_so_trsul(&mapa));
+        mapa.insert("barras".to_owned(), escolha(0));
+        assert!(!parse_so_trsul(&mapa));
+        mapa.clear();
+        assert!(!parse_so_trsul(&mapa));
+    }
+
+    #[test]
+    fn ler_so_trsul_xrecord_so_vale_com_a_linha_barras_trsul() {
+        let mut host = FakeHost::default();
+        assert!(!ler_so_trsul_xrecord(&host));
+        host.xrecords
+            .insert(XRECORD_BIM_EXPORTAR.to_owned(), Vec::new());
+        assert!(!ler_so_trsul_xrecord(&host));
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![XRecordEntry {
+                code: 1,
+                value: XRecordValue::String("BARRAS:TRSUL".to_owned()),
+            }],
+        );
+        assert!(ler_so_trsul_xrecord(&host));
+    }
+
+    #[test]
+    fn so_trsul_do_dialogo_vale_uma_vez_para_o_pedido() {
+        let _trava = trava_ifc();
+        guardar_so_trsul(true);
+        assert!(tirar_so_trsul());
+        assert!(!tirar_so_trsul());
+        guardar_so_trsul(false);
+        assert!(!tirar_so_trsul());
     }
 
     struct PastaTemp(PathBuf);

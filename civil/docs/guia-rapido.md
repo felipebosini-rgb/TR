@@ -85,6 +85,16 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Cotas são externas. Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b e o gancho do início nas duas pontas.
 - Gancho do Revit: «no Revit era Estrutura > Vergalhão, escolhendo o formato no navegador de formatos; no TRSul é
   TRS_BARRA (por enquanto uma barra por vez, solta no desenho)».
+- Peça de concreto no IFC: o campo «Peça de concreto no IFC» põe a barra na peça BIM com esse nome (até 60 caracteres,
+  sem `|`, `;`, `=`). Vazio: o IFC acha a peça pela posição da barra.
+
+## Exportar IFC (`TRS_EXPORTARIFC`)
+
+- A janela tem o campo «Barras»: «Todas» (padrão, inclui a lista de ferros do Revit) ou «Só as lançadas no TRSul».
+- Desenho só com armadura (sem peça BIM) exporta: uma barra do IFC por conjunto. Sem peça e sem armadura, o comando
+  avisa e não grava nada.
+- A mensagem final diz quantos conjuntos foram pelo nome, pela posição, em grupo ou sem peça. Conjuntos sem peça
+  aparecem como aviso quando o desenho tem peças BIM.
 
 ## Malha de armadura (`TRS_MALHA`)
 

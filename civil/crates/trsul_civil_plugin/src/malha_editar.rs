@@ -292,6 +292,8 @@ pub(crate) fn executar_editar(host: &mut dyn HostApi) {
 
 /// Refaz a malha: conta com o contorno relido pelo handle, troca os conjuntos existentes da faixa e grava a linha.
 pub(crate) fn editar(host: &mut dyn HostApi, edicao: &Edicao) -> Result<Vec<String>, String> {
+    // Nome da peça conferido antes de qualquer troca: erro sai com o prefixo do comando e nada muda.
+    conjunto_janela::validar_nome_nos_campos(&edicao.campos, COMANDO_EDITAR)?;
     let e = edicao.escolhas.clone()?;
     let dados = &edicao.dados;
     if e.plano.vertical() != dados.referencia.is_some() {
@@ -491,6 +493,7 @@ mod testes {
     use crate::malha::testes::{laje_a1, pares_a1, pedido, total_de_barras};
     use crate::malha_plano::testes::{mapa, texto};
     use crate::teste_host::FakeHost;
+    use ocs_plugin_api::dialog::DialogControl;
 
     /// Lança a A1 no desenho de teste e devolve o host e os handles (contorno, abertura).
     fn desenho_a1() -> (FakeHost, Handle, Handle) {
@@ -642,5 +645,92 @@ mod testes {
             erro,
             "TRS_MALHAEDITAR: a barra clicada não é de malha; use TRS_CONJUNTOEDITAR"
         );
+    }
+
+    /// Lança a A1 com o nome da peça (a janela devolve o campo como texto).
+    fn desenho_a1_com_nome(nome: &str) -> (FakeHost, Handle, Handle) {
+        let mut host = FakeHost::default();
+        let (c, a) = laje_a1(&mut host);
+        let mut pares = pares_a1();
+        pares.push((conjunto_janela::ID_NOME_PECA, texto(nome)));
+        let mut p = pedido(&pares, c, vec![a]);
+        p.campos = conjunto_janela::campos_do_mapa(&mapa(&pares));
+        malha::lancar(&mut host, &p).expect("lança");
+        (host, c, a)
+    }
+
+    /// Nome da peça de cada conjunto do registro, em ordem de id. A edição refaz os conjuntos com ids novos: quem
+    /// compara é o nome, não o id.
+    fn nomes_dos_conjuntos(host: &FakeHost) -> Vec<String> {
+        let nomes = crate::conjuntos_ifc::nomes_de_peca(host).expect("nomes");
+        let registro = ler_registro(host).expect("registro");
+        registro
+            .conjuntos
+            .iter()
+            .map(|c| nomes.get(&c.id).cloned().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn malha_com_nome_da_a_todos_os_conjuntos_e_a_janela_de_edicao_mostra() {
+        let (host, _, _) = desenho_a1_com_nome("LAJE-1");
+        let nomes = nomes_dos_conjuntos(&host);
+        assert!(!nomes.is_empty());
+        assert!(nomes.iter().all(|n| n == "LAJE-1"), "{nomes:?}");
+        let h = primeira_barra(&host);
+        let dados = dados_da_malha(&host, h).expect("malha");
+        let janela = malha::janela_malha(TITULO_EDITAR, &padroes_da_edicao(&dados), true);
+        let mostrado = janela
+            .rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .find_map(|c| match c {
+                DialogControl::Text { id, default, .. } if id == conjunto_janela::ID_NOME_PECA => {
+                    Some(default.clone())
+                }
+                _ => None,
+            });
+        assert_eq!(mostrado.as_deref(), Some("LAJE-1"));
+    }
+
+    #[test]
+    fn editar_malha_mantendo_o_nome_nao_muda_os_nomes() {
+        let (mut host, _, _) = desenho_a1_com_nome("LAJE-1");
+        let antes = nomes_dos_conjuntos(&host);
+        let h = primeira_barra(&host);
+        let mantida = edicao_com(
+            &host,
+            h,
+            &[(conjunto_janela::ID_NOME_PECA, texto("LAJE-1"))],
+        );
+        editar(&mut host, &mantida).expect("edita sem mudar nada");
+        assert_eq!(nomes_dos_conjuntos(&host), antes);
+    }
+
+    #[test]
+    fn editar_malha_digitando_o_nome_da_laje_troca_o_nome_de_todos() {
+        let (mut host, _, _) = desenho_a1_com_nome("");
+        assert!(nomes_dos_conjuntos(&host).iter().all(String::is_empty));
+        let h = primeira_barra(&host);
+        let trocada = edicao_com(
+            &host,
+            h,
+            &[(conjunto_janela::ID_NOME_PECA, texto("LAJE-1"))],
+        );
+        editar(&mut host, &trocada).expect("digita o nome");
+        assert!(nomes_dos_conjuntos(&host).iter().all(|n| n == "LAJE-1"));
+    }
+
+    #[test]
+    fn nome_com_pipe_na_edicao_da_malha_recusa_e_nada_muda() {
+        let (mut host, _, _) = desenho_a1_com_nome("LAJE-1");
+        let antes = nomes_dos_conjuntos(&host);
+        let total_antes = total_de_barras(&host);
+        let h = primeira_barra(&host);
+        let ruim = edicao_com(&host, h, &[(conjunto_janela::ID_NOME_PECA, texto("L|1"))]);
+        let erro = editar(&mut host, &ruim).expect_err("separador no nome");
+        assert!(erro.starts_with("TRS_MALHAEDITAR: "), "{erro}");
+        assert_eq!(nomes_dos_conjuntos(&host), antes);
+        assert_eq!(total_de_barras(&host), total_antes);
     }
 }

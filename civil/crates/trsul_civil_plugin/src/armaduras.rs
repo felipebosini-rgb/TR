@@ -631,8 +631,8 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
              serão gravados em TRSUL_CIVIL sem alterar os objetos AECC."
         ));
     }
-    let nova = match ListaDeFerros::ler_arquivo(caminho) {
-        Ok(l) => l,
+    let (nova, n_gravado) = match ListaDeFerros::ler_arquivo_com_origem(caminho) {
+        Ok(par) => par,
         Err(e) => {
             host.push_error(&format!("{COMANDO_IFC}: {e}"));
             return;
@@ -700,9 +700,11 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
             return;
         }
     };
+    // N gravado no arquivo (IFC do civil) vale na mescla; IFC do Revit segue a regra antiga. Sem lista e sem conjunto
+    // (piso 0), a lista entra com os N do arquivo; com piso e sem lista, renumera como antes.
     let (lista, mensagens) = match &antiga {
         Some(a) => {
-            let (mesclada, relatorio) = a.mesclar_reimportacao_com_piso(nova, piso);
+            let (mesclada, relatorio) = a.mesclar_reimportacao_com_n(nova, piso, n_gravado);
             (mesclada, relatorio.mensagens)
         }
         None if piso == 0 => (nova, Vec::new()),

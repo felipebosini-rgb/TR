@@ -547,6 +547,12 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   135° ou 180°), cobrimento (cm, padrão 5), comprimento da peça (m, padrão vazio = uma barra só), espaçamento máximo
   (cm, padrão 15) e quantidade (vazia; se preenchida, vale no lugar do espaçamento). Números são texto: vírgula ou
   ponto decimal, espaços nas pontas. O texto de ajuda da janela resume as cotas de cada modo.
+- **Peça de concreto no IFC** (Parte 5B, campo `nome_peca`, rótulo «Peça de concreto no IFC (nome; vazio = achar pela
+  posição)»; padrão vazio): é o nome da peça BIM onde a barra vai no IFC. Até 60 caracteres, aparado; `|`, `;`, `=` e
+  quebra de linha ou controle são recusados antes do clique («TRS_BARRA: nome da peça não pode ter …»). Fica guardado
+  nos campos do conjunto (`ARMADURA_CONJUNTOS_JANELA`, Text) e na malha (`M|`, `TRS_MALHA` e `TRS_MALHAEDITAR` dão o
+  nome a todos os conjuntos da malha). `TRS_CONJUNTOEDITAR` mostra e mantém o nome. Desenho antigo, sem o campo, lê
+  vazio. O nome não entra na chave do N nem na lista de ferros. Leitura: `conjuntos_ifc::nomes_de_peca`.
 - **No contorno** (Parte 3B2). O usuário clica num lado de uma polilinha fechada (`LwPolyline`) de lados retos e a barra
   encosta nela por dentro, com o cobrimento. O lado clicado escolhe os lados do contorno: Reta, um lado a partir da
   ponta mais perto do clique; L, o lado do clique e o vizinho do canto mais perto; U, o lado do clique é o do meio
@@ -695,8 +701,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   conjunto que já existe na lista do Revit dá «lista de armaduras inconsistente». Sem `ARMADURAS` e sem conjunto, vale a
   mensagem de sempre de cada comando.
   - Leem a lista completa: `TRS_LISTAFERROS`, `TRS_CHAMADAS`, `TRS_BIMPRANCHA` (o Quadro Resumo), `TRS_EXPORTARIFC`
-    (pelas barras do desenho, via `bim_prancha::barras_do_desenho`; um registro ilegível sai como erro e o IFC segue
-    sem as barras modeladas) e os comandos de corte (`armadura_corte_comando::ler_lista`).
+    (pelos conjuntos de `conjuntos_ifc::conjuntos_do_desenho`; a lista do Revit entra só na opção «Todas»; um registro
+    ilegível sai como erro e nada é gravado) e os comandos de corte (`armadura_corte_comando::ler_lista`).
   - Não leem: `TRS_ARMADURA3D`, que segue só com as barras do Revit (as modeladas já estão desenhadas pelo `TRS_BARRA`).
 - **Distribuição** (`TRS_BARRA` com peça; biblioteca `aco_lista::encosto::distribuir`): `D = peça − 2·cobrimento − Ø`.
   Com espaçamento máximo `s`, `n = teto(D/s) + 1`; com quantidade `n`, o passo é `D/(n − 1)`. O eixo da 1ª barra fica a
@@ -1077,6 +1083,10 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   - `EntityType::PolyfaceMesh` (a partir de `civil_bim::gerar_malha`) para geometrias rotacionadas, inclinadas ou compostas (sapata tronco-piramidal, muro trapezoidal, laje poligonal, bueiro multicelular, viga T).
 - **Idempotência e XDATA**: ao recriar um elemento com o mesmo `id`, a entidade anterior com carimbo XDATA `TRSBIM` correspondente é removida antes da criação. Cada entidade recebe o registro XDATA `TRSBIM` (`id`, `tipo`, `pavimento`, `fck_mpa`, `volume_m3`, `area_forma_m2`, `peso_kn`) e o projeto é persistido no XRecord `TRS_BIM_PROJETO` (dicionário `TRSUL_CIVIL`, esquema 1).
 - **`TRS_BIMQUANTITATIVOS`**: lê os elementos ativos do projeto BIM, calcula `civil_bim::resumir_projeto`, atualiza/abre o painel `br.trsul.civil.bim` ("TRSul: quantitativos BIM") com tabelas por elemento, por pavimento e por tipo, e grava `<desenho>-bim-quantitativos.csv` (com BOM UTF-8) e `<desenho>-bim-quantitativos.xlsx` (abas `Elementos` e `Pavimentos`, sem fórmulas).
-- **`TRS_EXPORTARIFC`**: lê o projeto BIM e as armaduras do desenho (XRecord `ARMADURAS`), chama `civil_bim::exportar_ifc_com_armaduras` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`, `IFCREINFORCINGBAR`, `IFCRELAGGREGATES` e `Pset_TRSulArmadura`) e grava o arquivo `.ifc` de forma atômica (via janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação).
+- **`TRS_EXPORTARIFC`** (Parte 5B): lê o projeto BIM (sem projeto BIM no desenho, vale o padrão, sem elementos) e os conjuntos de armadura por `conjuntos_ifc::conjuntos_do_desenho(host, so_trsul)`: os modelados (`ARMADURA_CONJUNTOS`, um por conjunto, chave `J<id>`) e, na opção «Todas», a lista do Revit por posição (chave `P<N>-<k>`). Chama `civil_bim::exportar_ifc_de_conjuntos` (`IFC4` ou `IFC2X3`, com `Pset_TRSulQuantitativos`, um `IFCREINFORCINGBAR` por conjunto, `Pset_TRSulArmadura` e `IFCRELAGGREGATES`) e grava o `.ifc` de forma atômica (janela `FilePicker` ou XRecord `TRS_BIM_EXPORTAR` para automação). A montagem do IFC roda em `com_pulso`, com o rótulo «exportando IFC».
+  - **Barras**: a janela tem o campo «Barras» com «Todas» (padrão) e «Só as lançadas no TRSul» (só os conjuntos modelados; a lista do Revit nem é lida). Na automação, o XRecord `TRS_BIM_EXPORTAR` aceita a linha `BARRAS:TRSUL`.
+  - **Desenho sem peça BIM** exporta se houver ao menos um conjunto (nome do projeto padrão). Sem peça e sem conjunto, dá o erro «desenho sem elementos BIM nem armaduras…» antes de abrir a janela (e de gravar). Registro de conjuntos ilegível dá erro com o motivo e nada é gravado.
+  - **Mensagem final**: `N conjunto(s) de armadura: a pelo nome, b pela posição, c em grupo, d sem peça`. Com peça BIM no desenho e `d > 0`, aviso «d conjunto(s) fora de todas as peças».
+  - **Vínculo**: pelo nome (a peça BIM com esse nome); pela posição (nome vazio, conjunto dentro de um elemento, como a malha dentro da laje); em grupo (nome que não é de nenhum elemento: um `IFCELEMENTASSEMBLY` com esse nome); sem peça (nome vazio fora de todos os elementos).
 - **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e a lista completa (`ARMADURAS` mais os conjuntos modelados, como `TRS_LISTAFERROS`; um registro de conjuntos ilegível sai como erro «TRS_BIMPRANCHA: <motivo>» e a prancha segue sem as barras modeladas), gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
 - Aba `"Usina"` (`faixa.rs`): inclui o grupo `"BIM"` (`TRS_BIM`, `TRS_BIMQUANTITATIVOS`, `TRS_BIMPRANCHA`, `TRS_EXPORTARIFC`) integrado ao grupo `"Armaduras"`.
