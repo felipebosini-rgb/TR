@@ -15,8 +15,9 @@ use ocs_plugin_api::host::{
     EntityType, ExtendedDataRecord, Handle, HostApi, LayerConfig, XDataValue,
 };
 
-use crate::armaduras::ler_lista_dwg;
+use crate::armaduras::MSG_SEM_LISTA;
 use crate::bim::{APP_XDATA_BIM, carregar_projeto_ativo};
+use crate::conjunto_dwg;
 
 /// Comando para gerar/atualizar a prancha esquemática BIM + Quadro Resumo de Aço.
 pub(crate) const COMANDO_BIM_PRANCHA: &str = "TRS_BIMPRANCHA";
@@ -27,12 +28,16 @@ pub(crate) const CLASSE_BIM_PRANCHA: &str = "BIM_PRANCHA";
 
 const LOTE_REMOCAO: usize = 5000;
 
-/// Converte a lista de ferros do desenho (XRecord `ARMADURAS`), se existir, em `Vec<BarraBim>`.
-pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Vec<BarraBim> {
-    let Ok(lista) = ler_lista_dwg(host) else {
-        return Vec::new();
+/// Converte a lista completa do desenho (XRecord `ARMADURAS` e conjuntos modelados) em `Vec<BarraBim>`. Sem lista
+/// nenhuma, vazio. Outro erro de leitura (registro ilegível, lista inconsistente) sai para quem chamou, que diz o
+/// próprio comando na mensagem.
+pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Result<Vec<BarraBim>, String> {
+    let lista = match conjunto_dwg::ler_lista_completa(host, MSG_SEM_LISTA) {
+        Ok(lista) => lista,
+        Err(motivo) if motivo == MSG_SEM_LISTA => return Ok(Vec::new()),
+        Err(motivo) => return Err(motivo),
     };
-    lista
+    Ok(lista
         .posicoes
         .into_iter()
         .map(|p| {
@@ -61,7 +66,7 @@ pub(crate) fn barras_do_desenho(host: &dyn HostApi) -> Vec<BarraBim> {
                 eixos,
             }
         })
-        .collect()
+        .collect())
 }
 
 fn carimbo_prancha() -> ExtendedDataRecord {
@@ -273,7 +278,14 @@ pub(crate) fn executar_bim_prancha(host: &mut dyn HostApi) {
             return;
         }
     };
-    let barras = barras_do_desenho(host);
+    // Erro de leitura da lista (registro ilegível, por exemplo) sai com o nome do comando; a prancha segue sem barras.
+    let barras = match barras_do_desenho(host) {
+        Ok(barras) => barras,
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO_BIM_PRANCHA}: {motivo}"));
+            Vec::new()
+        }
+    };
     let resumo = match resumir_projeto_com_armaduras(&projeto, &barras) {
         Ok(r) => r,
         Err(erro) => {
@@ -484,11 +496,59 @@ mod testes {
             XRECORD_ARM.to_owned(),
             crate::armaduras::lista_para_entradas(&lista),
         );
-        let barras = barras_do_desenho(&host);
+        let barras = barras_do_desenho(&host).expect("lista lida");
         assert_eq!(barras.len(), 3);
         assert_eq!(barras[0].eixos.len(), 2, "N1: um eixo por barra");
         assert!(barras[1].eixos.is_empty(), "N2: 1 eixo para 2 barras");
         assert!(barras[2].eixos.is_empty(), "N3: eixo com 1 ponto");
+    }
+
+    #[test]
+    fn barras_do_desenho_le_o_desenho_so_com_conjuntos_modelados() {
+        // R05: sem ARMADURAS, os conjuntos modelados também são barras da prancha e da exportação IFC.
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(
+                &aco_lista::ListaDeFerros::default(),
+                aco_lista::conjunto::NovoConjunto {
+                    aco: aco_lista::Aco::CA50,
+                    bitola: aco_lista::Bitola::D10,
+                    uso: aco_lista::formato::UsoDobra::Barra,
+                    receita: aco_lista::formato::Receita::reta(100.0),
+                    origem_m: [0.0, 0.0, 0.0],
+                    eixo_x: [1.0, 0.0, 0.0],
+                    eixo_y: [0.0, 1.0, 0.0],
+                    distribuicao: aco_lista::encosto::Distribuicao::unica(),
+                    cobrimento_cm: 0.0,
+                },
+            )
+            .expect("conjunto");
+        let mut host = FakeHost::default();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).expect("gravado");
+        let barras = barras_do_desenho(&host).expect("lista lida");
+        assert_eq!(barras.len(), 1);
+        assert_eq!(barras[0].posicao, "N1");
+    }
+
+    #[test]
+    fn barras_do_desenho_sem_lista_nenhuma_e_vazio_e_sem_erro() {
+        let host = FakeHost::default();
+        assert!(barras_do_desenho(&host).expect("sem lista").is_empty());
+    }
+
+    #[test]
+    fn barras_do_desenho_com_registro_ilegivel_da_o_motivo() {
+        // m7: a falha que não é «sem lista» sai como erro para o comando que chamou, e não vira vazio calado.
+        let mut host = FakeHost::default();
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        let erro = barras_do_desenho(&host).err().unwrap_or_default();
+        assert!(
+            erro.contains("esquema de conjuntos 2 desconhecido"),
+            "{erro}"
+        );
     }
 
     #[test]
@@ -540,6 +600,85 @@ mod testes {
             .filter(|e| e.common().layer == CAMADA_BIM_PRANCHA)
             .count();
         assert_eq!(qtd_primeira, qtd_segunda);
+    }
+
+    #[test]
+    fn exportar_ifc_com_registro_ilegivel_da_o_erro_com_o_nome_do_comando() {
+        // N13: o erro de leitura da lista sai pela exportação, com o nome do comando.
+        let pasta = PastaTemp::nova("ilegivel-ifc");
+        let ifc_path = pasta.0.join("ilegivel.ifc");
+        let mut host = FakeHost::default();
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.40,
+                profundidade: 0.50,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("criar pilar");
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        host.xrecords.insert(
+            XRECORD_BIM_EXPORTAR.to_owned(),
+            vec![
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String(ifc_path.display().to_string()),
+                },
+                XRecordEntry {
+                    code: 1,
+                    value: XRecordValue::String("IFC4".to_owned()),
+                },
+            ],
+        );
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e == "TRS_EXPORTARIFC: esquema de conjuntos 2 desconhecido (esperado 1)"),
+            "{:?}",
+            host.erros
+        );
+    }
+
+    #[test]
+    fn prancha_com_registro_ilegivel_da_o_erro_com_o_nome_do_comando() {
+        // N14: o erro de leitura da lista sai pela prancha, com o nome do comando; a prancha segue sem barras.
+        let mut host = FakeHost::default();
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "P1".into(),
+                pavimento: "Térreo".into(),
+                base: [0.0, 0.0, 0.0],
+                largura: 0.40,
+                profundidade: 0.50,
+                altura: 3.00,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("criar pilar");
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        executar_bim_prancha(&mut host);
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e == "TRS_BIMPRANCHA: esquema de conjuntos 2 desconhecido (esperado 1)"),
+            "{:?}",
+            host.erros
+        );
     }
 
     #[test]

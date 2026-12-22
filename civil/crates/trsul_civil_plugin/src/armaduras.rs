@@ -24,6 +24,7 @@ use ocs_plugin_api::host::{
 };
 
 use crate::canal_escrita::APP_XDATA;
+use crate::conjunto_dwg;
 use crate::csv_saida;
 use crate::projeto::{caminho_completo, caminho_do_campo, tem_aecc, tem_projeto, vencido};
 use crate::projeto_dwg::DICIONARIO;
@@ -46,6 +47,9 @@ pub(crate) const COMANDO_CHAMADAS: &str = "TRS_CHAMADAS";
 
 /// Nome do XRecord dentro do dicionário `TRSUL_CIVIL`.
 pub(crate) const NOME_XRECORD: &str = "ARMADURAS";
+/// Mensagem dos comandos que leem a lista completa quando não há lista nem conjunto no desenho.
+pub(crate) const MSG_SEM_LISTA: &str =
+    "nenhuma lista de armaduras no desenho; rode TRS_ARMADURAIFC primeiro";
 /// Esquema atual: `C|` (tamanhos dos conjuntos de barras) logo depois do `P|`, e `E|` (eixo 3D das
 /// barras) logo depois de cada `P|` com eixo. Só é gravado quando alguma posição tem conjuntos.
 const VERSAO_ESQUEMA: i16 = 3;
@@ -488,7 +492,9 @@ fn gravar_lista_dwg(host: &mut dyn HostApi, lista: &ListaDeFerros) -> Result<(),
     }
 }
 
-/// Lê a lista de armaduras gravada no XRecord `ARMADURAS` do desenho.
+/// Lê a lista de armaduras gravada no XRecord `ARMADURAS` do desenho (só a do Revit: os comandos que leem a lista
+/// completa usam `conjunto_dwg::ler_lista_completa`). Nos testes, é a leitura direta do XRecord.
+#[cfg(test)]
 pub(crate) fn ler_lista_dwg(host: &dyn HostApi) -> Result<ListaDeFerros, String> {
     let entradas = host.read_xrecord(DICIONARIO, NOME_XRECORD).map_err(|_| {
         "nenhuma lista de armaduras no desenho; rode TRS_ARMADURAIFC primeiro".to_owned()
@@ -632,12 +638,25 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
             }
         },
     };
+    // O piso é o maior N já usado por conjunto modelado: as posições novas não repetem o N dele.
+    let piso = match conjunto_dwg::ler_registro(host) {
+        Ok(registro) => registro.piso(),
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO_IFC}: {motivo}; nada foi gravado"));
+            return;
+        }
+    };
     let (lista, mensagens) = match &antiga {
         Some(a) => {
-            let (mesclada, relatorio) = a.mesclar_reimportacao(nova);
+            let (mesclada, relatorio) = a.mesclar_reimportacao_com_piso(nova, piso);
             (mesclada, relatorio.mensagens)
         }
-        None => (nova, Vec::new()),
+        None if piso == 0 => (nova, Vec::new()),
+        None => {
+            let (numerada, relatorio) =
+                ListaDeFerros::default().mesclar_reimportacao_com_piso(nova, piso);
+            (numerada, relatorio.mensagens)
+        }
     };
     let (casaram, novas, sairam) = contar_reimportacao(antiga.as_ref(), &lista);
     let resumo = match lista.resumo(0.0) {
@@ -862,8 +881,17 @@ pub(crate) fn executar_avulsa(host: &mut dyn HostApi, nova: NovaAvulsa) -> Resul
             }
         },
     };
+    // O piso é o maior N já usado por conjunto modelado: a avulsa não repete o N dele.
+    let piso = match conjunto_dwg::ler_registro(host) {
+        Ok(registro) => registro.piso(),
+        Err(motivo) => {
+            let msg = format!("{motivo}; nada foi gravado");
+            host.push_error(&format!("{COMANDO_AVULSA}: {msg}"));
+            return Err(msg);
+        }
+    };
     let avisos_antes = lista.avisos.len();
-    let pos = lista.adicionar_avulsa(nova).map_err(|e| {
+    let pos = lista.adicionar_avulsa_com_piso(nova, piso).map_err(|e| {
         let msg = e.to_string();
         host.push_error(&format!("{COMANDO_AVULSA}: {msg}"));
         msg
@@ -899,7 +927,7 @@ pub(crate) fn executar_lista(host: &mut dyn HostApi) {
 
 /// Desenha o quadro gráfico da lista de ferros na origem `[x0, y0]` e exporta o CSV.
 pub(crate) fn executar_lista_em(host: &mut dyn HostApi, origem: [f64; 2]) {
-    let lista = match ler_lista_dwg(host) {
+    let lista = match conjunto_dwg::ler_lista_completa(host, MSG_SEM_LISTA) {
         Ok(l) => l,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO_LISTA}: {motivo}"));
@@ -1131,6 +1159,26 @@ pub(crate) fn executar_lista_em(host: &mut dyn HostApi, origem: [f64; 2]) {
         "{COMANDO_LISTA}: quadro com {} posições na camada {CAMADA_QUADRO}; {situacao_csv}; {situacao_xlsx}",
         lista.posicoes.len()
     ));
+    avisos_da_lista(host);
+}
+
+/// Avisos do `TRS_LISTAFERROS`, depois da mensagem normal: conjuntos cujas barras no desenho não batem com o `n` do
+/// registro (ERASE ou COPY mexem nas barras, não na lista). Uma linha por aviso, e a última diz como tirar um
+/// conjunto sem barras.
+fn avisos_da_lista(host: &mut dyn HostApi) {
+    let Ok(registro) = conjunto_dwg::ler_registro(host) else {
+        return;
+    };
+    let avisos = conjunto_dwg::avisos_de_contagem(host, &registro);
+    if avisos.is_empty() {
+        return;
+    }
+    for linha in &avisos {
+        host.push_info(&format!("{COMANDO_LISTA}: aviso: {linha}"));
+    }
+    host.push_info(&format!(
+        "{COMANDO_LISTA}: aviso: a lista segue o registro; para tirar um conjunto sem barras, rode TRS_CONJUNTOAPAGAR e tecle Enter sem selecionar nada"
+    ));
 }
 
 /// Grava a lista de ferros em `<desenho>-ferros.xlsx`, ao lado do desenho. Erro ao montar ou gravar
@@ -1219,7 +1267,7 @@ pub(crate) fn executar_chamadas_com_corte(
     raio_agrupamento: f64,
     espacamentos_cm: &BTreeMap<u32, u32>,
 ) {
-    let lista = match ler_lista_dwg(host) {
+    let lista = match conjunto_dwg::ler_lista_completa(host, MSG_SEM_LISTA) {
         Ok(l) => l,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO_CHAMADAS}: {motivo}"));
@@ -2025,6 +2073,259 @@ END-ISO-10303-21;
         let repetida = entradas_com(&[&p1, "C|1|1", "C|1|1"]);
         let erro = entradas_para_lista(&repetida).expect_err("C| repetida");
         assert!(erro.contains("repetidos"), "{erro}");
+    }
+
+    /// Registro de conjuntos só com o piso `maior_pos` (sem conjuntos), gravado no desenho.
+    fn registro_com_piso(host: &mut FakeHost, piso: u32) {
+        let registro = aco_lista::conjunto::RegistroConjuntos {
+            conjuntos: Vec::new(),
+            maior_pos: piso,
+            maior_id: 1,
+        };
+        crate::conjunto_dwg::gravar_registro(host, &registro).unwrap();
+    }
+
+    #[test]
+    fn avulsa_com_lista_do_revit_pula_o_n_dos_conjuntos() {
+        let mut lista = ListaDeFerros::default();
+        for _ in 0..5 {
+            lista
+                .adicionar_avulsa(avulsa_de_teste("11", vec![('A', 40)]))
+                .unwrap();
+        }
+        let mut host = FakeHost::default();
+        host.xrecords
+            .insert(NOME_XRECORD.to_owned(), lista_para_entradas(&lista));
+        registro_com_piso(&mut host, 6);
+        assert_eq!(
+            executar_avulsa(&mut host, avulsa_de_teste("12", vec![('A', 50)])),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn avulsa_sem_lista_comeca_depois_do_piso() {
+        let mut host = FakeHost::default();
+        registro_com_piso(&mut host, 6);
+        assert_eq!(
+            executar_avulsa(&mut host, avulsa_de_teste("12", vec![('A', 50)])),
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn ifc_sem_lista_antiga_numera_depois_do_piso() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("piso-ifc");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+        registro_com_piso(&mut host, 6);
+        executar_ifc_com_caminho(&mut host, &ifc);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let lista = ler_lista_dwg(&host).unwrap();
+        let nums: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(nums, vec![7]);
+    }
+
+    #[test]
+    fn reimportar_com_piso_numera_a_posicao_nova_depois_do_piso() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("piso-reimp");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+        executar_ifc_com_caminho(&mut host, &ifc);
+        registro_com_piso(&mut host, 6);
+        // Mesma barra, com a bitola trocada (Ø8 no lugar de Ø12,5): a posição nova não casa com a antiga.
+        let trocado = ifc_exemplo_simples().replacen("1.25,$,500.0", "0.8,$,500.0", 1);
+        let ifc2 = pasta.join("trocado.ifc");
+        std::fs::write(&ifc2, trocado).unwrap();
+        executar_ifc_com_caminho(&mut host, &ifc2);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let lista = ler_lista_dwg(&host).unwrap();
+        let nums: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(nums, vec![7]);
+    }
+
+    #[test]
+    fn trs_listaferros_desenha_o_quadro_so_com_conjuntos_modelados() {
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(
+                &ListaDeFerros::default(),
+                aco_lista::conjunto::NovoConjunto {
+                    aco: Aco::CA50,
+                    bitola: Bitola::D10,
+                    uso: aco_lista::formato::UsoDobra::Barra,
+                    receita: aco_lista::formato::Receita::reta(100.0),
+                    origem_m: [0.0, 0.0, 0.0],
+                    eixo_x: [1.0, 0.0, 0.0],
+                    eixo_y: [0.0, 1.0, 0.0],
+                    distribuicao: aco_lista::encosto::Distribuicao::unica(),
+                    cobrimento_cm: 0.0,
+                },
+            )
+            .unwrap();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).unwrap();
+        executar_lista_em(&mut host, [0.0, 0.0]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.contains("quadro com 1 posições")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    /// Conjunto de uma reta de 100 cm, Ø10, CA-50, uma barra só, em N1 (sem barras no desenho).
+    fn conjunto_reta_100() -> aco_lista::conjunto::NovoConjunto {
+        aco_lista::conjunto::NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            uso: aco_lista::formato::UsoDobra::Barra,
+            receita: aco_lista::formato::Receita::reta(100.0),
+            origem_m: [0.0, 0.0, 0.0],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: aco_lista::encosto::Distribuicao::unica(),
+            cobrimento_cm: 0.0,
+        }
+    }
+
+    #[test]
+    fn ifc_com_registro_de_conjuntos_ilegivel_nao_grava_nada() {
+        let mut host = FakeHost::default();
+        let pasta = pasta_teste("registro-ilegivel");
+        let ifc = pasta.join("exemplo.ifc");
+        std::fs::write(&ifc, ifc_exemplo_simples()).unwrap();
+        host.caminho = Some(pasta.join("prancha.dwg"));
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 2)],
+        );
+        executar_ifc_com_caminho(&mut host, &ifc);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(
+            host.erros[0].contains("esquema de conjuntos 2")
+                && host.erros[0].ends_with("nada foi gravado"),
+            "{:?}",
+            host.erros
+        );
+        assert!(!host.xrecords.contains_key(NOME_XRECORD));
+    }
+
+    #[test]
+    fn chamadas_leem_o_desenho_so_com_conjuntos() {
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), conjunto_reta_100())
+            .unwrap();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).unwrap();
+        executar_chamadas(&mut host);
+        assert!(
+            !host
+                .erros
+                .iter()
+                .any(|e| e.contains("nenhuma lista de armaduras")),
+            "{:?}",
+            host.erros
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn trs_listaferros_avisa_conjunto_sem_barras_depois_da_mensagem_normal() {
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), conjunto_reta_100())
+            .unwrap();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).unwrap();
+        executar_lista_em(&mut host, [0.0, 0.0]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let aviso =
+            "TRS_LISTAFERROS: aviso: conjunto N1 (id 1): 1 barra(s) no registro e 0 no desenho";
+        let normal = host
+            .infos
+            .iter()
+            .position(|m| m.starts_with("TRS_LISTAFERROS: quadro com"))
+            .expect("mensagem normal");
+        let pos_aviso = host
+            .infos
+            .iter()
+            .position(|m| m == aviso)
+            .expect("aviso do conjunto");
+        assert!(normal < pos_aviso, "{:?}", host.infos);
+        assert!(
+            host.infos.last().is_some_and(|m| m.starts_with(
+                "TRS_LISTAFERROS: aviso: a lista segue o registro; para tirar um conjunto sem barras, rode TRS_CONJUNTOAPAGAR"
+            )),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    fn barra_de_conjunto_de_teste(id: u32) -> ocs_plugin_api::host::document::entities::EntityType {
+        use ocs_plugin_api::host::document::entities::{EntityType, Polyline3D};
+        use ocs_plugin_api::host::document::types::Vector3;
+        let mut e =
+            EntityType::Polyline3D(Polyline3D::from_points(vec![Vector3::new(0.0, 0.0, 0.0)]));
+        e.common_mut()
+            .extended_data
+            .add_record(crate::conjunto_dwg::carimbo_conjunto(id));
+        e
+    }
+
+    #[test]
+    fn lista_sem_aviso_nao_ganha_a_linha_final() {
+        // Mutante 39: sem aviso de contagem, a lista não traz a linha «TRS_LISTAFERROS: aviso». (Os avisos de
+        // CSV/XLSX não gravados, sem salvar o desenho, são de outra origem e ficam de fora.)
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), conjunto_reta_100())
+            .unwrap();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).unwrap();
+        host.add_entities(vec![barra_de_conjunto_de_teste(1)]);
+        executar_lista_em(&mut host, [0.0, 0.0]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            !host
+                .infos
+                .iter()
+                .any(|m| m.starts_with("TRS_LISTAFERROS: aviso")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn lista_mostra_um_aviso_por_conjunto_com_contagem_diferente() {
+        // Mutante 40: só o 1º aviso sairia. Aqui os dois conjuntos não batem e os dois avisos têm de sair.
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), conjunto_reta_100())
+            .unwrap();
+        let mut outro = conjunto_reta_100();
+        outro.receita = aco_lista::formato::Receita::reta(200.0);
+        registro.inserir(&ListaDeFerros::default(), outro).unwrap();
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).unwrap();
+        executar_lista_em(&mut host, [0.0, 0.0]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        for id in ["(id 1)", "(id 2)"] {
+            assert!(
+                host.infos
+                    .iter()
+                    .any(|m| m.contains("aviso") && m.contains(id)),
+                "{id} faltando: {:?}",
+                host.infos
+            );
+        }
     }
 
     #[test]

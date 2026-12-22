@@ -45,6 +45,8 @@ pub(crate) struct FakeHost {
     pub(crate) arquivo_do_comando: Option<PathBuf>,
     /// `create_xrecord` falha.
     pub(crate) falha_create: bool,
+    /// `update_xrecord` falha para o XRecord deste nome (ex.: a janela numa edição).
+    pub(crate) falha_update: Option<String>,
     /// `write_record` devolve `false` (o carimbo não grava).
     pub(crate) falha_carimbo: bool,
     /// `remove_entity` devolve `false` (como numa camada travada).
@@ -71,6 +73,11 @@ pub(crate) struct FakeHost {
     pub(crate) pedidas: usize,
     /// A partir da n-ésima entidade pedida (1 é a primeira), `add_entity` devolve nulo.
     pub(crate) recusa_a_partir_de: Option<usize>,
+    /// Entidades pedidas a `remove_entity` até agora (contando as recusadas).
+    pub(crate) remocoes_pedidas: usize,
+    /// A partir da n-ésima remoção pedida (0 é a primeira), `remove_entity` recusa; as anteriores saem. Para recusa
+    /// parcial (uma barra recusada, as outras saem).
+    pub(crate) recusa_remocao_a_partir_de: Option<usize>,
     /// `add_layer` cria a camada na primeira vez e devolve `Some`, como a base. Sem isso, `None`.
     pub(crate) cria_camadas: bool,
     /// Camadas criadas por `add_layer`: nome e se saíram desligadas.
@@ -242,7 +249,13 @@ impl HostApi for FakeHost {
     fn remove_entity(&mut self, handle: Handle) -> bool {
         self.eventos.push("remove_entity".to_owned());
         self.sequencia.push("remove".to_owned());
-        if self.falha_remocao {
+        let anteriores = self.remocoes_pedidas;
+        self.remocoes_pedidas += 1;
+        if self.falha_remocao
+            || self
+                .recusa_remocao_a_partir_de
+                .is_some_and(|n| anteriores >= n)
+        {
             return false;
         }
         self.doc.remove_entity(handle).is_some()
@@ -380,6 +393,9 @@ impl HostApi for FakeHost {
         entries: Vec<XRecordEntry>,
     ) -> Result<Handle, String> {
         self.eventos.push(format!("update_xrecord:{name}"));
+        if self.falha_update.as_deref() == Some(name) {
+            return Err("falha simulada ao atualizar o XRecord".to_owned());
+        }
         self.xrecords.insert(name.to_owned(), entries);
         Ok(Handle::NULL)
     }

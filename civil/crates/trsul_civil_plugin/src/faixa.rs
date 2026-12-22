@@ -19,6 +19,9 @@ use crate::bim;
 use crate::bim_prancha;
 use crate::cava;
 use crate::cava_volumes;
+use crate::conjunto_apagar;
+use crate::conjunto_editar;
+use crate::conjunto_sincronizar;
 use crate::ensecadeira;
 use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
@@ -389,6 +392,27 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../assets/icons/barra.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_CONJUNTO_APAGAR",
+                rotulo: "Apagar conjunto",
+                comando: conjunto_apagar::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/conjunto_apagar.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CONJUNTO_EDITAR",
+                rotulo: "Editar conjunto",
+                comando: conjunto_editar::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/conjunto_editar.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_CONJUNTO_SINCRONIZAR",
+                rotulo: "Sincronizar conjuntos",
+                comando: conjunto_sincronizar::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/conjunto_sincronizar.svg"),
+            },
         ],
     },
 ];
@@ -489,8 +513,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 8]);
-        assert_eq!(contagens.iter().sum::<usize>(), 42);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 11]);
+        assert_eq!(contagens.iter().sum::<usize>(), 45);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -597,6 +621,9 @@ mod tests {
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
                     ("Barra", barra::COMANDO),
+                    ("Apagar conjunto", conjunto_apagar::COMANDO),
+                    ("Editar conjunto", conjunto_editar::COMANDO),
+                    ("Sincronizar conjuntos", conjunto_sincronizar::COMANDO),
                 ],
             ),
         ];
