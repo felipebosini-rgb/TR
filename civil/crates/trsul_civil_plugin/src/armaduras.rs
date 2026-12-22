@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use aco_lista::conjunto::ConjuntoModelado;
 use aco_lista::{
     Aco, Barra3D, Bitola, ElementoCorte, ListaDeFerros, NovaAvulsa, PERDA_PADRAO, PlanoCorte,
     PosicaoLista, TipoDobra, agrupar_chamadas, gerar_detalhe_dobrado,
@@ -582,6 +583,81 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
     }
 }
 
+/// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConferenciaLancados {
+    /// Posições do arquivo cujos conjuntos lançados somam a quantidade delas: não entram de novo.
+    pub(crate) ja_lancadas: usize,
+    /// Números das posições com a mesma barra lançada, mas com soma de quantidade diferente: entram, e são avisadas.
+    pub(crate) suspeitas: Vec<u32>,
+}
+
+/// Regra I1a (função pura): tira da lista do arquivo as posições já lançadas no desenho como conjuntos modelados.
+/// Para cada posição `p`, juntam-se os conjuntos de mesmo N. Se existem e todos têm o aço, a bitola e o comprimento
+/// unitário de `p`, e a soma das quantidades bate com `p.quantidade`, a posição sai (já lançada). Com a mesma barra e
+/// outra soma, entra e vai para as suspeitas. Sem conjunto de mesmo N, ou com barra diferente, entra sem aviso.
+pub(crate) fn sem_ja_lancadas(
+    lista: ListaDeFerros,
+    lancados: &[ConjuntoModelado],
+) -> (ListaDeFerros, ConferenciaLancados) {
+    let mut conferencia = ConferenciaLancados::default();
+    let mut posicoes = Vec::with_capacity(lista.posicoes.len());
+    for p in lista.posicoes {
+        let do_n: Vec<&ConjuntoModelado> = lancados.iter().filter(|c| c.pos == p.pos).collect();
+        let mesma_barra = !do_n.is_empty()
+            && do_n.iter().all(|c| {
+                c.aco == p.aco
+                    && c.bitola == p.bitola
+                    && c.c_unt_cm()
+                        .is_ok_and(|comprimento| comprimento == p.c_unt_cm)
+            });
+        if !mesma_barra {
+            posicoes.push(p);
+            continue;
+        }
+        let soma: u64 = do_n.iter().map(|c| u64::from(c.distribuicao.n)).sum();
+        if soma == u64::from(p.quantidade) {
+            conferencia.ja_lancadas += 1;
+        } else {
+            conferencia.suspeitas.push(p.pos);
+            posicoes.push(p);
+        }
+    }
+    let lista = ListaDeFerros {
+        posicoes,
+        avisos: lista.avisos,
+    };
+    (lista, conferencia)
+}
+
+/// Mensagens de I1a, uma linha cada, só com contagem > 0. Até 10 N na lista das suspeitas.
+fn mensagens_de_lancados(conferencia: &ConferenciaLancados) -> Vec<String> {
+    let mut mensagens = Vec::new();
+    if conferencia.ja_lancadas > 0 {
+        mensagens.push(format!(
+            "{} posição(ões) do arquivo já estão no desenho como conjuntos lançados e não foram importadas de novo.",
+            conferencia.ja_lancadas
+        ));
+    }
+    if !conferencia.suspeitas.is_empty() {
+        let mut ns: Vec<String> = conferencia
+            .suspeitas
+            .iter()
+            .take(10)
+            .map(|n| format!("N{n}"))
+            .collect();
+        if conferencia.suspeitas.len() > 10 {
+            ns.push("…".to_owned());
+        }
+        mensagens.push(format!(
+            "{} posição(ões) do arquivo têm a mesma barra de conjuntos lançados no desenho, com outra quantidade: confira se o aço não entrou em dobro ({}).",
+            conferencia.suspeitas.len(),
+            ns.join(", ")
+        ));
+    }
+    mensagens
+}
+
 /// Conta, para a mensagem final, as posições que casaram (`casaram`), as novas e as que saíram.
 fn contar_reimportacao(
     antiga: Option<&ListaDeFerros>,
@@ -680,6 +756,24 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
         emitir_concreto(host, &concreto);
         return;
     }
+    // I1a: só com N gravado pelo TRSul (arquivo do Revit não tem o conjunto de mesmo N como garantia). As posições já
+    // lançadas no desenho saem antes da mescla; sem registro legível, avisa e segue como antes.
+    let mut conferencia = ConferenciaLancados::default();
+    let nova = if n_gravado {
+        match conjunto_dwg::ler_registro(host) {
+            Ok(registro) => {
+                let (filtrada, conferido) = sem_ja_lancadas(nova, &registro.conjuntos);
+                conferencia = conferido;
+                filtrada
+            }
+            Err(_) => {
+                host.push_info("aviso: não foi possível conferir os conjuntos lançados");
+                nova
+            }
+        }
+    } else {
+        nova
+    };
     let antiga = match host.read_xrecord(DICIONARIO, NOME_XRECORD) {
         Err(_) => None,
         Ok(entradas) => match entradas_para_lista(&entradas) {
@@ -753,6 +847,9 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     }
     for aviso in &lista.avisos {
         host.push_info(&format!("aviso: {aviso}"));
+    }
+    for mensagem in mensagens_de_lancados(&conferencia) {
+        host.push_info(&format!("aviso: {mensagem}"));
     }
     host.push_info(&format!(
         "{COMANDO_IFC}: {} posições ({casaram} casaram, {novas} novas, {sairam} saíram), {} barras, {:.2} kg (sem perda) gravadas no desenho",
@@ -1534,7 +1631,284 @@ pub(crate) fn executar_chamadas_com_corte(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod testes {
     use super::*;
+    use crate::conjuntos_ifc;
     use crate::teste_host::FakeHost;
+
+    /// Janela do `TRS_BARRA` de um U (A e B iguais à C de 56 e 394, Ø conforme a `bitola`: índice 3 = Ø10, 4 = Ø12,5).
+    fn mapa_u(a: &str, c: &str, bitola: usize) -> HashMap<String, DialogValue> {
+        let mut m: HashMap<String, DialogValue> = HashMap::new();
+        let esc = |index: usize| DialogValue::Choice {
+            index,
+            text: String::new(),
+        };
+        m.insert("modo".into(), esc(1));
+        m.insert("plano".into(), esc(0));
+        m.insert("cota_ref".into(), DialogValue::Text("0".into()));
+        m.insert("formato".into(), esc(2));
+        m.insert("aco".into(), esc(0));
+        m.insert("bitola".into(), esc(bitola));
+        m.insert("a".into(), DialogValue::Text(a.into()));
+        m.insert("b".into(), DialogValue::Text("394".into()));
+        m.insert("c".into(), DialogValue::Text(c.into()));
+        m.insert("gancho_inicio".into(), esc(0));
+        m.insert("gancho_fim".into(), esc(0));
+        m.insert("cobrimento".into(), DialogValue::Text("5".into()));
+        m.insert("peca".into(), DialogValue::Text("3".into()));
+        m.insert("espacamento".into(), DialogValue::Text("15".into()));
+        m.insert("quantidade".into(), DialogValue::Text(String::new()));
+        m
+    }
+
+    /// Lança um U pelo caminho do `TRS_BARRA` (janela e desenho), sem peça.
+    fn lancar_u(host: &mut FakeHost, a: &str, c: &str, bitola: usize) {
+        let m = mapa_u(a, c, bitola);
+        let e = crate::barra::escolhas_de(&m);
+        crate::barra::desenhar(
+            host,
+            &e,
+            [0.0, 0.0, 0.0],
+            crate::conjunto_janela::campos_do_mapa(&m),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    /// Caminho de um arquivo temporário deste teste (apagado antes de usar).
+    fn caminho_tmp(nome: &str) -> PathBuf {
+        let p =
+            std::env::temp_dir().join(format!("h5b-armaduras-{}-{nome}.ifc", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    /// Exporta o desenho com «Todas» (IFC4) e devolve o texto do arquivo.
+    fn exportar_texto(host: &mut FakeHost, nome: &str) -> String {
+        let caminho = caminho_tmp(nome);
+        crate::bim::exportar_ifc_para_arquivo(
+            host,
+            &caminho,
+            civil_bim::VersaoIfc::Ifc4,
+            "",
+            false,
+        )
+        .expect("exportar");
+        let texto = std::fs::read_to_string(&caminho).expect("ler IFC");
+        let _ = std::fs::remove_file(&caminho);
+        texto
+    }
+
+    /// Arquivo sem o `Pset_TRSulArmadura` (como o do Revit): o N não vem gravado.
+    fn como_revit(texto: &str) -> String {
+        texto.replace("Pset_TRSulArmadura", "Pset_OutroConjunto")
+    }
+
+    /// Grava o texto num arquivo temporário e importa no desenho.
+    fn importar_texto(host: &mut FakeHost, nome: &str, texto: &str) {
+        let caminho = caminho_tmp(nome);
+        std::fs::write(&caminho, texto).expect("gravar IFC");
+        executar_ifc_com_caminho(host, &caminho);
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    /// Uma posição da lista com a barra dada (para a regra pura de I1a).
+    fn posicao_lancada(n: u32, aco: Aco, bitola: Bitola, c_cm: u32, q: u32) -> PosicaoLista {
+        PosicaoLista {
+            pos: n,
+            aco,
+            bitola,
+            quantidade: q,
+            c_unt_cm: c_cm,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 300)],
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+            eixos: Vec::new(),
+            conjuntos: Vec::new(),
+        }
+    }
+
+    fn lista_de(posicoes: Vec<PosicaoLista>) -> ListaDeFerros {
+        ListaDeFerros {
+            posicoes,
+            avisos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn i1a_mesma_barra_e_mesma_quantidade_pula_a_posicao() {
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        let c = lancados[0].c_unt_cm().expect("comprimento");
+        let q = lancados[0].distribuicao.n;
+        let nova = lista_de(vec![posicao_lancada(1, Aco::CA50, Bitola::D12_5, c, q)]);
+        let (saida, conf) = sem_ja_lancadas(nova, &lancados);
+        assert!(saida.posicoes.is_empty());
+        assert_eq!(conf.ja_lancadas, 1);
+        assert!(conf.suspeitas.is_empty());
+    }
+
+    #[test]
+    fn i1a_mesma_barra_com_outra_quantidade_importa_e_suspeita() {
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        let c = lancados[0].c_unt_cm().expect("comprimento");
+        let q = lancados[0].distribuicao.n;
+        let nova = lista_de(vec![posicao_lancada(1, Aco::CA50, Bitola::D12_5, c, q + 4)]);
+        let (saida, conf) = sem_ja_lancadas(nova, &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert_eq!(conf.ja_lancadas, 0);
+        assert_eq!(conf.suspeitas, vec![1]);
+    }
+
+    #[test]
+    fn i1a_mesmo_n_com_bitola_diferente_importa_sem_suspeita() {
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        let c = lancados[0].c_unt_cm().expect("comprimento");
+        let q = lancados[0].distribuicao.n;
+        let nova = lista_de(vec![posicao_lancada(1, Aco::CA50, Bitola::D10, c, q)]);
+        let (saida, conf) = sem_ja_lancadas(nova, &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert_eq!(conf, ConferenciaLancados::default());
+    }
+
+    #[test]
+    fn i1a_desenho_sem_modelados_nao_muda_nada() {
+        let nova = lista_de(vec![posicao_lancada(1, Aco::CA50, Bitola::D12_5, 300, 5)]);
+        let (saida, conf) = sem_ja_lancadas(nova.clone(), &[]);
+        assert_eq!(saida, nova);
+        assert_eq!(conf, ConferenciaLancados::default());
+    }
+
+    #[test]
+    fn i1a_mensagens_listam_ate_dez_ns() {
+        let conf = ConferenciaLancados {
+            ja_lancadas: 2,
+            suspeitas: (1..=12).collect(),
+        };
+        let msgs = mensagens_de_lancados(&conf);
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[0].starts_with("2 posição(ões) do arquivo já estão no desenho"));
+        assert!(msgs[1].starts_with("12 posição(ões) do arquivo têm a mesma barra"));
+        assert!(
+            msgs[1].contains("(N1, N2, N3, N4, N5, N6, N7, N8, N9, N10, …)"),
+            "{}",
+            msgs[1]
+        );
+        assert!(mensagens_de_lancados(&ConferenciaLancados::default()).is_empty());
+    }
+
+    #[test]
+    fn i1a_reimportar_o_proprio_arquivo_nao_dobra_o_aco() {
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let antes = conjuntos_ifc::conjuntos_do_desenho(&h, false)
+            .expect("antes")
+            .len();
+        let texto = exportar_texto(&mut h, "proprio");
+        importar_texto(&mut h, "proprio-imp", &texto);
+        assert!(
+            h.infos
+                .iter()
+                .any(|m| m.contains("aviso: 1 posição(ões) do arquivo já estão no desenho")),
+            "{:?}",
+            h.infos
+        );
+        let lista = conjunto_dwg::lista_do_desenho(&h).expect("lista");
+        assert!(lista.is_none_or(|l| l.posicoes.is_empty()));
+        assert_eq!(
+            conjuntos_ifc::conjuntos_do_desenho(&h, false)
+                .expect("depois")
+                .len(),
+            antes
+        );
+    }
+
+    #[test]
+    fn i1a_arquivo_do_revit_segue_como_antes_sem_conferir() {
+        // Sem N gravado (n_gravado = false), a conferência não roda: a posição entra como antes, sem a mensagem.
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let texto = como_revit(&exportar_texto(&mut h, "revit"));
+        importar_texto(&mut h, "revit-imp", &texto);
+        assert!(
+            !h.infos.iter().any(|m| m.contains("já estão no desenho")),
+            "{:?}",
+            h.infos
+        );
+        let lista = conjunto_dwg::lista_do_desenho(&h)
+            .expect("lista")
+            .expect("há lista");
+        assert_eq!(lista.posicoes.len(), 1);
+    }
+
+    #[test]
+    fn n_gravado_vale_na_mescla_dois_u_de_mesmo_c_reimportado_fica_n2() {
+        // Dois U de mesmo C e cotas trocadas (N1, N2). N1 some na origem; o arquivo sem N1 é reimportado no mesmo destino:
+        // a N2 casa pelo N gravado e fica N2 (com o mutante `false` ela casaria pela chave com a N1).
+        let mut origem = FakeHost::default();
+        lancar_u(&mut origem, "50", "60", 4);
+        lancar_u(&mut origem, "60", "50", 4);
+        let mut destino = FakeHost::default();
+        importar_texto(
+            &mut destino,
+            "n2-cheio",
+            &exportar_texto(&mut origem, "n2-cheio-src"),
+        );
+        let mut r = conjunto_dwg::ler_registro(&origem).expect("registro");
+        assert!(r.remover(1));
+        conjunto_dwg::gravar_registro(&mut origem, &r).expect("gravar");
+        importar_texto(
+            &mut destino,
+            "n2-so-n2",
+            &exportar_texto(&mut origem, "n2-so-n2-src"),
+        );
+        let lista = conjunto_dwg::lista_do_desenho(&destino)
+            .expect("lista")
+            .expect("há lista");
+        let numeros: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(numeros, vec![2]);
+        assert!(
+            lista.posicoes[0].parametros_cm.contains(&('A', 60)),
+            "{:?}",
+            lista.posicoes[0].parametros_cm
+        );
+    }
+
+    #[test]
+    fn revit_sem_n_gravado_casa_pela_chave_como_antes() {
+        // Destino com N1 (A 50) e N2 (A 60), mesma chave. Arquivo do Revit (sem N gravado) com a barra Ø10 e a A 60:
+        // pela chave, a A 60 cai na N1 (primeira livre de mesma chave), como antes. Com `true` cairia na N2.
+        let mut origem1 = FakeHost::default();
+        lancar_u(&mut origem1, "50", "60", 4);
+        lancar_u(&mut origem1, "60", "50", 4);
+        let mut destino = FakeHost::default();
+        importar_texto(
+            &mut destino,
+            "revit-base",
+            &exportar_texto(&mut origem1, "revit-base-src"),
+        );
+        let mut origem2 = FakeHost::default();
+        lancar_u(&mut origem2, "56", "56", 3);
+        lancar_u(&mut origem2, "60", "50", 4);
+        let texto = como_revit(&exportar_texto(&mut origem2, "revit-src"));
+        importar_texto(&mut destino, "revit-imp", &texto);
+        let lista = conjunto_dwg::lista_do_desenho(&destino)
+            .expect("lista")
+            .expect("há lista");
+        let numeros: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(numeros, vec![1, 3]);
+        assert!(
+            lista.posicoes[0].parametros_cm.contains(&('A', 60)),
+            "{:?}",
+            lista.posicoes[0].parametros_cm
+        );
+    }
 
     fn ifc_exemplo_simples() -> &'static str {
         "\

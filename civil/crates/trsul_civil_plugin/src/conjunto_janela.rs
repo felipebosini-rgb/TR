@@ -491,6 +491,10 @@ pub(crate) fn campos_do_mapa(mapa: &HashMap<String, DialogValue>) -> Vec<(String
         .iter()
         .filter_map(|(chave, valor)| match valor {
             DialogValue::Choice { index, .. } => Some((chave.clone(), CampoJanela::Indice(*index))),
+            // O nome da peça vai aparado (m8): o que o desenho guarda é o que o IFC usa.
+            DialogValue::Text(texto) if chave == ID_NOME_PECA => {
+                Some((chave.clone(), CampoJanela::Texto(texto.trim().to_owned())))
+            }
             DialogValue::Text(texto) => Some((chave.clone(), CampoJanela::Texto(texto.clone()))),
             _ => None,
         })

@@ -904,6 +904,21 @@ pub(crate) mod testes {
             .unwrap_or(0)
     }
 
+    /// R23 (I3): o nome inválido da janela do `TRS_MALHA` sai antes do clique no contorno, pela `pedido_da_janela`.
+    #[test]
+    fn pedido_da_janela_com_nome_invalido_da_erro_antes_do_clique() {
+        let mut pares = crate::malha::testes::pares_a1();
+        pares.push((crate::conjunto_janela::ID_NOME_PECA, texto("a|b")));
+        let erro = match super::pedido_da_janela(&mapa(&pares)) {
+            Err(motivo) => motivo,
+            Ok(_) => String::new(),
+        };
+        assert!(erro.starts_with("TRS_MALHA: "), "{erro}");
+        let mut ok = crate::malha::testes::pares_a1();
+        ok.push((crate::conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        assert!(super::pedido_da_janela(&mapa(&ok)).is_ok());
+    }
+
     #[test]
     fn a1_tem_16_conjuntos_e_148_barras() {
         let mut host = FakeHost::default();

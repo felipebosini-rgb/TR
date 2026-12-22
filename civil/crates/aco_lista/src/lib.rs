@@ -754,7 +754,8 @@ impl ListaDeFerros {
     /// Como [`ListaDeFerros::mesclar_reimportacao_com_piso`], com `n_gravado` dizendo se o N das
     /// posições novas veio gravado no arquivo (ver [`ler_ifc_armaduras_com_origem`]). Com `true`,
     /// primeiro casa cada posição nova com a antiga de mesmo N e mesma chave, e só depois pela
-    /// chave. Com `false` (IFC do Revit, N inventado pelo leitor), casa só pela chave.
+    /// chave. Antes disso, com `true`, a nova de mesmo N e mesma chave que uma avulsa da lista é absorvida por
+    /// ela (a avulsa fica como está). Com `false` (IFC do Revit, N inventado pelo leitor), casa só pela chave.
     #[must_use]
     pub fn mesclar_reimportacao_com_n(
         &self,
@@ -792,8 +793,37 @@ impl ListaDeFerros {
         antigas.sort_by_key(|p| p.pos);
         let mut tomadas: BTreeSet<usize> = BTreeSet::new();
         let mut par_de_nova: Vec<Option<usize>> = vec![None; nova.posicoes.len()];
+        // Avulsa absorvida (com N gravado): a nova de mesmo N e mesma chave que uma avulsa da lista é essa
+        // mesma barra. Fica a avulsa (com seus ajustes) e a nova não entra. Sem N gravado, nada muda.
+        let mut absorvida: Vec<bool> = vec![false; nova.posicoes.len()];
         if n_gravado {
-            for (n, par) in nova.posicoes.iter().zip(par_de_nova.iter_mut()) {
+            for (n, absorvida_k) in nova.posicoes.iter().zip(absorvida.iter_mut()) {
+                let chave = chave_da_nova(n);
+                let avulsa = self
+                    .posicoes
+                    .iter()
+                    .find(|a| a.avulsa && a.pos == n.pos && casa_com_antiga(a, &chave));
+                if let Some(a) = avulsa {
+                    *absorvida_k = true;
+                    let modelo = a.quant_modelo.unwrap_or(a.quantidade);
+                    if modelo != n.quantidade {
+                        relatorio.mensagens.push(format!(
+                            "N{} (avulsa): o arquivo traz {} barras, a lista tem {modelo}; mantida a da lista",
+                            a.pos, n.quantidade
+                        ));
+                    }
+                }
+            }
+        }
+        if n_gravado {
+            for (n, (par, absorvida_k)) in nova
+                .posicoes
+                .iter()
+                .zip(par_de_nova.iter_mut().zip(absorvida.iter()))
+            {
+                if *absorvida_k {
+                    continue;
+                }
                 let chave = chave_da_nova(n);
                 let achado = antigas.iter().enumerate().find_map(|(i, a)| {
                     (!tomadas.contains(&i) && a.pos == n.pos && casa_com_antiga(a, &chave))
@@ -805,8 +835,13 @@ impl ListaDeFerros {
                 }
             }
         }
-        for (n, par) in nova.posicoes.iter().zip(par_de_nova.iter_mut()) {
-            if par.is_some() {
+        for ((n, par), absorvida_k) in nova
+            .posicoes
+            .iter()
+            .zip(par_de_nova.iter_mut())
+            .zip(absorvida.iter())
+        {
+            if par.is_some() || *absorvida_k {
                 continue;
             }
             let chave = chave_da_nova(n);
@@ -855,6 +890,9 @@ impl ListaDeFerros {
         // Saída na ordem da lista nova: casadas mantêm o N; as novas recebem N acima de todos.
         let mut proximo = maior_antigo.saturating_add(1);
         for (k, n) in nova.posicoes.iter().enumerate() {
+            if absorvida.get(k).copied().unwrap_or(false) {
+                continue;
+            }
             match par_de_nova
                 .get(k)
                 .copied()
@@ -2533,6 +2571,71 @@ END-ISO-10303-21;
         assert_eq!(m.posicoes[0].quantidade, 3);
         assert_eq!(m.posicoes[1].quantidade, 12);
         assert_eq!(rel.mensagens, vec!["N3: posição nova (Ø10 C=200)"]);
+    }
+
+    /// Lista com só uma avulsa N3 (Ø10 C=200, 4 barras).
+    fn antiga_so_avulsa_n3() -> ListaDeFerros {
+        nova_de(vec![PosicaoLista {
+            avulsa: true,
+            ..p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])
+        }])
+    }
+
+    #[test]
+    fn avulsa_absorve_a_nova_de_mesmo_n_e_chave_com_n_gravado() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert_eq!(m.posicoes[0].quantidade, 4);
+        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn avulsa_absorvida_com_quantidade_diferente_mantem_a_da_lista_e_avisa() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 6, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert_eq!(m.posicoes[0].quantidade, 4);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3 (avulsa): o arquivo traz 6 barras, a lista tem 4; mantida a da lista"]
+        );
+    }
+
+    #[test]
+    fn avulsa_com_mesmo_n_e_outra_chave_nao_absorve_a_nova() {
+        let nova = nova_de(vec![p_mescla(
+            3,
+            Bitola::D12_5,
+            200,
+            "00",
+            4,
+            &[('A', 200)],
+        )]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3, 4]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(!m.posicoes[1].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg.starts_with("N4: posição nova")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn avulsa_sem_n_gravado_nao_absorve_e_igual_ao_caminho_antigo() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (com_false, rel_false) =
+            antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova.clone(), 0, false);
+        let (antigo, rel_antigo) = antiga_so_avulsa_n3().mesclar_reimportacao(nova);
+        assert_eq!(numeros(&com_false), vec![3, 4]);
+        assert_eq!(com_false, antigo);
+        assert_eq!(rel_false.mensagens, rel_antigo.mensagens);
     }
 
     #[test]

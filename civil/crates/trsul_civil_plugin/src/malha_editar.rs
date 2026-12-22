@@ -207,7 +207,9 @@ pub(crate) fn edicao_da_janela(dados: &DadosMalha, mapa: &HashMap<String, Dialog
     Edicao {
         dados: dados.clone(),
         campos,
-        escolhas: malha_plano::escolhas_de(mapa, COMANDO_EDITAR, true),
+        // Nome inválido (m1) vale como erro das escolhas: a seleção das aberturas nem abre.
+        escolhas: malha_plano::escolhas_de(mapa, COMANDO_EDITAR, true)
+            .and_then(|e| conjunto_janela::nome_da_peca(mapa, COMANDO_EDITAR).map(|_| e)),
         aberturas: Vec::new(),
     }
 }
@@ -494,6 +496,45 @@ mod testes {
     use crate::malha_plano::testes::{mapa, texto};
     use crate::teste_host::FakeHost;
     use ocs_plugin_api::dialog::DialogControl;
+
+    /// m1: nome inválido com «Escolher de novo» não abre a seleção das aberturas: o erro sai antes, na janela.
+    #[test]
+    fn edicao_com_nome_invalido_da_erro_antes_da_selecao_das_aberturas() {
+        let mut h = FakeHost::default();
+        let (c, a) = laje_a1(&mut h);
+        let mut pares = pares_a1();
+        pares.push((conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        let mut p = pedido(&pares, c, vec![a]);
+        p.campos = conjunto_janela::campos_do_mapa(&mapa(&pares));
+        malha::lancar(&mut h, &p).expect("lança");
+        let dados = malha_dwg::ler(&h).expect("malhas").legiveis[0].clone();
+        let mut trocas = pares_a1();
+        trocas.push((conjunto_janela::ID_NOME_PECA, texto("L|1")));
+        trocas.push((
+            malha_plano::ID_ABERTURAS,
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        ));
+        let erro = edicao_da_janela(&dados, &mapa(&trocas))
+            .escolhas
+            .expect_err("nome inválido");
+        assert!(erro.starts_with("TRS_MALHAEDITAR: "), "{erro}");
+        let mut validas = pares_a1();
+        validas.push((conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        validas.push((
+            malha_plano::ID_ABERTURAS,
+            DialogValue::Choice {
+                index: 1,
+                text: String::new(),
+            },
+        ));
+        let ok = edicao_da_janela(&dados, &mapa(&validas))
+            .escolhas
+            .expect("nome válido");
+        assert!(ok.escolher_aberturas);
+    }
 
     /// Lança a A1 no desenho de teste e devolve o host e os handles (contorno, abertura).
     fn desenho_a1() -> (FakeHost, Handle, Handle) {

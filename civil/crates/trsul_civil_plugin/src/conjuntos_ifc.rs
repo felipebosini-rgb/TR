@@ -18,9 +18,17 @@ use crate::malha_dwg;
 
 /// Nome da peça de cada conjunto modelado do desenho (id do conjunto → nome), só dos não vazios. Lê os dados da
 /// janela das barras (`ARMADURA_CONJUNTOS_JANELA`) e os das malhas (`ARMADURA_MALHAS`): o nome de uma malha vale para
-/// todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro.
+/// todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível
+/// em qualquer um dos dois registros é erro: o nome dela pode estar nela, e o IFC sairia sem a peça (I4).
 pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>, String> {
-    let (dados, _) = conjunto_janela::ler_tolerante(host)?;
+    let (dados, ilegiveis_janela) = conjunto_janela::ler_tolerante(host)?;
+    let malhas = malha_dwg::ler(host)?;
+    let ilegiveis = ilegiveis_janela + malhas.ilegiveis.len() + malhas.nao_texto.len();
+    if ilegiveis > 0 {
+        return Err(format!(
+            "dados da janela de {ilegiveis} conjunto(s)/malha(s) estão ilegíveis; rode TRS_CONJUNTOSINCRONIZAR ou relance"
+        ));
+    }
     let mut nomes: BTreeMap<u32, String> = BTreeMap::new();
     for d in &dados {
         let nome = conjunto_janela::nome_dos_campos(&d.campos);
@@ -28,7 +36,6 @@ pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>,
             nomes.insert(d.id, nome);
         }
     }
-    let malhas = malha_dwg::ler(host)?;
     if malhas
         .legiveis
         .iter()
@@ -112,17 +119,25 @@ fn do_modelado(c: &ConjuntoModelado, peca: String, passo_rad: f64) -> Result<Con
 }
 
 /// Um conjunto por tamanho da posição da lista do Revit (sem divisão = um só, com a quantidade da posição). Os
-/// eixos são fatiados na ordem dos tamanhos; posição sem eixo válido sai sem forma, com a quantidade da lista.
+/// eixos são fatiados na ordem dos tamanhos. Posição sem eixo válido sai sem forma, com a quantidade da lista.
+/// Quantidade ajustada (`VAR.`) cuja soma dos tamanhos não bate com ela sai num conjunto só, sem forma, com a
+/// quantidade da lista (I2). Cota ilegível (letra repetida ou dígito) sai sem cotas (m4).
 fn da_posicao(p: &PosicaoLista) -> Vec<ConjuntoIfc> {
-    let tamanhos: Vec<u32> = if p.conjuntos.is_empty() {
-        vec![p.quantidade]
-    } else {
+    let soma: u64 = p.conjuntos.iter().map(|t| u64::from(*t)).sum();
+    let divisao_bate = p.conjuntos.is_empty() || soma == u64::from(p.quantidade);
+    let tamanhos: Vec<u32> = if divisao_bate && !p.conjuntos.is_empty() {
         p.conjuntos.clone()
+    } else {
+        vec![p.quantidade]
     };
-    let soma: u64 = tamanhos.iter().map(|t| u64::from(*t)).sum();
-    let eixos_validos = u64::from(p.quantidade) == soma
+    let eixos_validos = divisao_bate
         && usize::try_from(p.quantidade).is_ok_and(|q| q == p.eixos.len())
         && p.eixos.iter().all(|e| e.len() >= 2);
+    let parametros_cm = if cotas_legiveis(p) {
+        p.parametros_cm.clone()
+    } else {
+        Vec::new()
+    };
     let mut inicio = 0usize;
     let mut saida = Vec::with_capacity(tamanhos.len());
     for (k, tamanho) in tamanhos.iter().enumerate() {
@@ -152,10 +167,24 @@ fn da_posicao(p: &PosicaoLista) -> Vec<ConjuntoIfc> {
             barra,
             chave: format!("P{}-{}", p.pos, k + 1),
             formato: p.formato.clone(),
-            parametros_cm: p.parametros_cm.clone(),
+            parametros_cm: parametros_cm.clone(),
         });
     }
     saida
+}
+
+/// Cotas que o IFC aceita: uma letra ASCII por cota, sem repetir (sem diferença de maiúsculas), como a conferência
+/// do escritor de conjuntos. Cota fora disso não vai ao IFC (sai sem `ShapeParameter`).
+fn cotas_legiveis(p: &PosicaoLista) -> bool {
+    let mut letras: BTreeSet<char> = BTreeSet::new();
+    p.parametros_cm
+        .iter()
+        .all(|(letra, _)| letra.is_ascii_alphabetic() && letras.insert(letra.to_ascii_lowercase()))
+}
+
+/// Quantas posições da lista do Revit têm cota ilegível (a mensagem final do IFC as conta, m4).
+pub(crate) fn posicoes_sem_cotas_legiveis(lista: &aco_lista::ListaDeFerros) -> usize {
+    lista.posicoes.iter().filter(|p| !cotas_legiveis(p)).count()
 }
 
 /// Peso do conjunto: `n` barras de `comprimento` cm pela massa nominal (kg/m).
@@ -398,15 +427,67 @@ mod testes {
     }
 
     #[test]
+    fn nome_gravado_vai_aparado_na_linha_do_desenho() {
+        // m8: o espaço em volta do nome não vai para o desenho; a linha gravada sai igual à do nome sem espaços.
+        let linhas = |h: &FakeHost| -> Vec<String> {
+            h.xrecords
+                .get(conjunto_janela::NOME_JANELA)
+                .map(|es| {
+                    es.iter()
+                        .filter_map(|e| match &e.value {
+                            XRecordValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut limpo = FakeHost::default();
+        let mut sujo = FakeHost::default();
+        lancar(&mut limpo, "BL-1");
+        lancar(&mut sujo, "  BL-1  ");
+        assert_eq!(linhas(&limpo), linhas(&sujo));
+        assert!(
+            linhas(&sujo).iter().any(|l| l.contains("nome_peca=t:BL-1")),
+            "{:?}",
+            linhas(&sujo)
+        );
+        assert!(!linhas(&sujo).iter().any(|l| l.contains("nome_peca=t:  ")));
+    }
+
+    #[test]
     fn desenho_antigo_sem_o_campo_le_nome_vazio_sem_erro() {
         let mut host = FakeHost::default();
         lancar(&mut host, "");
-        // Dados sem a chave do nome (desenho de antes da 5B).
-        let (mut dados, _) = conjunto_janela::ler_tolerante(&host).expect("ler");
-        for d in &mut dados {
-            d.campos.retain(|(c, _)| c != conjunto_janela::ID_NOME_PECA);
+        // Linhas do desenho sem a chave do nome (desenho de antes da 5B): tira o campo das linhas gravadas.
+        for x in host
+            .xrecords
+            .get_mut(conjunto_janela::NOME_JANELA)
+            .expect("janela")
+            .iter_mut()
+        {
+            if let XRecordValue::String(s) = &mut x.value {
+                *s = s
+                    .split(';')
+                    .filter(|campo| !campo.starts_with("nome_peca="))
+                    .collect::<Vec<_>>()
+                    .join(";");
+            }
         }
-        assert_eq!(conjunto_janela::nome_dos_campos(&dados[0].campos), "");
+        let (dados, _) = conjunto_janela::ler_tolerante(&host).expect("ler");
+        assert!(
+            dados
+                .iter()
+                .all(|d| conjunto_janela::nome_dos_campos(&d.campos).is_empty())
+        );
+        assert!(
+            host.xrecords
+                .get(conjunto_janela::NOME_JANELA)
+                .is_some_and(|es| es.iter().all(
+                    |e| !matches!(&e.value, XRecordValue::String(s) if s.contains("nome_peca"))
+                )),
+            "o campo tem de sair das linhas do host"
+        );
         assert!(nomes_de_peca(&host).expect("nomes").is_empty());
         let conjuntos = conjuntos_do_desenho(&host, true).expect("conjuntos");
         assert_eq!(conjuntos.len(), 1);
@@ -624,30 +705,136 @@ mod testes {
     }
 
     #[test]
-    fn da_posicao_com_soma_dos_conjuntos_diferente_da_quantidade_nao_leva_forma() {
+    fn da_posicao_com_soma_dos_conjuntos_diferente_da_quantidade_sai_um_conjunto_com_a_da_lista() {
+        // Sonda s01 da revisão: lista 7 (VAR., modelo 5) com divisão [2, 3]. Sai um conjunto só, de 7, sem forma.
         let p = PosicaoLista {
             pos: 4,
             aco: Aco::CA50,
             bitola: Bitola::D12_5,
-            quantidade: 5,
+            quantidade: 7,
             c_unt_cm: 300,
             formato: "00".to_owned(),
             parametros_cm: vec![('A', 300)],
             avulsa: false,
-            ajustada: false,
-            quant_modelo: None,
+            ajustada: true,
+            quant_modelo: Some(5),
             c_unt_modelo_cm: None,
             bitola_modelo: None,
             eixos: (0..5)
                 .map(|k| vec![[0.0, f64::from(k), 0.0], [3.0, f64::from(k), 0.0]])
                 .collect(),
-            conjuntos: vec![2, 2],
+            conjuntos: vec![2, 3],
         };
         let saida = da_posicao(&p);
-        assert_eq!(saida.len(), 2);
-        assert!(saida.iter().all(|c| c.barra.eixos.is_empty()));
-        assert_eq!(saida[0].barra.quantidade, 2);
-        assert_eq!(saida[1].barra.quantidade, 2);
+        assert_eq!(saida.len(), 1);
+        assert_eq!(saida[0].barra.quantidade, 7);
+        assert!(saida[0].barra.eixos.is_empty());
+        assert_eq!(saida[0].chave, "P4-1");
+        assert_eq!(saida[0].barra.posicao, "N4");
+    }
+
+    #[test]
+    fn da_posicao_com_cota_ilegivel_sai_sem_cotas_e_com_a_forma() {
+        for params in [vec![('A', 10), ('1', 5)], vec![('A', 10), ('a', 10)]] {
+            let p = PosicaoLista {
+                pos: 1,
+                aco: Aco::CA50,
+                bitola: Bitola::D10,
+                quantidade: 2,
+                c_unt_cm: 300,
+                formato: "00".to_owned(),
+                parametros_cm: params.clone(),
+                avulsa: false,
+                ajustada: false,
+                quant_modelo: None,
+                c_unt_modelo_cm: None,
+                bitola_modelo: None,
+                eixos: Vec::new(),
+                conjuntos: Vec::new(),
+            };
+            let saida = da_posicao(&p);
+            assert_eq!(saida.len(), 1, "{params:?}");
+            assert!(saida[0].parametros_cm.is_empty(), "{params:?}");
+            assert_eq!(saida[0].formato, "00", "{params:?}");
+            assert_eq!(
+                posicoes_sem_cotas_legiveis(&aco_lista::ListaDeFerros {
+                    posicoes: vec![p],
+                    avisos: Vec::new(),
+                }),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn da_posicao_com_cotas_legiveis_mantem_as_cotas() {
+        let p = PosicaoLista {
+            pos: 1,
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            quantidade: 2,
+            c_unt_cm: 300,
+            formato: "00".to_owned(),
+            parametros_cm: vec![('A', 300), ('B', 20)],
+            avulsa: false,
+            ajustada: false,
+            quant_modelo: None,
+            c_unt_modelo_cm: None,
+            bitola_modelo: None,
+            eixos: Vec::new(),
+            conjuntos: Vec::new(),
+        };
+        assert_eq!(da_posicao(&p)[0].parametros_cm, vec![('A', 300), ('B', 20)]);
+    }
+
+    #[test]
+    fn nome_com_linha_ilegivel_na_janela_ou_na_malha_da_erro() {
+        // Sonda s04 (linha W) e s05 (linha M): a conta para com erro, e o nome não se perde em silêncio.
+        let mut h = FakeHost::default();
+        lancar(&mut h, "BL-1");
+        let e = h
+            .xrecords
+            .get_mut(conjunto_janela::NOME_JANELA)
+            .expect("janela");
+        for x in e.iter_mut() {
+            if let XRecordValue::String(s) = &mut x.value {
+                *s = s.replace("|P,", "|Q,");
+            }
+        }
+        let erro = nomes_de_peca(&h).expect_err("linha W ilegível");
+        assert!(
+            erro.contains("1 conjunto(s)/malha(s) estão ilegíveis"),
+            "{erro}"
+        );
+        let pasta = PastaTemp::nova("w-ilegivel");
+        let caminho = pasta.0.join("w.ifc");
+        let r = exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false);
+        let erro = r.expect_err("linha W ilegível");
+        assert!(erro.contains("dados da janela de 1"), "{erro}");
+        assert!(!caminho.exists());
+
+        // Malha com nome; a linha `M|1|` estragada (sonda s05) faz a conta parar.
+        let mut mh = FakeHost::default();
+        let (c, a) = crate::malha::testes::laje_a1(&mut mh);
+        let mut pares = crate::malha::testes::pares_a1();
+        pares.push((conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        let mut p = crate::malha::testes::pedido(&pares, c, vec![a]);
+        p.campos = conjunto_janela::campos_do_mapa(&crate::malha_plano::testes::mapa(&pares));
+        crate::malha::lancar(&mut mh, &p).expect("lança");
+        let linhas = mh
+            .xrecords
+            .get_mut(crate::malha_dwg::NOME_MALHAS)
+            .expect("malhas");
+        for x in linhas.iter_mut() {
+            if let XRecordValue::String(s) = &mut x.value {
+                *s = s.replacen("M|1|", "M|x|", 1);
+            }
+        }
+        let erro = nomes_de_peca(&mh).expect_err("linha M ilegível");
+        assert!(
+            erro.contains("1 conjunto(s)/malha(s) estão ilegíveis"),
+            "{erro}"
+        );
     }
 
     #[test]
@@ -676,6 +863,17 @@ mod testes {
             assert_eq!(a.c_unt_cm, b.c_unt_cm, "C do N{}", a.pos);
             assert_eq!(a.formato, b.formato, "formato do N{}", a.pos);
             assert_eq!(a.parametros_cm, b.parametros_cm, "cotas do N{}", a.pos);
+            assert_eq!(a.conjuntos, b.conjuntos, "divisão do N{}", a.pos);
+            assert_eq!(a.eixos.len(), b.eixos.len(), "nº de eixos do N{}", a.pos);
+            for (ea, eb) in a.eixos.iter().zip(b.eixos.iter()) {
+                assert_eq!(ea.len(), eb.len(), "pontos de eixo do N{}", a.pos);
+                for (pa, pb) in ea.iter().zip(eb.iter()) {
+                    for k in 0..3 {
+                        // O IFC grava o eixo com 0,1 mm: a ida e volta fica dentro dessa precisão.
+                        assert!((pa[k] - pb[k]).abs() < 1e-4, "eixo do N{}", a.pos);
+                    }
+                }
+            }
         }
     }
 }

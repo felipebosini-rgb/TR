@@ -90,11 +90,19 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 
 ## Exportar IFC (`TRS_EXPORTARIFC`)
 
-- A janela tem o campo «Barras»: «Todas» (padrão, inclui a lista de ferros do Revit) ou «Só as lançadas no TRSul».
+- A janela tem o campo «Barras de armadura»: «Todas» (padrão, inclui a lista de ferros do Revit) ou «Só as lançadas no TRSul» (só o que foi lançado com `TRS_BARRA`, `TRS_MALHA` e os demais comandos de conjunto; a lista do Revit nem é lida).
 - Desenho só com armadura (sem peça BIM) exporta: uma barra do IFC por conjunto. Sem peça e sem armadura, o comando
   avisa e não grava nada.
 - A mensagem final diz quantos conjuntos foram pelo nome, pela posição, em grupo ou sem peça. Conjuntos sem peça
   aparecem como aviso quando o desenho tem peças BIM.
+- «Em grupo» é o nome digitado no campo «Peça de concreto no IFC» que não é o nome de nenhuma peça BIM do desenho: o IFC
+  cria um grupo com esse nome e põe a barra nele.
+- Linha ilegível nos dados da janela das barras ou das malhas: o comando para com erro e não grava o arquivo. Rode
+  `TRS_CONJUNTOSINCRONIZAR` ou relance.
+- Reimportar no mesmo desenho o IFC que ele mesmo exportou (`TRS_ARMADURAIFC`) não dobra o aço: a barra já lançada
+  não entra de novo, e a mensagem avisa. Reeditar uma malha (`TRS_MALHAEDITAR`) muda a chave e o GUID dos conjuntos dela;
+  editar uma barra simples (`TRS_CONJUNTOEDITAR`) não muda.
+- Peça de concreto no IFC: o nome é guardado aparado (espaços das pontas saem).
 
 ## Malha de armadura (`TRS_MALHA`)
 

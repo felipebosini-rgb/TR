@@ -36,7 +36,9 @@ use ocs_plugin_api::host::{
     SolidOperation, SolidPrimitive, XDataValue, XRecordEntry, XRecordValue,
 };
 
+use crate::armaduras;
 use crate::bim_prancha::CLASSE_BIM_PRANCHA;
+use crate::conjunto_dwg;
 use crate::conjuntos_ifc;
 use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, gravar_xlsx_ao_lado, nome_do_desenho};
 use crate::painel::{marcar_falha, mostrar};
@@ -90,6 +92,8 @@ static PENDENTE_ELEMENTO: Pendente<ElementoBim> = Mutex::new(None);
 static PENDENTE_IFC: Pendente<PedidoIfc> = Mutex::new(None);
 /// Escolha «Só as lançadas no TRSul» da janela, guardada junto do pedido de IFC (`false` = «Todas»).
 static PENDENTE_SO_TRSUL: Mutex<bool> = Mutex::new(false);
+/// Mensagem de «Só as lançadas no TRSul» sem conjunto modelado, com lista do Revit no desenho (m2b).
+const MSG_SEM_TRSUL: &str = "nenhum conjunto lançado no TRSul neste desenho; escolha «Todas» para exportar a lista importada";
 /// Mensagem de desenho sem peça BIM e sem armadura.
 const MSG_SEM_NADA: &str = "desenho sem elementos BIM nem armaduras; crie elementos com TRS_PILAR, \
      TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO, ou lance armaduras com TRS_BARRA";
@@ -138,9 +142,24 @@ fn projeto_para_exportar(host: &dyn HostApi) -> Result<ProjetoBim, String> {
     match carregar_projeto_ativo(host) {
         Ok(projeto) => Ok(projeto),
         Err(erro) => match ler_projeto_xrecord(host)? {
-            None => Ok(projeto_bim_padrao()),
-            Some(_) => Err(erro),
+            // Sem XRecord e sem sólido BIM no desenho (só armadura): vale o padrão (m3). Com sólido, o erro volta.
+            None if ids_bim_ativos_no_desenho(host).is_empty() => Ok(projeto_bim_padrao()),
+            _ => Err(erro),
         },
+    }
+}
+
+/// Mensagem quando não há o que exportar: com «Só as lançadas no TRSul» e só lista do Revit, o motivo é a escolha
+/// (a lista do Revit nem é lida; basta a existência do XRecord). Sem nada, a mensagem de desenho vazio.
+fn motivo_sem_nada(host: &dyn HostApi, so_trsul: bool) -> String {
+    if so_trsul
+        && host
+            .read_xrecord(DICIONARIO, armaduras::NOME_XRECORD)
+            .is_ok()
+    {
+        MSG_SEM_TRSUL.to_owned()
+    } else {
+        MSG_SEM_NADA.to_owned()
     }
 }
 
@@ -233,6 +252,17 @@ pub(crate) fn executar_quantitativos(host: &mut dyn HostApi) {
 }
 
 pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
+    // Configuração por XRecord (caminho, versão, EPSG e escolha de barras). Com «Só as lançadas no TRSul», a lista do
+    // Revit nem é lida (m2a); escolha desconhecida vale «Todas» e avisa uma vez (m2c).
+    let config = ler_config_exportacao_xrecord(host);
+    let so_trsul = config.is_some() && ler_so_trsul_xrecord(host);
+    if config.is_some()
+        && let Some(valor) = barras_desconhecidas_xrecord(host)
+    {
+        host.push_info(&format!(
+            "aviso: {COMANDO_EXPORTAR_IFC}: escolha de barras «{valor}» desconhecida; usadas «Todas»"
+        ));
+    }
     // Com peça BIM ou com armadura (qualquer uma das duas basta); sem nenhuma, o erro sai antes da janela.
     let projeto = match projeto_para_exportar(host) {
         Ok(p) => p,
@@ -241,7 +271,7 @@ pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
             return;
         }
     };
-    let conjuntos = match conjuntos_ifc::conjuntos_do_desenho(host, false) {
+    let conjuntos = match conjuntos_ifc::conjuntos_do_desenho(host, so_trsul) {
         Ok(c) => c,
         Err(erro) => {
             host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
@@ -249,12 +279,14 @@ pub(crate) fn despachar_exportar_ifc(host: &mut dyn HostApi) {
         }
     };
     if projeto.elementos.is_empty() && conjuntos.is_empty() {
-        host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {MSG_SEM_NADA}"));
+        host.push_error(&format!(
+            "{COMANDO_EXPORTAR_IFC}: {}",
+            motivo_sem_nada(host, so_trsul)
+        ));
         return;
     }
 
-    if let Some((caminho, versao, epsg)) = ler_config_exportacao_xrecord(host) {
-        let so_trsul = ler_so_trsul_xrecord(host);
+    if let Some((caminho, versao, epsg)) = config {
         if let Err(erro) = exportar_ifc_para_arquivo(host, &caminho, versao, &epsg, so_trsul) {
             host.push_error(&format!("{COMANDO_EXPORTAR_IFC}: {erro}"));
         }
@@ -976,8 +1008,19 @@ pub(crate) fn exportar_ifc_para_arquivo(
     let projeto = projeto_para_exportar(host)?;
     let conjuntos = conjuntos_ifc::conjuntos_do_desenho(host, so_trsul)?;
     if projeto.elementos.is_empty() && conjuntos.is_empty() {
-        return Err(MSG_SEM_NADA.to_owned());
+        return Err(motivo_sem_nada(host, so_trsul));
     }
+    // Posições da lista do Revit com cota ilegível saem sem cotas (m4): a mensagem final as conta.
+    let sem_cotas = if so_trsul {
+        0
+    } else {
+        conjunto_dwg::lista_do_desenho(host)
+            .ok()
+            .flatten()
+            .map_or(0, |lista| {
+                conjuntos_ifc::posicoes_sem_cotas_legiveis(&lista)
+            })
+    };
     let opcoes = OpcoesIfc {
         versao,
         carimbo_unix: agora_unix(),
@@ -996,13 +1039,14 @@ pub(crate) fn exportar_ifc_para_arquivo(
         Ok(codigo) if !codigo.is_empty() => format!("sistema de coordenadas {codigo}"),
         _ => "sem sistema de coordenadas".to_owned(),
     };
+    // Sem armadura, a mensagem diz «0 grupo(s) de armadura», como no main (só peças BIM).
     let armadura = if n_conjuntos > 0 {
         format!(
             ", {n_conjuntos} conjunto(s) de armadura: {} pelo nome, {} pela posição, {} em grupo, {} sem peça",
             resumo.por_nome, resumo.pela_posicao, resumo.em_grupo, resumo.soltos
         )
     } else {
-        String::new()
+        ", 0 grupo(s) de armadura".to_owned()
     };
     host.push_info(&format!(
         "TRSul BIM: IFC {} exportado em «{}» ({n_elementos} elemento(s){armadura}; {sistema})",
@@ -1013,6 +1057,11 @@ pub(crate) fn exportar_ifc_para_arquivo(
         host.push_info(&format!(
             "TRSul BIM: aviso: {} conjunto(s) fora de todas as peças",
             resumo.soltos
+        ));
+    }
+    if sem_cotas > 0 {
+        host.push_info(&format!(
+            "TRSul BIM: aviso: {sem_cotas} posição(ões) sem cotas no IFC (cotas ilegíveis)"
         ));
     }
     Ok(())
@@ -1101,6 +1150,25 @@ fn ler_config_exportacao_xrecord(host: &dyn HostApi) -> Option<(PathBuf, VersaoI
     }
     let epsg = epsg.unwrap_or_else(|| ler_georref_xrecord(host));
     caminho.map(|c| (c, versao, epsg))
+}
+
+/// Escolha de barras da configuração por XRecord com valor desconhecido (m2c): o texto dela, para o aviso. Vale
+/// «Todas». Conhecidos: `BARRAS:TRSUL` e `BARRAS:TODAS` (sem espaço, sem diferença de maiúsculas).
+fn barras_desconhecidas_xrecord(host: &dyn HostApi) -> Option<String> {
+    let entradas = host.read_xrecord(DICIONARIO, XRECORD_BIM_EXPORTAR).ok()?;
+    entradas.iter().find_map(|e| match &e.value {
+        XRecordValue::String(s)
+            if s.trim()
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("BARRAS:"))
+                && !["BARRAS:TRSUL", "BARRAS:TODAS"]
+                    .iter()
+                    .any(|k| s.trim().eq_ignore_ascii_case(k)) =>
+        {
+            Some(s.trim().to_owned())
+        }
+        _ => None,
+    })
 }
 
 /// `true` quando a configuração por XRecord pede só as barras lançadas no TRSul (texto `BARRAS:TRSUL`).
@@ -2329,6 +2397,239 @@ mod testes {
         assert!(!parse_so_trsul(&mapa));
         mapa.clear();
         assert!(!parse_so_trsul(&mapa));
+    }
+
+    /// U de lançamento pelo caminho do `TRS_BARRA` (Ø conforme `bitola`: 3 = Ø10, 4 = Ø12,5), sem peça.
+    fn lancar_u_barra(host: &mut FakeHost, a: &str, bitola: usize) {
+        use ocs_plugin_api::dialog::DialogValue;
+        let esc = |index: usize| DialogValue::Choice {
+            index,
+            text: String::new(),
+        };
+        let txt = |t: &str| DialogValue::Text(t.to_owned());
+        let mut m = std::collections::HashMap::new();
+        m.insert("modo".to_owned(), esc(1));
+        m.insert("plano".to_owned(), esc(0));
+        m.insert("cota_ref".to_owned(), txt("0"));
+        m.insert("formato".to_owned(), esc(2));
+        m.insert("aco".to_owned(), esc(0));
+        m.insert("bitola".to_owned(), esc(bitola));
+        m.insert("a".to_owned(), txt(a));
+        m.insert("b".to_owned(), txt("394"));
+        m.insert("c".to_owned(), txt("56"));
+        m.insert("gancho_inicio".to_owned(), esc(0));
+        m.insert("gancho_fim".to_owned(), esc(0));
+        m.insert("cobrimento".to_owned(), txt("5"));
+        m.insert("peca".to_owned(), txt("3"));
+        m.insert("espacamento".to_owned(), txt("15"));
+        m.insert("quantidade".to_owned(), txt(""));
+        let e = crate::barra::escolhas_de(&m);
+        crate::barra::desenhar(
+            host,
+            &e,
+            [0.0, 0.0, 0.0],
+            crate::conjunto_janela::campos_do_mapa(&m),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    /// Configuração do IFC por XRecord: caminho, IFC4 e, se houver, a linha de barras.
+    fn config_ifc(host: &mut FakeHost, caminho: &std::path::Path, barras: Option<&str>) {
+        let mut v = vec![
+            XRecordEntry {
+                code: 1,
+                value: XRecordValue::String(caminho.display().to_string()),
+            },
+            XRecordEntry {
+                code: 1,
+                value: XRecordValue::String("IFC4".to_owned()),
+            },
+        ];
+        if let Some(b) = barras {
+            v.push(XRecordEntry {
+                code: 1,
+                value: XRecordValue::String(b.to_owned()),
+            });
+        }
+        host.xrecords.insert(XRECORD_BIM_EXPORTAR.to_owned(), v);
+    }
+
+    fn caminho_ifc_bim(nome: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("h5b-bim-{}-{nome}.ifc", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    /// Lista do Revit (XRecord `ARMADURAS`) com uma posição N9 sem divisão, de 4 barras, Ø12,5.
+    fn lista_revit_n9(host: &mut FakeHost) {
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![aco_lista::PosicaoLista {
+                pos: 9,
+                aco: aco_lista::Aco::CA50,
+                bitola: aco_lista::Bitola::D12_5,
+                quantidade: 4,
+                c_unt_cm: 300,
+                formato: "00".to_owned(),
+                parametros_cm: vec![('A', 300)],
+                avulsa: false,
+                ajustada: false,
+                quant_modelo: None,
+                c_unt_modelo_cm: None,
+                bitola_modelo: None,
+                eixos: Vec::new(),
+                conjuntos: Vec::new(),
+            }],
+            avisos: Vec::new(),
+        };
+        host.xrecords.insert(
+            crate::armaduras::NOME_XRECORD.to_owned(),
+            crate::armaduras::lista_para_entradas(&lista),
+        );
+    }
+
+    #[test]
+    fn so_trsul_com_lista_do_revit_ilegivel_exporta_so_os_lancados() {
+        // m2a: «Só as lançadas no TRSul» não lê a lista do Revit: uma lista ilegível não bloqueia.
+        let caminho = caminho_ifc_bim("so-trsul-ilegivel");
+        let mut host = FakeHost::default();
+        lancar_u_barra(&mut host, "56", 4);
+        host.xrecords.insert(
+            crate::armaduras::NOME_XRECORD.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        config_ifc(&mut host, &caminho, Some("BARRAS:TRSUL"));
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let texto = std::fs::read_to_string(&caminho).expect("IFC");
+        assert_eq!(texto.matches("=IFCREINFORCINGBAR(").count(), 1);
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn so_trsul_sem_lancados_com_so_lista_do_revit_da_a_mensagem_da_escolha() {
+        // m2b: só lista do Revit e «Só»: nada sai, e a mensagem manda escolher «Todas».
+        let caminho = caminho_ifc_bim("so-trsul-revit");
+        let mut host = FakeHost::default();
+        lista_revit_n9(&mut host);
+        config_ifc(&mut host, &caminho, Some("BARRAS:TRSUL"));
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(
+            host.erros.iter().any(|e| e
+                == "TRS_EXPORTARIFC: nenhum conjunto lançado no TRSul neste desenho; escolha «Todas» para exportar a lista importada"),
+            "{:?}",
+            host.erros
+        );
+        assert!(!caminho.exists());
+    }
+
+    #[test]
+    fn escolha_de_barras_desconhecida_vale_todas_e_avisa_uma_vez() {
+        // m2c: «BARRAS: TRSUL» (com espaço) não é a escolha: exporta «Todas» e avisa na linha de comando.
+        let caminho = caminho_ifc_bim("barras-desconhecidas");
+        let mut host = FakeHost::default();
+        lancar_u_barra(&mut host, "56", 4);
+        lista_revit_n9(&mut host);
+        config_ifc(&mut host, &caminho, Some("BARRAS: TRSUL"));
+        assert!(comandos::despachar(&mut host, COMANDO_EXPORTAR_IFC));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let avisos = host
+            .infos
+            .iter()
+            .filter(|i| {
+                i.contains("escolha de barras «BARRAS: TRSUL» desconhecida; usadas «Todas»")
+            })
+            .count();
+        assert_eq!(avisos, 1, "{:?}", host.infos);
+        let texto = std::fs::read_to_string(&caminho).expect("IFC");
+        assert_eq!(texto.matches("=IFCREINFORCINGBAR(").count(), 2);
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn solido_bim_sem_projeto_no_xrecord_da_erro_mesmo_com_armadura() {
+        // m3 (sonda s13): sólido BIM sem o XRecord do projeto não vira «0 elemento(s)» com o padrão.
+        let caminho = caminho_ifc_bim("bim-sem-projeto");
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar_de_teste("P1")).expect("pilar");
+        host.xrecords.retain(|k, _| !k.contains("BIM_PROJETO"));
+        lancar_u_barra(&mut host, "56", 4);
+        let r = exportar_ifc_para_arquivo(&mut host, &caminho, VersaoIfc::Ifc4, "", false);
+        assert!(r.is_err(), "{r:?}");
+        assert!(!caminho.exists());
+    }
+
+    #[test]
+    fn so_armadura_sem_solido_bim_segue_com_o_projeto_padrao() {
+        // m3 (lado bom): sem sólido BIM no desenho, só armadura, o projeto padrão vale.
+        let caminho = caminho_ifc_bim("so-armadura");
+        let mut host = FakeHost::default();
+        lancar_u_barra(&mut host, "56", 4);
+        exportar_ifc_para_arquivo(&mut host, &caminho, VersaoIfc::Ifc4, "", false)
+            .expect("exporta");
+        let info = host.infos.last().cloned().unwrap_or_default();
+        assert!(
+            info.contains("(0 elemento(s), 1 conjunto(s) de armadura"),
+            "{info}"
+        );
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn so_pecas_bim_mensagem_diz_zero_grupos_como_no_main() {
+        // Mensagem final de desenho só com peças BIM: «0 grupo(s) de armadura», como o main.
+        let caminho = caminho_ifc_bim("so-pecas-main");
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar_de_teste("P1")).expect("pilar");
+        exportar_ifc_para_arquivo(&mut host, &caminho, VersaoIfc::Ifc4, "", false)
+            .expect("exporta");
+        let info = host.infos.last().cloned().unwrap_or_default();
+        assert!(
+            info.contains("(1 elemento(s), 0 grupo(s) de armadura; "),
+            "{info}"
+        );
+        let _ = std::fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn posicao_com_cota_ilegivel_sai_sem_cotas_e_a_mensagem_conta() {
+        // m4: a lista do Revit com cota de letra repetida não impede a exportação; sai sem cotas e a mensagem conta.
+        let caminho = caminho_ifc_bim("cota-ilegivel");
+        let mut host = FakeHost::default();
+        let lista = aco_lista::ListaDeFerros {
+            posicoes: vec![aco_lista::PosicaoLista {
+                pos: 1,
+                aco: aco_lista::Aco::CA50,
+                bitola: aco_lista::Bitola::D10,
+                quantidade: 5,
+                c_unt_cm: 120,
+                formato: "00".to_owned(),
+                parametros_cm: vec![('A', 10), ('A', 10)],
+                avulsa: false,
+                ajustada: false,
+                quant_modelo: None,
+                c_unt_modelo_cm: None,
+                bitola_modelo: None,
+                eixos: Vec::new(),
+                conjuntos: Vec::new(),
+            }],
+            avisos: Vec::new(),
+        };
+        host.xrecords.insert(
+            crate::armaduras::NOME_XRECORD.to_owned(),
+            crate::armaduras::lista_para_entradas(&lista),
+        );
+        exportar_ifc_para_arquivo(&mut host, &caminho, VersaoIfc::Ifc4, "", false)
+            .expect("exporta");
+        assert!(
+            host.infos
+                .iter()
+                .any(|i| i.contains("aviso: 1 posição(ões) sem cotas no IFC (cotas ilegíveis)")),
+            "{:?}",
+            host.infos
+        );
+        let texto = std::fs::read_to_string(&caminho).expect("IFC");
+        assert!(!texto.contains("ISOCD3766ShapeParameter_A"));
+        let _ = std::fs::remove_file(&caminho);
     }
 
     #[test]
