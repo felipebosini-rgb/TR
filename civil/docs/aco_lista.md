@@ -215,3 +215,118 @@ guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
 
 Limite conhecido: conjunto modelado não se funde com posição lida do Revit de mesmas medidas; cada
 origem tem o seu N (rever na parte de transição).
+
+## Módulo `malha` (Parte 4A: armadura de área)
+
+Biblioteca pura: `aco_lista::malha`. Tradução de `prototipo/malha.py` (versão 3), função a função, na
+mesma ordem das regiões e das comparações. Tudo em cm no plano do contorno; coordenadas 3D em metros.
+
+- Lados do contorno (regra dos lados): um lado é o conjunto de trechos seguidos. Cada trecho entra se
+  o ângulo com o trecho mais comprido do lado até ali é de até `tol::ALINHAMENTO_BARRA_GRAUS` (0,1°),
+  ou se o afastamento dele (o menor dos dois comprimentos vezes o seno do ângulo) é de até
+  `tol::FOLGA_ALINHAMENTO_CM` (0,15 cm: dois vértices arredondados a 1 mm desencontram até 1,41 mm, e
+  um trecho curto não tem ângulo confiável). Vértice no meio de um lado reto não o parte. O
+  comprimento e a direção do lado são os da corda, do primeiro ao último ponto. A volta começa num
+  canto, para não partir o lado que contém o vértice 0.
+- `direcao_alinhada(contorno, pedida)`: a direção de barra. Com `pedida = None`, a do lado mais
+  comprido do contorno (empate dentro de 0,0001 cm: o de menor ângulo com o eixo x, depois o
+  primeiro), no sentido de x positivo. Com `pedida = Some(d)`, a do lado mais comprido que faz com
+  `d` (módulo 90°) um ângulo de até `tol::ALINHAMENTO_BARRA_GRAUS` (0,1°); sem lado assim, devolve
+  `d`. Nos dois modos, percorre os lados (não os trechos). `PedidoMalha.angulo_rad` é `Option<f64>`:
+  `None` usa o lado mais comprido. A direção 2 é a esquerda da 1.
+- `barras_da_direcao(contorno, aberturas, pedido)`: barras de uma direção. Contorno e aberturas são
+  limpos (vértice repetido some; o sentido não importa) e conferidos por `simples`: recusa cruzamento
+  ou toque de lado com lado não vizinho e lado que volta sobre o anterior. As linhas vêm de
+  `encosto::distribuir` sobre a altura do contorno no plano local, com origem no primeiro vértice e
+  eixo x na direção. Mais de 10 000 linhas numa direção dá `MuitasBarras`.
+- Extremos (b0 e b1): repete a busca até estabilizar. Conta o lado quase paralelo à barra (até
+  `tol::ALINHAMENTO_BARRA_GRAUS`) ou com desnível de até `tol::FOLGA_ALINHAMENTO_CM` (0,15 cm: dois
+  vértices arredondados a 1 mm desencontram até 1,41 mm, e isso não é degrau). O ponto mais para dentro
+  do lado fixa a borda. Um lado a 0,1° não sobe a borda além de `folga + tan(0,1°) × largura do
+  contorno`, para que um arco de trechos curtos não seja subido trecho a trecho.
+- Cada linha é cortada pelo interior e pelas regiões proibidas: por aresta, o retângulo da aresta
+  deslocado `cobrimento` para dentro do concreto; por vértice reentrante, o quadrilátero do canto ou,
+  no canto agudo (`|M − v| ≥ 2c`), a cunha. Não entra a cunha de vértice com `y ≤ b0` ou `y ≥ b1`: a
+  barra já fica a pelo menos o cobrimento dele (é o caso do dente de 1 mm no lado, que cortava a 1ª
+  barra). O comprimento mínimo efetivo de um trecho é
+  `max(comprimento_minimo_cm, 1 cm, ajuste das duas pontas)`. Trecho abaixo disso não vira barra e
+  conta em `curtos`. Linha sem nenhuma barra conta em `linhas_vazias`. A distribuição das linhas usa a
+  regra do pedido (espaçamento máximo ou quantidade) pelo `encosto::distribuir`.
+- Dobras das pontas (`DobraDaPonta`, `dobra_borda` e `dobra_abertura` do pedido): a ponta que encosta
+  numa abertura usa a dobra da abertura; as demais, a da borda. A dobra sai do motor de formatos: a
+  perna (`L(perna, 100)`) dobrada a 90°, com acréscimo `L − 100` e ajuste `raio + Ø/2`. Uma perna que
+  não comporta a própria dobra dá `Formato`.
+- Emenda (`Emenda {traspasse_cm, alternada}`, por direção; `PedidoMalha.emendas_alternadas`): se
+  alguma barra, com as dobras, passa de 12 m (`aco_catalogo::COMPRIMENTO_MAXIMO_PADRAO_CM`), a direção
+  é refeita com a largura reservada de 2Ø e cada barra longa sai em peças. A 1ª peça cabe com a dobra
+  da ponta inicial; a última leva a dobra da ponta final; entre elas, traspasses. O traspasse é o
+  digitado, arredondado a 0,01 cm. As peças ficam a ∓Ø/2 da linha. Nas linhas alternadas (`alternada`),
+  as emendas vão e voltam (ida e volta), com salto de 2 linhas. `emendas` conta as emendas. Uma linha
+  é coincidente (`emendas_coincidentes`, contada em linhas e não em emendas) quando alguma das suas
+  emendas cai a menos de `AFASTAMENTO_EMENDA` (1,2) traspasse, menos 0,01 cm, de uma emenda da linha de
+  cima ou de baixo (`k ± 1`). Só nas alternadas; nas outras, zero. Traspasse ≤ 0 dá `ValorInvalido`.
+  Se a barra não cabe com o traspasse e as dobras (traspasse grande demais), ou se a peça que sobra
+  (a penúltima, quando a perna é comprida demais) fica menor que o traspasse mais o ajuste da dobra
+  inicial, dá `Traspasse`. Se a segunda passada (2Ø) não comporta duas barras lado a lado na emenda, dá
+  `EmendaNaoCabe`. Traspasse que arredonda para 0,00 também dá `ValorInvalido`.
+- Agrupamento (`GrupoDeBarras`): barras de linhas seguidas formam um grupo quando têm o mesmo início
+  (até 0,05 mm, `tol::MEIO_DECIMO_MM`), a mesma cota (até 0,05 mm), o mesmo comprimento em centésimos,
+  as mesmas pontas (`PontaDaBarra`: `Borda`, `Abertura` ou `Emenda`) e o mesmo salto. O passo entre
+  as barras do grupo é o passo da direção vezes o salto. A busca olha os grupos da linha `k − salto`.
+- `aberturas_fora(contorno, aberturas)`: índices das aberturas que estão fora do contorno. Uma
+  abertura é fora quando nenhum vértice nem ponto médio de lado dela está dentro do contorno, nenhum
+  lado do contorno está dentro dela e nenhum lado cruza. Vértice sobre a borda (até
+  `tol::COMPRIMENTO`) conta como toque, não como dentro. Só compara com o contorno, não as aberturas
+  entre si. Abertura que contém o contorno inteiro não é fora. Abertura cujos pontos de prova estão
+  todos sobre a borda do contorno (abertura igual a ele) cobre a peça: também não é fora.
+- `armar(pedido, plano)`: a malha nas faces pedidas (contorno, oposta ou ambas). Ordem dos conjuntos:
+  direção 1 (face do contorno, depois a oposta, grupo a grupo), depois a direção 2. Cada conjunto vira
+  um `NovoConjunto` com distribuição de início 0, passo e n; cobrimento e aço do pedido. Conjunto
+  dobrado passa por `formato::eixo_plano`. Em `ConjuntoDaMalha`, `oposta` e `segunda_direcao` dizem a
+  face e a direção. `ResumoDirecao` traz linhas, barras por face, curtos, linhas vazias, emendas e
+  linhas coincidentes por face.
+- Dobras de cada face: a perna vai até o cobrimento da outra face quando `perna_cm` é `None`. Com duas
+  direções, a camada externa fica a `cobrimento` da face; só a interna fica a `cobrimento + Ø` da
+  externa (`externa_e_a_2` escolhe qual é a externa).
+- Ângulo: cosseno ou seno de módulo até `tol::ANGULO` vira exatamente 0 e ±1.
+- Conferências antes do cálculo, todas `ValorInvalido`: números finitos (inclusive a origem do plano);
+  cobrimento, diâmetro e espessura positivos; comprimento mínimo não negativo; perna positiva quando
+  dada; `u` e `v` unitários e perpendiculares (a menos de `tol::HV`). Espessura: `2·cobrimento + Σ Ø`
+  com uma face e `2·cobrimento + 2·Σ Ø` com as duas; não pode passar da espessura, a menos de
+  `tol::COMPRIMENTO`; senão `EspessuraInsuficiente`.
+- Total de barras (todas as faces e direções) acima de `MAX_BARRAS_MALHA` (20 000): `MuitasBarras`,
+  conferido antes de montar os conjuntos. Cada direção também tem o teto de `encosto` (10 000 barras
+  por conjunto de distribuição).
+- Erros do contorno: `ContornoInvalido` e `AberturaInvalida(i)` (índice a partir de 0 no dado e de 1
+  no texto), `ContornoCruzado` e `AberturaCruzada(i)`, `NaoCabe` e `EmendaNaoCabe`.
+
+Limitações: as linhas não se redistribuem ao lado de uma abertura; o canto vivo da abertura desloca a
+ponta como em `cunha`; barra de borda inclinada vira um conjunto por barra (não se agrupa com as
+vizinhas); as pernas das duas faces e das duas direções podem ocupar o mesmo lugar no modelo; emenda
+numa linha que não pode alternar é contada, não corrigida; com emenda, a largura reservada é 2Ø na
+direção inteira. Braço estreito que comporta uma barra e não duas lado a lado fica sem barra quando a
+direção tem emenda (a linha do braço sai vazia, sem aviso próprio; `EmendaNaoCabe` só sai quando a
+peça toda não comporta duas). A faixa da barra pode pisar até 0,05 mm (`tol::MEIO_DECIMO_MM`) no
+cobrimento (`tol::MEIO_DECIMO_MM` na faixa, mais o arredondamento do comprimento e a cunha: até 0,1 mm
+no total). Canto arredondado explodido em dezenas de trechos (um arco de 64 trechos por quarto de
+volta, por exemplo) afasta a borda do extremo em até alguns centímetros, porque o trecho curto e
+inclinado do arco conta até o teto, que cresce com a largura da peça. Em faixa estreita isso pode dar
+`NaoCabe` indevido (uma faixa de 12 cm × 6 m com pontas de 64 trechos por quarto de volta dá esse
+erro). A barra só se afasta da borda; o cobrimento é mantido. O plugin recusa polilinha com arco, então
+só acontece com arco já explodido em muitos trechos.
+
+## Troca em grupo (`RegistroConjuntos::trocar_grupo`)
+
+`trocar_grupo(lista, antigos, novos)` tira os conjuntos `antigos` e insere todos os `novos` de uma
+vez, ou não muda nada. Com `antigos` vazio é a criação em grupo. Devolve `(id, pos)` de cada novo, na
+ordem de `novos`.
+
+- Id de `antigos` fora do registro é `Inexistente(id)`; id repetido conta uma vez. Cada novo passa
+  pela validação do `inserir` (inclusive o eixo). Ids: `maior_id + 1, + 2, …`, na ordem.
+- N, em duas passadas. Na 1ª, chave igual à de um conjunto que fica leva o N dele; senão, chave igual
+  à de um antigo leva o N dele. Na 2ª, as chaves que sobram (na ordem da primeira aparição; chave
+  repetida tem o mesmo N) pegam o menor N antigo ainda livre: livre é o N de antigo que nenhum
+  conjunto que fica usa e que nenhum novo pegou. Sem livre, `max(maior_pos, maior N da lista, maior N
+  dos conjuntos) + 1`, e os seguintes, +1 cada.
+- `maior_pos` e `maior_id` sobem se preciso e nunca descem. Cada chave é calculada uma vez.
+- Em qualquer erro (inclusive estouro de id), o registro fica como estava.

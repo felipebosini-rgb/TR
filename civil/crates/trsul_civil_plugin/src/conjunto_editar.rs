@@ -27,6 +27,7 @@ use crate::barra::{self, Escolhas, Modo, Planejado, Plano};
 use crate::barra_contorno;
 use crate::conjunto_dwg::{self, Remocao};
 use crate::conjunto_janela::{self, Alvo, DadosJanela};
+use crate::malha_dwg;
 use crate::projeto::vencido;
 
 /// Comando do usuário: pede a barra do conjunto a editar.
@@ -146,6 +147,13 @@ fn dados_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(DadosJanela, u3
                 "{COMANDO}: o conjunto {id} não está no registro (barra órfã); use TRS_CONJUNTOAPAGAR"
             )
         })?;
+    // Conjunto de malha (TRS_MALHA): a edição é a da malha, não a do conjunto.
+    if malha_dwg::ler(host).is_ok_and(|lido| lido.legiveis.iter().any(|m| m.contem(id))) {
+        return Err(format!(
+            "{COMANDO}: o conjunto N{} é de uma malha; use TRS_MALHAEDITAR",
+            conjunto.pos
+        ));
+    }
     // Leitura tolerante: só a linha deste id importa. Se ela é ilegível, ou não existe, não dá para editar.
     let (guardados, ilegiveis) = conjunto_janela::ler_tolerante_com_ids(host)
         .map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
@@ -1598,5 +1606,36 @@ mod testes {
         let erro = dados_da_barra(&host, h_barra).expect_err("erro");
         assert!(erro.contains("não guarda os dados da janela"), "{erro}");
         assert!(!erro.contains("ilegíveis"), "{erro}");
+    }
+}
+
+#[cfg(test)]
+mod testes_de_malha {
+    use super::*;
+    use crate::conjunto_dwg::id_do_carimbo;
+    use crate::malha::testes::{laje_a1, pares_a1, pedido};
+    use crate::teste_host::FakeHost;
+
+    #[test]
+    fn barra_de_malha_manda_para_trs_malhaeditar() {
+        let mut host = FakeHost::default();
+        let (c, a) = laje_a1(&mut host);
+        crate::malha::lancar(&mut host, &pedido(&pares_a1(), c, vec![a])).expect("lança");
+        let h = host
+            .doc
+            .entities()
+            .find(|e| id_do_carimbo(e).is_some())
+            .map(|e| e.common().handle)
+            .expect("barra");
+        despachar_janela_com(&mut host, Some((Instant::now(), h)), Instant::now());
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.starts_with("TRS_CONJUNTOEDITAR: o conjunto N")
+                    && e.ends_with("é de uma malha; use TRS_MALHAEDITAR")),
+            "{:?}",
+            host.erros
+        );
+        assert!(host.janela_aberta.is_none());
     }
 }

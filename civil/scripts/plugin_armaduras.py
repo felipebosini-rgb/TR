@@ -92,6 +92,7 @@ sys.dont_write_bytecode = True  # não deixa ``__pycache__`` em civil/scripts
 import argparse
 import collections
 import json
+import math
 import os
 import queue
 import re
@@ -2070,6 +2071,496 @@ def a14(base: Base, tmp: Path, ctx: dict) -> str:
             f"clique no contorno: «{msg_e}», barras intactas; {resumo_i}")
 
 
+# ---- Malha (Parte 4B): TRS_MALHA, TRS_MALHAEDITAR e TRS_MALHAAPAGAR (A15 a A17) ----
+COMANDO_MALHA = "TRS_MALHA"
+TITULO_MALHA = "TRSul: malha de armadura"
+COMANDO_EDITAR_MALHA = "TRS_MALHAEDITAR"
+TITULO_EDITAR_MALHA = "TRSul: editar malha"
+COMANDO_APAGAR_MALHA = "TRS_MALHAAPAGAR"
+ELEV_MALHA = 12.5
+CONTORNO_A1_MALHA = [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]
+ABERTURA_A1_MALHA = [(2.0, 1.2), (3.2, 1.2), (3.2, 2.5), (2.0, 2.5)]
+CENTRO_CIRCULO_A15 = [5.0, 3.0]  # dentro da laje, fora da abertura (2 a 3,2; 1,2 a 2,5)
+RAIO_CIRCULO_A15 = 0.4
+# Janela da A1 do protótipo sem o plano (o plano entra à parte): espessura 30, cobrimento 5, duas faces,
+# Ø12,5 c/15 na direção 1 e Ø10 c/20 na 2, pontas dobradas na borda e retas nas aberturas.
+CAMPOS_BASE_MALHA = ["espessura=30", "cobrimento=5", "faces=2", "bitola1=4", "espacamento1=15",
+                     "bitola2=3", "espacamento2=20", "ponta_borda=1"]
+PONTOS_REFERENCIA_A16 = [[0.0, 0.0, 0.0], [100.0, 200.0, 0.0], [100.6, 200.8, 0.0]]  # R, A, B do protótipo (A2)
+COTA_REF_A16 = 50
+CONTORNO_A7_MALHA = [(0.0, 0.0), (20.0, 0.0), (20.0, 4.0), (0.0, 4.0)]
+TRECHOS_MALHA = ("barras em", "malha(s) apagada(s)", "não tem barra de malha", "TRS_MALHA: digite",
+                 "TRS_MALHA: nenhuma", "TRS_MALHA: este desenho", "TRS_MALHA: o contorno", "TRS_MALHA: a espessura",
+                 "TRS_MALHA: há objeto", "TRS_MALHA: a janela", "TRS_MALHA: o pedido", "TRS_MALHA: número",
+                 "não é de malha", "não existe mais", "apague e lance", "o plano não se troca",
+                 "uma abertura do lançamento")
+
+
+# Valores esperados da conta (prototipo/v2/casos.txt, casos A1 e A2), escritos aqui: cada linha é um conjunto
+# (n; primeira barra a; última barra b; passo z), e as barras saem por interpolação, como o oráculo do protótipo.
+# A1: planta sobre a laje de 6 × 4 m com a abertura (2; 1,2)–(3,2; 2,5). A2: a mesma, deslocada (50; 30), com R
+# nesse ponto e vista vertical (A (100; 200), B (100,6; 200,8), cota 50).
+ORACULO_A1 = """\
+    0 0 8 14.951923 [20.0, 590.0, 20.0] [-90, -90] (0.05625, 0.05625, 12.75000) (0.00000, 0.00000, -1.00000) (-1.00000, 0.00000, 0.00000) | (0.05625, 0.05625, 12.75000) (5.94375, 0.05625, 12.75000) | (0.05625, 1.10288, 12.75000) | 624.2810
+    0 0 9 14.951923 [20.0, 190.0] [-90] (0.05625, 1.25240, 12.75000) (0.00000, 0.00000, -1.00000) (-1.00000, 0.00000, 0.00000) | (0.05625, 1.25240, 12.75000) (1.95000, 1.25240, 12.55625) | (0.05625, 2.44856, 12.75000) | 207.1405
+    0 0 9 14.951923 [20.0, 270.0] [90] (5.94375, 1.25240, 12.75000) (0.00000, 0.00000, -1.00000) (-1.00000, 0.00000, 0.00000) | (5.94375, 1.25240, 12.75000) (3.25000, 1.25240, 12.55625) | (5.94375, 2.44856, 12.75000) | 287.1405
+    0 0 10 14.951923 [20.0, 590.0, 20.0] [-90, -90] (0.05625, 2.59808, 12.75000) (0.00000, 0.00000, -1.00000) (-1.00000, 0.00000, 0.00000) | (0.05625, 2.59808, 12.75000) (5.94375, 2.59808, 12.75000) | (0.05625, 3.94375, 12.75000) | 624.2810
+    1 0 8 14.951923 [20.0, 590.0, 20.0] [90, 90] (0.05625, 0.05625, 12.55000) (0.00000, 0.00000, 1.00000) (1.00000, 0.00000, 0.00000) | (0.05625, 0.05625, 12.55000) (5.94375, 0.05625, 12.55000) | (0.05625, 1.10288, 12.55000) | 624.2810
+    1 0 9 14.951923 [20.0, 190.0] [90] (0.05625, 1.25240, 12.55000) (0.00000, 0.00000, 1.00000) (1.00000, 0.00000, 0.00000) | (0.05625, 1.25240, 12.55000) (1.95000, 1.25240, 12.74375) | (0.05625, 2.44856, 12.55000) | 207.1405
+    1 0 9 14.951923 [20.0, 270.0] [-90] (5.94375, 1.25240, 12.55000) (0.00000, 0.00000, 1.00000) (1.00000, 0.00000, 0.00000) | (5.94375, 1.25240, 12.55000) (3.25000, 1.25240, 12.74375) | (5.94375, 2.44856, 12.55000) | 287.1405
+    1 0 10 14.951923 [20.0, 590.0, 20.0] [90, 90] (0.05625, 2.59808, 12.55000) (0.00000, 0.00000, 1.00000) (1.00000, 0.00000, 0.00000) | (0.05625, 2.59808, 12.55000) (5.94375, 2.59808, 12.55000) | (0.05625, 3.94375, 12.55000) | 624.2810
+    0 1 14 19.633333 [18.75, 390.0, 18.75] [-90, -90] (5.94500, 0.05500, 12.75000) (0.00000, 0.00000, -1.00000) (0.00000, -1.00000, 0.00000) | (5.94500, 0.05500, 12.75000) (5.94500, 3.94500, 12.75000) | (3.39267, 0.05500, 12.75000) | 422.9248
+    0 1 7 19.633333 [18.75, 110.0] [-90] (3.19633, 0.05500, 12.75000) (0.00000, 0.00000, -1.00000) (0.00000, -1.00000, 0.00000) | (3.19633, 0.05500, 12.75000) (3.19633, 1.15000, 12.56750) | (2.01833, 0.05500, 12.75000) | 126.4624
+    0 1 7 19.633333 [18.75, 140.0] [90] (3.19633, 3.94500, 12.75000) (0.00000, 0.00000, -1.00000) (0.00000, -1.00000, 0.00000) | (3.19633, 3.94500, 12.75000) (3.19633, 2.55000, 12.56750) | (2.01833, 3.94500, 12.75000) | 156.4624
+    0 1 10 19.633333 [18.75, 390.0, 18.75] [-90, -90] (1.82200, 0.05500, 12.75000) (0.00000, 0.00000, -1.00000) (0.00000, -1.00000, 0.00000) | (1.82200, 0.05500, 12.75000) (1.82200, 3.94500, 12.75000) | (0.05500, 0.05500, 12.75000) | 422.9248
+    1 1 14 19.633333 [18.75, 390.0, 18.75] [90, 90] (5.94500, 0.05500, 12.55000) (0.00000, 0.00000, 1.00000) (0.00000, 1.00000, 0.00000) | (5.94500, 0.05500, 12.55000) (5.94500, 3.94500, 12.55000) | (3.39267, 0.05500, 12.55000) | 422.9248
+    1 1 7 19.633333 [18.75, 110.0] [90] (3.19633, 0.05500, 12.55000) (0.00000, 0.00000, 1.00000) (0.00000, 1.00000, 0.00000) | (3.19633, 0.05500, 12.55000) (3.19633, 1.15000, 12.73250) | (2.01833, 0.05500, 12.55000) | 126.4624
+    1 1 7 19.633333 [18.75, 140.0] [-90] (3.19633, 3.94500, 12.55000) (0.00000, 0.00000, 1.00000) (0.00000, 1.00000, 0.00000) | (3.19633, 3.94500, 12.55000) (3.19633, 2.55000, 12.73250) | (2.01833, 3.94500, 12.55000) | 156.4624
+    1 1 10 19.633333 [18.75, 390.0, 18.75] [90, 90] (1.82200, 0.05500, 12.55000) (0.00000, 0.00000, 1.00000) (0.00000, 1.00000, 0.00000) | (1.82200, 0.05500, 12.55000) (1.82200, 3.94500, 12.55000) | (0.05500, 0.05500, 12.55000) | 422.9248
+"""
+ORACULO_A2 = """\
+    0 0 8 14.951923 [20.0, 590.0, 20.0] [90, 90] (99.83375, 200.19500, 50.05625) (0.80000, -0.60000, 0.00000) (0.60000, 0.80000, 0.00000) | (99.83375, 200.19500, 50.05625) (103.36625, 204.90500, 50.05625) | (99.83375, 200.19500, 51.10288) | 624.2810
+    0 0 9 14.951923 [20.0, 190.0] [90] (99.83375, 200.19500, 51.25240) (0.80000, -0.60000, 0.00000) (0.60000, 0.80000, 0.00000) | (99.83375, 200.19500, 51.25240) (101.12500, 201.59375, 51.25240) | (99.83375, 200.19500, 52.44856) | 207.1405
+    0 0 9 14.951923 [20.0, 270.0] [-90] (103.36625, 204.90500, 51.25240) (0.80000, -0.60000, 0.00000) (0.60000, 0.80000, 0.00000) | (103.36625, 204.90500, 51.25240) (101.90500, 202.63375, 51.25240) | (103.36625, 204.90500, 52.44856) | 287.1405
+    0 0 10 14.951923 [20.0, 590.0, 20.0] [90, 90] (99.83375, 200.19500, 52.59808) (0.80000, -0.60000, 0.00000) (0.60000, 0.80000, 0.00000) | (99.83375, 200.19500, 52.59808) (103.36625, 204.90500, 52.59808) | (99.83375, 200.19500, 53.94375) | 624.2810
+    1 0 8 14.951923 [20.0, 590.0, 20.0] [-90, -90] (99.99375, 200.07500, 50.05625) (-0.80000, 0.60000, 0.00000) (-0.60000, -0.80000, 0.00000) | (99.99375, 200.07500, 50.05625) (103.52625, 204.78500, 50.05625) | (99.99375, 200.07500, 51.10288) | 624.2810
+    1 0 9 14.951923 [20.0, 190.0] [-90] (99.99375, 200.07500, 51.25240) (-0.80000, 0.60000, 0.00000) (-0.60000, -0.80000, 0.00000) | (99.99375, 200.07500, 51.25240) (100.97500, 201.70625, 51.25240) | (99.99375, 200.07500, 52.44856) | 207.1405
+    1 0 9 14.951923 [20.0, 270.0] [90] (103.52625, 204.78500, 51.25240) (-0.80000, 0.60000, 0.00000) (-0.60000, -0.80000, 0.00000) | (103.52625, 204.78500, 51.25240) (101.75500, 202.74625, 51.25240) | (103.52625, 204.78500, 52.44856) | 287.1405
+    1 0 10 14.951923 [20.0, 590.0, 20.0] [-90, -90] (99.99375, 200.07500, 52.59808) (-0.80000, 0.60000, 0.00000) (-0.60000, -0.80000, 0.00000) | (99.99375, 200.07500, 52.59808) (103.52625, 204.78500, 52.59808) | (99.99375, 200.07500, 53.94375) | 624.2810
+    0 1 14 19.633333 [18.75, 390.0, 18.75] [90, 90] (103.36700, 204.90600, 50.05500) (0.80000, -0.60000, 0.00000) (0.00000, 0.00000, 1.00000) | (103.36700, 204.90600, 50.05500) (103.36700, 204.90600, 53.94500) | (101.83560, 202.86413, 50.05500) | 422.9248
+    0 1 7 19.633333 [18.75, 110.0] [90] (101.71780, 202.70707, 50.05500) (0.80000, -0.60000, 0.00000) (0.00000, 0.00000, 1.00000) | (101.71780, 202.70707, 50.05500) (101.86380, 202.59757, 51.15000) | (101.01100, 201.76467, 50.05500) | 126.4624
+    0 1 7 19.633333 [18.75, 140.0] [-90] (101.71780, 202.70707, 53.94500) (0.80000, -0.60000, 0.00000) (0.00000, 0.00000, 1.00000) | (101.71780, 202.70707, 53.94500) (101.86380, 202.59757, 52.55000) | (101.01100, 201.76467, 53.94500) | 156.4624
+    0 1 10 19.633333 [18.75, 390.0, 18.75] [90, 90] (100.89320, 201.60760, 50.05500) (0.80000, -0.60000, 0.00000) (0.00000, 0.00000, 1.00000) | (100.89320, 201.60760, 50.05500) (100.89320, 201.60760, 53.94500) | (99.83300, 200.19400, 50.05500) | 422.9248
+    1 1 14 19.633333 [18.75, 390.0, 18.75] [-90, -90] (103.52700, 204.78600, 50.05500) (-0.80000, 0.60000, 0.00000) (0.00000, 0.00000, -1.00000) | (103.52700, 204.78600, 50.05500) (103.52700, 204.78600, 53.94500) | (101.99560, 202.74413, 50.05500) | 422.9248
+    1 1 7 19.633333 [18.75, 110.0] [-90] (101.87780, 202.58707, 50.05500) (-0.80000, 0.60000, 0.00000) (0.00000, 0.00000, -1.00000) | (101.87780, 202.58707, 50.05500) (101.73180, 202.69657, 51.15000) | (101.17100, 201.64467, 50.05500) | 126.4624
+    1 1 7 19.633333 [18.75, 140.0] [90] (101.87780, 202.58707, 53.94500) (-0.80000, 0.60000, 0.00000) (0.00000, 0.00000, -1.00000) | (101.87780, 202.58707, 53.94500) (101.73180, 202.69657, 52.55000) | (101.17100, 201.64467, 53.94500) | 156.4624
+    1 1 10 19.633333 [18.75, 390.0, 18.75] [-90, -90] (101.05320, 201.48760, 50.05500) (-0.80000, 0.60000, 0.00000) (0.00000, 0.00000, -1.00000) | (101.05320, 201.48760, 50.05500) (101.05320, 201.48760, 53.94500) | (99.99300, 200.07400, 50.05500) | 422.9248
+"""
+PONTOS_REFERENCIA_A2 = [[50.0, 30.0, 0.0], [100.0, 200.0, 0.0], [100.6, 200.8, 0.0]]  # R, A, B da A2 (R deslocado)
+TOL_ORACULO_M = 1e-5  # ± 1e-5 m, como no roteiro do revisor
+
+
+def pontos_da_linha(trecho: str) -> list[tuple[float, float, float]]:
+    """Os pontos «(x, y, z)» de um trecho do oráculo."""
+    return [tuple(float(x) for x in g.split(",")) for g in re.findall(r"\(([^)]*)\)", trecho)]
+
+
+def esperado_do_oraculo(texto: str) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
+    """Primeiro e último ponto de cada barra esperada, por interpolação entre a 1ª e a última de cada conjunto."""
+    saida = []
+    for linha in texto.splitlines():
+        if not linha.strip():
+            continue
+        partes = [x.strip() for x in linha.split("|")]
+        n = int(partes[0].split()[2])
+        a, b = pontos_da_linha(partes[1])
+        (z,) = pontos_da_linha(partes[2])
+        for k in range(n):
+            f = k / (n - 1) if n > 1 else 0.0
+            d = [f * (z[j] - a[j]) for j in range(3)]
+            saida.append((tuple(a[j] + d[j] for j in range(3)), tuple(b[j] + d[j] for j in range(3))))
+    return saida
+
+
+def extremos_das_barras(barras: list[dict]) -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    """Primeiro e último vértice de cada barra do desenho."""
+    saida = []
+    for barra in barras:
+        pontos = [tuple(p) for p in vertices_de(barra)]
+        saida.append((pontos[0], pontos[-1]))
+    return saida
+
+
+def compara_com_oraculo(obtidas, esperadas, tol: float = TOL_ORACULO_M) -> tuple[int, float]:
+    """Casa cada barra obtida com uma esperada, sem ordem das pontas. Devolve (barras sem par, maior desvio)."""
+    if len(obtidas) != len(esperadas):
+        raise Falha(f"contagem de barras: {len(obtidas)} no desenho, {len(esperadas)} esperadas")
+    livres = list(esperadas)
+    pior = 0.0
+    sem_par = 0
+    for a, b in obtidas:
+        melhor, qual = math.inf, 0
+        for q, (c, d) in enumerate(livres):
+            for c1, d1 in ((c, d), (d, c)):
+                erro = max(max(abs(a[j] - c1[j]) for j in range(3)), max(abs(b[j] - d1[j]) for j in range(3)))
+                if erro < melhor:
+                    melhor, qual = erro, q
+        if melhor > tol:
+            sem_par += 1
+        pior = max(pior, melhor)
+        livres.pop(qual)
+    return sem_par, pior
+
+
+def confere_oraculo(rotulo: str, barras: list[dict], texto: str) -> str:
+    """Ponto a ponto contra o oráculo: toda barra tem par a menos de 1e-5 m. Devolve o resumo para o relatório."""
+    sem_par, pior = compara_com_oraculo(extremos_das_barras(barras), esperado_do_oraculo(texto))
+    if sem_par:
+        raise Falha(f"{rotulo}: {sem_par} barra(s) sem par no esperado (maior desvio {pior:.2e} m)")
+    return f"{rotulo}: {len(barras)} barras iguais ao esperado (maior desvio {pior:.1e} m)"
+
+
+def circulo_poligono(centro: list[float], raio: float) -> list[tuple[float, float]]:
+    """O mesmo polígono de 36 lados que o plugin usa para um círculo de abertura: vértices no raio
+    ``r / cos(pi/36)`` e ângulos ``2 pi (i + 0,5) / 36``. Um lançamento com ele tem de dar o mesmo resultado."""
+    fator = raio / math.cos(math.pi / 36)
+    return [(centro[0] + fator * math.cos(2 * math.pi * (i + 0.5) / 36),
+             centro[1] + fator * math.sin(2 * math.pi * (i + 0.5) / 36)) for i in range(36)]
+
+
+def cria_circulo(base: Base, centro: list[float], raio: float) -> str:
+    """Círculo no plano Z = 0 por ``entities_create``; devolve o handle."""
+    req: dict = {"op": "entities_create", "entities": [{"type": "Circle", "center": centro, "radius": raio}],
+                 "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede("entities_create (círculo)", req, envelope=True)
+    handles = procura_chave(resposta, "handles")
+    if resposta.get("ok") is not True or not isinstance(handles, list) or not handles:
+        raise Falha(f"círculo não criado: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+    return str(handles[0])
+
+
+def lanca_malha(base: Base, campos: list[str], contorno: str, aberturas: list[str],
+                referencia: list[list[float]] | None = None) -> str:
+    """``TRS_MALHA`` pelos passos: janela (campos e submit), clique no contorno, seleção das aberturas e Enter,
+    e, na vista vertical nova, os três pontos R, A e B. Devolve a linha final do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_MALHA)
+    if not espera_titulo(base, TITULO_MALHA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_MALHA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    time.sleep(0.5)
+    entrada_comando(base, f"clique no contorno da malha ({contorno})", kind="entity", handle=contorno,
+                    point=[3.0, 0.0, ELEV_MALHA])
+    time.sleep(0.5)
+    if aberturas:
+        entrada_comando(base, "seleção das aberturas", kind="selection", handles=aberturas)
+        time.sleep(0.3)
+    entrada_comando(base, "enter (aberturas)", kind="enter")
+    if referencia is not None:
+        time.sleep(0.5)
+        for ponto in referencia:
+            entrada_ponto(base, ponto)
+            time.sleep(0.3)
+    final = espera_texto(base, antes, TRECHOS_MALHA, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if "barras em" not in final:
+        raise Falha(f"TRS_MALHA não lançou: {final[:300]}")
+    return final
+
+
+def edita_malha(base: Base, rotulo: str, barra: dict, campos: list[str],
+                selecao: list[str] | None = None) -> str:
+    """``TRS_MALHAEDITAR``: clique numa barra da malha, a janela «editar malha» com os campos dados e submit.
+    Com ``selecao`` (uma lista, mesmo vazia), depois do submit vem a seleção das aberturas novas e Enter (o caso
+    «Escolher de novo»). Devolve a linha final do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_EDITAR_MALHA)
+    time.sleep(0.5)
+    handle = barra.get("handle")
+    if handle is None:
+        raise Falha("a barra da malha veio sem handle")
+    entrada_comando(base, f"clique numa barra da malha ({rotulo})", kind="entity", handle=str(handle),
+                    point=vertices_de(barra)[0])
+    if not espera_titulo(base, TITULO_EDITAR_MALHA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_EDITAR_MALHA}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    if selecao is not None:
+        time.sleep(0.4)
+        if selecao:
+            entrada_comando(base, f"seleção das aberturas novas ({rotulo})", kind="selection", handles=selecao)
+            time.sleep(0.3)
+        entrada_comando(base, f"enter (aberturas, {rotulo})", kind="enter")
+    msg = espera_texto(base, antes, TRECHOS_MALHA, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def apaga_malha(base: Base, barra: dict) -> str:
+    """``TRS_MALHAAPAGAR`` com a seleção de uma barra da malha e Enter. Devolve a linha final do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_APAGAR_MALHA)
+    time.sleep(0.5)
+    handle = barra.get("handle")
+    if handle is None:
+        raise Falha("a barra da malha veio sem handle")
+    entrada_comando(base, "selecao de uma barra da malha", kind="selection", handles=[str(handle)])
+    time.sleep(0.5)
+    entrada_comando(base, "enter (apagar malha)", kind="enter")
+    return espera_texto(base, antes, TRECHOS_MALHA, PRAZO_PADRAO)
+
+
+def textos_da_lista(base: Base) -> list[str]:
+    """Roda ``TRS_LISTAFERROS`` e devolve os textos que ele desenha no desenho."""
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    return [valor_texto(e) or "" for e in entidades_do_tipo(base, "Text")]
+
+
+def posicoes_na_lista(textos: list[str], total: int) -> None:
+    """A lista tem de trazer N1 a N<total>: uma posição por número N de malha."""
+    faltam = [f"N{i}" for i in range(1, total + 1) if f"N{i}" not in textos]
+    if faltam:
+        raise Falha(f"lista de ferros sem {', '.join(faltam)}")
+
+
+def total_de_n(msg: str) -> int:
+    """O maior N da mensagem de TRS_MALHA («(N1 a N28)» devolve 28; «(N3)» devolve 3)."""
+    achado = re.search(r"\(N\d+(?: a N(\d+))?[,)]", msg)
+    if achado is None:
+        raise Falha(f"mensagem sem a faixa de N: «{msg[:200]}»")
+    return int(achado.group(1) or re.search(r"N(\d+)", achado.group(0)).group(1))
+
+
+def confere_faces_a1_malha(barras: list[dict]) -> str:
+    """Planta A1 (elevação 12,5 m, espessura 0,30 m, cobrimento 0,05 m): as barras vão de z 12,55 (face
+    de baixo) a 12,75 (face de cima), como no protótipo; nenhum vértice fora desse intervalo."""
+    zs = [v[2] for b in barras for v in vertices_de(b)]
+    if not zs:
+        raise Falha("a malha não tem vértices")
+    if abs(min(zs) - 12.55) > 1e-6 or abs(max(zs) - 12.75) > 1e-6:
+        raise Falha(f"z das faces: de {min(zs):.6f} a {max(zs):.6f} (esperado de 12,55 a 12,75)")
+    return f"z das duas faces de {min(zs):.5f} a {max(zs):.5f}"
+
+
+def a15(base: Base, tmp: Path, ctx: dict) -> str:
+    """A15 (Parte 4B, ``TRS_MALHA`` em planta): A1 com a abertura e um círculo de raio 0,4 m fora dela. O círculo
+    sai como o polígono de 36 lados (mesma mensagem e mesmo total de barras); z das duas faces em 12,55 e 12,75;
+    a lista traz N1 a N6; salvar, reabrir a cópia e rodar a lista de novo dá a mesma lista e as mesmas barras.
+    Antes disso, a A1 só com a abertura, ponto a ponto contra o oráculo (±1e-5 m). O círculo muda as barras (ele
+    corta as que passam por ele), então não se compara com a A1."""
+    novo(base)
+    contorno_a1 = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura_a1 = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA, contorno_a1, [abertura_a1])
+    ponto_a_ponto = confere_oraculo("A1", conjunto_no_desenho(base), ORACULO_A1)
+
+    novo(base)
+    contorno_p = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura_p = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    poligono = cria_polilinha(base, circulo_poligono(CENTRO_CIRCULO_A15, RAIO_CIRCULO_A15), 0.0)
+    msg_poli = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA, contorno_p, [abertura_p, poligono])
+
+    novo(base)
+    contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    circulo = cria_circulo(base, CENTRO_CIRCULO_A15, RAIO_CIRCULO_A15)
+    msg = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA, contorno, [abertura, circulo])
+    if msg != msg_poli:
+        raise Falha(f"círculo deu «{msg}», polígono deu «{msg_poli}»")
+    if " barras em " not in msg:
+        raise Falha(f"TRS_MALHA sem a contagem de barras: «{msg}»")
+    total_n = total_de_n(msg)
+    barras = conjunto_no_desenho(base)
+    faces = confere_faces_a1_malha(barras)
+    textos = textos_da_lista(base)
+    posicoes_na_lista(textos, total_n)
+    antes_barras = sorted(str(b.get("handle")) for b in barras)
+
+    dwg = tmp / "a15-malha.dwg"
+    salva(base, dwg)
+    copia = copia_para_reabrir(dwg)
+    abre(base, copia)
+    time.sleep(1.0)
+    barras_reabertas = conjunto_no_desenho(base)
+    if len(barras_reabertas) != len(barras):
+        raise Falha(f"reaberto com {len(barras_reabertas)} barras (antes {len(barras)})")
+    textos_reabertos = textos_da_lista(base)
+    posicoes_na_lista(textos_reabertos, total_n)
+    if sorted(textos) != sorted(textos_reabertos):
+        raise Falha("a lista depois de reabrir não é a mesma")
+    return (f"{ponto_a_ponto}; círculo = polígono de 36 lados: «{msg}»; {faces}; lista com N1 a N{total_n}; reaberta "
+            f"com {len(barras_reabertas)} barras e a mesma lista ({len(antes_barras)} handles)")
+
+
+def a16(base: Base, tmp: Path, ctx: dict) -> str:
+    """A16 (Parte 4B): a) vista vertical nova da A2 (a A1 deslocada (50; 30), R nesse ponto, A (100; 200), B
+    (100,6; 200,8), cota 50): 148 barras em 16 conjuntos, ponto a ponto contra o oráculo da A2 (±1e-5 m), cada
+    vértice na reta de A com direção (0,6; 0,8), e a mensagem termina com a referência; b) «mesma referência» no
+    mesmo desenho: 148 barras novas, de novo iguais à A2; c) laje 20 × 4 m com traspasse de 70 cm na direção 1: 310
+    barras em 10 conjuntos, 27 emendas por face e a lista com N1 a N6."""
+    novo(base)
+    contorno = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in CONTORNO_A1_MALHA], 7.0)
+    abertura = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in ABERTURA_A1_MALHA], 0.0)
+    msg_v = lanca_malha(base, ["plano=2", f"cota_ref={COTA_REF_A16}"] + CAMPOS_BASE_MALHA, contorno, [abertura],
+                        PONTOS_REFERENCIA_A2)
+    if "148 barras em 16 conjuntos" not in msg_v:
+        raise Falha(f"vertical deveria dar 148 barras em 16 conjuntos: «{msg_v}»")
+    if not msg_v.endswith("; referência A (100,000; 200,000), cota 50,000 m"):
+        raise Falha(f"vertical sem a referência no fim da mensagem: «{msg_v[-120:]}»")
+    ponto_a_ponto_v = confere_oraculo("A2 (vertical)", conjunto_no_desenho(base), ORACULO_A2)
+    # Vista vertical: a peça fica à ESQUERDA de A→B (normal (-0,8; 0,6)), com 30 cm de espessura e 5 cm de
+    # cobrimento, então n em [0,05; 0,25]; s (ao longo de A→B, u = (0,6; 0,8)) em [0; 6] (contorno de 6 m);
+    # z = cota + y do contorno, em [50; 54]. Um vértice fora desses limites conta.
+    fora = 0
+    amostra: list[list[float]] = []
+    barras_v = conjunto_no_desenho(base)
+    for barra in barras_v:
+        for x, y, z in vertices_de(barra):
+            n = (x - 100.0) * -0.8 + (y - 200.0) * 0.6
+            s_ao_longo = (x - 100.0) * 0.6 + (y - 200.0) * 0.8
+            if not (0.05 - 1e-6 <= n <= 0.25 + 1e-6 and -1e-6 <= s_ao_longo <= 6.0 + 1e-6
+                    and 50.0 - 1e-6 <= z <= 54.0 + 1e-6):
+                fora += 1
+                if len(amostra) < 4:
+                    amostra.append([x, y, z])
+    if fora:
+        raise Falha(f"{fora} vértice(s) fora da peça na vista vertical; primeiros: {amostra}")
+    faixa_n = (min(n_de(v) for b in barras_v for v in vertices_de(b)),
+               max(n_de(v) for b in barras_v for v in vertices_de(b)))
+    textos_v = textos_da_lista(base)
+    posicoes_na_lista(textos_v, total_de_n(msg_v))
+
+    antes_mesma = {str(b.get("handle")) for b in conjunto_no_desenho(base)}
+    contorno2 = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in CONTORNO_A1_MALHA], 7.0)
+    abertura2 = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in ABERTURA_A1_MALHA], 0.0)
+    msg_mesma = lanca_malha(base, ["plano=3"] + CAMPOS_BASE_MALHA, contorno2, [abertura2])
+    if "148 barras em 16 conjuntos" not in msg_mesma or not msg_mesma.endswith(
+            "; referência A (100,000; 200,000), cota 50,000 m"):
+        raise Falha(f"«mesma referência» sem a da A2 no fim: «{msg_mesma[-160:]}»")
+    novas = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in antes_mesma]
+    ponto_a_ponto_mesma = confere_oraculo("A2 (mesma referência)", novas, ORACULO_A2)
+
+    novo(base)
+    laje = cria_polilinha(base, CONTORNO_A7_MALHA, ELEV_MALHA)
+    msg_l = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA + ["traspasse1=70"], laje, [])
+    if "310 barras em 10 conjuntos" not in msg_l or "27 emenda(s) de 70 cm por face" not in msg_l:
+        raise Falha(f"laje A7 sem 310 barras em 10 conjuntos e 27 emendas de 70 cm: «{msg_l}»")
+    textos_l = textos_da_lista(base)
+    posicoes_na_lista(textos_l, total_de_n(msg_l))
+    maior = maior_c_unt(base)
+    if maior > 1200.0:
+        raise Falha(f"lista da laje A7 com comprimento unitário de {maior:g} cm (limite 1200 cm)")
+    return (f"{ponto_a_ponto_v}; {ponto_a_ponto_mesma}; vertical: «{msg_v}», vértices dentro da peça (0 fora; n de "
+            f"{faixa_n[0]:.3f} a {faixa_n[1]:.3f}); laje: «{msg_l}»; listas com N1 a N{total_de_n(msg_v)} e "
+            f"N1 a N{total_de_n(msg_l)}; maior C.UNT da laje {maior:g} cm (até 1200)")
+
+
+def maior_c_unt(base: Base) -> float:
+    """Maior comprimento unitário (C.UNT., em cm) das POSIÇÕES da lista que está no desenho. Só as linhas com um
+    N de posição (N1, N2...) à esquerda do cabeçalho «C.UNT.» entram: o resumo por aço e bitola, que fica embaixo
+    do quadro, tem números na mesma coluna e não é posição."""
+    pares = [(valor_texto(e) or "", coords_xy(e)) for e in entidades_do_tipo(base, "Text")]
+    cabecalho = next((p for t, p in pares if t == "C.UNT." and p is not None), None)
+    if cabecalho is None:
+        raise Falha("a lista não tem a coluna «C.UNT.»")
+    posicoes = [p for t, p in pares if p is not None and re.fullmatch(r"N\d+", t) and p[0] < cabecalho[0]]
+    if not posicoes:
+        raise Falha("a lista não tem linhas de posição (N1, N2...)")
+    valores = []
+    for texto, ponto in pares:
+        if ponto is None or ponto[1] >= cabecalho[1] or not (cabecalho[0] - 0.2 <= ponto[0] < cabecalho[0] + 1.6):
+            continue
+        if not any(abs(ponto[1] - q[1]) < 0.05 for q in posicoes):
+            continue
+        try:
+            valores.append(float(texto.replace(",", ".")))
+        except ValueError:
+            continue
+    if not valores:
+        raise Falha("a coluna C.UNT. das posições está vazia")
+    return max(valores)
+
+
+def n_de(v: list[float]) -> float:
+    """Distância à reta A→B, para a esquerda (vista vertical da A16)."""
+    return (v[0] - 100.0) * -0.8 + (v[1] - 200.0) * 0.6
+
+
+def a17(base: Base, tmp: Path, ctx: dict) -> str:
+    """A17 (Parte 4B): sobre a A1 de planta. a) TRS_MALHAEDITAR com espacamento2=25: a direção 1 da mensagem não
+    muda e o total de barras muda; b) undo: volta às 148 barras; c) vértices (6; 0) e (6; 4) movidos para x 7 e
+    edição sem mudança: barras até x ≥ 6,9; d) TRS_MALHAAPAGAR numa barra: 1 malha apagada, todas as barras
+    somem; e) undo: as barras da malha com o vértice movido voltam. Antes, o caso do A1: a edição com «Escolher de
+    novo» e a abertura de novo deixa 148; uma edição seguinte só com OK também deixa 148 (a escolha não fica
+    guardada e a abertura não some)."""
+    novo(base)
+    contorno_b = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura_b = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA, contorno_b, [abertura_b])
+    if len(conjunto_no_desenho(base)) != 148:
+        raise Falha(f"A1 deveria ter 148 barras (há {len(conjunto_no_desenho(base))})")
+    msg_f = edita_malha(base, "f: escolher de novo, com a abertura", conjunto_no_desenho(base)[0],
+                        ["aberturas=1"], selecao=[abertura_b])
+    if "barras em" not in msg_f:
+        raise Falha(f"edição com «Escolher de novo» sem mensagem de malha: «{msg_f[:200]}»")
+    n_f = len(conjunto_no_desenho(base))
+    if n_f != 148:
+        raise Falha(f"edição com «Escolher de novo» e a abertura deu {n_f} barras (esperado 148)")
+    msg_g = edita_malha(base, "g: só OK, depois da escolha", conjunto_no_desenho(base)[0], [])
+    if "barras em" not in msg_g:
+        raise Falha(f"segunda edição sem mensagem de malha: «{msg_g[:200]}»")
+    n_g = len(conjunto_no_desenho(base))
+    if n_g != 148:
+        raise Falha(f"edição só com OK, depois de «Escolher de novo», deu {n_g} barras (esperado 148)")
+
+    novo(base)
+    contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    msg0 = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA, contorno, [abertura])
+    n0 = len(conjunto_no_desenho(base))
+    if n0 != 148:
+        raise Falha(f"A1 deveria ter 148 barras (há {n0})")
+
+    msg1 = edita_malha(base, "a: espacamento2=25", conjunto_no_desenho(base)[0], ["espacamento2=25"])
+    n1 = len(conjunto_no_desenho(base))
+    if n1 == n0:
+        raise Falha(f"a edição não mudou o total de barras ({n1})")
+    dir1_0 = trecho_direcao(msg0, 1)
+    dir1_1 = trecho_direcao(msg1, 1)
+    if dir1_0 != dir1_1:
+        raise Falha(f"direção 1 mudou com a edição da 2: «{dir1_0}» e «{dir1_1}»")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    n_undo = len(conjunto_no_desenho(base))
+    if n_undo != n0:
+        raise Falha(f"undo da edição deixou {n_undo} barras (esperado {n0})")
+
+    poli = entidades_do_tipo(base, "LwPolyline")
+    h_poli = next((str(e.get("handle")) for e in poli if e.get("handle") is not None), None)
+    if h_poli is None:
+        raise Falha("a polilinha do contorno não tem handle")
+    for indice in (1, 2):
+        muda_vertice_a14(base, h_poli, indice, 7.0)
+    msg2 = edita_malha(base, "c: contorno com vértice movido", conjunto_no_desenho(base)[0], [])
+    barras2 = conjunto_no_desenho(base)
+    n2 = len(barras2)
+    x_max = max((x for b in barras2 for x, _y, _z in vertices_de(b)), default=0.0)
+    if x_max < 6.9:
+        raise Falha(f"com o vértice em x 7 as barras chegam só a x {x_max:.3f}")
+
+    msg_apaga = apaga_malha(base, barras2[0])
+    if "1 malha(s) apagada(s)" not in msg_apaga or f"{n2} barra(s)" not in msg_apaga:
+        raise Falha(f"apagar sem «1 malha(s) apagada(s)» e «{n2} barra(s)»: «{msg_apaga}»")
+    if conjunto_no_desenho(base):
+        raise Falha("ainda há barras da malha depois de apagar")
+
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    n_volta = len(conjunto_no_desenho(base))
+    if n_volta != n2:
+        raise Falha(f"undo do apagar deixou {n_volta} barras (esperado {n2})")
+    return (f"A1 «Escolher de novo» com a abertura: {n_f} barras; só OK depois: {n_g}; a) espacamento2=25: "
+            f"«{msg1[:90]}», direção 1 igual, undo → {n_undo}; c) vértice x 7: «{msg2[:90]}», "
+            f"x máximo {x_max:.3f}; d) «{msg_apaga}»; e) undo → {n_volta} barras")
+
+
+def trecho_direcao(msg: str, numero: int) -> str:
+    """O trecho «direção N: …» da mensagem de TRS_MALHA (até o próximo «; direção» ou o fim)."""
+    marca = f"direção {numero}:"
+    inicio = msg.find(marca)
+    if inicio < 0:
+        raise Falha(f"mensagem sem «{marca}»: «{msg[:200]}»")
+    fim = msg.find("; direção", inicio + 1)
+    return msg[inicio:] if fim < 0 else msg[inicio:fim]
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -2104,6 +2595,15 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "a mais no contorno -> erro de lados mudou, barras intactas; clique na polilinha do contorno -> «não é barra "
             "de conjunto», nada muda; i) estribo no trapézio com cobrimento 3: edição sem mudança e com cobrimento "
             "4 e volta a 3 dão os vértices do lançamento", a14),
+    ("A15", "TRS_MALHA em planta na A1: ponto a ponto contra a A1 (±1e-5 m); com abertura e círculo r 0,4 fora dela: "
+            "igual ao polígono de 36 lados; z das faces 12,55 e 12,75; N1 a N6 na lista; salvar, reabrir e a lista se "
+            "repete", a15),
+    ("A16", "TRS_MALHA vertical da A2 (A1 deslocada (50; 30), R, A (100; 200), B (100,6; 200,8), cota 50): ponto a "
+            "ponto contra a A2 e referência no fim da mensagem; «mesma referência» no mesmo desenho dá a A2 de novo; "
+            "laje 20 × 4 com traspasse 70: 310 barras em 10 conjuntos e 27 emendas por face", a16),
+    ("A17", "A1 com «Escolher de novo» e a abertura: 148; depois só OK: 148; TRS_MALHAEDITAR com espacamento2=25 "
+            "(direção 1 igual), undo; vértices em x 7 e edição; TRS_MALHAAPAGAR apaga a malha inteira; undo traz de "
+            "volta", a17),
 ]
 
 

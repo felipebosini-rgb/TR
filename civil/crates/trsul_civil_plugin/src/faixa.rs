@@ -26,6 +26,8 @@ use crate::ensecadeira;
 use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
+use crate::malha;
+use crate::malha_editar;
 
 /// Definição estática de um botão na faixa.
 struct BotaoDef {
@@ -413,6 +415,27 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../assets/icons/conjunto_sincronizar.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_MALHA",
+                rotulo: "Malha",
+                comando: malha::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/malha.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_MALHA_EDITAR",
+                rotulo: "Editar malha",
+                comando: malha_editar::COMANDO_EDITAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/malha_editar.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_MALHA_APAGAR",
+                rotulo: "Apagar malha",
+                comando: malha_editar::COMANDO_APAGAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/malha_apagar.svg"),
+            },
         ],
     },
 ];
@@ -513,8 +536,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 11]);
-        assert_eq!(contagens.iter().sum::<usize>(), 45);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 14]);
+        assert_eq!(contagens.iter().sum::<usize>(), 48);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -624,6 +647,9 @@ mod tests {
                     ("Apagar conjunto", conjunto_apagar::COMANDO),
                     ("Editar conjunto", conjunto_editar::COMANDO),
                     ("Sincronizar conjuntos", conjunto_sincronizar::COMANDO),
+                    ("Malha", malha::COMANDO),
+                    ("Editar malha", malha_editar::COMANDO_EDITAR),
+                    ("Apagar malha", malha_editar::COMANDO_APAGAR),
                 ],
             ),
         ];

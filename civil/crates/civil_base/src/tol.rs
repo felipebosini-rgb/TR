@@ -78,6 +78,17 @@ pub const QUANTUM_ORDEM_CORTE: f64 = 1e-6;
 /// corte de armadura. Sem unidade: vale tanto em centímetros quanto em número de passos
 /// (`aco_lista::corte`).
 pub const FOLGA_ARREDONDAMENTO_CORTE: f64 = 1e-9;
+/// Metade de 0,1 mm, em centímetros: dois inícios de barra a até isto são o mesmo alinhamento
+/// (agrupamento das barras de uma direção, `aco_lista::malha`), e a faixa da barra pode pisar até
+/// isto na região proibida sem ser cortada (0,05 mm no cobrimento, `aco_lista::malha`).
+pub const MEIO_DECIMO_MM: f64 = 0.005;
+/// Ângulo, em graus, abaixo do qual um lado do contorno e a barra são a mesma direção: lado e
+/// barra a menos disto são a mesma direção (`aco_lista::malha`, alinhamento e extremos).
+pub const ALINHAMENTO_BARRA_GRAUS: f64 = 0.1;
+/// Folga, em centímetros, do alinhamento dos extremos das barras: um lado com desnível de até isto
+/// conta como quase paralelo à barra. Dois vértices arredondados a 1 mm desencontram até 1,41 mm,
+/// então isto não é degrau (`aco_lista::malha`, extremos b0 e b1).
+pub const FOLGA_ALINHAMENTO_CM: f64 = 0.15;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

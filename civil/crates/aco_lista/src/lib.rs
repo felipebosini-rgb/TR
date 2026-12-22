@@ -5,6 +5,7 @@
 //! `encosto`: encosto da barra no contorno, cobrimento, distribuição das barras e folga
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
+//! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
@@ -13,6 +14,7 @@ pub mod conjunto;
 pub mod corte;
 pub mod encosto;
 mod ifc;
+pub mod malha;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};

@@ -525,6 +525,144 @@ impl RegistroConjuntos {
         Ok(pos)
     }
 
+    /// Troca um grupo de conjuntos de uma vez: tira os `antigos` e insere todos os `novos`, ou não
+    /// muda nada. Com `antigos` vazio é a criação em grupo. Devolve `(id, pos)` de cada novo, na
+    /// ordem de `novos`.
+    ///
+    /// Ids: `maior_id + 1, + 2, …`, na ordem. O N sai em duas passadas. Na 1ª, cada novo com chave
+    /// igual à de um conjunto que fica leva o N dele; senão, com chave igual à de um antigo, leva o
+    /// N dele. Na 2ª, as chaves que sobram (na ordem da 1ª aparição; chave repetida = mesmo N)
+    /// pegam o menor N antigo ainda livre (de antigo que nenhum conjunto que fica usa e nenhum novo
+    /// pegou); sem livre, `max(maior_pos, maior N da lista, maior N dos conjuntos) + 1`, e assim por
+    /// diante. `maior_pos` e `maior_id` sobem se preciso, nunca descem.
+    ///
+    /// # Errors
+    /// `Inexistente(id)` se um id de `antigos` não está no registro; `ValorInvalido` e `Formato`
+    /// pela validação de cada novo (como o `inserir`), inclusive estouro de id. Em erro, o registro
+    /// fica como estava.
+    pub fn trocar_grupo(
+        &mut self,
+        lista: &ListaDeFerros,
+        antigos: &[u32],
+        novos: Vec<NovoConjunto>,
+    ) -> Result<Vec<(u32, u32)>, ErroConjunto> {
+        let mut ids_antigos: Vec<u32> = Vec::with_capacity(antigos.len());
+        for &id in antigos {
+            if !self.conjuntos.iter().any(|c| c.id == id) {
+                return Err(ErroConjunto::Inexistente(id));
+            }
+            if !ids_antigos.contains(&id) {
+                ids_antigos.push(id);
+            }
+        }
+
+        let mut maior_id = self.maior_id;
+        let mut construidos: Vec<ConjuntoModelado> = Vec::with_capacity(novos.len());
+        for novo in novos {
+            maior_id = maior_id.checked_add(1).ok_or(ErroConjunto::ValorInvalido)?;
+            let conjunto = ConjuntoModelado {
+                id: maior_id,
+                // N provisório, só para `validar`; o definitivo sai abaixo.
+                pos: 1,
+                aco: novo.aco,
+                bitola: novo.bitola,
+                uso: novo.uso,
+                receita: novo.receita,
+                origem_m: novo.origem_m,
+                eixo_x: novo.eixo_x,
+                eixo_y: novo.eixo_y,
+                distribuicao: novo.distribuicao,
+                cobrimento_cm: novo.cobrimento_cm,
+            };
+            conjunto.validar()?;
+            conjunto.eixo()?;
+            construidos.push(conjunto);
+        }
+        // Cada chave é calculada uma vez só.
+        let chaves_novas: Vec<ChaveModelado> =
+            construidos.iter().map(ConjuntoModelado::chave).collect();
+        let chaves_ficam: Vec<(ChaveModelado, u32)> = self
+            .conjuntos
+            .iter()
+            .filter(|c| !ids_antigos.contains(&c.id))
+            .map(|c| (c.chave(), c.pos))
+            .collect();
+        let chaves_saem: Vec<(ChaveModelado, u32)> = self
+            .conjuntos
+            .iter()
+            .filter(|c| ids_antigos.contains(&c.id))
+            .map(|c| (c.chave(), c.pos))
+            .collect();
+
+        // 1ª passada: chave de um que fica, depois chave de um antigo.
+        let mut atribuido: Vec<Option<u32>> = chaves_novas
+            .iter()
+            .map(|chave| {
+                chaves_ficam
+                    .iter()
+                    .find(|(k, _)| k == chave)
+                    .or_else(|| chaves_saem.iter().find(|(k, _)| k == chave))
+                    .map(|(_, p)| *p)
+            })
+            .collect();
+
+        // Livres: N dos antigos que nenhum conjunto que fica usa e nenhum novo pegou.
+        let usados_pelos_que_ficam: BTreeSet<u32> = chaves_ficam.iter().map(|(_, p)| *p).collect();
+        let mut livres: BTreeSet<u32> = chaves_saem
+            .iter()
+            .map(|(_, p)| *p)
+            .filter(|p| !usados_pelos_que_ficam.contains(p))
+            .collect();
+        for p in atribuido.iter().flatten() {
+            livres.remove(p);
+        }
+
+        // 2ª passada: menor livre, ou o teto + 1, + 2, … ; chave repetida reusa o N.
+        let maior_lista = lista.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+        let maior_conjunto = self.conjuntos.iter().map(|c| c.pos).max().unwrap_or(0);
+        let mut alto = self.maior_pos.max(maior_lista).max(maior_conjunto);
+        let mut feitos: Vec<(&ChaveModelado, u32)> = Vec::new();
+        for (slot, chave) in atribuido.iter_mut().zip(chaves_novas.iter()) {
+            if slot.is_some() {
+                continue;
+            }
+            if let Some((_, p)) = feitos.iter().find(|(k, _)| *k == chave) {
+                *slot = Some(*p);
+                continue;
+            }
+            let pos = match livres.pop_first() {
+                Some(livre) => livre,
+                None => {
+                    alto = alto.checked_add(1).ok_or(ErroConjunto::ValorInvalido)?;
+                    alto
+                }
+            };
+            *slot = Some(pos);
+            feitos.push((chave, pos));
+        }
+
+        let mut novos_finais: Vec<ConjuntoModelado> = Vec::with_capacity(construidos.len());
+        for (conjunto, pos) in construidos.into_iter().zip(atribuido) {
+            let pos = pos.ok_or(ErroConjunto::ValorInvalido)?;
+            novos_finais.push(ConjuntoModelado { pos, ..conjunto });
+        }
+
+        let mut conjuntos: Vec<ConjuntoModelado> = self
+            .conjuntos
+            .iter()
+            .filter(|c| !ids_antigos.contains(&c.id))
+            .cloned()
+            .collect();
+        let resultado: Vec<(u32, u32)> = novos_finais.iter().map(|c| (c.id, c.pos)).collect();
+        for c in &novos_finais {
+            self.maior_pos = self.maior_pos.max(c.pos);
+        }
+        conjuntos.extend(novos_finais);
+        self.conjuntos = conjuntos;
+        self.maior_id = maior_id;
+        Ok(resultado)
+    }
+
     /// Remove o conjunto `id`. `true` se existia. `maior_pos` e `maior_id` não mudam.
     pub fn remover(&mut self, id: u32) -> bool {
         let antes = self.conjuntos.len();
@@ -1284,6 +1422,218 @@ mod testes {
         assert_eq!(reg.inserir(&lista, novo_reta(1)), Ok((4, 8)));
         assert_eq!(reg.maior_pos, 8);
         assert_eq!(reg.maior_id, 4);
+    }
+
+    /// Reta de `cota` cm, Ø12,5 CA-50, `n` barras: chave distinta por cota.
+    fn reta(cota: f64, n: u32) -> NovoConjunto {
+        NovoConjunto {
+            receita: Receita::reta(cota),
+            ..novo_reta(n)
+        }
+    }
+
+    #[test]
+    fn trocar_grupo_tudo_igual_mantem_os_n() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, reta(250.0, 1)), Ok((1, 3)));
+        assert_eq!(reg.inserir(&lista, reta(300.0, 1)), Ok((2, 4)));
+        let troca = reg.trocar_grupo(&lista, &[1, 2], vec![reta(250.0, 1), reta(300.0, 1)]);
+        assert_eq!(troca, Ok(vec![(3, 3), (4, 4)]));
+        assert_eq!(reg.maior_id, 4);
+        assert_eq!(reg.maior_pos, 4);
+        let ids: Vec<(u32, u32)> = reg.conjuntos.iter().map(|c| (c.id, c.pos)).collect();
+        assert_eq!(ids, vec![(3, 3), (4, 4)]);
+    }
+
+    #[test]
+    fn trocar_grupo_chave_que_muda_pega_o_n_livre() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok();
+        reg.inserir(&lista, reta(300.0, 1)).ok();
+        // O antigo 250 (N 3) sai; o 300 fica (N 4). A chave 260 não casa com nenhum: pega o 3.
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[1], vec![reta(260.0, 1)]),
+            Ok(vec![(3, 3)])
+        );
+    }
+
+    #[test]
+    fn trocar_grupo_n_antigo_usado_por_quem_fica_nao_e_livre() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok(); // id 1, N 3
+        reg.inserir(&lista, reta(300.0, 1)).ok(); // id 2, N 4
+        // O id 2 passa a ter a chave 250: N 3, o do id 1 (outro conjunto com a chave).
+        assert_eq!(reg.substituir(&lista, 2, reta(250.0, 1)), Ok(3));
+        // Sai o id 1 (N 3), que o id 2 ainda usa: não é livre. Teto = max(4, 2, 3) + 1 = 5.
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[1], vec![reta(260.0, 1)]),
+            Ok(vec![(3, 5)])
+        );
+    }
+
+    #[test]
+    fn trocar_grupo_mais_chaves_que_livres_sobe_do_maximo() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok(); // id 1, N 3
+        let troca = reg.trocar_grupo(
+            &lista,
+            &[1],
+            vec![reta(260.0, 1), reta(270.0, 1), reta(280.0, 1)],
+        );
+        // 260 pega o 3 (livre); 270 e 280 não têm livre: teto 3 + 1 = 4, depois 5.
+        assert_eq!(troca, Ok(vec![(2, 3), (3, 4), (4, 5)]));
+        assert_eq!(reg.maior_id, 4);
+        assert_eq!(reg.maior_pos, 5);
+    }
+
+    #[test]
+    fn trocar_grupo_erro_no_ultimo_novo_nao_muda_nada() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok();
+        let antes = reg.clone();
+        let invalido = NovoConjunto {
+            distribuicao: Distribuicao {
+                inicio_cm: 0.0,
+                passo_cm: 0.0,
+                n: 0,
+            },
+            ..reta(260.0, 1)
+        };
+        let erro = reg.trocar_grupo(&lista, &[1], vec![reta(270.0, 1), invalido]);
+        assert_eq!(erro, Err(ErroConjunto::ValorInvalido));
+        assert_eq!(reg, antes);
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[9], vec![]),
+            Err(ErroConjunto::Inexistente(9))
+        );
+        assert_eq!(reg, antes);
+    }
+
+    #[test]
+    fn trocar_grupo_sem_antigos_e_a_criacao_em_grupo() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, reta(300.0, 1)), Ok((1, 3)));
+        // A chave 300 casa com o que fica (N 3); a 260 e a 250 não têm livre: teto 3 + 1, + 2.
+        let troca = reg.trocar_grupo(
+            &lista,
+            &[],
+            vec![reta(300.0, 1), reta(260.0, 1), reta(250.0, 1)],
+        );
+        assert_eq!(troca, Ok(vec![(2, 3), (3, 4), (4, 5)]));
+    }
+
+    #[test]
+    fn trocar_grupo_chaves_iguais_novas_dividem_um_n() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[], vec![reta(250.0, 1), reta(250.0, 1)]),
+            Ok(vec![(1, 3), (2, 3)])
+        );
+        assert_eq!(reg.maior_pos, 3);
+    }
+
+    #[test]
+    fn trocar_grupo_chave_que_nao_casa_nao_rouba_o_n_de_quem_casa() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok(); // id 1, N 3
+        reg.inserir(&lista, reta(300.0, 1)).ok(); // id 2, N 4
+        // A chave 260 vem antes da 250, que casa com o antigo 1 (N 3): o 3 é da 250.
+        let troca = reg.trocar_grupo(&lista, &[1], vec![reta(260.0, 1), reta(250.0, 1)]);
+        assert_eq!(troca, Ok(vec![(3, 5), (4, 3)]));
+    }
+
+    #[test]
+    fn trocar_grupo_repetido_em_antigos_conta_uma_vez() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok();
+        let troca = reg.trocar_grupo(&lista, &[1, 1], vec![reta(250.0, 1)]);
+        assert_eq!(troca, Ok(vec![(2, 3)]));
+        assert_eq!(reg.conjuntos.len(), 1);
+    }
+
+    #[test]
+    fn trocar_grupo_pega_o_menor_n_livre_primeiro() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&lista, reta(250.0, 1)).ok(); // id 1, N 3
+        reg.inserir(&lista, reta(300.0, 1)).ok(); // id 2, N 4
+        // Os dois saem: os N 3 e 4 ficam livres; a primeira chave nova leva o menor.
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[1, 2], vec![reta(260.0, 1), reta(270.0, 1)]),
+            Ok(vec![(3, 3), (4, 4)])
+        );
+    }
+
+    #[test]
+    fn trocar_grupo_teto_considera_o_maior_n_da_lista() {
+        // Sem antigos e sem conjuntos, o teto vem da lista: 7 + 1.
+        let lista = lista_com(&[1, 2, 7]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[], vec![reta(250.0, 1)]),
+            Ok(vec![(1, 8)])
+        );
+    }
+
+    /// Conjunto modelado de `novo`, com id e N dados (sem passar pelo registro).
+    fn modelado_com_pos(id: u32, pos: u32, novo: NovoConjunto) -> ConjuntoModelado {
+        ConjuntoModelado {
+            id,
+            pos,
+            aco: novo.aco,
+            bitola: novo.bitola,
+            uso: novo.uso,
+            receita: novo.receita,
+            origem_m: novo.origem_m,
+            eixo_x: novo.eixo_x,
+            eixo_y: novo.eixo_y,
+            distribuicao: novo.distribuicao,
+            cobrimento_cm: novo.cobrimento_cm,
+        }
+    }
+
+    #[test]
+    fn trocar_grupo_quem_fica_vale_antes_do_antigo_com_a_mesma_chave() {
+        // Dois conjuntos com a mesma chave (250 cm) e N diferentes: o id 1 (N 1) sai, o id 2
+        // (N 7) fica. O novo de chave 250 pega o N de quem fica, não o do antigo.
+        let lista = lista_com(&[1]);
+        let mut reg = RegistroConjuntos {
+            conjuntos: vec![
+                modelado_com_pos(1, 1, reta(250.0, 1)),
+                modelado_com_pos(2, 7, reta(250.0, 1)),
+            ],
+            maior_pos: 7,
+            maior_id: 2,
+        };
+        assert_eq!(
+            reg.trocar_grupo(&lista, &[1], vec![reta(250.0, 1)]),
+            Ok(vec![(3, 7)])
+        );
+    }
+
+    #[test]
+    fn trocar_grupo_receita_impossivel_da_formato_e_nao_muda_o_registro() {
+        let lista = lista_com(&[1, 2]);
+        let mut reg = RegistroConjuntos::default();
+        assert_eq!(reg.inserir(&lista, reta(250.0, 1)), Ok((1, 3)));
+        let antes = reg.clone();
+        // Perna de 0,5 cm não comporta a dobra de Ø12,5: o segundo novo falha e nada muda.
+        let ruim = NovoConjunto {
+            receita: Receita::l(0.5, 100.0),
+            ..novo_reta(1)
+        };
+        let troca = reg.trocar_grupo(&lista, &[1], vec![reta(260.0, 1), ruim]);
+        assert!(matches!(troca, Err(ErroConjunto::Formato(_))), "{troca:?}");
+        assert_eq!(reg, antes);
     }
 
     #[test]

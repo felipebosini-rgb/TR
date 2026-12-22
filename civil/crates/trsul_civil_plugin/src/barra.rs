@@ -36,6 +36,7 @@ use crate::armadura_corte::camada_bitola;
 use crate::barra_contorno::{self, Referencia};
 use crate::conjunto_dwg;
 use crate::conjunto_janela::{self, Alvo, Ancora, CampoJanela, DadosJanela};
+use crate::malha_dwg;
 use crate::projeto::vencido;
 
 /// Comando do usuário: abre a janela.
@@ -253,27 +254,28 @@ fn consumir() -> Option<(Instant, Pedido)> {
     PENDENTE.lock().ok().and_then(|mut g| g.take())
 }
 
-/// Referência do último corte vertical deste desenho: a do conjunto de maior id, entre os dados da janela, que tem
-/// referência. Nenhuma (ou os dados ilegíveis) dá `None`: a opção «mesma referência» não tem o que usar.
-fn referencia_do_desenho(dados: &[DadosJanela]) -> Option<Referencia> {
-    dados
-        .iter()
-        .filter_map(|d| d.referencia.map(|r| (d.id, r)))
-        .max_by_key(|(id, _)| *id)
-        .map(|(_, r)| r)
+/// Referência de maior id entre as que têm uma: o lançamento mais recente do desenho.
+fn mais_recente(refs: impl Iterator<Item = (u32, Referencia)>) -> Option<Referencia> {
+    refs.max_by_key(|(id, _)| *id).map(|(_, r)| r)
 }
 
-/// `referencia_do_desenho` lida no desenho (leitura tolerante: dados ilegíveis não dão referência).
-fn ultima_do_desenho(host: &dyn HostApi) -> Option<Referencia> {
-    conjunto_janela::ler_tolerante(host)
-        .ok()
-        .and_then(|(dados, _)| referencia_do_desenho(&dados))
+/// Última referência do desenho, entre os dados da janela de `TRS_BARRA` e as das malhas (`TRS_MALHA`, pela `ordem`
+/// de cada uma: o último id de conjunto do lançamento). Leitura tolerante: dados ilegíveis não dão referência.
+pub(crate) fn ultima_do_desenho(host: &dyn HostApi) -> Option<Referencia> {
+    let (dados, _) = conjunto_janela::ler_tolerante(host).ok()?;
+    mais_recente(
+        dados
+            .iter()
+            .filter_map(|d| d.referencia.map(|r| (d.id, r)))
+            .chain(malha_dwg::referencias(host)),
+    )
 }
 
-/// Quantas linhas da janela do desenho não se leem. Cabeçalho que não se lê conta como uma: os dados existem e não
-/// servem. Com «mesma referência», qualquer uma dessas linhas pode trazer a referência certa, então a opção recusa.
-fn ilegiveis_do_desenho(host: &dyn HostApi) -> usize {
-    conjunto_janela::ler_tolerante(host).map_or(1, |(_, k)| k)
+/// Quantas linhas da janela do desenho não se leem, das barras e das malhas. Cabeçalho que não se lê conta como uma:
+/// os dados existem e não servem. Com «mesma referência», qualquer uma dessas linhas pode trazer a referência certa,
+/// então a opção recusa.
+pub(crate) fn ilegiveis_do_desenho(host: &dyn HostApi) -> usize {
+    conjunto_janela::ler_tolerante(host).map_or(1, |(_, k)| k) + malha_dwg::ilegiveis(host)
 }
 
 /// Mensagem do pedido que não tem o que falta (o clique, os três pontos, o alvo).
@@ -310,7 +312,7 @@ fn padrao_texto(padroes: &[(String, CampoJanela)], id: &str) -> Option<String> {
 }
 
 /// Controle de escolha: o valor guardado (se cabe) ou o padrão da janela.
-fn escolha(
+pub(crate) fn escolha(
     padroes: &[(String, CampoJanela)],
     id: &str,
     label: &str,
@@ -327,7 +329,7 @@ fn escolha(
 }
 
 /// Controle de texto: o valor guardado (se é texto) ou o padrão da janela.
-fn campo_texto(
+pub(crate) fn campo_texto(
     padroes: &[(String, CampoJanela)],
     id: &str,
     label: &str,
@@ -1472,7 +1474,7 @@ pub(crate) fn mensagem_recusa(total: usize, criadas: usize) -> String {
 }
 
 /// Número com vírgula decimal, como as outras mensagens do plugin.
-fn decimal(valor: f64, casas: usize) -> String {
+pub(crate) fn decimal(valor: f64, casas: usize) -> String {
     format!("{valor:.casas$}").replace('.', ",")
 }
 
@@ -4459,8 +4461,7 @@ mod testes_contorno {
         executar_com(&mut host, pedido, Instant::now());
         assert!(host.erros.is_empty(), "{:?}", host.erros);
         // A referência nova fica nos dados da janela do conjunto: é dali que a «mesma» dos próximos lê.
-        let dados = conjunto_janela::ler(&host).expect("dados da janela");
-        let guardada = referencia_do_desenho(&dados).expect("o desenho guarda a referência");
+        let guardada = ultima_do_desenho(&host).expect("o desenho guarda a referência");
         assert!(perto(guardada.cota_m, 102.5, 1e-9));
     }
 
@@ -5149,28 +5150,35 @@ mod testes_janela_padroes {
     }
 
     #[test]
-    fn referencia_do_desenho_e_a_do_maior_id_que_tem_referencia() {
+    fn ultima_do_desenho_e_a_do_maior_id_que_tem_referencia() {
         let sem = DadosJanela {
             referencia: None,
             ..com_referencia(9, 0.0)
         };
-        let dados = vec![
+        let dados = [
             com_referencia(1, 1.0),
             sem,
             com_referencia(4, 4.0),
             com_referencia(2, 2.0),
         ];
-        assert!(perto(
-            referencia_do_desenho(&dados).expect("ref").cota_m,
-            4.0,
-            1e-9
-        ));
-        assert_eq!(referencia_do_desenho(&[]), None);
+        let mut entradas = vec![XRecordEntry::int16(70, 1)];
+        entradas.extend(
+            dados
+                .iter()
+                .map(|d| XRecordEntry::string(1, d.para_linha().expect("linha"))),
+        );
+        let host = com_xrecord(entradas);
+        assert!(ultima_do_desenho(&host).is_some_and(|r| perto(r.cota_m, 4.0, 1e-9)));
+        assert_eq!(ultima_do_desenho(&FakeHost::default()), None);
         let so_sem = DadosJanela {
             referencia: None,
             ..com_referencia(3, 0.0)
         };
-        assert_eq!(referencia_do_desenho(&[so_sem]), None);
+        let host = com_xrecord(vec![
+            XRecordEntry::int16(70, 1),
+            XRecordEntry::string(1, so_sem.para_linha().expect("linha")),
+        ]);
+        assert_eq!(ultima_do_desenho(&host), None);
     }
 
     #[test]
