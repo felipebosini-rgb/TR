@@ -193,8 +193,8 @@ guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
   o comportamento é o de sempre. Numa mescla com lista antiga vazia e piso maior que zero, as
   posições novas são renumeradas em sequência a partir de `piso + 1`.
 - Casamento na reimportação (`mesclar_reimportacao`, `mesclar_reimportacao_com_piso`): casa só pela chave (aço,
-  bitola, formato, comprimento do modelo), como o main; a antiga casa se o formato dela, aparado ou decodificado,
-  for igual ao da nova. `mesclar_reimportacao_com_n(nova, piso, n_gravado)` com `n_gravado = true` faz antes um
+  bitola, formato, comprimento do modelo); a antiga casa se o formato dela, aparado, decodificado ou nu (com `\X\` ou
+  `\X2\` ainda sem decodificar), for igual ao da nova. `mesclar_reimportacao_com_n(nova, piso, n_gravado)` com `n_gravado = true` faz antes um
   passe de MESMO N e mesma chave, para que um N gravado não passe para outra posição. Use `true` só com o N
   vindo do arquivo: `ler_ifc_armaduras_com_origem` diz se a lista saiu pelo N gravado (no IFC do Revit o N é
   inventado pelo leitor). Uma antiga que não casa e tem chave de outra que casou sai como «fundida» ou «sumiu do
