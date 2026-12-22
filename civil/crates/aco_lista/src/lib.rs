@@ -806,7 +806,12 @@ impl ListaDeFerros {
                 if let Some(a) = avulsa {
                     *absorvida_k = true;
                     let modelo = a.quant_modelo.unwrap_or(a.quantidade);
-                    if modelo != n.quantidade {
+                    if modelo == n.quantidade {
+                        relatorio.mensagens.push(format!(
+                            "N{} (avulsa): já está na lista; não importada de novo",
+                            a.pos
+                        ));
+                    } else {
                         relatorio.mensagens.push(format!(
                             "N{} (avulsa): o arquivo traz {} barras, a lista tem {modelo}; mantida a da lista",
                             a.pos, n.quantidade
@@ -2588,7 +2593,11 @@ END-ISO-10303-21;
         assert_eq!(numeros(&m), vec![3]);
         assert!(m.posicoes[0].avulsa);
         assert_eq!(m.posicoes[0].quantidade, 4);
-        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+        // Item 3b: a absorção com a mesma quantidade avisa (antes não avisava).
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3 (avulsa): já está na lista; não importada de novo"]
+        );
     }
 
     #[test]
@@ -2601,6 +2610,47 @@ END-ISO-10303-21;
         assert_eq!(
             rel.mensagens,
             vec!["N3 (avulsa): o arquivo traz 6 barras, a lista tem 4; mantida a da lista"]
+        );
+    }
+
+    #[test]
+    fn avulsa_n3_nao_absorve_a_nova_n5_de_mesma_chave() {
+        // I8: a avulsa N3 só absorve a nova de N3. A nova N5 de mesma chave entra, com N novo (N4).
+        let nova = nova_de(vec![p_mescla(5, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3, 4]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(!m.posicoes[1].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg.starts_with("N4: posição nova")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn avulsa_absorvida_nao_casa_de_novo_com_antiga_de_mesma_chave() {
+        // I8: a N3 avulsa absorve a nova N3. A antiga N1 (não avulsa, mesma chave) não casa outra vez com ela:
+        // sai como retirada, com o aviso de sempre.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 4, &[('A', 200)]),
+            PosicaoLista {
+                avulsa: true,
+                ..p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])
+            },
+        ]);
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg == "N1: sumiu do modelo e foi retirada da lista"),
+            "{:?}",
+            rel.mensagens
         );
     }
 
@@ -2636,6 +2686,20 @@ END-ISO-10303-21;
         assert_eq!(numeros(&com_false), vec![3, 4]);
         assert_eq!(com_false, antigo);
         assert_eq!(rel_false.mensagens, rel_antigo.mensagens);
+    }
+
+    #[test]
+    fn avulsa_sem_n_gravado_nao_avisa_a_absorcao() {
+        // Item 3b: com `false` nada muda, então a mensagem «já está na lista» (só da absorção com N gravado) não sai.
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (_, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, false);
+        assert!(
+            !rel.mensagens
+                .iter()
+                .any(|msg| msg.contains("já está na lista")),
+            "{:?}",
+            rel.mensagens
+        );
     }
 
     #[test]

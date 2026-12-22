@@ -27,6 +27,7 @@ use ocs_plugin_api::host::{
 use crate::armadura_concreto;
 use crate::canal_escrita::APP_XDATA;
 use crate::conjunto_dwg;
+use crate::conjuntos_ifc;
 use crate::csv_saida;
 use crate::projeto::{caminho_completo, caminho_do_campo, tem_aecc, tem_projeto, vencido};
 use crate::projeto_dwg::DICIONARIO;
@@ -583,23 +584,72 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
     }
 }
 
-/// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade).
+/// Tolerância da caixa dos eixos na conferência de «já lançada» (I7), em metros: 1 mm. `civil_base::tol` não tem
+/// tolerância de 1 mm; o IFC grava os eixos com 0,1 mm, então a mesma barra bate bem abaixo de 1 mm.
+const TOL_CAIXA_EIXOS_M: f64 = 1e-3;
+
+/// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade
+/// ou eixos em outro lugar).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConferenciaLancados {
-    /// Posições do arquivo cujos conjuntos lançados somam a quantidade delas: não entram de novo.
+    /// Quantas posições do arquivo estão em `pos_ja_lancadas` (contagem da mensagem).
     pub(crate) ja_lancadas: usize,
-    /// Números das posições com a mesma barra lançada, mas com soma de quantidade diferente: entram, e são avisadas.
+    /// Números das posições do arquivo cujos conjuntos lançados batem em tudo (N, barra, quantidade e eixos): não entram de novo.
+    pub(crate) pos_ja_lancadas: Vec<u32>,
+    /// Números das posições com a mesma barra lançada, mas com quantidade ou eixos diferentes: entram, e são avisadas.
     pub(crate) suspeitas: Vec<u32>,
 }
 
-/// Regra I1a (função pura): tira da lista do arquivo as posições já lançadas no desenho como conjuntos modelados.
+/// Caixa envolvente dos pontos de eixo: `[x_min, y_min, z_min, x_max, y_max, z_max]`. Sem ponto, `None`.
+fn caixa_de_eixos<'a>(pontos: impl Iterator<Item = &'a [f64; 3]>) -> Option<[f64; 6]> {
+    let mut caixa: Option<[f64; 6]> = None;
+    for [x, y, z] in pontos.copied() {
+        caixa = Some(match caixa {
+            None => [x, y, z, x, y, z],
+            Some([x0, y0, z0, x1, y1, z1]) => [
+                x0.min(x),
+                y0.min(y),
+                z0.min(z),
+                x1.max(x),
+                y1.max(y),
+                z1.max(z),
+            ],
+        });
+    }
+    caixa
+}
+
+/// Os eixos da posição do arquivo batem com os dos conjuntos lançados do mesmo N: as duas caixas envolventes saem iguais
+/// com a tolerância de [`TOL_CAIXA_EIXOS_M`] em cada um dos seis números. Sem eixo de um dos lados, não batem.
+fn eixos_batem(p: &PosicaoLista, do_n: &[&ConjuntoModelado], passo_rad: f64) -> bool {
+    let Some(caixa_arquivo) = caixa_de_eixos(p.eixos.iter().flatten()) else {
+        return false;
+    };
+    let mut pontos_lancados: Vec<[f64; 3]> = Vec::new();
+    for c in do_n {
+        let Ok(eixos) = conjuntos_ifc::eixos_do_modelado(c, passo_rad) else {
+            return false;
+        };
+        pontos_lancados.extend(eixos.iter().flatten().copied());
+    }
+    caixa_de_eixos(pontos_lancados.iter()).is_some_and(|caixa_lancada| {
+        caixa_arquivo
+            .iter()
+            .zip(caixa_lancada.iter())
+            .all(|(a, b)| (a - b).abs() <= TOL_CAIXA_EIXOS_M)
+    })
+}
+
+/// Regra I1a/I7 (função pura): tira da lista do arquivo as posições já lançadas no desenho como conjuntos modelados.
 /// Para cada posição `p`, juntam-se os conjuntos de mesmo N. Se existem e todos têm o aço, a bitola e o comprimento
-/// unitário de `p`, e a soma das quantidades bate com `p.quantidade`, a posição sai (já lançada). Com a mesma barra e
-/// outra soma, entra e vai para as suspeitas. Sem conjunto de mesmo N, ou com barra diferente, entra sem aviso.
+/// unitário de `p`, a posição sai (já lançada) só se, além disso, a soma das quantidades bate com `p.quantidade` e a
+/// caixa dos eixos bate com a dos lançados (ver [`eixos_batem`]). Com a mesma barra e outra soma ou outros eixos, entra
+/// e vai para as suspeitas. Sem conjunto de mesmo N, ou com barra diferente, entra sem aviso.
 pub(crate) fn sem_ja_lancadas(
     lista: ListaDeFerros,
     lancados: &[ConjuntoModelado],
 ) -> (ListaDeFerros, ConferenciaLancados) {
+    let passo_rad = conjunto_dwg::PASSO_GRAUS.to_radians();
     let mut conferencia = ConferenciaLancados::default();
     let mut posicoes = Vec::with_capacity(lista.posicoes.len());
     for p in lista.posicoes {
@@ -616,8 +666,9 @@ pub(crate) fn sem_ja_lancadas(
             continue;
         }
         let soma: u64 = do_n.iter().map(|c| u64::from(c.distribuicao.n)).sum();
-        if soma == u64::from(p.quantidade) {
+        if soma == u64::from(p.quantidade) && eixos_batem(&p, &do_n, passo_rad) {
             conferencia.ja_lancadas += 1;
+            conferencia.pos_ja_lancadas.push(p.pos);
         } else {
             conferencia.suspeitas.push(p.pos);
             posicoes.push(p);
@@ -630,29 +681,30 @@ pub(crate) fn sem_ja_lancadas(
     (lista, conferencia)
 }
 
-/// Mensagens de I1a, uma linha cada, só com contagem > 0. Até 10 N na lista das suspeitas.
+/// Lista os N (até 10; o resto vira «…»), como `N1, N2, …`.
+fn lista_de_ns(ns: &[u32]) -> String {
+    let mut itens: Vec<String> = ns.iter().take(10).map(|n| format!("N{n}")).collect();
+    if ns.len() > 10 {
+        itens.push("…".to_owned());
+    }
+    itens.join(", ")
+}
+
+/// Mensagens de I1a, uma linha cada, só com contagem > 0. Até 10 N em cada lista (já lançadas e suspeitas).
 fn mensagens_de_lancados(conferencia: &ConferenciaLancados) -> Vec<String> {
     let mut mensagens = Vec::new();
     if conferencia.ja_lancadas > 0 {
         mensagens.push(format!(
-            "{} posição(ões) do arquivo já estão no desenho como conjuntos lançados e não foram importadas de novo.",
-            conferencia.ja_lancadas
+            "{} posição(ões) do arquivo já estão no desenho como conjuntos lançados e não foram importadas de novo ({}).",
+            conferencia.ja_lancadas,
+            lista_de_ns(&conferencia.pos_ja_lancadas)
         ));
     }
     if !conferencia.suspeitas.is_empty() {
-        let mut ns: Vec<String> = conferencia
-            .suspeitas
-            .iter()
-            .take(10)
-            .map(|n| format!("N{n}"))
-            .collect();
-        if conferencia.suspeitas.len() > 10 {
-            ns.push("…".to_owned());
-        }
         mensagens.push(format!(
-            "{} posição(ões) do arquivo têm a mesma barra de conjuntos lançados no desenho, com outra quantidade: confira se o aço não entrou em dobro ({}).",
+            "{} posição(ões) do arquivo têm a mesma barra de conjuntos lançados no desenho, com outra quantidade ou em outro lugar: confira se o aço não entrou em dobro ({}).",
             conferencia.suspeitas.len(),
-            ns.join(", ")
+            lista_de_ns(&conferencia.suspeitas)
         ));
     }
     mensagens
@@ -683,6 +735,19 @@ fn contar_reimportacao(
         .filter(|p| !p.avulsa && !existe(p.pos, final_))
         .count();
     (casaram, novas, sairam)
+}
+
+/// Grava só o concreto do arquivo, no próprio grupo de desfazer. A lista de armaduras do desenho não é tocada.
+fn gravar_so_concreto(
+    host: &mut dyn HostApi,
+    leitura: &aco_lista::LeituraConcreto,
+) -> Result<(), String> {
+    host.begin_undo_group("TRSul: importar armaduras IFC");
+    let gravacao = armadura_concreto::gravar_concreto_dwg(host, &leitura.pecas);
+    host.end_undo_group();
+    gravacao?;
+    host.set_dirty();
+    Ok(())
 }
 
 /// Mensagens do concreto gravado: os avisos do leitor (no máximo 20) e a contagem.
@@ -739,14 +804,10 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     }
     if tem_concreto && sem_barras {
         // R3: IFC só de concreto. A lista de armaduras do desenho não é lida nem tocada.
-        host.begin_undo_group("TRSul: importar armaduras IFC");
-        let gravacao = armadura_concreto::gravar_concreto_dwg(host, &concreto.pecas);
-        host.end_undo_group();
-        if let Err(motivo) = gravacao {
+        if let Err(motivo) = gravar_so_concreto(host, &concreto) {
             host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
             return;
         }
-        host.set_dirty();
         for aviso in &nova.avisos {
             host.push_info(&format!("aviso: {aviso}"));
         }
@@ -766,10 +827,8 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
                 conferencia = conferido;
                 filtrada
             }
-            Err(_) => {
-                host.push_info("aviso: não foi possível conferir os conjuntos lançados");
-                nova
-            }
+            // Sem registro legível, a conta segue como antes; o erro do piso, logo abaixo, para o comando.
+            Err(_) => nova,
         }
     } else {
         nova
@@ -794,6 +853,29 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
             return;
         }
     };
+    // I6: arquivo do TRSul cujas posições estão todas já lançadas no desenho não grava nada: a lista do desenho (Revit,
+    // quadro, XRecord) fica como estava. Sem grupo de desfazer vazio, sem mescla. Arquivo que já vem sem posição
+    // nenhuma (nenhuma pulada) segue o caminho de antes.
+    if n_gravado && nova.posicoes.is_empty() && !conferencia.pos_ja_lancadas.is_empty() {
+        // Com concreto no arquivo, ele é gravado como no IFC só de concreto; a lista de armaduras fica como estava.
+        if tem_concreto && let Err(motivo) = gravar_so_concreto(host, &concreto) {
+            host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
+            return;
+        }
+        for aviso in &nova.avisos {
+            host.push_info(&format!("aviso: {aviso}"));
+        }
+        for mensagem in mensagens_de_lancados(&conferencia) {
+            host.push_info(&format!("aviso: {mensagem}"));
+        }
+        host.push_info(&format!(
+            "{COMANDO_IFC}: Nada novo a importar: as posições do arquivo já estão lançadas neste desenho."
+        ));
+        if tem_concreto {
+            emitir_concreto(host, &concreto);
+        }
+        return;
+    }
     // N gravado no arquivo (IFC do civil) vale na mescla; IFC do Revit segue a regra antiga. Sem lista e sem conjunto
     // (piso 0), a lista entra com os N do arquivo; com piso e sem lista, renumera como antes.
     let (lista, mensagens) = match &antiga {
@@ -852,7 +934,7 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
         host.push_info(&format!("aviso: {mensagem}"));
     }
     host.push_info(&format!(
-        "{COMANDO_IFC}: {} posições ({casaram} casaram, {novas} novas, {sairam} saíram), {} barras, {:.2} kg (sem perda) gravadas no desenho",
+        "{COMANDO_IFC}: {} posições na lista importada ({casaram} casaram, {novas} novas, {sairam} saíram), {} barras, {:.2} kg (sem perda) gravadas no desenho",
         lista.posicoes.len(),
         resumo.total_barras,
         resumo.total_sem_perda_kg
@@ -1736,6 +1818,13 @@ mod testes {
         }
     }
 
+    /// Dá à posição do arquivo os eixos do conjunto lançado (I7: sem eixos batendo, a posição não é «já lançada»).
+    fn com_eixos_do_lancado(mut p: PosicaoLista, c: &ConjuntoModelado) -> PosicaoLista {
+        p.eixos = conjuntos_ifc::eixos_do_modelado(c, conjunto_dwg::PASSO_GRAUS.to_radians())
+            .expect("eixos do lançado");
+        p
+    }
+
     #[test]
     fn i1a_mesma_barra_e_mesma_quantidade_pula_a_posicao() {
         let mut h = FakeHost::default();
@@ -1743,7 +1832,10 @@ mod testes {
         let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
         let c = lancados[0].c_unt_cm().expect("comprimento");
         let q = lancados[0].distribuicao.n;
-        let nova = lista_de(vec![posicao_lancada(1, Aco::CA50, Bitola::D12_5, c, q)]);
+        let nova = lista_de(vec![com_eixos_do_lancado(
+            posicao_lancada(1, Aco::CA50, Bitola::D12_5, c, q),
+            &lancados[0],
+        )]);
         let (saida, conf) = sem_ja_lancadas(nova, &lancados);
         assert!(saida.posicoes.is_empty());
         assert_eq!(conf.ja_lancadas, 1);
@@ -1785,10 +1877,261 @@ mod testes {
         assert_eq!(conf, ConferenciaLancados::default());
     }
 
+    /// Um U lançado e a posição do arquivo que o repete (mesma barra, mesma quantidade, eixos iguais).
+    fn lancado_e_posicao_igual() -> (Vec<ConjuntoModelado>, PosicaoLista) {
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        let c = &lancados[0];
+        let comprimento = c.c_unt_cm().expect("comprimento");
+        let p = com_eixos_do_lancado(
+            posicao_lancada(c.pos, c.aco, c.bitola, comprimento, c.distribuicao.n),
+            c,
+        );
+        (lancados, p)
+    }
+
+    /// Um segundo conjunto com o mesmo N e a mesma geometria do primeiro (id novo).
+    fn segundo_do_mesmo_n(lancados: &mut Vec<ConjuntoModelado>) {
+        let mut segundo = lancados[0].clone();
+        segundo.id += 1;
+        lancados.push(segundo);
+    }
+
+    /// Desloca todos os eixos da posição do arquivo por `d` (metros).
+    fn deslocar_eixos(p: &mut PosicaoLista, d: [f64; 3]) {
+        for ponto in p.eixos.iter_mut().flatten() {
+            for (v, dv) in ponto.iter_mut().zip(d) {
+                *v += dv;
+            }
+        }
+    }
+
+    /// A posição do arquivo com os eixos deslocados por `d`, conferida contra o U lançado.
+    fn conferir_com_eixos_deslocados(d: [f64; 3]) -> (ListaDeFerros, ConferenciaLancados) {
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        deslocar_eixos(&mut p, d);
+        sem_ja_lancadas(lista_de(vec![p]), &lancados)
+    }
+
+    #[test]
+    fn i8_dois_conjuntos_do_mesmo_n_com_soma_igual_pulam_a_posicao() {
+        let (mut lancados, mut p) = lancado_e_posicao_igual();
+        segundo_do_mesmo_n(&mut lancados);
+        p.quantidade *= 2;
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert!(saida.posicoes.is_empty());
+        assert_eq!(conf.pos_ja_lancadas, vec![lancados[0].pos]);
+        assert!(conf.suspeitas.is_empty());
+    }
+
+    #[test]
+    fn i8_dois_conjuntos_do_mesmo_n_com_bitola_diferente_entram_sem_suspeita() {
+        let (mut lancados, p) = lancado_e_posicao_igual();
+        segundo_do_mesmo_n(&mut lancados);
+        lancados[1].bitola = if p.bitola == Bitola::D10 {
+            Bitola::D12_5
+        } else {
+            Bitola::D10
+        };
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert_eq!(conf, ConferenciaLancados::default());
+    }
+
+    #[test]
+    fn i8_aco_diferente_entra_sem_suspeita() {
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        p.aco = if p.aco == Aco::CA50 {
+            Aco::CA60
+        } else {
+            Aco::CA50
+        };
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert_eq!(conf, ConferenciaLancados::default());
+    }
+
+    #[test]
+    fn i8_comprimento_diferente_entra_sem_suspeita() {
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        p.c_unt_cm += 10;
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert_eq!(conf, ConferenciaLancados::default());
+    }
+
+    #[test]
+    fn i8_soma_so_do_primeiro_conjunto_com_total_diferente_e_suspeita() {
+        let (mut lancados, p) = lancado_e_posicao_igual();
+        segundo_do_mesmo_n(&mut lancados);
+        let n_lancado = lancados[0].pos;
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas, vec![n_lancado]);
+    }
+
+    #[test]
+    fn i7_caixa_deslocada_50_m_em_x_e_suspeita() {
+        let (saida, conf) = conferir_com_eixos_deslocados([50.0, 0.0, 0.0]);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn i7_caixa_deslocada_50_m_em_z_e_suspeita() {
+        let (saida, conf) = conferir_com_eixos_deslocados([0.0, 0.0, 50.0]);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn i7_caixa_deslocada_meio_milimetro_e_pulada() {
+        // Tolerância de 1 mm na caixa (I7): 0,5 mm cai dentro.
+        let (saida, conf) = conferir_com_eixos_deslocados([0.0005, 0.0, 0.0]);
+        assert!(saida.posicoes.is_empty());
+        assert_eq!(conf.pos_ja_lancadas.len(), 1);
+        assert!(conf.suspeitas.is_empty());
+    }
+
+    #[test]
+    fn i7_caixa_deslocada_2_mm_e_suspeita() {
+        let (saida, conf) = conferir_com_eixos_deslocados([0.002, 0.0, 0.0]);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn i6_arquivo_so_com_lancados_nao_grava_e_deixa_a_lista_do_revit() {
+        // Item 4 (I6): lista do Revit de 3 posições + 1 conjunto lançado. O arquivo traz só o conjunto (como o
+        // «Só as lançadas»): nada novo, a lista e o XRecord ficam iguais e não há grupo de desfazer.
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let revit = lista_de(vec![
+            posicao_lancada(10, Aco::CA50, Bitola::D10, 200, 4),
+            posicao_lancada(11, Aco::CA50, Bitola::D8, 150, 2),
+            posicao_lancada(12, Aco::CA50, Bitola::D12_5, 300, 6),
+        ]);
+        h.xrecords
+            .insert(NOME_XRECORD.to_owned(), lista_para_entradas(&revit));
+        let xrecord_antes = h.xrecords.get(NOME_XRECORD).cloned();
+        let caminho = caminho_tmp("so-lancadas");
+        crate::bim::exportar_ifc_para_arquivo(
+            &mut h,
+            &caminho,
+            civil_bim::VersaoIfc::Ifc4,
+            "",
+            true,
+        )
+        .expect("exportar");
+        let texto = std::fs::read_to_string(&caminho).expect("ler IFC");
+        let _ = std::fs::remove_file(&caminho);
+        let eventos_antes = h.eventos.len();
+        importar_texto(&mut h, "so-lancadas-imp", &texto);
+        assert_eq!(h.xrecords.get(NOME_XRECORD).cloned(), xrecord_antes);
+        assert!(
+            !h.eventos[eventos_antes..]
+                .iter()
+                .any(|e| e.starts_with("begin:")),
+            "{:?}",
+            h.eventos
+        );
+        let lista = conjunto_dwg::lista_do_desenho(&h)
+            .expect("lista")
+            .expect("há lista");
+        let ns: Vec<u32> = lista.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(ns, vec![10, 11, 12]);
+        assert!(
+            h.infos.iter().any(|m| m.contains(
+                "Nada novo a importar: as posições do arquivo já estão lançadas neste desenho."
+            )),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn adendo_nada_novo_com_concreto_grava_so_o_concreto() {
+        // Adendo, item 2: arquivo do TRSul com concreto e só posições já lançadas. A lista (XRecord ARMADURAS) fica
+        // igual byte a byte, o concreto é gravado num grupo só, e a mensagem traz «Nada novo» e a contagem do concreto.
+        let mut h = FakeHost::default();
+        lancar_u(&mut h, "56", "56", 4);
+        let revit = lista_de(vec![
+            posicao_lancada(10, Aco::CA50, Bitola::D10, 200, 4),
+            posicao_lancada(11, Aco::CA50, Bitola::D8, 150, 2),
+            posicao_lancada(12, Aco::CA50, Bitola::D12_5, 300, 6),
+        ]);
+        h.xrecords
+            .insert(NOME_XRECORD.to_owned(), lista_para_entradas(&revit));
+        let xrecord_antes = h.xrecords.get(NOME_XRECORD).cloned();
+        let caminho = caminho_tmp("nada-novo-concreto");
+        // IFC2X3, como o de concreto sintético e o de barras sintético dos outros testes (o corpo do concreto é IFC2X3).
+        crate::bim::exportar_ifc_para_arquivo(
+            &mut h,
+            &caminho,
+            civil_bim::VersaoIfc::Ifc2x3,
+            "",
+            true,
+        )
+        .expect("exportar");
+        let barras = std::fs::read_to_string(&caminho).expect("ler IFC");
+        let _ = std::fs::remove_file(&caminho);
+        // Corpo do concreto sintético dentro do IFC das barras, com os ids deslocados (como o `misto` do corte). As
+        // IFCSIUNIT do corpo saem: o leitor de barras acha o fator de comprimento por QUALQUER IFCSIUNIT do arquivo, e
+        // as do concreto (centímetros) trocam o das barras (a bitola sai fora do catálogo).
+        let concreto = include_str!("../../aco_lista/tests/dados/concreto_sintetico.ifc");
+        let corpo = concreto
+            .split("DATA;")
+            .nth(1)
+            .and_then(|t| t.split("ENDSEC;").next())
+            .expect("corpo")
+            .lines()
+            .filter(|linha| !linha.contains("IFCSIUNIT("))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace('#', "#9000");
+        let fim = barras.rfind("ENDSEC;").expect("fim");
+        let texto = format!("{}{corpo}{}", &barras[..fim], &barras[fim..]);
+        let eventos_antes = h.eventos.len();
+        importar_texto(&mut h, "nada-novo-concreto-imp", &texto);
+        assert_eq!(h.xrecords.get(NOME_XRECORD).cloned(), xrecord_antes);
+        let grupos = h.eventos[eventos_antes..]
+            .iter()
+            .filter(|e| e.starts_with("begin:"))
+            .count();
+        assert_eq!(
+            grupos, 1,
+            "eventos {:?} erros {:?} infos {:?}",
+            h.eventos, h.erros, h.infos
+        );
+        let pecas = armadura_concreto::ler_concreto_dwg(&h).expect("concreto");
+        assert_eq!(armadura_concreto::contar(&pecas), (6, 7, 1));
+        assert!(
+            h.infos.iter().any(|m| m.contains(
+                "Nada novo a importar: as posições do arquivo já estão lançadas neste desenho."
+            )),
+            "{:?}",
+            h.infos
+        );
+        assert!(
+            h.infos
+                .iter()
+                .any(|m| m
+                    .contains("concreto: 6 peças, 7 sólidos, 1 aberturas guardados no desenho")),
+            "{:?}",
+            h.infos
+        );
+    }
+
     #[test]
     fn i1a_mensagens_listam_ate_dez_ns() {
         let conf = ConferenciaLancados {
             ja_lancadas: 2,
+            pos_ja_lancadas: vec![3, 4],
             suspeitas: (1..=12).collect(),
         };
         let msgs = mensagens_de_lancados(&conf);

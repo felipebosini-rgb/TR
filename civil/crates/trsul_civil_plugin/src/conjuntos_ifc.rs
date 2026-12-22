@@ -19,16 +19,11 @@ use crate::malha_dwg;
 /// Nome da peça de cada conjunto modelado do desenho (id do conjunto → nome), só dos não vazios. Lê os dados da
 /// janela das barras (`ARMADURA_CONJUNTOS_JANELA`) e os das malhas (`ARMADURA_MALHAS`): o nome de uma malha vale para
 /// todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível
-/// em qualquer um dos dois registros é erro: o nome dela pode estar nela, e o IFC sairia sem a peça (I4).
+/// nos dois registros não é erro (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem
+/// peça); quem conta essas linhas é [`linhas_ilegiveis`]. Cabeçalho que não se lê segue como erro.
 pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>, String> {
-    let (dados, ilegiveis_janela) = conjunto_janela::ler_tolerante(host)?;
+    let (dados, _) = conjunto_janela::ler_tolerante(host)?;
     let malhas = malha_dwg::ler(host)?;
-    let ilegiveis = ilegiveis_janela + malhas.ilegiveis.len() + malhas.nao_texto.len();
-    if ilegiveis > 0 {
-        return Err(format!(
-            "dados da janela de {ilegiveis} conjunto(s)/malha(s) estão ilegíveis; rode TRS_CONJUNTOSINCRONIZAR ou relance"
-        ));
-    }
     let mut nomes: BTreeMap<u32, String> = BTreeMap::new();
     for d in &dados {
         let nome = conjunto_janela::nome_dos_campos(&d.campos);
@@ -53,6 +48,14 @@ pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>,
         }
     }
     Ok(nomes)
+}
+
+/// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`) e de malhas (`ARMADURA_MALHAS`) são ilegíveis. A
+/// exportação segue com elas (I5) e a mensagem final conta esse número.
+pub(crate) fn linhas_ilegiveis(host: &dyn HostApi) -> Result<usize, String> {
+    let (_, ilegiveis_janela) = conjunto_janela::ler_tolerante(host)?;
+    let malhas = malha_dwg::ler(host)?;
+    Ok(ilegiveis_janela + malhas.ilegiveis.len() + malhas.nao_texto.len())
 }
 
 /// Os conjuntos de armadura do desenho para o IFC, na ordem de N; no mesmo N, primeiro os modelados (por id) e depois
@@ -90,12 +93,20 @@ pub(crate) fn conjuntos_do_desenho(
     Ok(saida.into_iter().map(|(_, _, c)| c).collect())
 }
 
+/// Eixos de cada barra de um conjunto modelado, em metros, no desenho: a conta que vai para o IFC (`do_modelado`).
+/// A conferência de «já lançada» (I7) compara estes mesmos pontos com os eixos do arquivo. Erro sai com o N e o id.
+pub(crate) fn eixos_do_modelado(
+    c: &ConjuntoModelado,
+    passo_rad: f64,
+) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    c.eixos_m(passo_rad)
+        .map_err(|erro| format!("conjunto N{} (id {}): {erro}", c.pos, c.id))
+}
+
 /// Conjunto modelado: quantidade `n`, eixos de cada barra, comprimento unitário, peso e distribuição.
 fn do_modelado(c: &ConjuntoModelado, peca: String, passo_rad: f64) -> Result<ConjuntoIfc, String> {
     let rotulo = format!("conjunto N{} (id {})", c.pos, c.id);
-    let eixos = c
-        .eixos_m(passo_rad)
-        .map_err(|erro| format!("{rotulo}: {erro}"))?;
+    let eixos = eixos_do_modelado(c, passo_rad)?;
     let comprimento = c.c_unt_cm().map_err(|erro| format!("{rotulo}: {erro}"))?;
     let n = c.distribuicao.n;
     let passo = c.distribuicao.passo_cm;
@@ -787,12 +798,12 @@ mod testes {
         assert_eq!(da_posicao(&p)[0].parametros_cm, vec![('A', 300), ('B', 20)]);
     }
 
-    #[test]
-    fn nome_com_linha_ilegivel_na_janela_ou_na_malha_da_erro() {
-        // Sonda s04 (linha W) e s05 (linha M): a conta para com erro, e o nome não se perde em silêncio.
-        let mut h = FakeHost::default();
-        lancar(&mut h, "BL-1");
-        let e = h
+    /// Aviso de I5 para uma linha ilegível de dados de janela.
+    const AVISO_ILEGIVEIS_1: &str = "TRSul BIM: aviso: 1 linha(s) de dados de janela ilegíveis: o nome da peça desses conjuntos não foi lido.";
+
+    /// Estraga a linha `W|` do registro da janela (o `|P,` do nome vira `|Q,`): fica ilegível.
+    fn estraga_linha_w(host: &mut FakeHost) {
+        let e = host
             .xrecords
             .get_mut(conjunto_janela::NOME_JANELA)
             .expect("janela");
@@ -801,19 +812,40 @@ mod testes {
                 *s = s.replace("|P,", "|Q,");
             }
         }
-        let erro = nomes_de_peca(&h).expect_err("linha W ilegível");
-        assert!(
-            erro.contains("1 conjunto(s)/malha(s) estão ilegíveis"),
-            "{erro}"
-        );
+    }
+
+    #[test]
+    fn linha_w_ilegivel_nao_para_a_exportacao_e_avisa_a_contagem() {
+        // Sonda s04 (I5): a barra com a linha W estragada não para a conta; o arquivo grava, o nome não lido sai
+        // sem peça e a mensagem final ganha a linha de aviso com a contagem 1.
         let pasta = PastaTemp::nova("w-ilegivel");
         let caminho = pasta.0.join("w.ifc");
-        let r = exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false);
-        let erro = r.expect_err("linha W ilegível");
-        assert!(erro.contains("dados da janela de 1"), "{erro}");
-        assert!(!caminho.exists());
+        let mut h = FakeHost::default();
+        lancar(&mut h, "BL-1");
+        estraga_linha_w(&mut h);
+        assert!(nomes_de_peca(&h).expect("nomes").is_empty());
+        exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false).expect("exportar");
+        assert!(caminho.exists());
+        let texto = std::fs::read_to_string(&caminho).expect("ler IFC");
+        assert_eq!(barras_ifc(&texto), 1);
+        assert!(
+            h.infos.iter().any(|i| i.contains("1 sem peça")),
+            "{:?}",
+            h.infos
+        );
+        assert!(
+            h.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            h.infos
+        );
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+    }
 
-        // Malha com nome; a linha `M|1|` estragada (sonda s05) faz a conta parar.
+    #[test]
+    fn linha_m_ilegivel_nao_para_a_exportacao_e_avisa_a_contagem() {
+        // Sonda s05 (I5): a malha com a linha `M|1|` estragada grava; os conjuntos dela saem pela posição.
+        let pasta = PastaTemp::nova("m-ilegivel");
+        let caminho = pasta.0.join("m.ifc");
         let mut mh = FakeHost::default();
         let (c, a) = crate::malha::testes::laje_a1(&mut mh);
         let mut pares = crate::malha::testes::pares_a1();
@@ -830,10 +862,121 @@ mod testes {
                 *s = s.replacen("M|1|", "M|x|", 1);
             }
         }
-        let erro = nomes_de_peca(&mh).expect_err("linha M ilegível");
+        assert!(nomes_de_peca(&mh).expect("nomes").is_empty());
+        exportar_ifc_para_arquivo(&mut mh, &caminho, VersaoIfc::Ifc4, "", false).expect("exportar");
+        assert!(caminho.exists());
         assert!(
-            erro.contains("1 conjunto(s)/malha(s) estão ilegíveis"),
-            "{erro}"
+            mh.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            mh.infos
+        );
+        assert!(mh.erros.is_empty(), "{:?}", mh.erros);
+    }
+
+    #[test]
+    fn linha_ilegivel_sem_nome_de_peca_nao_para_a_exportacao() {
+        // Sonda v16 (I5): barra com a linha W estragada e sem nome de peça, e malha com nome vazio e a linha `M|1|`
+        // estragada. Nenhuma das duas tem nome para perder: a exportação grava e avisa a contagem, sem erro.
+        let pasta = PastaTemp::nova("v16");
+        let caminho = pasta.0.join("v16-barra.ifc");
+        let mut h = FakeHost::default();
+        lancar(&mut h, "");
+        estraga_linha_w(&mut h);
+        exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false)
+            .expect("exportar barra");
+        assert!(caminho.exists());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(
+            h.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            h.infos
+        );
+
+        let caminho_m = pasta.0.join("v16-malha.ifc");
+        let mut mh = FakeHost::default();
+        let (c, a) = crate::malha::testes::laje_a1(&mut mh);
+        let pares = crate::malha::testes::pares_a1();
+        let mut p = crate::malha::testes::pedido(&pares, c, vec![a]);
+        p.campos = conjunto_janela::campos_do_mapa(&crate::malha_plano::testes::mapa(&pares));
+        crate::malha::lancar(&mut mh, &p).expect("lança");
+        let linhas = mh
+            .xrecords
+            .get_mut(crate::malha_dwg::NOME_MALHAS)
+            .expect("malhas");
+        for x in linhas.iter_mut() {
+            if let XRecordValue::String(s) = &mut x.value {
+                *s = s.replacen("M|1|", "M|x|", 1);
+            }
+        }
+        exportar_ifc_para_arquivo(&mut mh, &caminho_m, VersaoIfc::Ifc4, "", false)
+            .expect("exportar malha");
+        assert!(caminho_m.exists());
+        assert!(mh.erros.is_empty(), "{:?}", mh.erros);
+        assert!(
+            mh.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            mh.infos
+        );
+    }
+
+    #[test]
+    fn linha_orfa_sem_conjunto_com_so_peca_bim_exporta_e_avisa() {
+        // Sonda v08 (I5), última linha: desenho só com peça BIM e uma linha W ilegível de id sem conjunto. Grava.
+        let pasta = PastaTemp::nova("orfa");
+        let caminho = pasta.0.join("orfa.ifc");
+        let mut h = FakeHost::default();
+        pilar(&mut h);
+        h.xrecords.insert(
+            conjunto_janela::NOME_JANELA.to_owned(),
+            vec![
+                XRecordEntry::int16(70, 1),
+                XRecordEntry::string(1, "W|9|lixo".to_owned()),
+            ],
+        );
+        config_exportar(&mut h, &caminho, None);
+        assert!(comandos::despachar(&mut h, COMANDO_EXPORTAR_IFC));
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert!(caminho.exists());
+        assert!(
+            h.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn so_lancadas_com_linha_ilegivel_exporta_e_avisa() {
+        // Sonda do «Só as lançadas» (I5): com a opção, a linha W ilegível também não para a exportação.
+        let pasta = PastaTemp::nova("so-ilegivel");
+        let caminho = pasta.0.join("so.ifc");
+        let mut h = FakeHost::default();
+        lancar(&mut h, "BL-1");
+        estraga_linha_w(&mut h);
+        config_exportar(&mut h, &caminho, Some("BARRAS:TRSUL"));
+        assert!(comandos::despachar(&mut h, COMANDO_EXPORTAR_IFC));
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let texto = std::fs::read_to_string(&caminho).expect("ler IFC");
+        assert_eq!(barras_ifc(&texto), 1);
+        assert!(
+            h.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+            "{:?}",
+            h.infos
+        );
+    }
+
+    #[test]
+    fn sem_linha_ilegivel_nao_ha_aviso_de_janela() {
+        // I5: sem linha ilegível, a mensagem final não ganha nenhuma linha a mais.
+        let pasta = PastaTemp::nova("sem-ilegivel");
+        let caminho = pasta.0.join("sem.ifc");
+        let mut h = FakeHost::default();
+        lancar(&mut h, "BL-1");
+        assert_eq!(linhas_ilegiveis(&h), Ok(0));
+        exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false).expect("exportar");
+        assert!(
+            !h.infos.iter().any(|i| i.contains("ilegíveis")),
+            "{:?}",
+            h.infos
         );
     }
 

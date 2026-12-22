@@ -1010,6 +1010,8 @@ pub(crate) fn exportar_ifc_para_arquivo(
     if projeto.elementos.is_empty() && conjuntos.is_empty() {
         return Err(motivo_sem_nada(host, so_trsul));
     }
+    // Linha ilegível da janela ou das malhas não para a exportação (I5): os conjuntos dela saem pela posição.
+    let ilegiveis = conjuntos_ifc::linhas_ilegiveis(host)?;
     // Posições da lista do Revit com cota ilegível saem sem cotas (m4): a mensagem final as conta.
     let sem_cotas = if so_trsul {
         0
@@ -1062,6 +1064,11 @@ pub(crate) fn exportar_ifc_para_arquivo(
     if sem_cotas > 0 {
         host.push_info(&format!(
             "TRSul BIM: aviso: {sem_cotas} posição(ões) sem cotas no IFC (cotas ilegíveis)"
+        ));
+    }
+    if ilegiveis > 0 {
+        host.push_info(&format!(
+            "TRSul BIM: aviso: {ilegiveis} linha(s) de dados de janela ilegíveis: o nome da peça desses conjuntos não foi lido."
         ));
     }
     Ok(())

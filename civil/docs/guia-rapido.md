@@ -97,10 +97,17 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   aparecem como aviso quando o desenho tem peças BIM.
 - «Em grupo» é o nome digitado no campo «Peça de concreto no IFC» que não é o nome de nenhuma peça BIM do desenho: o IFC
   cria um grupo com esse nome e põe a barra nele.
-- Linha ilegível nos dados da janela das barras ou das malhas: o comando para com erro e não grava o arquivo. Rode
-  `TRS_CONJUNTOSINCRONIZAR` ou relance.
-- Reimportar no mesmo desenho o IFC que ele mesmo exportou (`TRS_ARMADURAIFC`) não dobra o aço: a barra já lançada
-  não entra de novo, e a mensagem avisa. Reeditar uma malha (`TRS_MALHAEDITAR`) muda a chave e o GUID dos conjuntos dela;
+- Linha ilegível nos dados da janela das barras ou das malhas não para a exportação: o arquivo é gravado, os conjuntos
+  dela saem pela posição (ou sem peça) e a mensagem final ganha uma linha «k linha(s) de dados de janela ilegíveis: o
+  nome da peça desses conjuntos não foi lido». Sem linha ilegível, essa linha não aparece.
+- Reimportar no mesmo desenho o IFC que ele mesmo exportou (`TRS_ARMADURAIFC`) não dobra o aço. A posição do arquivo só
+  é tida como já lançada quando N, barra, comprimento e quantidade batem com os conjuntos lançados do mesmo N e os eixos
+  também batem (a caixa envolvente dos eixos, com 1 mm de tolerância em cada um dos seis números). Se só os eixos
+  diferem, a posição entra e vai para o aviso «confira se o aço não entrou em dobro». A avulsa absorvida com a mesma
+  quantidade avisa «já está na lista; não importada de novo».
+- Se o arquivo não traz nenhuma posição nova (todas já lançadas), o comando diz «Nada novo a importar: as posições do
+  arquivo já estão lançadas neste desenho.» e não grava nada: a lista do Revit, o quadro e o desenho ficam como estavam.
+- Reeditar uma malha (`TRS_MALHAEDITAR`) muda a chave e o GUID dos conjuntos dela;
   editar uma barra simples (`TRS_CONJUNTOEDITAR`) não muda.
 - Peça de concreto no IFC: o nome é guardado aparado (espaços das pontas saem).
 
