@@ -253,6 +253,10 @@ fn serve_connection(mut stream: TcpStream, gate: &Gate, inbox: &Sender<Result<In
         Err((status, reason)) => (status, json!({"error": reason}), NO_HEADERS),
     };
     let _ = write_response(&mut stream, status, &body, extra);
+    // A process started meanwhile can hold a copy of this socket (accepted
+    // sockets are inheritable on Windows), so dropping ours would not end the
+    // connection: shut down the write side, which ends it for the client.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
 /// One HTTP/1.1 request as this transport reads it.
@@ -721,5 +725,27 @@ mod tests {
         assert!(!bearer_matches(TOKEN, TOKEN));
         assert!(!bearer_matches(&format!("Bearer {}", &TOKEN[..31]), TOKEN));
         assert!(!bearer_matches("Bearer", TOKEN));
+    }
+
+    #[test]
+    fn the_answer_ends_even_if_the_socket_is_held_elsewhere() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // Stands for a copy of the socket held by a child process: it lives
+        // until the end of the test, so dropping `server` does not close it.
+        let held = server.try_clone().unwrap();
+        let (inbox, _messages) = std::sync::mpsc::channel::<Result<Inbound, String>>();
+        client
+            .write_all(b"GET /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        serve_connection(server, &gate(None), &inbox);
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert_eq!(status(&answer), "405", "{answer}");
+        drop(held);
     }
 }
