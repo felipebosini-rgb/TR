@@ -7,12 +7,14 @@
 use std::path::PathBuf;
 
 use civil_bim::{
-    AcoTipoBim, BarraBim, ElementoBim, ErroBim, MaterialConcreto, OpcoesIfc, ProjetoBim, VersaoIfc,
-    exportar_ifc_com_opcoes,
+    AcoTipoBim, BarraBim, ConjuntoIfc, ElementoBim, ErroBim, MaterialConcreto, OpcoesIfc,
+    ProjetoBim, VersaoIfc, exportar_ifc_com_opcoes, exportar_ifc_de_conjuntos,
 };
 
 const CARIMBO: i64 = 1_797_285_375;
 const OFFSET_UTM: [f64; 3] = [500_000.37, 7_500_000.9, 300.0];
+/// Origem UTM dos arquivos de conjuntos (650 000; 7 000 000), como no campo.
+const OFFSET_UTM_CONJUNTOS: [f64; 3] = [650_000.0, 7_000_000.0, 300.0];
 const LIMITE_COORDENADA: f64 = 100_000.0;
 
 /// Ponto deslocado de `o`.
@@ -297,5 +299,179 @@ fn arquivos_para_validacao_externa() -> Result<(), ErroBim> {
         !utm4.contains("EPSG:"),
         "utm IFC4 com EPSG sem informar código"
     );
+    Ok(())
+}
+
+/// Conjunto de `quantidade` barras de Ø10 mm, com um eixo por barra, para o arquivo de conjuntos.
+fn conjunto_de_validacao(
+    id_elemento_bim: &str,
+    posicao: &str,
+    chave: &str,
+    eixos: Vec<Vec<[f64; 3]>>,
+) -> ConjuntoIfc {
+    let quantidade = u32::try_from(eixos.len()).unwrap_or(1);
+    let comprimento_cm = eixos.first().map_or(0.0, |eixo| eixo_comprimento_cm(eixo));
+    ConjuntoIfc {
+        barra: BarraBim {
+            id_elemento_bim: id_elemento_bim.to_owned(),
+            posicao: posicao.to_owned(),
+            aco_tipo: AcoTipoBim::Ca50,
+            bitola_mm: 10.0,
+            quantidade,
+            comprimento_cm,
+            peso_kg: BarraBim::peso_teorico_kg(10.0, quantidade, comprimento_cm),
+            espacamento_cm: None,
+            eixos,
+        },
+        chave: chave.to_owned(),
+        formato: String::new(),
+        parametros_cm: Vec::new(),
+    }
+}
+
+/// Comprimento de um eixo (soma dos trechos da polilinha), em cm (só para os exemplos do arquivo).
+fn eixo_comprimento_cm(eixo: &[[f64; 3]]) -> f64 {
+    eixo.windows(2)
+        .filter_map(|par| match par {
+            [a, b] => {
+                let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                Some(100.0 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt())
+            }
+            _ => None,
+        })
+        .sum()
+}
+
+/// Eixo em L: dois trechos retos ligados por um arco em cordas (cinco cordas de 18°), deslocado
+/// `dy` em y. Os pontos saem em metros, como os demais eixos do arquivo.
+fn eixo_em_l(o: [f64; 3], dy: f64) -> Vec<[f64; 3]> {
+    let mut pontos = vec![p(o, 1.0, 1.5 + dy, 0.15), p(o, 2.0, 1.5 + dy, 0.15)];
+    for k in 1..=5 {
+        let angulo = (-90.0 + 18.0 * f64::from(k)).to_radians();
+        pontos.push(p(
+            o,
+            2.0 + 0.5 * angulo.cos(),
+            2.0 + dy + 0.5 * angulo.sin(),
+            0.15,
+        ));
+    }
+    pontos.push(p(o, 2.5, 3.0 + dy, 0.15));
+    pontos
+}
+
+#[test]
+fn arquivos_de_conjuntos_para_validacao_externa() -> Result<(), ErroBim> {
+    // Em subpasta própria: o teste acima apaga os .ifc da pasta raiz ao começar.
+    let pasta = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("ifc_validacao")
+        .join("conjuntos");
+    std::fs::create_dir_all(&pasta).map_err(|erro| ErroBim::ParametroInvalido {
+        mensagem: format!("criar {}: {erro}", pasta.display()),
+    })?;
+    if let Ok(existentes) = std::fs::read_dir(&pasta) {
+        for entrada in existentes.flatten() {
+            let caminho = entrada.path();
+            if caminho.extension().is_some_and(|ext| ext == "ifc") {
+                let _ = std::fs::remove_file(caminho);
+            }
+        }
+    }
+
+    let o = OFFSET_UTM_CONJUNTOS;
+    let misto = vec![
+        // Peça por nome (P1), sem formato.
+        conjunto_de_validacao(
+            "P1",
+            "N1",
+            "P1-1",
+            vec![vec![p(o, 0.2, 0.2, 0.2), p(o, 0.2, 0.2, 2.8)]],
+        ),
+        // Peça pela posição: eixo dentro da laje L1, com espaçamento.
+        conjunto_de_validacao(
+            "",
+            "N2",
+            "L1-1",
+            vec![vec![p(o, 1.0, 6.0, 3.075), p(o, 3.0, 6.0, 3.075)]],
+        ),
+        // Grupo por nome: «PL-3» e «pl-3» viram um só IfcElementAssembly.
+        conjunto_de_validacao(
+            "PL-3",
+            "N4",
+            "PL3-1",
+            vec![vec![p(o, 1.0, 9.0, 0.15), p(o, 3.0, 9.0, 0.15)]],
+        ),
+        conjunto_de_validacao(
+            "pl-3",
+            "N4",
+            "PL3-2",
+            vec![vec![p(o, 1.0, 9.2, 0.15), p(o, 3.0, 9.2, 0.15)]],
+        ),
+        // Solta: longe de todo elemento, no 1º pavimento.
+        conjunto_de_validacao(
+            "",
+            "N5",
+            "S-1",
+            vec![vec![p(o, 40.0, 0.0, 0.5), p(o, 41.0, 0.0, 0.5)]],
+        ),
+        // Grupo com acento («Pórtico-Ç»): um IfcElementAssembly com a barra.
+        conjunto_de_validacao(
+            "Pórtico-Ç",
+            "N7",
+            "G-1",
+            vec![vec![p(o, 1.0, 12.0, 0.15), p(o, 3.0, 12.0, 0.15)]],
+        ),
+        // Conjunto de 3 barras em L (arco em cordas), com formato e cotas.
+        {
+            let mut em_l = conjunto_de_validacao(
+                "",
+                "N6",
+                "L-1",
+                vec![eixo_em_l(o, 0.0), eixo_em_l(o, 0.03), eixo_em_l(o, 0.06)],
+            );
+            em_l.formato = "Formato do vergalhão 8".to_owned();
+            em_l.parametros_cm = vec![('a', 100), ('b', 50)];
+            em_l
+        },
+    ];
+    let solo = vec![
+        conjunto_de_validacao(
+            "",
+            "N1",
+            "A-1",
+            vec![vec![p(o, 1.0, 1.0, 0.1), p(o, 2.0, 1.0, 0.1)]],
+        ),
+        conjunto_de_validacao(
+            "",
+            "N2",
+            "A-2",
+            vec![vec![p(o, 1.0, 1.2, 0.1), p(o, 2.0, 1.2, 0.1)]],
+        ),
+    ];
+
+    for (versao, sufixo) in [(VersaoIfc::Ifc4, "ifc4"), (VersaoIfc::Ifc2x3, "ifc2x3")] {
+        let opcoes = OpcoesIfc::nova(versao);
+        let projeto = ProjetoBim {
+            nome: "Casa de Força UHE Teste".to_owned(),
+            autor: "Engenharia TRSul".to_owned(),
+            organizacao: "TRSul".to_owned(),
+            elementos: elementos(o),
+        };
+        let (texto, _) = exportar_ifc_de_conjuntos(&projeto, &misto, &opcoes)?;
+        gravar(&pasta.join(format!("misto_{sufixo}.ifc")), &texto)?;
+        assert!(texto.is_ascii(), "misto {versao}: byte fora de ASCII");
+        assert_eq!(
+            texto.matches("=IFCREINFORCINGBAR(").count(),
+            7,
+            "misto {versao}: uma barra por conjunto"
+        );
+
+        let projeto_so_armadura = ProjetoBim {
+            elementos: Vec::new(),
+            ..projeto
+        };
+        let (texto, _) = exportar_ifc_de_conjuntos(&projeto_so_armadura, &solo, &opcoes)?;
+        gravar(&pasta.join(format!("so_armadura_{sufixo}.ifc")), &texto)?;
+        assert!(texto.contains("'Armaduras'"), "só armadura {versao}");
+    }
     Ok(())
 }

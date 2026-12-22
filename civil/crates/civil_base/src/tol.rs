@@ -1,8 +1,8 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
 //! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], [`RELATIVA_TESTE`],
-//! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`] e [`FOLGA_BARICENTRICA`], que são
-//! adimensionais.
+//! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`], [`FOLGA_BARICENTRICA`] e
+//! [`EMPATE_FRACAO`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -105,6 +105,10 @@ pub const DIST_COLINEAR_CONCRETO_EM_QUANTA: f64 = 4.0;
 /// metros), abaixo da qual o último ponto de uma polilinha de perfil repete o primeiro e sai
 /// (`aco_lista::ifc::concreto`, B5). 1e-9: uma parte em um bilhão da unidade do arquivo.
 pub const PONTO_REPETIDO_PERFIL_IFC: f64 = 1e-9;
+/// Empate entre frações adimensionais (0 a 1) de comprimento de conjunto dentro de peças: duas
+/// frações a até isto contam como iguais, e então vence a peça de menor volume
+/// (`civil_bim::vinculo`).
+pub const EMPATE_FRACAO: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -300,6 +304,7 @@ mod testes {
             4.0_f64.to_bits()
         );
         assert_eq!(PONTO_REPETIDO_PERFIL_IFC.to_bits(), 1e-9_f64.to_bits());
+        assert_eq!(EMPATE_FRACAO.to_bits(), 1e-9_f64.to_bits());
     }
 
     #[test]

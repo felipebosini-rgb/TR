@@ -4,6 +4,11 @@
 //! perto de uma origem local `O`: o piso inteiro abaixo do menor X e do menor Y de todos os
 //! pontos (malhas e eixos das barras). O deslocamento `O` vai para o `IfcMapConversion` (IFC4)
 //! ou para os Psets de georreferência do `IfcSite` (IFC2X3).
+//!
+//! Dois caminhos de armadura: [`exportar_ifc_com_opcoes`] (uma barra por N, vinculada pelo
+//! hospedeiro do próprio `BarraBim`) e [`exportar_ifc_de_conjuntos`] (um `IFCREINFORCINGBAR` por
+//! conjunto, em `ifc/conjuntos.rs`). As partes comuns (cabeçalho, pavimentos, elementos e
+//! contenção) são as mesmas funções dos dois.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
@@ -18,6 +23,10 @@ use crate::elementos::{ElementoBim, QuantitativoElemento};
 use crate::geometria::{MalhaBim, gerar_malha};
 use crate::guid;
 use crate::step::{Header, Id, StepWriter, Value, reals};
+
+mod conjuntos;
+
+pub use conjuntos::{ConjuntoIfc, ResumoVinculo, exportar_ifc_de_conjuntos};
 
 /// Versão do esquema IFC de saída.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,12 +110,7 @@ pub fn exportar_ifc_com_opcoes(
     barras: &[BarraBim],
     opcoes: &OpcoesIfc,
 ) -> Result<String, ErroBim> {
-    let versao = opcoes.versao;
-    if projeto.nome.trim().is_empty() {
-        return Err(ErroBim::ParametroInvalido {
-            mensagem: "nome do projeto BIM não pode ser vazio".to_owned(),
-        });
-    }
+    validar_nome(projeto)?;
     if projeto.elementos.is_empty() {
         return Err(ErroBim::ProjetoVazio);
     }
@@ -115,6 +119,282 @@ pub fn exportar_ifc_com_opcoes(
         barra.validar()?;
     }
 
+    let (dados, pavimentos) = preparar_elementos(projeto)?;
+    let (ox, oy) = origem_local(&dados, barras);
+    let cx = Contexto::new(projeto, opcoes, &epsg, (ox, oy));
+    let nome = cx.nome;
+
+    let mut step = StepWriter::new();
+    let base = escrever_base(&mut step, &cx);
+    let storeys = escrever_pavimentos(&mut step, &base, nome, &pavimentos);
+
+    let resumo_arm = resumir_projeto_com_armaduras(projeto, barras)?;
+    let taxa_por_id: BTreeMap<&str, f64> = resumo_arm
+        .por_elemento
+        .iter()
+        .map(|r| (r.id_elemento_bim.as_str(), r.taxa_aco_kg_m3))
+        .collect();
+
+    let mut elementos = escrever_elementos(&mut step, &base, nome, &dados, &storeys)?;
+
+    // Armaduras (IFCREINFORCINGBAR + IFCRELAGGREGATES + Pset_TRSulArmadura)
+    if !barras.is_empty()
+        && let Some(primeiro_pav) = pavimentos.first()
+        && let Some(&(_, loc_storey_padrao)) = storeys.por_nome.get(primeiro_pav)
+    {
+        // Barras com hospedeiro: chave = id do elemento -> (entidade do hospedeiro, barras)
+        let mut hospedeiros: BTreeMap<String, (Id, Vec<Id>)> = BTreeMap::new();
+        // Contagem de barras com a mesma descrição, para GUID distinto e estável
+        let mut ocorrencias: BTreeMap<(String, String, String, u32, String), usize> =
+            BTreeMap::new();
+        for barra in barras {
+            let id_ref = barra.id_elemento_bim.trim();
+            let (host_ent, loc_host, taxa_host, chave_host) = if !id_ref.is_empty()
+                && let Some(&(el_ent, el_loc)) = elementos.ent_por_id.get(id_ref)
+            {
+                let taxa = taxa_por_id
+                    .get(id_ref)
+                    .copied()
+                    .unwrap_or(resumo_arm.taxa_media_kg_m3);
+                (Some(el_ent), el_loc, taxa, id_ref.to_owned())
+            } else {
+                (
+                    None,
+                    loc_storey_padrao,
+                    resumo_arm.taxa_media_kg_m3,
+                    String::new(),
+                )
+            };
+
+            let bitola_s = barra.bitola_mm.to_string();
+            let qtd_s = barra.quantidade.to_string();
+            let comp_s = barra.comprimento_cm.to_string();
+            let chave_ocorrencia = (
+                chave_host.clone(),
+                barra.posicao.clone(),
+                bitola_s.clone(),
+                barra.quantidade,
+                comp_s.clone(),
+            );
+            let contador = ocorrencias.entry(chave_ocorrencia).or_insert(0);
+            let ocorrencia_s = contador.to_string();
+            *contador += 1;
+            let chave_barra = [
+                nome,
+                chave_host.as_str(),
+                barra.posicao.as_str(),
+                bitola_s.as_str(),
+                qtd_s.as_str(),
+                comp_s.as_str(),
+                ocorrencia_s.as_str(),
+            ];
+
+            let (loc_bar, prod_bar) = emitir_forma_barra(
+                &mut step,
+                barra,
+                (ox, oy),
+                (base.ctx_3d, loc_host, base.eixo_mundo),
+                base.versao,
+            );
+
+            let desc = if let Some(esp) = barra.espacamento_cm {
+                format!("Armadura {} c/{} cm", barra.posicao, esp)
+            } else {
+                format!("Armadura {}", barra.posicao)
+            };
+            let bar_id = escrever_entidade_barra(
+                &mut step,
+                &base,
+                barra,
+                EntidadeBarra {
+                    guid: gerar_guid("armadura", &chave_barra),
+                    desc,
+                    tag: barra.posicao.as_str(),
+                    formas: (loc_bar, prod_bar),
+                },
+            );
+
+            let p_pos = step.add(
+                "IFCPROPERTYSINGLEVALUE",
+                args![
+                    "Posicao",
+                    Value::Null,
+                    Value::Typed("IFCLABEL", Box::new(Value::from(barra.posicao.as_str()))),
+                    Value::Null
+                ],
+            );
+            let p_qtd = step.add(
+                "IFCPROPERTYSINGLEVALUE",
+                args![
+                    "Quantidade",
+                    Value::Null,
+                    Value::Typed(
+                        "IFCINTEGER",
+                        Box::new(Value::Int(i64::from(barra.quantidade)))
+                    ),
+                    Value::Null
+                ],
+            );
+            let p_peso = propriedade(
+                &mut step,
+                "PesoTotal_kg",
+                real_tipado("IFCREAL", barra.peso_kg),
+            );
+            let p_taxa = propriedade(
+                &mut step,
+                "TaxaAco_kg_m3",
+                real_tipado("IFCREAL", taxa_host),
+            );
+            let p_volume = propriedade(
+                &mut step,
+                "VolumeAco_m3",
+                real_tipado("IFCREAL", volume_aco_m3(barra)),
+            );
+            let pset_arm = step.add(
+                "IFCPROPERTYSET",
+                args![
+                    gerar_guid("pset-armadura", &chave_barra),
+                    base.owner,
+                    "Pset_TRSulArmadura",
+                    Value::Null,
+                    vec![p_pos, p_qtd, p_peso, p_taxa, p_volume]
+                ],
+            );
+            step.add(
+                "IFCRELDEFINESBYPROPERTIES",
+                args![
+                    gerar_guid("relprop-armadura", &chave_barra),
+                    base.owner,
+                    Value::Null,
+                    Value::Null,
+                    vec![bar_id],
+                    pset_arm
+                ],
+            );
+
+            match host_ent {
+                Some(ent) => {
+                    let entrada = hospedeiros
+                        .entry(chave_host)
+                        .or_insert_with(|| (ent, Vec::new()));
+                    entrada.1.push(bar_id);
+                }
+                // Sem hospedeiro: fica no pavimento inicial, na relação espacial (nunca agregada)
+                None => {
+                    if let Some(primeiro) = pavimentos.first() {
+                        elementos
+                            .por_pavimento
+                            .entry(primeiro.clone())
+                            .or_default()
+                            .push(bar_id);
+                    }
+                }
+            }
+        }
+
+        for (chave_host, (host_ent, bar_ids)) in hospedeiros {
+            step.add(
+                "IFCRELAGGREGATES",
+                args![
+                    gerar_guid("relagg-armadura", &[nome, chave_host.as_str()]),
+                    base.owner,
+                    Value::Null,
+                    Value::Null,
+                    host_ent,
+                    bar_ids
+                ],
+            );
+        }
+    }
+
+    escrever_contencao(&mut step, &base, nome, elementos.por_pavimento, &storeys)?;
+    Ok(step.finish(&cabecalho_arquivo(&cx)))
+}
+
+/// Nome do projeto não pode ser vazio (regra comum aos dois caminhos de exportação).
+fn validar_nome(projeto: &ProjetoBim) -> Result<(), ErroBim> {
+    if projeto.nome.trim().is_empty() {
+        return Err(ErroBim::ParametroInvalido {
+            mensagem: "nome do projeto BIM não pode ser vazio".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Dados de cabeçalho e de georreferência do arquivo, comuns aos dois caminhos de exportação.
+struct Contexto<'a> {
+    nome: &'a str,
+    autor: &'a str,
+    org: &'a str,
+    carimbo: i64,
+    epsg: &'a str,
+    versao: VersaoIfc,
+    /// Origem local `O` (piso do menor X e do menor Y).
+    origem: (f64, f64),
+}
+
+impl<'a> Contexto<'a> {
+    fn new(projeto: &'a ProjetoBim, opcoes: &OpcoesIfc, epsg: &'a str, origem: (f64, f64)) -> Self {
+        let autor = if projeto.autor.trim().is_empty() {
+            "TRSul Civil"
+        } else {
+            projeto.autor.as_str()
+        };
+        let org = if projeto.organizacao.trim().is_empty() {
+            "TRSul"
+        } else {
+            projeto.organizacao.as_str()
+        };
+        Self {
+            nome: projeto.nome.as_str(),
+            autor,
+            org,
+            carimbo: opcoes.carimbo_unix,
+            epsg,
+            versao: opcoes.versao,
+            origem,
+        }
+    }
+}
+
+/// Entidades comuns a todo arquivo: autoria, contexto geométrico, placements de mundo e
+/// do edifício (usado pelos pavimentos).
+struct Base {
+    owner: Id,
+    ctx_3d: Id,
+    eixo_mundo: Id,
+    loc_building: Id,
+    ifc_building: Id,
+    versao: VersaoIfc,
+    /// Origem local `O` das coordenadas gravadas.
+    origem: (f64, f64),
+}
+
+/// Elemento preparado: referência, quantitativo e malha fechada.
+type DadosElementos<'a> = Vec<(&'a ElementoBim, QuantitativoElemento, MalhaBim)>;
+
+/// Pavimentos escritos: entidade e placement por nome.
+struct Pavimentos {
+    por_nome: BTreeMap<String, (Id, Id)>,
+}
+
+/// Elementos escritos: entidade e placement por id, e as entidades de cada pavimento.
+struct Elementos {
+    ent_por_id: BTreeMap<String, (Id, Id)>,
+    por_pavimento: BTreeMap<String, Vec<Id>>,
+}
+
+/// Campos próprios de uma `IFCREINFORCINGBAR` (o resto vem da barra).
+struct EntidadeBarra<'a> {
+    guid: String,
+    desc: String,
+    tag: &'a str,
+    formas: (Id, Option<Id>),
+}
+
+/// Valida e prepara os elementos: ids únicos, quantitativo e malha de cada um, e os nomes dos
+/// pavimentos na ordem em que aparecem.
+fn preparar_elementos(projeto: &ProjetoBim) -> Result<(DadosElementos<'_>, Vec<String>), ErroBim> {
     let mut ids_vistos = BTreeSet::new();
     let mut dados_elementos: Vec<(&ElementoBim, QuantitativoElemento, MalhaBim)> =
         Vec::with_capacity(projeto.elementos.len());
@@ -134,22 +414,19 @@ pub fn exportar_ifc_com_opcoes(
         }
         dados_elementos.push((el, q, malha));
     }
+    Ok((dados_elementos, pavimentos))
+}
 
-    let (ox, oy) = origem_local(&dados_elementos, barras);
-    let nome = projeto.nome.as_str();
-    let autor = if projeto.autor.trim().is_empty() {
-        "TRSul Civil"
-    } else {
-        projeto.autor.as_str()
-    };
-    let org = if projeto.organizacao.trim().is_empty() {
-        "TRSul"
-    } else {
-        projeto.organizacao.as_str()
-    };
-    let carimbo = opcoes.carimbo_unix;
-
-    let mut step = StepWriter::new();
+/// Cabeçalho STEP: autoria, unidades, contexto geométrico e o `IfcProject` com o `IfcSite`
+/// e o `IfcBuilding` (e a georreferência de cada esquema).
+fn escrever_base(step: &mut StepWriter, cx: &Contexto<'_>) -> Base {
+    let nome = cx.nome;
+    let autor = cx.autor;
+    let org = cx.org;
+    let carimbo = cx.carimbo;
+    let (ox, oy) = cx.origem;
+    let versao = cx.versao;
+    let epsg = cx.epsg;
 
     // Cabeçalho de autoria, unidades e contexto geométrico
     let pessoa = step.add(
@@ -349,7 +626,7 @@ pub fn exportar_ifc_com_opcoes(
             let crs = step.add(
                 "IFCPROJECTEDCRS",
                 args![
-                    epsg.as_str(),
+                    epsg,
                     Value::Null,
                     Value::Null,
                     Value::Null,
@@ -365,21 +642,21 @@ pub fn exportar_ifc_com_opcoes(
         }
         VersaoIfc::Ifc2x3 => {
             let crs_props = vec![propriedade(
-                &mut step,
+                step,
                 "Name",
-                Value::Typed("IFCLABEL", Box::new(Value::from(epsg.as_str()))),
+                Value::Typed("IFCLABEL", Box::new(Value::from(epsg))),
             )];
             let mapa_props = vec![
-                propriedade(&mut step, "Eastings", real_tipado("IFCLENGTHMEASURE", ox)),
-                propriedade(&mut step, "Northings", real_tipado("IFCLENGTHMEASURE", oy)),
+                propriedade(step, "Eastings", real_tipado("IFCLENGTHMEASURE", ox)),
+                propriedade(step, "Northings", real_tipado("IFCLENGTHMEASURE", oy)),
                 propriedade(
-                    &mut step,
+                    step,
                     "OrthogonalHeight",
                     real_tipado("IFCLENGTHMEASURE", 0.0),
                 ),
-                propriedade(&mut step, "XAxisAbscissa", real_tipado("IFCREAL", 1.0)),
-                propriedade(&mut step, "XAxisOrdinate", real_tipado("IFCREAL", 0.0)),
-                propriedade(&mut step, "Scale", real_tipado("IFCREAL", 1.0)),
+                propriedade(step, "XAxisAbscissa", real_tipado("IFCREAL", 1.0)),
+                propriedade(step, "XAxisOrdinate", real_tipado("IFCREAL", 0.0)),
+                propriedade(step, "Scale", real_tipado("IFCREAL", 1.0)),
             ];
             for (nome_pset, props) in [
                 ("ePSet_ProjectedCRS", crs_props),
@@ -410,16 +687,36 @@ pub fn exportar_ifc_com_opcoes(
         }
     }
 
-    // Pavimentos
-    let mut storey_por_nome: BTreeMap<String, (Id, Id)> = BTreeMap::new();
-    let mut storey_ids: Vec<Id> = Vec::with_capacity(pavimentos.len());
-    for pav in &pavimentos {
-        let loc_storey = step.add("IFCLOCALPLACEMENT", args![loc_building, eixo_mundo]);
+    Base {
+        owner,
+        ctx_3d,
+        eixo_mundo,
+        loc_building,
+        ifc_building,
+        versao,
+        origem: cx.origem,
+    }
+}
+
+/// Pavimentos (`IFCBUILDINGSTOREY`) na ordem dada, agregados ao edifício.
+fn escrever_pavimentos(
+    step: &mut StepWriter,
+    base: &Base,
+    nome: &str,
+    pavimentos: &[String],
+) -> Pavimentos {
+    let mut por_nome: BTreeMap<String, (Id, Id)> = BTreeMap::new();
+    let mut ids: Vec<Id> = Vec::with_capacity(pavimentos.len());
+    for pav in pavimentos {
+        let loc_storey = step.add(
+            "IFCLOCALPLACEMENT",
+            args![base.loc_building, base.eixo_mundo],
+        );
         let ifc_storey = step.add(
             "IFCBUILDINGSTOREY",
             args![
                 gerar_guid("pavimento", &[nome, pav.as_str()]),
-                owner,
+                base.owner,
                 pav.as_str(),
                 Value::Null,
                 Value::Null,
@@ -430,33 +727,36 @@ pub fn exportar_ifc_com_opcoes(
                 0.0
             ],
         );
-        storey_por_nome.insert(pav.clone(), (ifc_storey, loc_storey));
-        storey_ids.push(ifc_storey);
+        por_nome.insert(pav.clone(), (ifc_storey, loc_storey));
+        ids.push(ifc_storey);
     }
     step.add(
         "IFCRELAGGREGATES",
         args![
             gerar_guid("rel-pavimentos", &[nome]),
-            owner,
+            base.owner,
             Value::Null,
             Value::Null,
-            ifc_building,
-            storey_ids
+            base.ifc_building,
+            ids.clone()
         ],
     );
+    Pavimentos { por_nome }
+}
 
-    let resumo_arm = resumir_projeto_com_armaduras(projeto, barras)?;
-    let taxa_por_id: BTreeMap<&str, f64> = resumo_arm
-        .por_elemento
-        .iter()
-        .map(|r| (r.id_elemento_bim.as_str(), r.taxa_aco_kg_m3))
-        .collect();
-
-    // Elementos, geometria BREP e Pset_TRSulQuantitativos
+/// Elementos de concreto: pontos, faces, `IFCFACETEDBREP` e `Pset_TRSulQuantitativos`.
+fn escrever_elementos(
+    step: &mut StepWriter,
+    base: &Base,
+    nome: &str,
+    dados: &[(&ElementoBim, QuantitativoElemento, MalhaBim)],
+    pavimentos: &Pavimentos,
+) -> Result<Elementos, ErroBim> {
+    let (ox, oy) = base.origem;
     let mut elementos_por_pavimento: BTreeMap<String, Vec<Id>> = BTreeMap::new();
     let mut ent_por_id_el: BTreeMap<String, (Id, Id)> = BTreeMap::new();
-    for (el, q, malha) in &dados_elementos {
-        let Some(&(_, loc_storey)) = storey_por_nome.get(&q.pavimento) else {
+    for (el, q, malha) in dados {
+        let Some(&(_, loc_storey)) = pavimentos.por_nome.get(&q.pavimento) else {
             return Err(ErroBim::ParametroInvalido {
                 mensagem: format!("pavimento não registrado: {}", q.pavimento),
             });
@@ -487,20 +787,20 @@ pub fn exportar_ifc_com_opcoes(
         let brep = step.add("IFCFACETEDBREP", args![shell]);
         let shape_rep = step.add(
             "IFCSHAPEREPRESENTATION",
-            args![ctx_3d, "Body", "Brep", vec![brep]],
+            args![base.ctx_3d, "Body", "Brep", vec![brep]],
         );
         let prod_shape = step.add(
             "IFCPRODUCTDEFINITIONSHAPE",
             args![Value::Null, Value::Null, vec![shape_rep]],
         );
-        let loc_el = step.add("IFCLOCALPLACEMENT", args![loc_storey, eixo_mundo]);
+        let loc_el = step.add("IFCLOCALPLACEMENT", args![loc_storey, base.eixo_mundo]);
 
         let tipo_rotulo = q.tipo.rotulo();
-        let nome_entidade = nome_entidade_ifc(el, versao);
+        let nome_entidade = nome_entidade_ifc(el, base.versao);
         let guid_el = gerar_guid("elemento", &[nome, el.id()]);
         let mut atributos: Vec<Value> = vec![
             guid_el.into(),
-            owner.into(),
+            base.owner.into(),
             el.id().into(),
             tipo_rotulo.into(),
             tipo_rotulo.into(),
@@ -508,29 +808,25 @@ pub fn exportar_ifc_com_opcoes(
             prod_shape.into(),
             el.id().into(),
         ];
-        if let Some(final_attr) = atributo_final(el, versao) {
+        if let Some(final_attr) = atributo_final(el, base.versao) {
             atributos.push(final_attr);
         }
         let ent_id = step.add(nome_entidade, atributos);
 
         // PropertySet Pset_TRSulQuantitativos
         let p_vol = propriedade(
-            &mut step,
+            step,
             "VolumeConcreto_m3",
             real_tipado("IFCREAL", q.volume_m3),
         );
         let p_area = propriedade(
-            &mut step,
+            step,
             "AreaForma_m2",
             real_tipado("IFCREAL", q.area_forma_m2),
         );
-        let p_peso = propriedade(
-            &mut step,
-            "PesoProprio_kN",
-            real_tipado("IFCREAL", q.peso_kn),
-        );
+        let p_peso = propriedade(step, "PesoProprio_kN", real_tipado("IFCREAL", q.peso_kn));
         let p_fck = propriedade(
-            &mut step,
+            step,
             "Fck_MPa",
             real_tipado("IFCREAL", el.material().fck_mpa),
         );
@@ -538,7 +834,7 @@ pub fn exportar_ifc_com_opcoes(
             "IFCPROPERTYSET",
             args![
                 gerar_guid("pset-quantitativos", &[nome, el.id()]),
-                owner,
+                base.owner,
                 "Pset_TRSulQuantitativos",
                 Value::Null,
                 vec![p_vol, p_area, p_peso, p_fck]
@@ -548,7 +844,7 @@ pub fn exportar_ifc_com_opcoes(
             "IFCRELDEFINESBYPROPERTIES",
             args![
                 gerar_guid("relprop-quantitativos", &[nome, el.id()]),
-                owner,
+                base.owner,
                 Value::Null,
                 Value::Null,
                 vec![ent_id],
@@ -562,196 +858,60 @@ pub fn exportar_ifc_com_opcoes(
             .or_default()
             .push(ent_id);
     }
+    Ok(Elementos {
+        ent_por_id: ent_por_id_el,
+        por_pavimento: elementos_por_pavimento,
+    })
+}
 
-    // Armaduras (IFCREINFORCINGBAR + IFCRELAGGREGATES + Pset_TRSulArmadura)
-    if !barras.is_empty()
-        && let Some(primeiro_pav) = pavimentos.first()
-        && let Some(&(_, loc_storey_padrao)) = storey_por_nome.get(primeiro_pav)
-    {
-        // Barras com hospedeiro: chave = id do elemento -> (entidade do hospedeiro, barras)
-        let mut hospedeiros: BTreeMap<String, (Id, Vec<Id>)> = BTreeMap::new();
-        // Contagem de barras com a mesma descrição, para GUID distinto e estável
-        let mut ocorrencias: BTreeMap<(String, String, String, u32, String), usize> =
-            BTreeMap::new();
-        for barra in barras {
-            let diam_m = barra.bitola_mm / 1000.0;
-            let comp_m = barra.comprimento_cm / 100.0;
-            let area_m2 = 0.25 * PI * diam_m * diam_m;
+/// `IFCREINFORCINGBAR` de uma barra, com a forma e os atributos comuns (nome = posição, aço,
+/// diâmetro, área de seção no IFC2X3, comprimento). Devolve o id.
+fn escrever_entidade_barra(
+    step: &mut StepWriter,
+    base: &Base,
+    barra: &BarraBim,
+    entidade: EntidadeBarra<'_>,
+) -> Id {
+    let diam_m = barra.bitola_mm / 1000.0;
+    let comp_m = barra.comprimento_cm / 100.0;
+    let area_m2 = 0.25 * PI * diam_m * diam_m;
+    // CrossSectionArea é obrigatória no IFC2X3 e opcional (fica `$`) no IFC4
+    let area_attr = match base.versao {
+        VersaoIfc::Ifc2x3 => Value::Real(area_m2),
+        VersaoIfc::Ifc4 => Value::Null,
+    };
+    let (loc_bar, prod_bar) = entidade.formas;
+    step.add(
+        "IFCREINFORCINGBAR",
+        args![
+            entidade.guid,
+            base.owner,
+            barra.posicao.as_str(),
+            entidade.desc,
+            barra.aco_tipo.as_str(),
+            loc_bar,
+            prod_bar,
+            entidade.tag,
+            barra.aco_tipo.as_str(),
+            diam_m,
+            area_attr,
+            comp_m,
+            Value::Enum("NOTDEFINED"),
+            Value::Null
+        ],
+    )
+}
 
-            let id_ref = barra.id_elemento_bim.trim();
-            let (host_ent, loc_host, taxa_host, chave_host) = if !id_ref.is_empty()
-                && let Some(&(el_ent, el_loc)) = ent_por_id_el.get(id_ref)
-            {
-                let taxa = taxa_por_id
-                    .get(id_ref)
-                    .copied()
-                    .unwrap_or(resumo_arm.taxa_media_kg_m3);
-                (Some(el_ent), el_loc, taxa, id_ref.to_owned())
-            } else {
-                (
-                    None,
-                    loc_storey_padrao,
-                    resumo_arm.taxa_media_kg_m3,
-                    String::new(),
-                )
-            };
-
-            let bitola_s = barra.bitola_mm.to_string();
-            let qtd_s = barra.quantidade.to_string();
-            let comp_s = barra.comprimento_cm.to_string();
-            let chave_ocorrencia = (
-                chave_host.clone(),
-                barra.posicao.clone(),
-                bitola_s.clone(),
-                barra.quantidade,
-                comp_s.clone(),
-            );
-            let contador = ocorrencias.entry(chave_ocorrencia).or_insert(0);
-            let ocorrencia_s = contador.to_string();
-            *contador += 1;
-            let chave_barra = [
-                nome,
-                chave_host.as_str(),
-                barra.posicao.as_str(),
-                bitola_s.as_str(),
-                qtd_s.as_str(),
-                comp_s.as_str(),
-                ocorrencia_s.as_str(),
-            ];
-
-            let (loc_bar, prod_bar) = emitir_forma_barra(
-                &mut step,
-                barra,
-                (ox, oy),
-                (ctx_3d, loc_host, eixo_mundo),
-                versao,
-            );
-
-            let desc = if let Some(esp) = barra.espacamento_cm {
-                format!("Armadura {} c/{} cm", barra.posicao, esp)
-            } else {
-                format!("Armadura {}", barra.posicao)
-            };
-            // CrossSectionArea é obrigatória no IFC2X3 e opcional (fica `$`) no IFC4
-            let area_attr = match versao {
-                VersaoIfc::Ifc2x3 => Value::Real(area_m2),
-                VersaoIfc::Ifc4 => Value::Null,
-            };
-            let bar_id = step.add(
-                "IFCREINFORCINGBAR",
-                args![
-                    gerar_guid("armadura", &chave_barra),
-                    owner,
-                    barra.posicao.as_str(),
-                    desc,
-                    barra.aco_tipo.as_str(),
-                    loc_bar,
-                    prod_bar,
-                    barra.posicao.as_str(),
-                    barra.aco_tipo.as_str(),
-                    diam_m,
-                    area_attr,
-                    comp_m,
-                    Value::Enum("NOTDEFINED"),
-                    Value::Null
-                ],
-            );
-
-            let p_pos = step.add(
-                "IFCPROPERTYSINGLEVALUE",
-                args![
-                    "Posicao",
-                    Value::Null,
-                    Value::Typed("IFCLABEL", Box::new(Value::from(barra.posicao.as_str()))),
-                    Value::Null
-                ],
-            );
-            let p_qtd = step.add(
-                "IFCPROPERTYSINGLEVALUE",
-                args![
-                    "Quantidade",
-                    Value::Null,
-                    Value::Typed(
-                        "IFCINTEGER",
-                        Box::new(Value::Int(i64::from(barra.quantidade)))
-                    ),
-                    Value::Null
-                ],
-            );
-            let p_peso = propriedade(
-                &mut step,
-                "PesoTotal_kg",
-                real_tipado("IFCREAL", barra.peso_kg),
-            );
-            let p_taxa = propriedade(
-                &mut step,
-                "TaxaAco_kg_m3",
-                real_tipado("IFCREAL", taxa_host),
-            );
-            let p_volume = propriedade(
-                &mut step,
-                "VolumeAco_m3",
-                real_tipado("IFCREAL", volume_aco_m3(barra)),
-            );
-            let pset_arm = step.add(
-                "IFCPROPERTYSET",
-                args![
-                    gerar_guid("pset-armadura", &chave_barra),
-                    owner,
-                    "Pset_TRSulArmadura",
-                    Value::Null,
-                    vec![p_pos, p_qtd, p_peso, p_taxa, p_volume]
-                ],
-            );
-            step.add(
-                "IFCRELDEFINESBYPROPERTIES",
-                args![
-                    gerar_guid("relprop-armadura", &chave_barra),
-                    owner,
-                    Value::Null,
-                    Value::Null,
-                    vec![bar_id],
-                    pset_arm
-                ],
-            );
-
-            match host_ent {
-                Some(ent) => {
-                    let entrada = hospedeiros
-                        .entry(chave_host)
-                        .or_insert_with(|| (ent, Vec::new()));
-                    entrada.1.push(bar_id);
-                }
-                // Sem hospedeiro: fica no pavimento inicial, na relação espacial (nunca agregada)
-                None => {
-                    if let Some(primeiro) = pavimentos.first() {
-                        elementos_por_pavimento
-                            .entry(primeiro.clone())
-                            .or_default()
-                            .push(bar_id);
-                    }
-                }
-            }
-        }
-
-        for (chave_host, (host_ent, bar_ids)) in hospedeiros {
-            step.add(
-                "IFCRELAGGREGATES",
-                args![
-                    gerar_guid("relagg-armadura", &[nome, chave_host.as_str()]),
-                    owner,
-                    Value::Null,
-                    Value::Null,
-                    host_ent,
-                    bar_ids
-                ],
-            );
-        }
-    }
-
-    // Relação espacial de cada pavimento: elementos e barras sem hospedeiro
-    for (pavimento, els) in elementos_por_pavimento {
-        let Some(&(ifc_storey, _)) = storey_por_nome.get(&pavimento) else {
+/// Relação espacial de cada pavimento: elementos e barras sem hospedeiro.
+fn escrever_contencao(
+    step: &mut StepWriter,
+    base: &Base,
+    nome: &str,
+    por_pavimento: BTreeMap<String, Vec<Id>>,
+    pavimentos: &Pavimentos,
+) -> Result<(), ErroBim> {
+    for (pavimento, els) in por_pavimento {
+        let Some(&(ifc_storey, _)) = pavimentos.por_nome.get(&pavimento) else {
             return Err(ErroBim::ParametroInvalido {
                 mensagem: format!("pavimento não registrado: {pavimento}"),
             });
@@ -760,7 +920,7 @@ pub fn exportar_ifc_com_opcoes(
             "IFCRELCONTAINEDINSPATIALSTRUCTURE",
             args![
                 gerar_guid("contencao-pavimento", &[nome, pavimento.as_str()]),
-                owner,
+                base.owner,
                 Value::Null,
                 Value::Null,
                 els,
@@ -768,23 +928,26 @@ pub fn exportar_ifc_com_opcoes(
             ],
         );
     }
+    Ok(())
+}
 
-    let view = match versao {
+/// Cabeçalho STEP do arquivo (`FILE_DESCRIPTION`, `FILE_NAME`, `FILE_SCHEMA`).
+fn cabecalho_arquivo(cx: &Contexto<'_>) -> Header {
+    let view = match cx.versao {
         VersaoIfc::Ifc4 => "ViewDefinition [ReferenceView_V1.2]",
         VersaoIfc::Ifc2x3 => "ViewDefinition [CoordinationView_V2.0]",
     };
-    let header = Header {
+    Header {
         description: vec![view.to_owned()],
-        name: format!("{nome}.ifc"),
-        time_stamp: data_iso_de_carimbo(carimbo),
-        author: vec![autor.to_owned()],
-        organization: vec![org.to_owned()],
+        name: format!("{}.ifc", cx.nome),
+        time_stamp: data_iso_de_carimbo(cx.carimbo),
+        author: vec![cx.autor.to_owned()],
+        organization: vec![cx.org.to_owned()],
         preprocessor_version: "TRSul Civil BIM".to_owned(),
         originating_system: "TRSul Civil".to_owned(),
         authorization: String::new(),
-        schema: versao.schema().to_owned(),
-    };
-    Ok(step.finish(&header))
+        schema: cx.versao.schema().to_owned(),
+    }
 }
 
 /// Emite a forma de uma barra e devolve `(placement, representação)`.
@@ -856,14 +1019,24 @@ fn origem_local(
     dados: &[(&ElementoBim, QuantitativoElemento, MalhaBim)],
     barras: &[BarraBim],
 ) -> (f64, f64) {
+    origem_de_pontos(
+        dados,
+        barras
+            .iter()
+            .flat_map(|b| b.eixos.iter().flatten().copied()),
+    )
+}
+
+/// Origem local sobre os vértices das malhas e mais os `pontos` dados (eixos dos conjuntos).
+fn origem_de_pontos(
+    dados: &[(&ElementoBim, QuantitativoElemento, MalhaBim)],
+    pontos: impl Iterator<Item = [f64; 3]>,
+) -> (f64, f64) {
     let vertices = dados
         .iter()
         .flat_map(|(_, _, malha)| malha.vertices.iter().copied());
-    let eixos = barras
-        .iter()
-        .flat_map(|b| b.eixos.iter().flatten().copied());
     let (min_x, min_y) = vertices
-        .chain(eixos)
+        .chain(pontos)
         .fold((f64::INFINITY, f64::INFINITY), |(ax, ay), [x, y, _]| {
             (ax.min(x), ay.min(y))
         });

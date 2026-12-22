@@ -6,7 +6,7 @@ use std::f64::consts::{PI, TAU};
 use aco_catalogo::{Aco, Bitola, excede_comprimento_padrao};
 use civil_base::tol;
 
-use crate::{ErroLista, ListaDeFerros, PosicaoLista, normalizar_formato};
+use crate::{ErroLista, ListaDeFerros, PosicaoLista, decodificar_literal_step, normalizar_formato};
 pub(crate) mod concreto;
 
 /// Chave do grupo de posição: aço, bitola, formato e comprimento. As cotas não entram na chave
@@ -216,7 +216,7 @@ fn quantidade_do_pset_armadura(
             continue;
         }
         let pa = split_args(pargs);
-        if pa.get(2).map(|nome| nome.trim_matches('\'')) != Some("Pset_TRSulArmadura") {
+        if pa.get(2).map(|nome| normalizar_formato(nome)).as_deref() != Some("Pset_TRSulArmadura") {
             continue;
         }
         let Some(props_str) = pa.get(4) else {
@@ -230,7 +230,7 @@ fn quantidade_do_pset_armadura(
                 continue;
             }
             let pra = split_args(prargs);
-            if pra.first().map(|nome| nome.trim_matches('\'')) != Some("Quantidade") {
+            if pra.first().map(|nome| normalizar_formato(nome)).as_deref() != Some("Quantidade") {
                 continue;
             }
             let valor = pra.get(2).copied().unwrap_or("");
@@ -244,11 +244,218 @@ fn quantidade_do_pset_armadura(
     None
 }
 
+/// Se a barra tem um `Pset_TRSulArmadura` (com qualquer propriedade). Barra sem ele não tem N
+/// gravado por definição; barra com ele e sem N legível é motivo de aviso (m1).
+fn tem_pset_trsul(entities: &HashMap<u64, (String, String)>, psets_da_barra: &[u64]) -> bool {
+    psets_da_barra.iter().any(|pid| {
+        entities.get(pid).is_some_and(|(ptyp, pargs)| {
+            ptyp == "IFCPROPERTYSET"
+                && split_args(pargs)
+                    .get(2)
+                    .map(|nome| normalizar_formato(nome))
+                    .as_deref()
+                    == Some("Pset_TRSulArmadura")
+        })
+    })
+}
+
+/// Um `IFCREINFORCINGBAR` lido: chave de aço/bitola/formato/comprimento, quantidade, eixos e o N
+/// gravado em `Pset_TRSulArmadura.Posicao` (`None` se não há ou não é legível).
+struct Conjunto {
+    n: Option<u32>,
+    /// Se a barra tem o `Pset_TRSulArmadura`, legível ou não.
+    tem_pset: bool,
+    chave: ChaveGrupo,
+    quantidade: u32,
+    parte: Option<Vec<Vec<[f64; 3]>>>,
+    parametros: Vec<(char, i32)>,
+}
+
+/// N da posição gravado pelo exportador do civil: `Pset_TRSulArmadura.Posicao` = `IFCLABEL('N<n>')`
+/// com `n` inteiro ≥ 1. Ausente ou ilegível: `None`.
+fn posicao_n_do_pset(entities: &HashMap<u64, (String, String)>, psets: &[u64]) -> Option<u32> {
+    for pid in psets {
+        let Some((ptyp, pargs)) = entities.get(pid) else {
+            continue;
+        };
+        if ptyp != "IFCPROPERTYSET" {
+            continue;
+        }
+        let pa = split_args(pargs);
+        if pa.get(2).map(|nome| normalizar_formato(nome)).as_deref() != Some("Pset_TRSulArmadura") {
+            continue;
+        }
+        let Some(props_str) = pa.get(4) else {
+            continue;
+        };
+        for pr in extrair_refs(props_str) {
+            let Some((prtyp, prargs)) = entities.get(&pr) else {
+                continue;
+            };
+            if prtyp != "IFCPROPERTYSINGLEVALUE" {
+                continue;
+            }
+            let pra = split_args(prargs);
+            if pra.first().map(|nome| normalizar_formato(nome)).as_deref() != Some("Posicao") {
+                continue;
+            }
+            let valor = pra.get(2).copied().unwrap_or("");
+            return valor
+                .trim()
+                .strip_prefix("IFCLABEL(")
+                .and_then(|resto| resto.strip_suffix(')'))
+                .and_then(decodificar_literal_step)
+                .and_then(|texto| texto.strip_prefix('N').map(str::to_owned))
+                .and_then(|numero| numero.parse::<u32>().ok())
+                .filter(|&n| n >= 1);
+        }
+    }
+    None
+}
+
+/// Primeiro N que aparece com aço, bitola, formato ou comprimento diferentes entre conjuntos.
+fn n_em_conflito(conjuntos: &[Conjunto]) -> Option<u32> {
+    let mut chaves: BTreeMap<u32, &ChaveGrupo> = BTreeMap::new();
+    for c in conjuntos {
+        let Some(n) = c.n else {
+            continue;
+        };
+        match chaves.get(&n) {
+            Some(visto) if **visto != c.chave => return Some(n),
+            Some(_) => {}
+            None => {
+                chaves.insert(n, &c.chave);
+            }
+        }
+    }
+    None
+}
+
+/// Aviso de N ilegível: barra com `Pset_TRSulArmadura` sem N legível (m1).
+const AVISO_N_ILEGIVEL: &str = "armadura com barras sem N legível (Pset_TRSulArmadura.Posicao): \
+    posições agrupadas pelo aço, bitola, formato e comprimento, e renumeradas";
+
+/// Agrupa os conjuntos lidos. Se TODOS têm N e não há N em conflito, cada N é uma posição com esse
+/// número. Senão (N parcial ou em conflito), vale a regra antiga (aço, bitola, formato e
+/// comprimento) para o arquivo inteiro, com um aviso que diz o motivo. Arquivo sem nenhum N
+/// (Revit): regra antiga, sem aviso. A posição vem com `Some(N)` ou `None` (renumerar). O `bool`
+/// diz se a lista saiu pelo N gravado (todas as barras com N legível e sem conflito).
+fn agrupar_conjuntos_com_origem(
+    conjuntos: Vec<Conjunto>,
+    avisos: &mut Vec<String>,
+) -> (Vec<(Option<u32>, GrupoAcumulado)>, bool) {
+    let com_n = conjuntos.iter().filter(|c| c.n.is_some()).count();
+    let por_n = if com_n == 0 {
+        // Nenhuma barra com N legível: aviso só se alguma barra tem o Pset (m1).
+        if conjuntos.iter().any(|c| c.tem_pset) {
+            avisos.push(AVISO_N_ILEGIVEL.to_owned());
+        }
+        false
+    } else if com_n < conjuntos.len() {
+        avisos.push(AVISO_N_ILEGIVEL.to_owned());
+        false
+    } else if let Some(n) = n_em_conflito(&conjuntos) {
+        avisos.push(format!(
+            "N{n} com aço, bitola, formato ou comprimento diferentes entre conjuntos: posições \
+             agrupadas pelo aço, bitola, formato e comprimento, e renumeradas"
+        ));
+        false
+    } else {
+        true
+    };
+
+    if por_n {
+        let mut mapa: BTreeMap<u32, GrupoAcumulado> = BTreeMap::new();
+        // Mesmo N e mesma chave, cotas diferentes: valem as cotas do primeiro conjunto (m5).
+        let mut cotas_diferentes: u32 = 0;
+        for c in conjuntos {
+            let Some(n) = c.n else {
+                continue;
+            };
+            let g = mapa
+                .entry(n)
+                .or_insert_with(|| GrupoAcumulado::novo(&c.chave, c.parametros.clone()));
+            if g.parametros != c.parametros {
+                cotas_diferentes = cotas_diferentes.saturating_add(1);
+            }
+            g.quantidade = g.quantidade.saturating_add(c.quantidade);
+            registrar_eixo(g, c.parte);
+        }
+        if cotas_diferentes > 0 {
+            avisos.push(format!(
+                "{cotas_diferentes} conjunto(s) com cotas diferentes das do primeiro de mesmo N \
+                 (mesmo aço, bitola, formato e comprimento): valem as cotas do primeiro"
+            ));
+        }
+        let posicoes = mapa.into_iter().map(|(n, g)| (Some(n), g)).collect();
+        return (posicoes, true);
+    }
+
+    let mut grupos: BTreeMap<ChaveGrupo, GrupoAcumulado> = BTreeMap::new();
+    for c in conjuntos {
+        if let Some(g) = grupos.get_mut(&c.chave) {
+            g.quantidade = g.quantidade.saturating_add(c.quantidade);
+            registrar_eixo(g, c.parte);
+        } else {
+            let mut novo = GrupoAcumulado::novo(&c.chave, c.parametros);
+            novo.quantidade = c.quantidade;
+            registrar_eixo(&mut novo, c.parte);
+            grupos.insert(c.chave, novo);
+        }
+    }
+    let mut ordenados: Vec<GrupoAcumulado> = grupos.into_values().collect();
+    ordenados.sort_by(|a, b| {
+        (a.aco, a.bitola, a.c_unt_cm, &a.formato, &a.parametros).cmp(&(
+            b.aco,
+            b.bitola,
+            b.c_unt_cm,
+            &b.formato,
+            &b.parametros,
+        ))
+    });
+    (ordenados.into_iter().map(|g| (None, g)).collect(), false)
+}
+
+/// Como [`agrupar_conjuntos_com_origem`], sem o `bool` (só os testes usam esta forma).
+#[cfg(test)]
+fn agrupar_conjuntos(
+    conjuntos: Vec<Conjunto>,
+    avisos: &mut Vec<String>,
+) -> Vec<(Option<u32>, GrupoAcumulado)> {
+    agrupar_conjuntos_com_origem(conjuntos, avisos).0
+}
+
+impl GrupoAcumulado {
+    /// Grupo vazio para a chave, com as cotas do primeiro conjunto.
+    fn novo(chave: &ChaveGrupo, parametros: Vec<(char, i32)>) -> Self {
+        Self {
+            aco: chave.aco,
+            bitola: chave.bitola,
+            formato: chave.formato.clone(),
+            parametros,
+            c_unt_cm: chave.c_unt_cm,
+            quantidade: 0,
+            eixos: Vec::new(),
+            tamanhos: Vec::new(),
+            eixo_ok: true,
+            conjuntos: 0,
+            falhas: 0,
+        }
+    }
+}
+
 /// Lê o conteúdo textual de um arquivo IFC (formato STEP) e consolida a lista de armaduras.
 ///
 /// A quantidade de cada barra é o `Pset_TRSulArmadura.Quantidade` quando existir (IFC do civil,
 /// inclusive barra sem forma); senão, o número de itens da representação.
 pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
+    ler_ifc_armaduras_com_origem(conteudo).map(|(lista, _)| lista)
+}
+
+/// Como [`ler_ifc_armaduras`], e diz se a lista saiu pelo N gravado no arquivo: `true` só quando
+/// todas as barras têm N legível e sem conflito. Com `false` (Revit, N ilegível ou em conflito) o
+/// N da lista foi inventado pelo leitor e não deve decidir o casamento na mescla.
+pub fn ler_ifc_armaduras_com_origem(conteudo: &str) -> Result<(ListaDeFerros, bool), ErroLista> {
     let mut entities: HashMap<u64, (String, String)> = HashMap::new();
     let mut buf = String::new();
 
@@ -309,7 +516,12 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         }
     }
 
-    let mut grupos: BTreeMap<ChaveGrupo, GrupoAcumulado> = BTreeMap::new();
+    // Psets de cada barra na ordem do id STEP (o mapa de origem tem ordem de HashMap).
+    for psets in rebar_psets.values_mut() {
+        psets.sort_unstable();
+    }
+
+    let mut conjuntos_lidos: Vec<Conjunto> = Vec::with_capacity(rebar_ids.len());
     let mut avisos: Vec<String> = Vec::new();
     let mut bitolas_avisadas: BTreeSet<Bitola> = BTreeSet::new();
     // Unidades e georreferência, lidas uma vez: se faltar uma delas, todo conjunto sai sem eixo.
@@ -327,6 +539,8 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         let psets_da_barra: &[u64] = rebar_psets.get(&rid).map_or(&[], Vec::as_slice);
         let qty = quantidade_do_pset_armadura(&entities, psets_da_barra)
             .unwrap_or_else(|| contar_barras(&entities, rep_id));
+        let n_gravado = posicao_n_do_pset(&entities, psets_da_barra);
+        let tem_pset = tem_pset_trsul(&entities, psets_da_barra);
 
         let diam_raw = a
             .get(9)
@@ -376,7 +590,8 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
                                 && prtyp == "IFCPROPERTYSINGLEVALUE"
                             {
                                 let pra = split_args(prargs);
-                                let k = pra.first().map_or("", |s| s.trim_matches('\''));
+                                let k =
+                                    pra.first().map_or(String::new(), |s| normalizar_formato(s));
                                 let v = pra.get(2).map_or("", |s| s.trim());
                                 if k == "ISOCD3766ShapeCode" {
                                     shape_code = normalizar_formato(v);
@@ -417,47 +632,25 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
             }
         };
 
-        let chave = ChaveGrupo {
-            aco,
-            bitola,
-            formato: shape_code.clone(),
-            c_unt_cm: len_cm_int,
-        };
-        if let Some(g) = grupos.get_mut(&chave) {
-            g.quantidade = g.quantidade.saturating_add(qty);
-            registrar_eixo(g, parte);
-        } else {
-            let mut novo = GrupoAcumulado {
+        conjuntos_lidos.push(Conjunto {
+            n: n_gravado,
+            tem_pset,
+            chave: ChaveGrupo {
                 aco,
                 bitola,
                 formato: shape_code,
-                parametros: shape_params,
                 c_unt_cm: len_cm_int,
-                quantidade: qty,
-                eixos: Vec::new(),
-                tamanhos: Vec::new(),
-                eixo_ok: true,
-                conjuntos: 0,
-                falhas: 0,
-            };
-            registrar_eixo(&mut novo, parte);
-            grupos.insert(chave, novo);
-        }
+            },
+            quantidade: qty,
+            parte,
+            parametros: shape_params,
+        });
     }
 
-    let mut ordenados: Vec<GrupoAcumulado> = grupos.into_values().collect();
-    ordenados.sort_by(|a, b| {
-        (a.aco, a.bitola, a.c_unt_cm, &a.formato, &a.parametros).cmp(&(
-            b.aco,
-            b.bitola,
-            b.c_unt_cm,
-            &b.formato,
-            &b.parametros,
-        ))
-    });
+    let (mut ordenados, por_n) = agrupar_conjuntos_com_origem(conjuntos_lidos, &mut avisos);
 
     // O eixo do grupo só vale se o total de eixos for a quantidade de barras do grupo.
-    for g in &mut ordenados {
+    for (_, g) in &mut ordenados {
         // Os conjuntos legíveis do grupo também saem sem eixo: o aviso conta todos (m7).
         let outros = g.conjuntos.saturating_sub(g.falhas);
         if g.falhas > 0 && outros > 0 {
@@ -478,8 +671,8 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
     let posicoes = ordenados
         .into_iter()
         .enumerate()
-        .map(|(i, g)| PosicaoLista {
-            pos: u32::try_from(i + 1).unwrap_or(u32::MAX),
+        .map(|(i, (n_grupo, g))| PosicaoLista {
+            pos: n_grupo.unwrap_or_else(|| u32::try_from(i + 1).unwrap_or(u32::MAX)),
             aco: g.aco,
             bitola: g.bitola,
             quantidade: g.quantidade,
@@ -501,7 +694,7 @@ pub fn ler_ifc_armaduras(conteudo: &str) -> Result<ListaDeFerros, ErroLista> {
         })
         .collect();
 
-    Ok(ListaDeFerros { posicoes, avisos })
+    Ok((ListaDeFerros { posicoes, avisos }, por_n))
 }
 
 fn registrar_eixo(g: &mut GrupoAcumulado, parte: Option<Vec<Vec<[f64; 3]>>>) {
@@ -1638,5 +1831,433 @@ mod testes_eixo {
                 && (segundo.y - 10.0 * seno).abs() <= tol::ANGULO,
             "{segundo:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod testes_conjuntos {
+    use super::*;
+
+    fn entidades(texto: &str) -> HashMap<u64, (String, String)> {
+        let mut mapa = HashMap::new();
+        for linha in texto.lines() {
+            if let Some((id, tipo, args)) = parse_entidade_step(linha.trim()) {
+                mapa.insert(id, (tipo, args));
+            }
+        }
+        mapa
+    }
+
+    /// Pset de nome `nome` com a propriedade `Posicao` igual ao texto cru `valor`.
+    fn pset_posicao(nome: &str, valor: &str) -> String {
+        format!(
+            "#10=IFCPROPERTYSINGLEVALUE('Posicao',$,{valor},$);\n\
+             #11=IFCPROPERTYSET('g',$,'{nome}',$,(#10));\n"
+        )
+    }
+
+    fn n_lido(valor: &str) -> Option<u32> {
+        let mapa = entidades(&pset_posicao("Pset_TRSulArmadura", valor));
+        posicao_n_do_pset(&mapa, &[11])
+    }
+
+    #[test]
+    fn posicao_n_le_o_inteiro_gravado() {
+        assert_eq!(n_lido("IFCLABEL('N37')"), Some(37));
+        // Regra estrita: `N<inteiro>` sem espaço; com espaço não é legível.
+        assert_eq!(n_lido("IFCLABEL(' N1 ')"), None);
+    }
+
+    #[test]
+    fn posicao_n_recusa_zero_texto_e_formato_errado() {
+        assert_eq!(n_lido("IFCLABEL('N0')"), None);
+        assert_eq!(n_lido("IFCLABEL('N-2')"), None);
+        assert_eq!(n_lido("IFCLABEL('N')"), None);
+        assert_eq!(n_lido("IFCLABEL('X1')"), None);
+        assert_eq!(n_lido("'N2'"), None);
+    }
+
+    #[test]
+    fn posicao_n_ignora_pset_de_outro_nome_e_lista_vazia() {
+        let mapa = entidades(&pset_posicao("Outro_Pset", "IFCLABEL('N4')"));
+        assert_eq!(posicao_n_do_pset(&mapa, &[11]), None);
+        assert_eq!(posicao_n_do_pset(&mapa, &[]), None);
+        assert_eq!(posicao_n_do_pset(&mapa, &[99]), None);
+    }
+
+    fn conjunto(n: Option<u32>, bitola: Bitola, c_unt_cm: u32, quantidade: u32) -> Conjunto {
+        Conjunto {
+            n,
+            chave: ChaveGrupo {
+                aco: Aco::CA50,
+                bitola,
+                formato: String::new(),
+                c_unt_cm,
+            },
+            quantidade,
+            parte: None,
+            parametros: Vec::new(),
+            tem_pset: false,
+        }
+    }
+
+    #[test]
+    fn n_em_conflito_so_quando_o_mesmo_n_muda_a_chave() {
+        let igual = [
+            conjunto(Some(1), Bitola::D10, 100, 5),
+            conjunto(Some(1), Bitola::D10, 100, 4),
+        ];
+        assert_eq!(n_em_conflito(&igual), None);
+        let bitola = [
+            conjunto(Some(1), Bitola::D10, 100, 5),
+            conjunto(Some(1), Bitola::D12_5, 100, 4),
+        ];
+        assert_eq!(n_em_conflito(&bitola), Some(1));
+        let comprimento = [
+            conjunto(Some(2), Bitola::D10, 100, 5),
+            conjunto(None, Bitola::D8, 90, 1),
+            conjunto(Some(2), Bitola::D10, 95, 4),
+        ];
+        assert_eq!(n_em_conflito(&comprimento), Some(2));
+        let outros_ns = [
+            conjunto(Some(1), Bitola::D10, 100, 5),
+            conjunto(Some(2), Bitola::D12_5, 100, 4),
+        ];
+        assert_eq!(n_em_conflito(&outros_ns), None);
+    }
+
+    #[test]
+    fn agrupar_por_n_quando_todos_tem_n_consistente() {
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(
+            vec![
+                conjunto(Some(2), Bitola::D5, 140, 25),
+                conjunto(Some(1), Bitola::D10, 520, 3),
+                conjunto(Some(1), Bitola::D10, 520, 2),
+            ],
+            &mut avisos,
+        );
+        assert!(avisos.is_empty(), "{avisos:?}");
+        let pos: Vec<(Option<u32>, u32)> = grupos.iter().map(|(n, g)| (*n, g.quantidade)).collect();
+        assert_eq!(pos, vec![(Some(1), 5), (Some(2), 25)]);
+    }
+
+    #[test]
+    fn n_parcial_volta_a_regra_antiga_com_um_aviso() {
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(
+            vec![
+                conjunto(Some(7), Bitola::D10, 520, 6),
+                conjunto(None, Bitola::D12_5, 420, 8),
+            ],
+            &mut avisos,
+        );
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos.first().is_some_and(|a| a.contains("sem N")));
+        // Regra antiga: ordem por aço, bitola e comprimento; renumerada (sem N).
+        let pos: Vec<Option<u32>> = grupos.iter().map(|(n, _)| *n).collect();
+        assert_eq!(pos, vec![None, None]);
+        let quantidades: Vec<u32> = grupos.iter().map(|(_, g)| g.quantidade).collect();
+        assert_eq!(quantidades, vec![6, 8]);
+    }
+
+    #[test]
+    fn n_em_conflito_volta_a_regra_antiga_com_aviso_que_cita_o_n() {
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(
+            vec![
+                conjunto(Some(1), Bitola::D10, 520, 6),
+                conjunto(Some(1), Bitola::D12_5, 420, 8),
+            ],
+            &mut avisos,
+        );
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(avisos.first().is_some_and(|a| a.starts_with("N1 ")));
+        assert_eq!(grupos.len(), 2);
+        assert!(grupos.iter().all(|(n, _)| n.is_none()));
+    }
+
+    #[test]
+    fn sem_nenhum_n_nao_ha_aviso_e_a_ordem_e_a_antiga() {
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(
+            vec![
+                conjunto(None, Bitola::D12_5, 420, 8),
+                conjunto(None, Bitola::D10, 520, 6),
+            ],
+            &mut avisos,
+        );
+        assert!(avisos.is_empty(), "{avisos:?}");
+        let quantidades: Vec<u32> = grupos.iter().map(|(_, g)| g.quantidade).collect();
+        // D10 (menor bitola) vem antes de D12,5.
+        assert_eq!(quantidades, vec![6, 8]);
+    }
+
+    #[test]
+    fn arquivo_sem_pset_posicao_nao_tem_aviso_e_renumera() {
+        // Arquivo sem nenhum Pset_TRSulArmadura (Revit): renumera as posições como antes, sem aviso.
+        let texto = "#1=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n";
+        let lista = ler_ifc_armaduras(&format!("ISO-10303-21;\nDATA;\n{texto}ENDSEC;\n"));
+        let lista = lista.expect("leitura");
+        assert!(lista.avisos.iter().all(|a| !a.contains("N legível")));
+        assert_eq!(lista.posicoes.first().map(|p| p.pos), Some(1));
+    }
+
+    #[test]
+    fn psets_da_barra_sao_lidos_na_ordem_do_id_step() {
+        // Duas Pset_TRSulArmadura na mesma barra, com Quantidade diferente: vale a de menor id STEP
+        // (#21, Quantidade 4). O mapa de entidades tem ordem aleatória por leitura, então repete.
+        let texto = "#1=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n\
+            #20=IFCPROPERTYSINGLEVALUE('Quantidade',$,IFCINTEGER(4),$);\n\
+            #21=IFCPROPERTYSET('g',$,'Pset_TRSulArmadura',$,(#20));\n\
+            #22=IFCPROPERTYSINGLEVALUE('Quantidade',$,IFCINTEGER(6),$);\n\
+            #23=IFCPROPERTYSET('g',$,'Pset_TRSulArmadura',$,(#22));\n\
+            #30=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#1),#21);\n\
+            #31=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#1),#23);\n";
+        for _ in 0..24 {
+            let lista = ler_ifc_armaduras(&format!("ISO-10303-21;\nDATA;\n{texto}ENDSEC;\n"))
+                .expect("leitura");
+            let quantidades: Vec<u32> = lista.posicoes.iter().map(|p| p.quantidade).collect();
+            assert_eq!(quantidades, vec![4]);
+        }
+    }
+
+    fn conjunto_com(n: u32, aco: Aco, formato: &str, bitola: Bitola, c_unt_cm: u32) -> Conjunto {
+        Conjunto {
+            n: Some(n),
+            tem_pset: true,
+            chave: ChaveGrupo {
+                aco,
+                bitola,
+                formato: formato.to_owned(),
+                c_unt_cm,
+            },
+            quantidade: 1,
+            parte: None,
+            parametros: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn n_em_conflito_por_formato_e_por_aco() {
+        let formato = [
+            conjunto_com(1, Aco::CA50, "11", Bitola::D10, 100),
+            conjunto_com(1, Aco::CA50, "16", Bitola::D10, 100),
+        ];
+        assert_eq!(n_em_conflito(&formato), Some(1));
+        let aco = [
+            conjunto_com(3, Aco::CA50, "00", Bitola::D10, 100),
+            conjunto_com(3, Aco::CA60, "00", Bitola::D10, 100),
+        ];
+        assert_eq!(n_em_conflito(&aco), Some(3));
+    }
+
+    #[test]
+    fn cotas_diferentes_do_mesmo_n_geram_um_aviso_com_a_contagem() {
+        let com_cota = |n: u32, a: i32| Conjunto {
+            parametros: vec![('A', a)],
+            ..conjunto_com(n, Aco::CA50, "L", Bitola::D10, 200)
+        };
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(
+            vec![
+                com_cota(1, 185),
+                com_cota(1, 180),
+                com_cota(1, 190),
+                com_cota(2, 150),
+            ],
+            &mut avisos,
+        );
+        assert_eq!(avisos.len(), 1, "{avisos:?}");
+        assert!(
+            avisos
+                .first()
+                .is_some_and(|a| a.starts_with("2 conjunto(s) com cotas"))
+        );
+        // Valem as cotas do primeiro conjunto de cada N (menor id STEP, aqui a ordem da lista).
+        let cotas: Vec<Vec<(char, i32)>> =
+            grupos.iter().map(|(_, g)| g.parametros.clone()).collect();
+        assert_eq!(cotas, vec![vec![('A', 185)], vec![('A', 150)]]);
+    }
+
+    #[test]
+    fn mesmo_n_e_mesmas_cotas_nao_tem_aviso() {
+        let com_cota = |n: u32| Conjunto {
+            parametros: vec![('A', 185)],
+            ..conjunto_com(n, Aco::CA50, "L", Bitola::D10, 200)
+        };
+        let mut avisos = Vec::new();
+        let grupos = agrupar_conjuntos(vec![com_cota(1), com_cota(1)], &mut avisos);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(grupos.first().map(|(_, g)| g.quantidade), Some(2));
+    }
+
+    /// IFC mínimo com uma barra por `n` (`None`: sem Pset_TRSulArmadura; `Some(texto)`: Pset com o
+    /// `Posicao` cru `texto`).
+    fn ifc_com_barras(barras: &[Option<&str>]) -> String {
+        let mut corpo = String::new();
+        let mut rels = String::new();
+        for (k, posicao) in barras.iter().enumerate() {
+            let id = 100 + 10 * k as u32;
+            corpo.push_str(&format!(
+                "#{id}=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n"
+            ));
+            if let Some(valor) = posicao {
+                corpo.push_str(&format!(
+                    "#{p}=IFCPROPERTYSINGLEVALUE('Posicao',$,{valor},$);\n\
+                     #{q}=IFCPROPERTYSET('g',$,'Pset_TRSulArmadura',$,(#{p}));\n",
+                    p = id + 1,
+                    q = id + 2
+                ));
+                rels.push_str(&format!(
+                    "#{r}=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#{id}),#{q});\n",
+                    r = id + 3,
+                    q = id + 2
+                ));
+            }
+        }
+        format!("ISO-10303-21;\nDATA;\n{corpo}{rels}ENDSEC;\n")
+    }
+
+    #[test]
+    fn aviso_de_n_ilegivel_quando_nenhuma_barra_tem_n_legivel_m1() {
+        // Todas as barras com Pset_TRSulArmadura e N ilegível ("P1", "P2"): há aviso.
+        let texto = ifc_com_barras(&[Some("IFCLABEL('P1')"), Some("IFCLABEL('P2')")]);
+        let lista = ler_ifc_armaduras(&texto).expect("leitura");
+        assert!(
+            lista.avisos.iter().any(|a| a.contains("sem N legível")),
+            "{:?}",
+            lista.avisos
+        );
+        // Uma barra sem Pset e outra com Pset ilegível: há aviso também.
+        let misto = ifc_com_barras(&[None, Some("IFCLABEL('P2')")]);
+        let lista = ler_ifc_armaduras(&misto).expect("leitura");
+        assert_eq!(
+            lista
+                .avisos
+                .iter()
+                .filter(|a| a.contains("sem N legível"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn sem_pset_trsul_em_nenhuma_barra_nao_ha_aviso_de_n_m1() {
+        let texto = ifc_com_barras(&[None, None]);
+        let lista = ler_ifc_armaduras(&texto).expect("leitura");
+        assert!(
+            lista.avisos.iter().all(|a| !a.contains("sem N legível")),
+            "{:?}",
+            lista.avisos
+        );
+    }
+
+    #[test]
+    fn nome_do_pset_e_rotulo_do_n_sao_decodificados_uma_vez() {
+        // O nome do Pset e a propriedade `Posicao` vêm com `\X2\` no arquivo: o N é lido mesmo assim.
+        let texto = ifc_com_barras(&[Some("IFCLABEL('N\\X\\34')")]);
+        let mapa = entidades(&texto);
+        let psets: Vec<u64> = vec![102];
+        assert_eq!(posicao_n_do_pset(&mapa, &psets), Some(4));
+        let com_escape = "#10=IFCPROPERTYSINGLEVALUE('Posi\\X\\63ao',$,IFCLABEL('N9'),$);\n\
+            #11=IFCPROPERTYSET('g',$,'Pset_TRSul\\X\\41rmadura',$,(#10));\n";
+        let mapa = entidades(com_escape);
+        assert_eq!(posicao_n_do_pset(&mapa, &[11]), Some(9));
+    }
+
+    #[test]
+    fn quantidade_do_pset_le_nomes_com_escape_step() {
+        // Nome do Pset e da propriedade com escape `\X\hh`: `Pset_TRSulArmadura` e `Quantidade`.
+        let texto = "#10=IFCPROPERTYSINGLEVALUE('Quant\\X\\69dade',$,IFCINTEGER(7),$);\n\
+            #11=IFCPROPERTYSET('g',$,'Pset_TRSul\\X\\41rmadura',$,(#10));\n";
+        let mapa = entidades(texto);
+        assert_eq!(quantidade_do_pset_armadura(&mapa, &[11]), Some(7));
+        assert!(tem_pset_trsul(&mapa, &[11]));
+    }
+
+    #[test]
+    fn pset_de_outro_nome_nao_conta_como_trsul_s11() {
+        // Barra com um Pset de outro nome (do Revit) e sem Posicao: não é barra do civil, sem aviso.
+        let texto = "#1=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n\
+            #10=IFCPROPERTYSINGLEVALUE('Outra',$,IFCLABEL('x'),$);\n\
+            #11=IFCPROPERTYSET('g',$,'Pset_ReinforcementBarPitchOfRevit',$,(#10));\n\
+            #30=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#1),#11);\n";
+        let lista = ler_ifc_armaduras(&format!("ISO-10303-21;\nDATA;\n{texto}ENDSEC;\n"));
+        let lista = lista.expect("leitura");
+        assert!(
+            lista.avisos.iter().all(|a| !a.contains("sem N legível")),
+            "{:?}",
+            lista.avisos
+        );
+    }
+
+    #[test]
+    fn cotas_diferentes_so_na_segunda_cota_geram_aviso_s12() {
+        let com_cotas = |n: u32, b: i32| Conjunto {
+            parametros: vec![('A', 200), ('B', b)],
+            ..conjunto_com(n, Aco::CA50, "L", Bitola::D10, 300)
+        };
+        let mut avisos = Vec::new();
+        let _ = agrupar_conjuntos(vec![com_cotas(1, 20), com_cotas(1, 30)], &mut avisos);
+        assert!(
+            avisos
+                .first()
+                .is_some_and(|a| a.starts_with("1 conjunto(s) com cotas")),
+            "{avisos:?}"
+        );
+    }
+
+    #[test]
+    fn nome_da_cota_com_escape_e_decodificado_s17() {
+        // Cota `ISOCD3766ShapeParameter_\X\41` (= `_A`): a letra é A, não o último caractere cru.
+        let texto = "#100=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n\
+            #101=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeCode',$,IFCLABEL('11'),$);\n\
+            #102=IFCPROPERTYSINGLEVALUE('ISOCD3766ShapeParameter_\\X\\41',$,IFCLENGTHMEASURE(0.2),$);\n\
+            #103=IFCPROPERTYSET('g',$,'Pset_ReinforcingBarBendingsISOCD3766Common',$,(#101,#102));\n\
+            #104=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#100),#103);\n";
+        let lista = ler_ifc_armaduras(&format!("ISO-10303-21;\nDATA;\n{texto}ENDSEC;\n"));
+        let lista = lista.expect("leitura");
+        let cotas: Vec<Vec<(char, i32)>> = lista
+            .posicoes
+            .iter()
+            .map(|p| p.parametros_cm.clone())
+            .collect();
+        assert_eq!(cotas, vec![vec![('A', 20)]]);
+    }
+
+    #[test]
+    fn origem_do_n_so_com_todas_as_barras_com_n_legivel_e_sem_conflito() {
+        let todas = ifc_com_barras(&[Some("IFCLABEL('N1')"), Some("IFCLABEL('N2')")]);
+        let (_, por_n) = ler_ifc_armaduras_com_origem(&todas).expect("leitura");
+        assert!(por_n);
+        // Uma barra com N ilegível: a lista sai pela regra antiga, sem o N gravado.
+        let parcial = ifc_com_barras(&[Some("IFCLABEL('N1')"), Some("IFCLABEL('P2')")]);
+        let (_, por_n) = ler_ifc_armaduras_com_origem(&parcial).expect("leitura");
+        assert!(!por_n);
+        let sem_n = ifc_com_barras(&[None, None]);
+        let (_, por_n) = ler_ifc_armaduras_com_origem(&sem_n).expect("leitura");
+        assert!(!por_n);
+        let mut avisos = Vec::new();
+        let (grupos, por_n) = agrupar_conjuntos_com_origem(Vec::new(), &mut avisos);
+        assert!(grupos.is_empty() && !por_n);
+    }
+
+    #[test]
+    fn origem_com_n_em_conflito_e_falsa() {
+        let mut avisos = Vec::new();
+        let (_, por_n) = agrupar_conjuntos_com_origem(
+            vec![
+                conjunto_com(1, Aco::CA50, "11", Bitola::D10, 100),
+                conjunto_com(1, Aco::CA50, "16", Bitola::D10, 100),
+            ],
+            &mut avisos,
+        );
+        assert!(!por_n);
+        let (_, por_n) = agrupar_conjuntos_com_origem(
+            vec![conjunto_com(2, Aco::CA50, "11", Bitola::D10, 100)],
+            &mut avisos,
+        );
+        assert!(por_n);
     }
 }

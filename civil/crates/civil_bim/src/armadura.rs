@@ -257,7 +257,8 @@ pub fn resumir_projeto_com_armaduras(
 
     let mut peso_por_id: BTreeMap<&str, f64> = BTreeMap::new();
     for el in &projeto.elementos {
-        if peso_por_id.insert(el.id(), 0.0).is_some() {
+        // Id aparado nos dois lados (m2): «L1 » e «L1» são o mesmo elemento.
+        if peso_por_id.insert(el.id().trim(), 0.0).is_some() {
             return Err(ErroBim::IdDuplicado {
                 id: el.id().to_owned(),
             });
@@ -284,7 +285,7 @@ pub fn resumir_projeto_com_armaduras(
 
     for el in &projeto.elementos {
         let q = el.quantitativo()?;
-        let peso_el_kg = peso_por_id.get(el.id()).copied().unwrap_or(0.0);
+        let peso_el_kg = peso_por_id.get(el.id().trim()).copied().unwrap_or(0.0);
         let taxa = calcular_taxa_aco_kg_m3(peso_el_kg, q.volume_m3)?;
         let peso_el_t = q.peso_kn / GRAVIDADE;
 

@@ -9,7 +9,7 @@ use std::fmt;
 use aco_catalogo::Bitola;
 use civil_base::tol;
 
-use crate::{PosicaoLista, normalizar_formato};
+use crate::{PosicaoLista, aparar_formato};
 
 /// Erros de validação do módulo de chamadas e detalhes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +463,7 @@ pub enum TipoDobra {
 impl TipoDobra {
     /// Infere o tipo de dobra a partir de uma [`PosicaoLista`].
     ///
-    /// O formato passa por [`normalizar_formato`] e as letras das
+    /// O formato passa por [`aparar_formato`] e as letras das
     /// cotas são comparadas sem diferenciar maiúsculas. Devolve `None` quando o formato não é
     /// reconhecido ou falta cota obrigatória (A ou B): nenhuma cota é inventada.
     ///
@@ -478,7 +478,7 @@ impl TipoDobra {
                 .and_then(|(_, v)| u32::try_from(*v).ok())
                 .filter(|&v| v > 0)
         };
-        let formato = normalizar_formato(&pos.formato);
+        let formato = aparar_formato(&pos.formato);
         let fmt = formato.as_str();
         if fmt.is_empty() || fmt == "00" || fmt == "01" || fmt.eq_ignore_ascii_case("reta") {
             return Some(Self::Reta {
