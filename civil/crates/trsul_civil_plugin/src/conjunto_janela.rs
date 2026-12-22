@@ -156,7 +156,7 @@ pub(crate) fn desescapa(texto: &str) -> Result<String, String> {
 }
 
 /// Um item `chave=i:<índice>` ou `chave=t:<texto>`.
-fn escreve_campo(chave: &str, campo: &CampoJanela) -> String {
+pub(crate) fn escreve_campo(chave: &str, campo: &CampoJanela) -> String {
     let valor = match campo {
         CampoJanela::Indice(i) => format!("i:{i}"),
         CampoJanela::Texto(t) => format!("t:{}", escapa(t)),
@@ -165,7 +165,7 @@ fn escreve_campo(chave: &str, campo: &CampoJanela) -> String {
 }
 
 /// Lê um item de `campos`.
-fn ler_campo(item: &str) -> Result<(String, CampoJanela), String> {
+pub(crate) fn ler_campo(item: &str) -> Result<(String, CampoJanela), String> {
     let (chave, valor) = item
         .split_once('=')
         .ok_or_else(|| "campo sem «=»".to_owned())?;
@@ -209,7 +209,7 @@ fn ler_alvo(texto: &str) -> Result<Alvo, String> {
     }
 }
 
-fn escreve_referencia(referencia: Option<Referencia>) -> Result<String, String> {
+pub(crate) fn escreve_referencia(referencia: Option<Referencia>) -> Result<String, String> {
     match referencia {
         None => Ok("-".to_owned()),
         Some(r) => {
@@ -280,7 +280,7 @@ fn ler_ancora(texto: &str) -> Result<Option<Ancora>, String> {
     }))
 }
 
-fn ler_referencia(texto: &str) -> Result<Option<Referencia>, String> {
+pub(crate) fn ler_referencia(texto: &str) -> Result<Option<Referencia>, String> {
     if texto == "-" {
         return Ok(None);
     }

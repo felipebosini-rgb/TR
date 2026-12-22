@@ -27,6 +27,8 @@ use crate::ensecadeira_volumes;
 use crate::exportar_landxml;
 use crate::hidraulica;
 use crate::importar_landxml;
+use crate::malha;
+use crate::malha_editar;
 use crate::manifesto::texto_versao;
 use crate::pranchas;
 use crate::projeto;
@@ -86,6 +88,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     conjunto_apagar::COMANDO,
     conjunto_editar::COMANDO,
     conjunto_sincronizar::COMANDO,
+    malha::COMANDO,
+    malha_editar::COMANDO_EDITAR,
+    malha_editar::COMANDO_APAGAR,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
 ];
@@ -449,6 +454,50 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(conjunto_sincronizar::COMANDO_EXECUTAR) {
         conjunto_sincronizar::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha::COMANDO) {
+        malha::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha::COMANDO_CONTORNO) {
+        malha::despachar_contorno(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha::COMANDO_ABERTURAS) {
+        malha::despachar_aberturas(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha::COMANDO_REFERENCIA) {
+        malha::despachar_referencia(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha::COMANDO_EXECUTAR) {
+        malha::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_EDITAR) {
+        malha_editar::despachar_editar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_JANELA) {
+        malha_editar::despachar_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_ABERTURAS_EDITAR) {
+        malha_editar::despachar_aberturas(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_EXECUTAR_EDITAR) {
+        malha_editar::executar_editar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_APAGAR) {
+        malha_editar::despachar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_APAGAR_EXECUTAR) {
+        malha_editar::executar_apagar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO) {

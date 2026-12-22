@@ -86,6 +86,12 @@ mod hidraulica;
 mod importar_landxml;
 mod landxml_dwg;
 mod leitura_nativa;
+mod malha;
+mod malha_dwg;
+mod malha_editar;
+mod malha_plano;
+#[cfg(test)]
+mod malha_testes;
 mod manifesto;
 mod painel;
 mod pranchas;

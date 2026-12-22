@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 45 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 11, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 48 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 14, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 45 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 48 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -371,7 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 45 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 48 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -390,6 +390,46 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   com carimbo `ARMADURA_CHAMADA_TEXTO` (guarda `id_chamada` e posição padrão para preservar a
   posição de textos movidos pelo usuário ao redesenhar), e detalhes dobrados na camada
   `TRS-ARMADURA-DETALHES` (`ARMADURA_DETALHE`) com etiqueta `N96 Ø12.5 mm C/15 cm C=500 cm`.
+
+## Malha de armadura (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`, Parte 4B)
+- Gancho: no Revit é «Armadura de área»; aqui é `TRS_MALHA`.
+- Código: `malha.rs` (janela, passos e lançamento), `malha_plano.rs` (escolhas da janela → `PedidoMalha`/`PlanoMalha`,
+  aberturas, contagem e mensagem), `malha_dwg.rs` (XRecord `ARMADURA_MALHAS`) e `malha_editar.rs` (editar e apagar). A
+  conta é da biblioteca `aco_lista::malha`, que o plugin só chama.
+- `TRS_MALHA`: janela «TRSul: malha de armadura». Plano: planta que sobe ou desce a partir do contorno, ou vista
+  vertical com nova referência ou com a mesma referência do lançamento mais recente do desenho (corte, malha ou barra:
+  o de maior id de conjunto; editar uma malha antiga não a torna a mais recente, a edição preserva o id de lançamento
+  dela, `ordem`). Cobrimento, faces,
+  aço (CA-50 ou CA-60), bitola e espaçamento de cada direção (a 2ª pode ficar vazia), traspasse por direção, emendas
+  alternadas ou na mesma seção, barras de fora, pontas dobradas na borda e nas aberturas, perna e mínimo. Padrões: Ø10
+  (índice 3 de `Bitola::TODAS`) na 1ª direção e na 2ª, duas faces, espaçamento 15 cm.
+- Passos: contorno (polilinha fechada), aberturas (polilinhas fechadas ou círculos, pela seleção; Enter sem seleção
+  = nenhuma; círculo vira polígono de 36 lados circunscrito), R, A e B só na vista vertical nova, e execução. Um grupo
+  de desfazer «TRSul: malha de armadura».
+- Mensagem: `TRS_MALHA: 148 barras em 16 conjuntos (N1 a N6), 451,80 kg; direção 1: Ø12.5, 27 linhas a cada 15,0 cm;
+  direção 2: Ø10, 31 linhas a cada 19,6 cm`. A emenda acrescenta `27 emenda(s) de 70 cm por face` (só quando há
+  emenda: traspasse digitado sem barra longa não aparece). Na vista vertical, a mensagem final (lançamento e edição)
+  termina com a referência usada: `; referência A (900,000; 0,000), cota 50,000 m`, para a «mesma referência» ficar
+  conferível. Avisos em linhas à parte, só quando há.
+- XRecord `ARMADURA_MALHAS` (dicionário `TRSUL_CIVIL`): uma linha `M|id|campos|contorno|aberturas|ref|primeiro-ultimo|ordem`
+  por malha. `ordem` é o último id de conjunto do lançamento: é o que a «mesma referência» compara, e a edição a
+  preserva. A leitura é tolerante: linha ilegível é pulada e preservada na gravação, e entrada do XRecord que não é
+  texto sai crua na gravação. Malhas cuja faixa de conjuntos sumiu do registro saem na gravação. Linha ilegível bloqueia
+  a «mesma referência» (também no `TRS_BARRA`) até ser corrigida ou apagada; nenhum comando a tira, e a janela oferece
+  «nova referência» como saída. A linha é nova: o formato ainda não foi publicado.
+- `TRS_MALHAEDITAR`: clique numa barra da malha; a janela traz os valores guardados e refaz no mesmo contorno (o
+  contorno é relido pelo handle, então um vértice movido é acompanhado). Troca todos os conjuntos ainda existentes da
+  faixa, num grupo «TRSul: editar malha». Não troca planta por vertical: o plugin responde «o plano não se troca na
+  edição; apague e lance de novo». A cota de R digitada na edição não vale: a edição mantém a do lançamento (a janela
+  mostra a guardada). Editar uma malha copiada (mesmo carimbo) refaz a original, no contorno original, e tira também as
+  barras da cópia; a mensagem diz `saíram também <k> objeto(s) além do previsto (cópia da malha?)`. Abertura guardada que sumiu, com «Manter», dá erro; «Escolher de novo» pede as
+  aberturas outra vez. Barra que não é de malha manda para `TRS_CONJUNTOEDITAR`, e o inverso também.
+- `TRS_MALHAAPAGAR`: apaga a malha inteira de cada barra selecionada (barras, conjuntos e linha da malha), num grupo
+  «TRSul: apagar malha». Mensagem: `TRS_MALHAAPAGAR: 1 malha(s) apagada(s), 16 conjunto(s), 148 barra(s)`; apagar pela
+  cópia de uma malha tira as barras da cópia também, e a mensagem acrescenta `; saíram também <k> objeto(s) além do previsto (cópia da malha?)`. Seleção sem
+  barra de malha dá erro e nada muda.
+- `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
+- Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
 ## Corte de armaduras (`TRS_ARMADURACORTE`, `TRS_ARMADURACORTEREFAZER`, Parte 2B-2)
 - `armadura_corte` (função pura: planos, cortes, chamadas, desenho e XRecord) e `armadura_corte_comando`
@@ -489,7 +529,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   dele para o desenho); a espera entre os pontos não conta. Se A e B coincidem em XY: «TRS_BARRA:
   os pontos A e B da linha de corte coincidem»; coordenada não finita: «TRS_BARRA: ponto de referência inválido».
 - **Corte vertical com mesma referência.** Usa a referência do conjunto mais novo do desenho que tem uma (o maior id
-  com `ref` nos dados da janela, `ARMADURA_CONJUNTOS_JANELA`), com a cota dela (o campo da cota não vale). A referência é
+  com `ref` nos dados da janela, `ARMADURA_CONJUNTOS_JANELA`, ou a `ordem` de uma malha com referência, `ARMADURA_MALHAS`),
+  com a cota dela (o campo da cota não vale). A referência é
   por desenho: cada desenho tem a sua, e nada fica na memória do plugin. Sem nenhuma no desenho, o erro «TRS_BARRA: este
   desenho ainda não tem referência de corte vertical; escolha "nova referência"» sai já no passo de inserção, antes do
   clique, e nada é criado. Se alguma linha da janela do desenho é ilegível (ou o cabeçalho não se lê), a opção «mesma

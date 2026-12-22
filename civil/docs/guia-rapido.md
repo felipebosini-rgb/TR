@@ -22,7 +22,7 @@ Os 45 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`)<br>9. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>10. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>11. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`)<br>9. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>10. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>11. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>12. Malha (`TRS_MALHA`)<br>13. Editar malha (`TRS_MALHAEDITAR`)<br>14. Apagar malha (`TRS_MALHAAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -78,6 +78,23 @@ Os 45 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Cotas são externas. Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b e o gancho do início nas duas pontas.
 - Gancho do Revit: «no Revit era Estrutura > Vergalhão, escolhendo o formato no navegador de formatos; no TRSul é
   TRS_BARRA (por enquanto uma barra por vez, solta no desenho)».
+
+## Malha de armadura (`TRS_MALHA`)
+
+- Gancho do Revit: no Revit é «Armadura de área»; aqui é `TRS_MALHA`.
+- Botão «Malha» (grupo Armaduras): janela com o plano (planta sobe ou desce, ou vista vertical), cobrimento, faces,
+  aço, bitolas e espaçamentos das duas direções, traspasse das barras maiores que 12 m e as pontas.
+- Depois da janela: clique no contorno (polilinha fechada), selecione as aberturas (polilinhas ou círculos) e tecle
+  Enter; Enter sem seleção = nenhuma abertura. Na vista vertical nova, indique R, A e B.
+- A linha de resultado diz quantas barras, conjuntos e kg saíram, e as faixas de N. Na vista vertical, ela termina com
+  a referência A e a cota usadas. Um undo desfaz a malha inteira.
+- «Mesma referência» usa o lançamento mais recente do desenho (corte, malha ou barra). Editar uma malha antiga não a
+  torna a mais recente.
+- «Editar malha» (`TRS_MALHAEDITAR`): clique numa barra da malha e troque os valores; o plano não se troca na edição, e
+  a cota de R digitada na edição não vale (fica a do lançamento). Editar uma malha copiada refaz a original e tira as
+  barras da cópia também, com aviso.
+- «Apagar malha» (`TRS_MALHAAPAGAR`): selecione barras da malha; a malha inteira sai (barras, conjuntos e a linha).
+  `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` continuam trabalhando por conjunto.
 
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 
