@@ -6,10 +6,10 @@ JOBS="${CIVIL_JOBS:-3}"
 BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
-# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B, .github/workflows/civil-ci.yml e src/app/tool_windows.rs, exceção aprovada pelo Felipe em 17/12/2026: janela de diálogo limitada à área útil da tela) difere da base fixada (D6)
-if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs'; then
+# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B, .github/workflows/civil-ci.yml e src/app/tool_windows.rs, exceção aprovada pelo Felipe em 17/12/2026: janela de diálogo limitada à área útil da tela; crates/ocs_mcp/src/mcp_http.rs, correção pedida pelo Felipe em 22/12/2026: a resposta encerra a conexão) difere da base fixada (D6)
+if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs'; then
   echo "ERRO: arquivos fora de civil/ mudaram"
-  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs'
+  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs'
   exit 1
 fi
 if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs')" ]; then
