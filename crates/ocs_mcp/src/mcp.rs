@@ -1493,15 +1493,12 @@ fn private_descriptor(_: &Path) -> bool {
 struct TempCaptureFile(PathBuf);
 
 impl Drop for TempCaptureFile {
+    // Remove only this capture's folder. capture-tmp is shared by every
+    // capture and process, so it stays.
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
         if let Some(dir) = self.0.parent() {
             let _ = std::fs::remove_dir(dir);
-            if let Some(base) = dir.parent() {
-                if base.file_name().is_some_and(|n| n == "capture-tmp") {
-                    let _ = std::fs::remove_dir(base);
-                }
-            }
         }
     }
 }
@@ -1511,7 +1508,9 @@ fn private_capture_dir() -> Result<PathBuf, String> {
         Some(dir) => dir.join("capture-tmp"),
         None => std::env::temp_dir().join(format!("ocs-capture-{}", std::process::id())),
     };
-    let dir = base.join(format!("pid-{}", std::process::id()));
+    // One folder per capture, so a capture that ends never removes the
+    // folder another one is about to use.
+    let dir = base.join(format!("pid-{}-{}", std::process::id(), random_id()?));
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -7145,6 +7144,45 @@ mod tests {
         );
         assert!(schema["$defs"].is_object());
         assert!(schema["properties"]["request"].get("$defs").is_none());
+    }
+
+    #[test]
+    fn concurrent_captures_do_not_share_a_folder() {
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|worker| {
+                    let barrier = &barrier;
+                    scope.spawn(move || -> Result<(), String> {
+                        barrier.wait();
+                        for round in 0..100 {
+                            let fail =
+                                |what: String| format!("worker {worker}, round {round}: {what}");
+                            let dir = private_capture_dir().map_err(&fail)?;
+                            let guard = TempCaptureFile(dir.join("x.png"));
+                            std::fs::write(&guard.0, b"png").map_err(|e| fail(e.to_string()))?;
+                            let bytes = read_private_capture(&guard.0).map_err(&fail)?;
+                            if bytes != b"png" {
+                                return Err(fail("capture bytes differ".to_string()));
+                            }
+                            drop(guard);
+                            if dir.exists() {
+                                return Err(fail(format!(
+                                    "folder {} still exists after drop",
+                                    dir.display()
+                                )));
+                            }
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for handle in workers {
+                if let Err(message) = handle.join().expect("worker panicked") {
+                    panic!("{message}");
+                }
+            }
+        });
     }
 
     #[cfg(unix)]
