@@ -11,14 +11,14 @@
 //! origem é o centro da seção na face `L = 0`.
 //!
 //! Limites (a biblioteca não os resolve; o plugin ou a norma tratam):
-//! - o gancho do estribo cai sempre no mesmo canto e pode ATRAVESSAR, em alguns milímetros, barra
-//!   interna, pele e a curva ou a perna da barra em U, também em seção comum;
+//! - o gancho do estribo cai sempre no mesmo canto e pode ATRAVESSAR barra interna, pele e a curva
+//!   ou a perna da barra em U, também em seção comum, em até cerca de 1,7 cm com barra grossa;
 //! - zona única que deixa sobra menor que Øt é recusada (`NaoCabe`); com as duas zonas a mesma sobra
 //!   vira junção. Quem chama deve limitar a zona a `D − Øt` ou usar `D` inteiro;
 //! - não há comprimento mínimo de corpo reto: em peça muito curta o recuo pode deixar barra de
 //!   milímetros, e corpo curto demais para as dobras sai como `Formato(...)`. Quem chama (o plugin)
 //!   deve recusar peça curta antes;
-//! - tamanho do recuo: `Ø + r(Ø)` = 3,5Ø até Ø16 e 5,5Ø de Ø20 em diante (CA-50); o da pele soma os
+//! - tamanho do recuo: `Ø + r(Ø)` = 4Ø até Ø16 (raio 3Ø) e 5,5Ø de Ø20 em diante (CA-50); o da pele soma os
 //!   das duas fileiras em U; os estribos dentro do recuo ficam sem a barra de canto da fileira
 //!   recuada;
 //! - o teste de choque do repositório cobre só longitudinais e pele, em CA-50, pose identidade e até
@@ -449,6 +449,37 @@ fn zona(z: Option<ZonaDeEstribo>) -> (f64, f64) {
     z.map_or((0.0, 0.0), |z| (z.comprimento_cm, z.espacamento_cm))
 }
 
+/// Receita do estribo fechado `ae × be` (eixo, em cm) com ganchos de 135° nas duas pontas, e a
+/// conferência da caixa do eixo dentro do retângulo dos quatro lados. É a conta compartilhada pelos
+/// estribos da peça e pelos estribos do arranque da sapata (Parte 6B). Recusa `EstriboPequeno` se as
+/// dobras ou os ganchos não cabem, e `Formato` se o raio do estribo não existe.
+pub(crate) fn receita_do_estribo(
+    ae: f64,
+    be: f64,
+    bitola: Bitola,
+    aco: Aco,
+) -> Result<Receita, ErroPeca> {
+    let dt = bitola.diametro_cm();
+    // o gancho tem de caber: a caixa do eixo (com ganchos) fica dentro do retângulo dos 4 lados
+    let angulo = AnguloGancho::G135;
+    let gancho = Gancho {
+        desvio_rad: angulo.radianos(),
+        ponta_cm: formato::ponta_gancho_cm(bitola, UsoDobra::Estribo, angulo),
+    };
+    let receita = Receita::estribo(ae, be, gancho);
+    let raio = formato::raio_eixo_cm(bitola, aco, UsoDobra::Estribo).map_err(ErroPeca::Formato)?;
+    let eixo = formato::eixo_plano(&receita, raio, dt).map_err(|_| ErroPeca::EstriboPequeno)?;
+    let [x_lo, x_hi, y_lo, y_hi] = eixo.caixa();
+    if x_lo < dt / 2.0 - tol::HV
+        || x_hi > ae - dt / 2.0 + tol::HV
+        || y_lo < -tol::HV
+        || y_hi > be - dt + tol::HV
+    {
+        return Err(ErroPeca::EstriboPequeno);
+    }
+    Ok(receita)
+}
+
 /// Estribos fechados `(a − 2c) × (b − 2c)` no plano A-B, repetidos ao longo de L. O primeiro
 /// estribo fica a `c + dt/2` da face `L = 0`, e o último a `c + dt/2` da face `L = comprimento`
 /// (`D = comprimento − 2c − dt`). Zona adensada do início: `[x0, x0 + z_ini]` com passo `≤ s_ini`,
@@ -465,24 +496,7 @@ fn estribos(m: &Medidas, pedido: &PedidoEstribos) -> Result<Vec<Esboco>, ErroPec
     );
     let ae = a - 2.0 * c;
     let be = b - 2.0 * c;
-    // o gancho tem de caber: a caixa do eixo (com ganchos) fica dentro do retângulo dos 4 lados
-    let angulo = AnguloGancho::G135;
-    let gancho = Gancho {
-        desvio_rad: angulo.radianos(),
-        ponta_cm: formato::ponta_gancho_cm(pedido.bitola, UsoDobra::Estribo, angulo),
-    };
-    let receita = Receita::estribo(ae, be, gancho);
-    let raio = formato::raio_eixo_cm(pedido.bitola, pedido.aco, UsoDobra::Estribo)
-        .map_err(ErroPeca::Formato)?;
-    let eixo = formato::eixo_plano(&receita, raio, dt).map_err(|_| ErroPeca::EstriboPequeno)?;
-    let [x_lo, x_hi, y_lo, y_hi] = eixo.caixa();
-    if x_lo < dt / 2.0 - tol::HV
-        || x_hi > ae - dt / 2.0 + tol::HV
-        || y_lo < -tol::HV
-        || y_hi > be - dt + tol::HV
-    {
-        return Err(ErroPeca::EstriboPequeno);
-    }
+    let receita = receita_do_estribo(ae, be, pedido.bitola, pedido.aco)?;
     let d = comp - 2.0 * c - dt;
     if d < -FOLGA_CM {
         return Err(ErroPeca::NaoCabe);
