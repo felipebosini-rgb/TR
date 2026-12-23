@@ -758,19 +758,6 @@ fn contar_reimportacao(
     (casaram, novas, sairam)
 }
 
-/// Grava só o concreto do arquivo, no próprio grupo de desfazer. A lista de armaduras do desenho não é tocada.
-fn gravar_so_concreto(
-    host: &mut dyn HostApi,
-    leitura: &aco_lista::LeituraConcreto,
-) -> Result<(), String> {
-    host.begin_undo_group("TRSul: importar armaduras IFC");
-    let gravacao = armadura_concreto::gravar_concreto_dwg(host, &leitura.pecas);
-    host.end_undo_group();
-    gravacao?;
-    host.set_dirty();
-    Ok(())
-}
-
 /// Mensagens do concreto gravado: os avisos do leitor (no máximo 20) e a contagem.
 fn emitir_concreto(host: &mut dyn HostApi, leitura: &aco_lista::LeituraConcreto) {
     for linha in armadura_concreto::linhas_avisos_concreto(&leitura.avisos) {
@@ -825,10 +812,14 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     }
     if tem_concreto && sem_barras {
         // R3: IFC só de concreto. A lista de armaduras do desenho não é lida nem tocada.
-        if let Err(motivo) = gravar_so_concreto(host, &concreto) {
+        host.begin_undo_group("TRSul: importar armaduras IFC");
+        let gravacao = armadura_concreto::gravar_concreto_dwg(host, &concreto.pecas);
+        host.end_undo_group();
+        if let Err(motivo) = gravacao {
             host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
             return;
         }
+        host.set_dirty();
         for aviso in &nova.avisos {
             host.push_info(&format!("aviso: {aviso}"));
         }
@@ -879,11 +870,6 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     // quadro, XRecord) fica como estava. Sem grupo de desfazer vazio, sem mescla. Arquivo que já vem sem posição
     // nenhuma (nenhuma pulada) segue o caminho de antes.
     if n_gravado && nova.posicoes.is_empty() && !conferencia.pos_ja_lancadas.is_empty() {
-        // Com concreto no arquivo, ele é gravado como no IFC só de concreto; a lista de armaduras fica como estava.
-        if tem_concreto && let Err(motivo) = gravar_so_concreto(host, &concreto) {
-            host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
-            return;
-        }
         for aviso in &nova.avisos {
             host.push_info(&format!("aviso: {aviso}"));
         }
@@ -893,9 +879,6 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
         host.push_info(&format!(
             "{COMANDO_IFC}: Nada novo a importar: as posições do arquivo já estão lançadas neste desenho."
         ));
-        if tem_concreto {
-            emitir_concreto(host, &concreto);
-        }
         return;
     }
     // N gravado no arquivo (IFC do civil) vale na mescla; IFC do Revit segue a regra antiga. Sem lista e sem conjunto
@@ -2139,9 +2122,10 @@ mod testes {
     }
 
     #[test]
-    fn adendo_nada_novo_com_concreto_grava_so_o_concreto() {
-        // Adendo, item 2: arquivo do TRSul com concreto e só posições já lançadas. A lista (XRecord ARMADURAS) fica
-        // igual byte a byte, o concreto é gravado num grupo só, e a mensagem traz «Nada novo» e a contagem do concreto.
+    fn nada_novo_com_concreto_no_arquivo_nao_grava_nada() {
+        // Nada novo (revisão do rebase, I1): arquivo do TRSul com concreto e só posições já lançadas. Nada é gravado:
+        // a lista (XRecord ARMADURAS) e o concreto guardado (XRecord ARMADURA_CONCRETO) ficam iguais byte a byte, sem
+        // grupo de desfazer, sem marcar o desenho e sem a mensagem de concreto guardado.
         let mut h = FakeHost::default();
         lancar_u(&mut h, "56", "56", 4);
         let revit = lista_de(vec![
@@ -2151,7 +2135,6 @@ mod testes {
         ]);
         h.xrecords
             .insert(NOME_XRECORD.to_owned(), lista_para_entradas(&revit));
-        let xrecord_antes = h.xrecords.get(NOME_XRECORD).cloned();
         let caminho = caminho_tmp("nada-novo-concreto");
         // IFC2X3, como o de concreto sintético e o de barras sintético dos outros testes (o corpo do concreto é IFC2X3).
         crate::bim::exportar_ifc_para_arquivo(
@@ -2180,20 +2163,34 @@ mod testes {
             .replace('#', "#9000");
         let fim = barras.rfind("ENDSEC;").expect("fim");
         let texto = format!("{}{corpo}{}", &barras[..fim], &barras[fim..]);
+        // Concreto já guardado no desenho, diferente do que o arquivo traz: só as duas primeiras peças do arquivo.
+        // Se o ramo «Nada novo» regravasse o concreto, o XRecord mudaria e o teste pega.
+        let do_arquivo = aco_lista::ler_ifc_concreto(&texto).expect("concreto do arquivo");
+        let previo: Vec<_> = do_arquivo.pecas.iter().take(2).cloned().collect();
+        assert!(previo.len() < do_arquivo.pecas.len());
+        armadura_concreto::gravar_concreto_dwg(&mut h, &previo).expect("concreto prévio");
+        let xrecord_antes = h.xrecords.get(NOME_XRECORD).cloned();
+        let concreto_antes = h.xrecords.get(armadura_concreto::NOME_CONCRETO).cloned();
+        assert!(concreto_antes.is_some());
+        h.sujo = false;
         let eventos_antes = h.eventos.len();
         importar_texto(&mut h, "nada-novo-concreto-imp", &texto);
         assert_eq!(h.xrecords.get(NOME_XRECORD).cloned(), xrecord_antes);
-        let grupos = h.eventos[eventos_antes..]
-            .iter()
-            .filter(|e| e.starts_with("begin:"))
-            .count();
         assert_eq!(
-            grupos, 1,
-            "eventos {:?} erros {:?} infos {:?}",
-            h.eventos, h.erros, h.infos
+            h.xrecords.get(armadura_concreto::NOME_CONCRETO).cloned(),
+            concreto_antes
         );
-        let pecas = armadura_concreto::ler_concreto_dwg(&h).expect("concreto");
-        assert_eq!(armadura_concreto::contar(&pecas), (6, 7, 1));
+        assert!(
+            !h.eventos[eventos_antes..]
+                .iter()
+                .any(|e| e.starts_with("begin:")
+                    || e.starts_with("create_xrecord:")
+                    || e.starts_with("update_xrecord:")),
+            "eventos {:?} erros {:?}",
+            h.eventos,
+            h.erros
+        );
+        assert!(!h.sujo, "o desenho não deve ser marcado como alterado");
         assert!(
             h.infos.iter().any(|m| m.contains(
                 "Nada novo a importar: as posições do arquivo já estão lançadas neste desenho."
@@ -2202,10 +2199,9 @@ mod testes {
             h.infos
         );
         assert!(
-            h.infos
+            !h.infos
                 .iter()
-                .any(|m| m
-                    .contains("concreto: 6 peças, 7 sólidos, 1 aberturas guardados no desenho")),
+                .any(|m| m.contains("concreto:") && m.contains("guardados no desenho")),
             "{:?}",
             h.infos
         );

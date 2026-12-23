@@ -98,8 +98,8 @@ Uso (diretório atual = ``civil/``)::
   «L1» (A23), importação do IFC da A22 (A24), a opção «Só as lançadas no TRSul» contra «Todas» (A25), a
   reimportação do próprio IFC no mesmo desenho, com laje, barra, avulsa e malha, sem dobrar o aço (A26), e a
   reimportação do «Só as lançadas» de um desenho com a lista sintética do A1 (A27: nada novo, quadro igual). Os .ifc
-  desses casos vão ao validador do venv com ``--guardar-ifc`` (ver o relatório); ``--validar-ifc`` roda o validador (só
-  ele importa o IfcOpenShell).
+  desses casos vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
+  IfcOpenShell).
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """

@@ -110,7 +110,7 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   diferem, ou se o comprimento difere 1 cm (mesmo aço e bitola), a posição entra e vai para o aviso «confira se o aço não entrou em dobro». A avulsa absorvida com a mesma
   quantidade avisa «já está na lista; não importada de novo».
 - Se o arquivo não traz nenhuma posição nova (todas já lançadas), o comando diz «Nada novo a importar: as posições do
-  arquivo já estão lançadas neste desenho.» e não grava nada: a lista do Revit, o quadro e o desenho ficam como estavam.
+  arquivo já estão lançadas neste desenho.» e não grava nada: a lista do Revit, o quadro, o concreto guardado e o desenho ficam como estavam.
 - Resíduo aceito: um arquivo exportado com «Só as lançadas no TRSul» e reimportado depois de mover ou mudar um conjunto (a
   posição deixa de ser «já lançada») passa pela mescla como arquivo completo: as posições do Revit que não estão no
   arquivo saem da lista, com o aviso de posições retiradas, e a posição do conjunto entra de novo, com o aviso «confira se
