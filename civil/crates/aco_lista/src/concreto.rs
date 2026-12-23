@@ -242,7 +242,7 @@ fn secao_solido(
         if pts.len() % 2 == 1 {
             pts.pop();
         }
-        for par in pts.chunks_exact(2) {
+        for par in pts.as_chunks::<2>().0 {
             if let [a, b] = par
                 && a != b
             {
