@@ -31,7 +31,7 @@ pub use chamadas::{
     gerar_detalhe_dobrado,
 };
 pub use ifc::concreto::{LeituraConcreto, ler_ifc_concreto};
-pub use ifc::ler_ifc_armaduras;
+pub use ifc::{ler_ifc_armaduras, ler_ifc_armaduras_com_origem};
 
 /// Perda padrão de aço (10% = 0,10).
 pub const PERDA_PADRAO: f64 = 0.10;
@@ -96,53 +96,136 @@ impl std::error::Error for ErroLista {}
 
 /// Normaliza o texto cru de um código de formato do IFC (ex.: `IFCLABEL('17')` vira `17`).
 ///
-/// Tira espaços; desembrulha `IFCLABEL(...)`, `IFCTEXT(...)` e `IFCIDENTIFIER(...)`; tira as
-/// aspas simples das pontas; decodifica `\X\hh` (byte ISO 8859-1 em hexadecimal) e `''` para
-/// `'`. Texto não reconhecido volta apenas aparado.
+/// Texto cru é o valor como está no arquivo: desembrulha `IFCLABEL(...)`, `IFCTEXT(...)` e
+/// `IFCIDENTIFIER(...)`, tira as aspas simples das pontas e decodifica o texto STEP (ver
+/// [`decodificar_literal_step`]). Tira espaços das pontas. Texto sem aspas não é literal STEP e
+/// volta só aparado. Formato que já foi lido e decodificado (listas) passa por [`aparar_formato`],
+/// que não decodifica: decodificar de novo estragaria `\` e `''` do texto.
 #[must_use]
 pub fn normalizar_formato(cru: &str) -> String {
     let aparado = cru.trim();
-    let maiusculo = aparado.to_ascii_uppercase();
-    let mut texto = aparado;
-    for prefixo in ["IFCLABEL(", "IFCTEXT(", "IFCIDENTIFIER("] {
-        if maiusculo.starts_with(prefixo)
-            && aparado.ends_with(')')
-            && let Some(interno) = aparado.get(prefixo.len()..aparado.len() - 1)
-        {
-            texto = interno.trim();
-            break;
-        }
-    }
-    let sem_aspas = texto
-        .strip_prefix('\'')
-        .and_then(|t| t.strip_suffix('\''))
-        .unwrap_or(texto);
-    decodificar_iso_8859_1(&sem_aspas.replace("''", "'"))
-        .trim()
-        .to_owned()
+    let texto = desembrulhar(aparado).unwrap_or(aparado);
+    decodificar_literal_step(texto)
+        .map(|corpo| corpo.trim().to_owned())
+        .unwrap_or_else(|| texto.to_owned())
 }
 
-/// Troca cada `\X\hh` pelo byte ISO 8859-1 de mesmo valor hexadecimal.
-fn decodificar_iso_8859_1(texto: &str) -> String {
-    let caracteres: Vec<char> = texto.chars().collect();
-    let mut saida = String::with_capacity(texto.len());
-    let mut i: usize = 0;
-    while let Some(&c) = caracteres.get(i) {
-        if c == '\\'
-            && caracteres.get(i + 1) == Some(&'X')
-            && caracteres.get(i + 2) == Some(&'\\')
-            && let Some(alto) = caracteres.get(i + 3).and_then(|h| h.to_digit(16))
-            && let Some(baixo) = caracteres.get(i + 4).and_then(|h| h.to_digit(16))
-            && let Ok(byte) = u8::try_from(alto * 16 + baixo)
-        {
-            saida.push(char::from(byte));
-            i += 5;
-            continue;
-        }
-        saida.push(c);
-        i += 1;
+/// Formato já decodificado (lista lida do IFC, XRecord ou digitado). Não decodifica: um `\` ou
+/// um `''` do texto é o próprio texto. Só tira as pontas e, se o texto vier embrulhado em
+/// `IFCLABEL(...)` (listas antigas), o embrulho e as aspas do conteúdo.
+#[must_use]
+pub fn aparar_formato(texto: &str) -> String {
+    let aparado = texto.trim();
+    match desembrulhar(aparado) {
+        Some(interno) => interno
+            .strip_prefix('\'')
+            .and_then(|t| t.strip_suffix('\''))
+            .unwrap_or(interno)
+            .trim()
+            .to_owned(),
+        None => aparado.to_owned(),
+    }
+}
+
+/// Conteúdo de `IFCLABEL(...)`, `IFCTEXT(...)` ou `IFCIDENTIFIER(...)`; `None` se não é embrulhado.
+fn desembrulhar(aparado: &str) -> Option<&str> {
+    let maiusculo = aparado.to_ascii_uppercase();
+    ["IFCLABEL(", "IFCTEXT(", "IFCIDENTIFIER("]
+        .into_iter()
+        .find(|prefixo| maiusculo.starts_with(prefixo) && aparado.ends_with(')'))
+        .and_then(|prefixo| aparado.get(prefixo.len()..aparado.len() - 1))
+        .map(str::trim)
+}
+
+/// Corpo de um literal STEP entre apóstrofos (o texto `'…'` do arquivo): tira as aspas e decodifica
+/// o corpo com `decodificar_corpo_step`, sem aparar. `None` se o texto não é um literal entre
+/// apóstrofos (o chamador decide o que fazer com ele).
+#[must_use]
+pub fn decodificar_literal_step(bruto: &str) -> Option<String> {
+    let corpo = bruto.trim().strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(decodificar_corpo_step(corpo))
+}
+
+/// Decodifica o corpo de um texto STEP (sem as aspas das pontas), numa passada da esquerda para a
+/// direita. `''` vira `'`; `\\` vira `\`; `\X\hh` é o byte ISO 8859-1 de valor `hh`;
+/// `\X2\HHHH…\X0\` são unidades UTF-16 (um par substituto vira um caractere); `\X4\HHHHHHHH…\X0\`
+/// são caracteres; `\S\c` é o caractere de código `c` + 128. Sequência malformada fica como está.
+fn decodificar_corpo_step(corpo: &str) -> String {
+    let caracteres: Vec<char> = corpo.chars().collect();
+    let mut saida = String::with_capacity(corpo.len());
+    let mut resto: &[char] = &caracteres;
+    while let Some(&primeiro) = resto.first() {
+        let (texto, usados) = passo_step(resto).unwrap_or_else(|| (primeiro.to_string(), 1));
+        saida.push_str(&texto);
+        resto = resto.get(usados..).unwrap_or(&[]);
     }
     saida
+}
+
+/// Um passo da decodificação: o texto que o trecho vira e quantos caracteres ele consome. `None`
+/// se o início do trecho não é uma sequência STEP válida (vale o caractere cru).
+fn passo_step(resto: &[char]) -> Option<(String, usize)> {
+    match resto {
+        ['\'', '\'', ..] => Some(("'".to_owned(), 2)),
+        ['\\', '\\', ..] => Some(("\\".to_owned(), 2)),
+        ['\\', 'X', '\\', alto, baixo, ..] => {
+            let byte = valor_hex(&[*alto, *baixo])?;
+            Some((char::from(u8::try_from(byte).ok()?).to_string(), 5))
+        }
+        ['\\', 'X', '2', '\\', ..] => bloco_de_unidades(resto),
+        ['\\', 'X', '4', '\\', ..] => bloco_de_caracteres(resto),
+        ['\\', 'S', '\\', c, ..] if c.is_ascii() => {
+            let codigo = u32::from(*c).checked_add(128)?;
+            Some((char::from_u32(codigo)?.to_string(), 4))
+        }
+        _ => None,
+    }
+}
+
+/// Valor de um trecho de dígitos hexadecimais (`None` se algum caractere não é hexadecimal).
+fn valor_hex(digitos: &[char]) -> Option<u32> {
+    digitos
+        .iter()
+        .try_fold(0u32, |acc, d| Some(acc * 16 + d.to_digit(16)?))
+}
+
+/// Posição do `\X0\` que fecha um bloco cujo conteúdo anda em grupos de `largura` caracteres a
+/// partir do quarto. A busca para no primeiro grupo que não é hexadecimal (custo linear, mesmo com
+/// `\X2\` sem fim); `None` se o bloco não fecha antes disso.
+fn fim_do_bloco(resto: &[char], largura: usize) -> Option<usize> {
+    let mut k = 4;
+    loop {
+        if resto.get(k..k + 4) == Some(&['\\', 'X', '0', '\\'][..]) {
+            return Some(k);
+        }
+        let grupo = resto.get(k..k + largura)?;
+        if !grupo.iter().all(char::is_ascii_hexdigit) {
+            return None;
+        }
+        k += largura;
+    }
+}
+
+/// Trecho `\X2\HHHH…\X0\` (unidades UTF-16 de quatro dígitos) no início de `resto`.
+fn bloco_de_unidades(resto: &[char]) -> Option<(String, usize)> {
+    let fim = fim_do_bloco(resto, 4)?;
+    let unidades: Option<Vec<u16>> = resto
+        .get(4..fim)?
+        .chunks(4)
+        .map(|g| u16::try_from(valor_hex(g)?).ok())
+        .collect();
+    let texto: Result<String, _> = char::decode_utf16(unidades?).collect();
+    Some((texto.ok()?, fim + 4))
+}
+
+/// Trecho `\X4\HHHHHHHH…\X0\` (um caractere por oito dígitos) no início de `resto`.
+fn bloco_de_caracteres(resto: &[char]) -> Option<(String, usize)> {
+    let fim = fim_do_bloco(resto, 8)?;
+    let mut texto = String::new();
+    for g in resto.get(4..fim)?.chunks(8) {
+        texto.push(char::from_u32(valor_hex(g)?)?);
+    }
+    Some((texto, fim + 4))
 }
 
 /// Uma posição consolidada na lista de ferros (`N1..Nn`).
@@ -296,7 +379,8 @@ pub struct RelatorioMescla {
 /// Chave de casamento de uma posição: aço, bitola, formato normalizado e comprimento.
 type ChaveCasamento = (Aco, Bitola, String, u32);
 
-/// Chave da posição antiga, usando o modelo (`*_modelo`) quando a posição foi ajustada.
+/// Chave da posição antiga, usando o modelo (`*_modelo`) quando a posição foi ajustada. O formato
+/// sai decodificado (texto final, sem `\X\` nem aspas); [`casa_com_antiga`] aceita as outras formas.
 fn chave_do_modelo(p: &PosicaoLista) -> ChaveCasamento {
     (
         p.aco,
@@ -308,7 +392,22 @@ fn chave_do_modelo(p: &PosicaoLista) -> ChaveCasamento {
 
 /// Chave da posição nova, lida do IFC (sem ajustes).
 fn chave_da_nova(p: &PosicaoLista) -> ChaveCasamento {
-    (p.aco, p.bitola, normalizar_formato(&p.formato), p.c_unt_cm)
+    (p.aco, p.bitola, aparar_formato(&p.formato), p.c_unt_cm)
+}
+
+/// Se a antiga casa com a chave (de uma posição nova ou de outra antiga). Aço, bitola e
+/// comprimento são os do modelo. O formato da antiga pode estar gravado de três jeitos: aparado
+/// (o formato já decodificado), no texto `IFCLABEL('…')` ou `'…'` (decodificado ao ler), ou nu, com
+/// as sequências `\X\` e `\X2\` ainda sem decodificar (lista gravada por um IFC com acento). Basta
+/// um dos três ser igual ao formato da chave.
+fn casa_com_antiga(antiga: &PosicaoLista, chave: &ChaveCasamento) -> bool {
+    let (aco, bitola, formato, c_unt_cm) = chave;
+    antiga.aco == *aco
+        && antiga.bitola_modelo.unwrap_or(antiga.bitola) == *bitola
+        && antiga.c_unt_modelo_cm.unwrap_or(antiga.c_unt_cm) == *c_unt_cm
+        && (aparar_formato(&antiga.formato) == *formato
+            || normalizar_formato(&antiga.formato) == *formato
+            || decodificar_corpo_step(&aparar_formato(&antiga.formato)) == *formato)
 }
 
 /// Combina a antiga (casada) com a nova: mantém os valores adotados e atualiza os `*_modelo`
@@ -363,7 +462,7 @@ fn mesclar_par(
         bitola,
         quantidade,
         c_unt_cm,
-        formato: normalizar_formato(&nova.formato),
+        formato: aparar_formato(&nova.formato),
         parametros_cm: nova.parametros_cm.clone(),
         avulsa: false,
         ajustada: antiga.ajustada,
@@ -387,9 +486,15 @@ pub struct ListaDeFerros {
 impl ListaDeFerros {
     /// Lê um arquivo IFC (STEP) do disco e consolida as posições de armadura.
     pub fn ler_arquivo(caminho: &Path) -> Result<Self, ErroLista> {
+        Self::ler_arquivo_com_origem(caminho).map(|(lista, _)| lista)
+    }
+
+    /// Como [`ListaDeFerros::ler_arquivo`], e diz se o N veio gravado no arquivo (ver
+    /// [`ler_ifc_armaduras_com_origem`]).
+    pub fn ler_arquivo_com_origem(caminho: &Path) -> Result<(Self, bool), ErroLista> {
         let conteudo = fs::read_to_string(caminho)
             .map_err(|e| ErroLista::LeituraArquivo(format!("{}: {e}", caminho.display())))?;
-        ler_ifc_armaduras(&conteudo)
+        ler_ifc_armaduras_com_origem(&conteudo)
     }
 
     /// Adiciona uma posição avulsa com numeração estável (`max_pos + 1`) e marcada como `avulsa`.
@@ -631,7 +736,7 @@ impl ListaDeFerros {
     /// vai ao fim, com N acima do maior N da lista antiga; a que sumiu do modelo sai e é avisada.
     #[must_use]
     pub fn mesclar_reimportacao(&self, nova: ListaDeFerros) -> (ListaDeFerros, RelatorioMescla) {
-        self.mesclar_reimportacao_com_piso(nova, 0)
+        self.mesclar_reimportacao_com_n(nova, 0, false)
     }
 
     /// Como [`ListaDeFerros::mesclar_reimportacao`], com piso para a numeração das posições novas:
@@ -642,6 +747,21 @@ impl ListaDeFerros {
         &self,
         nova: ListaDeFerros,
         piso: u32,
+    ) -> (ListaDeFerros, RelatorioMescla) {
+        self.mesclar_reimportacao_com_n(nova, piso, false)
+    }
+
+    /// Como [`ListaDeFerros::mesclar_reimportacao_com_piso`], com `n_gravado` dizendo se o N das
+    /// posições novas veio gravado no arquivo (ver [`ler_ifc_armaduras_com_origem`]). Com `true`,
+    /// primeiro casa cada posição nova com a antiga de mesmo N e mesma chave, e só depois pela
+    /// chave. Antes disso, com `true`, a nova de mesmo N e mesma chave que uma avulsa da lista é absorvida por
+    /// ela (a avulsa fica como está). Com `false` (IFC do Revit, N inventado pelo leitor), casa só pela chave.
+    #[must_use]
+    pub fn mesclar_reimportacao_com_n(
+        &self,
+        nova: ListaDeFerros,
+        piso: u32,
+        n_gravado: bool,
     ) -> (ListaDeFerros, RelatorioMescla) {
         let mut relatorio = RelatorioMescla::default();
         if self.posicoes.is_empty() {
@@ -666,20 +786,77 @@ impl ListaDeFerros {
         let mut saida: Vec<PosicaoLista> =
             self.posicoes.iter().filter(|p| p.avulsa).cloned().collect();
 
-        // Casamento: cada posição nova pega a primeira antiga não avulsa (menor N) com a mesma chave.
+        // Casamento. Com N gravado, primeiro cada posição nova casa com a antiga não avulsa de mesmo
+        // N e mesma chave: um N gravado não passa para outra posição (I4). Depois, as novas que
+        // sobraram casam com a primeira antiga livre de mesma chave (uma vez por nova).
         let mut antigas: Vec<&PosicaoLista> = self.posicoes.iter().filter(|p| !p.avulsa).collect();
         antigas.sort_by_key(|p| p.pos);
         let mut tomadas: BTreeSet<usize> = BTreeSet::new();
-        let mut par_de_nova: Vec<Option<usize>> = Vec::with_capacity(nova.posicoes.len());
-        for n in &nova.posicoes {
+        let mut par_de_nova: Vec<Option<usize>> = vec![None; nova.posicoes.len()];
+        // Avulsa absorvida (com N gravado): a nova de mesmo N e mesma chave que uma avulsa da lista é essa
+        // mesma barra. Fica a avulsa (com seus ajustes) e a nova não entra. Sem N gravado, nada muda.
+        let mut absorvida: Vec<bool> = vec![false; nova.posicoes.len()];
+        if n_gravado {
+            for (n, absorvida_k) in nova.posicoes.iter().zip(absorvida.iter_mut()) {
+                let chave = chave_da_nova(n);
+                let avulsa = self
+                    .posicoes
+                    .iter()
+                    .find(|a| a.avulsa && a.pos == n.pos && casa_com_antiga(a, &chave));
+                if let Some(a) = avulsa {
+                    *absorvida_k = true;
+                    let modelo = a.quant_modelo.unwrap_or(a.quantidade);
+                    if modelo == n.quantidade {
+                        relatorio.mensagens.push(format!(
+                            "N{} (avulsa): já está na lista; não importada de novo",
+                            a.pos
+                        ));
+                    } else {
+                        relatorio.mensagens.push(format!(
+                            "N{} (avulsa): o arquivo traz {} barras, a lista tem {modelo}; mantida a da lista",
+                            a.pos, n.quantidade
+                        ));
+                    }
+                }
+            }
+        }
+        if n_gravado {
+            for (n, (par, absorvida_k)) in nova
+                .posicoes
+                .iter()
+                .zip(par_de_nova.iter_mut().zip(absorvida.iter()))
+            {
+                if *absorvida_k {
+                    continue;
+                }
+                let chave = chave_da_nova(n);
+                let achado = antigas.iter().enumerate().find_map(|(i, a)| {
+                    (!tomadas.contains(&i) && a.pos == n.pos && casa_com_antiga(a, &chave))
+                        .then_some(i)
+                });
+                if let Some(i) = achado {
+                    tomadas.insert(i);
+                    *par = Some(i);
+                }
+            }
+        }
+        for ((n, par), absorvida_k) in nova
+            .posicoes
+            .iter()
+            .zip(par_de_nova.iter_mut())
+            .zip(absorvida.iter())
+        {
+            if par.is_some() || *absorvida_k {
+                continue;
+            }
             let chave = chave_da_nova(n);
             let achado = antigas.iter().enumerate().find_map(|(i, a)| {
-                (!tomadas.contains(&i) && chave_do_modelo(a) == chave).then_some(i)
+                (!tomadas.contains(&i) && casa_com_antiga(a, &chave)).then_some(i)
             });
             if let Some(i) = achado {
                 tomadas.insert(i);
             }
-            par_de_nova.push(achado);
+            *par = achado;
         }
 
         // Antigas não avulsas sem par: fundidas (mesma chave de uma que casou) ou retiradas.
@@ -689,7 +866,7 @@ impl ListaDeFerros {
             }
             let chave = chave_do_modelo(a);
             let fundida_em = antigas.iter().enumerate().find_map(|(j, b)| {
-                (tomadas.contains(&j) && chave_do_modelo(b) == chave).then_some(b.pos)
+                (tomadas.contains(&j) && casa_com_antiga(b, &chave)).then_some(b.pos)
             });
             let tinha_var = if a.ajustada {
                 " (tinha ajuste VAR.)"
@@ -718,6 +895,9 @@ impl ListaDeFerros {
         // Saída na ordem da lista nova: casadas mantêm o N; as novas recebem N acima de todos.
         let mut proximo = maior_antigo.saturating_add(1);
         for (k, n) in nova.posicoes.iter().enumerate() {
+            if absorvida.get(k).copied().unwrap_or(false) {
+                continue;
+            }
             match par_de_nova
                 .get(k)
                 .copied()
@@ -739,7 +919,7 @@ impl ListaDeFerros {
                         bitola: n.bitola,
                         quantidade: n.quantidade,
                         c_unt_cm: n.c_unt_cm,
-                        formato: normalizar_formato(&n.formato),
+                        formato: aparar_formato(&n.formato),
                         parametros_cm: n.parametros_cm.clone(),
                         avulsa: false,
                         ajustada: false,
@@ -1298,6 +1478,128 @@ END-ISO-10303-21;
         );
     }
 
+    /// Os textos da sonda `c` (formatos ruins) como o exportador do civil grava (`\X2\`, `\\`, `''`)
+    /// e como o texto lido tem de voltar. O último é o caso com parênteses, `;` e `#`.
+    const TEXTOS_STEP: [(&str, &str); 11] = [
+        (
+            r"'Formato do vergalh\X2\00E3\X0\o 8'",
+            "Formato do vergalhão 8",
+        ),
+        (
+            r"'Bloco n\X2\00BA\X0\ 3 \X2\2014\X0\ a\X2\00E700E3\X0\o'",
+            "Bloco nº 3 — ação",
+        ),
+        (r"'a\\b'", r"a\b"),
+        (r"'\X2\65E5672C\X0\'", "日本"),
+        (r"'\X4\0001D6C0\X0\'", "𝛀"),
+        (r"'\\X2\\00E3\\X0\\'", r"\X2\00E3\X0\"),
+        ("'L''1'", "L'1"),
+        ("'fim'''", "fim'"),
+        ("''''''", "''"),
+        ("'\"q\"'", "\"q\""),
+        ("'(x,y);#5'", "(x,y);#5"),
+    ];
+
+    #[test]
+    fn texto_step_decodifica_cada_forma_do_exportador() {
+        for (cru, lido) in TEXTOS_STEP {
+            assert_eq!(normalizar_formato(cru), lido, "cru {cru}");
+            assert_eq!(
+                normalizar_formato(&format!("IFCLABEL({cru})")),
+                lido,
+                "cru {cru}"
+            );
+        }
+    }
+
+    #[test]
+    fn texto_step_sequencia_malformada_fica_como_esta() {
+        assert_eq!(normalizar_formato(r"'\X2\00E\X0\'"), r"\X2\00E\X0\");
+        assert_eq!(normalizar_formato(r"'\X2\00E3'"), r"\X2\00E3");
+        assert_eq!(normalizar_formato(r"'\X\G1'"), r"\X\G1");
+        assert_eq!(normalizar_formato(r"'\S\'"), r"\S\");
+        assert_eq!(normalizar_formato(r"'\X4\D800\X0\'"), r"\X4\D800\X0\");
+        // Surrogate alto solto no bloco UTF-16 não é texto: fica cru, sem pânico.
+        assert_eq!(normalizar_formato(r"'\X2\D835\X0\'"), r"\X2\D835\X0\");
+        // Sem aspas, o texto não é literal STEP: nada é decodificado.
+        assert_eq!(normalizar_formato(r"a\X2\00E3\X0\b"), r"a\X2\00E3\X0\b");
+    }
+
+    #[test]
+    fn texto_step_decodifica_par_substituto_e_ascii_estendido() {
+        // Par UTF-16 de U+1D6C0 num bloco \X2\ vira um caractere só.
+        assert_eq!(normalizar_formato(r"'\X2\D835DEC0\X0\'"), "𝛀");
+        assert_eq!(normalizar_formato(r"'\X\E3\X\F5'"), "ãõ");
+        assert_eq!(normalizar_formato(r"'\S\A'"), "\u{00C1}");
+    }
+
+    #[test]
+    fn texto_step_ida_e_volta_sem_decodificar_duas_vezes() {
+        for (cru, lido) in TEXTOS_STEP {
+            // Leitura do arquivo e reimportação (lista já decodificada, por `aparar_formato`): mesmo
+            // texto. `normalizar_formato` não entra na reimportação: sobre texto que ainda parece
+            // literal STEP (ex.: `''`) ele desfaria as aspas de novo.
+            let primeira = normalizar_formato(cru);
+            assert_eq!(primeira, lido, "cru {cru}");
+            assert_eq!(aparar_formato(&primeira), lido, "lista de {cru}");
+            assert_eq!(
+                aparar_formato(&aparar_formato(&primeira)),
+                lido,
+                "dupla {cru}"
+            );
+        }
+    }
+
+    #[test]
+    fn aparar_formato_nao_decodifica_de_novo() {
+        // Texto decodificado com `\` literal, `''` e `\X2\` fica igual.
+        assert_eq!(aparar_formato(r"a\\b"), r"a\\b");
+        assert_eq!(aparar_formato(r"\X2\00E3\X0\"), r"\X2\00E3\X0\");
+        assert_eq!(aparar_formato("''"), "''");
+        assert_eq!(aparar_formato("'21'"), "'21'");
+        assert_eq!(aparar_formato("  17  "), "17");
+        // Lista antiga embrulhada continua valendo.
+        assert_eq!(aparar_formato("IFCLABEL('16')"), "16");
+        assert_eq!(aparar_formato("IFCIDENTIFIER('u')"), "u");
+    }
+
+    #[test]
+    fn texto_step_x2_sem_fim_e_linear_m2() {
+        // 320 kB de `\X2\` sem `\X0\` (unidade `\X2\z`, sem `\\` entre as unidades): cada início
+        // para no 1º grupo que não é hexadecimal. Antes, cada início varria o texto até o fim.
+        let unidade = "\\X2\\z";
+        let texto = format!("'{}'", unidade.repeat(64_000));
+        let inicio = std::time::Instant::now();
+        let saida = normalizar_formato(&texto);
+        let decorrido = inicio.elapsed();
+        assert!(
+            decorrido < std::time::Duration::from_secs(2),
+            "{decorrido:?}"
+        );
+        assert!(saida == unidade.repeat(64_000));
+    }
+
+    #[test]
+    fn texto_step_s_so_com_c_ascii_m3() {
+        // `\S\c` só vale com `c` ASCII: `\S\ã` fica cru, como o texto malformado de sempre.
+        assert_eq!(normalizar_formato("'\\S\\ã'"), "\\S\\ã");
+        assert_eq!(normalizar_formato("'\\S\\A'"), "Á");
+    }
+
+    #[test]
+    fn texto_step_x4_so_com_oito_digitos_s1() {
+        // `\X4\` anda em grupos de oito dígitos: `0041` não fecha bloco e fica cru (S1).
+        assert_eq!(normalizar_formato("'\\X4\\0041\\X0\\'"), "\\X4\\0041\\X0\\");
+        assert_eq!(normalizar_formato("'\\X4\\00000041\\X0\\'"), "A");
+    }
+
+    #[test]
+    fn formato_com_aspas_por_dentro_e_aparado_s2() {
+        // O corpo decodificado de `IFCLABEL(…)` sai aparado: espaço por dentro das aspas some (S2).
+        assert_eq!(normalizar_formato("IFCLABEL(' 17 ')"), "17");
+        assert_eq!(normalizar_formato("' 17 '"), "17");
+    }
+
     #[test]
     fn resumo_usa_a_perda_informada() {
         // lista_exemplo: CA-50 20 m e CA-60 20 m sem perda. Com 5%: 21 m de cada.
@@ -1599,6 +1901,510 @@ END-ISO-10303-21;
     }
 
     #[test]
+    fn mescla_casa_pelo_n_antes_da_chave_i4() {
+        // Sonda `f`: N1 (A185 B15, 1 barra) e N2 (A180 B20, 2 barras), mesma bitola, formato e
+        // comprimento. O IFC volta só com a N2: ela fica com as cotas dela, não com as da N1.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 1, &[('A', 185), ('B', 15)]),
+            p_mescla(2, Bitola::D10, 200, "L", 2, &[('A', 180), ('B', 20)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            2,
+            Bitola::D10,
+            200,
+            "L",
+            2,
+            &[('A', 180), ('B', 20)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![2]);
+        let n2 = m.posicoes.first().expect("N2");
+        assert_eq!(n2.parametros_cm, vec![('A', 180), ('B', 20)]);
+        assert_eq!(n2.quantidade, 2);
+        assert!(
+            rel.mensagens.iter().all(|t| t.starts_with("N1:")),
+            "{:?}",
+            rel.mensagens
+        );
+        assert_eq!(rel.mensagens.len(), 1, "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_sem_n_gravado_casa_so_pela_chave_como_o_main_i4() {
+        // Mesma antiga e mesma nova do teste de cima, mas o N da nova é inventado (IFC do Revit):
+        // sem N gravado vale só a chave. A N1 (primeira de mesma chave) casa com a N2
+        // da nova e leva as cotas dela; a N2 antiga é fundida na N1.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 1, &[('A', 185), ('B', 15)]),
+            p_mescla(2, Bitola::D10, 200, "L", 2, &[('A', 180), ('B', 20)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            2,
+            Bitola::D10,
+            200,
+            "L",
+            2,
+            &[('A', 180), ('B', 20)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova.clone(), 0, false);
+        assert_eq!(numeros(&m), vec![1]);
+        // A função de entrada (sem flag) é a mesma coisa, sem N gravado.
+        let (padrao, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(padrao, m);
+        let n1 = m.posicoes.first().expect("N1");
+        assert_eq!(n1.parametros_cm, vec![('A', 180), ('B', 20)]);
+        assert_eq!(n1.quantidade, 2);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N2: fundida em N1 (mesma bitola, formato e comprimento)"]
+        );
+    }
+
+    #[test]
+    fn mescla_ajuste_var_da_n1_nao_passa_para_a_n2_i4() {
+        // N1 com ajuste VAR. (adotado 3, modelo 1; comprimento adotado 200, modelo 185) tem a mesma
+        // chave do modelo que a N2 (185 cm). A N2 volta sozinha: casa pelo N e leva só as dela.
+        let mut n1 = p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185), ('B', 15)]);
+        n1.ajustada = true;
+        n1.quant_modelo = Some(1);
+        n1.c_unt_modelo_cm = Some(185);
+        let antiga = nova_de(vec![
+            n1,
+            p_mescla(2, Bitola::D10, 185, "L", 2, &[('A', 180), ('B', 20)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            2,
+            Bitola::D10,
+            185,
+            "L",
+            2,
+            &[('A', 180), ('B', 20)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![2]);
+        let n2 = m.posicoes.first().expect("N2");
+        assert!(!n2.ajustada, "{n2:?}");
+        assert_eq!(n2.quant_modelo, None);
+        assert_eq!(n2.quantidade, 2);
+        assert_eq!(n2.parametros_cm, vec![('A', 180), ('B', 20)]);
+        assert!(
+            rel.mensagens.iter().all(|t| !t.contains("do modelo mudou")),
+            "{:?}",
+            rel.mensagens
+        );
+        assert!(
+            rel.mensagens.iter().all(|t| t.starts_with("N1:")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn mescla_ajuste_var_sem_n_gravado_fica_com_a_n1_como_o_main_i4() {
+        // Mesma antiga do teste de cima, sem N gravado: a N1 (primeira de chave igual) casa com a
+        // nova e leva o ajuste VAR. dela; a N2 vira fundida.
+        let mut n1 = p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185), ('B', 15)]);
+        n1.ajustada = true;
+        n1.quant_modelo = Some(1);
+        n1.c_unt_modelo_cm = Some(185);
+        let antiga = nova_de(vec![
+            n1,
+            p_mescla(2, Bitola::D10, 185, "L", 2, &[('A', 180), ('B', 20)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            2,
+            Bitola::D10,
+            185,
+            "L",
+            2,
+            &[('A', 180), ('B', 20)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, false);
+        assert_eq!(numeros(&m), vec![1]);
+        let n1 = m.posicoes.first().expect("N1");
+        assert!(n1.ajustada, "{n1:?}");
+        assert_eq!(n1.quant_modelo, Some(2));
+        assert_eq!(n1.quantidade, 3);
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N2: fundida em N1 (mesma bitola, formato e comprimento)",
+                "N1: quantidade do modelo mudou de 1 para 2; mantida a adotada 3 (VAR.)",
+            ]
+        );
+    }
+
+    /// Lista com N1 ajustada (`VAR.`, quantidade 15 contra modelo 10) de formato `formato_antigo`,
+    /// reimportada com a nova de formato «Formato do vergalhão 8»: o mesmo IFC.
+    fn conferir_reimportacao_do_mesmo_ifc(formato_antigo: &str) {
+        let mut n1 = p_mescla(1, Bitola::D10, 200, formato_antigo, 15, &[('A', 185)]);
+        n1.ajustada = true;
+        n1.quant_modelo = Some(10);
+        let antiga = nova_de(vec![n1]);
+        let nova = nova_de(vec![p_mescla(
+            1,
+            Bitola::D10,
+            200,
+            "Formato do vergalhão 8",
+            10,
+            &[('A', 185)],
+        )]);
+        for n_gravado in [true, false] {
+            let (m, rel) = antiga.mesclar_reimportacao_com_n(nova.clone(), 0, n_gravado);
+            assert_eq!(numeros(&m), vec![1], "n_gravado {n_gravado}");
+            let p = m.posicoes.first().expect("N1");
+            assert!(p.ajustada, "n_gravado {n_gravado}");
+            assert_eq!(p.quantidade, 15, "n_gravado {n_gravado}");
+            assert_eq!(p.quant_modelo, Some(10), "n_gravado {n_gravado}");
+            assert_eq!(p.formato, "Formato do vergalhão 8", "n_gravado {n_gravado}");
+            assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+        }
+    }
+
+    #[test]
+    fn mescla_formato_cru_em_ifclabel_casa_pela_forma_decodificada_i1() {
+        // Caso B da revisão: lista gravada crua, `IFCLABEL('…\X\E3…')`. Reimportar dá 0 mensagens,
+        // o mesmo N e o ajuste VAR. mantido.
+        conferir_reimportacao_do_mesmo_ifc("IFCLABEL('Formato do vergalh\\X\\E3o 8')");
+    }
+
+    #[test]
+    fn mescla_formato_com_x2_literal_casa_pela_forma_decodificada_i1() {
+        // Caso D da revisão: lista com `\X2\00E3\X0\` literal no formato.
+        conferir_reimportacao_do_mesmo_ifc("IFCLABEL('Formato do vergalh\\X2\\00E3\\X0\\o 8')");
+    }
+
+    #[test]
+    fn mescla_formato_cru_casa_pela_forma_aparada_i1() {
+        // A forma aparada também vale: a lista tem `\X\E3` literal e a nova (já decodificada) tem o
+        // mesmo texto com barra. Só a forma aparada casa: a decodificada daria «xã».
+        let mut n1 = p_mescla(
+            1,
+            Bitola::D10,
+            200,
+            "IFCLABEL('x\\X\\E3')",
+            3,
+            &[('A', 185)],
+        );
+        n1.ajustada = true;
+        let antiga = nova_de(vec![n1]);
+        let nova = nova_de(vec![p_mescla(
+            1,
+            Bitola::D10,
+            200,
+            "x\\X\\E3",
+            3,
+            &[('A', 185)],
+        )]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![1]);
+        assert_eq!(
+            m.posicoes.first().map(|p| p.formato.as_str()),
+            Some("x\\X\\E3")
+        );
+        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_formato_nu_com_x2_casa_pela_forma_decodificada_i1() {
+        // Lista gravada crua por um IFC com acento (`\X2\` sem IFCLABEL): o formato da antiga vem
+        // nu, sem aspas, e a nova já vem decodificada. Os três modos casam: N 5 e o ajuste VAR.
+        // mantidos, 0 mensagens de posição nova ou removida.
+        let mut n5 = p_mescla(
+            5,
+            Bitola::D10,
+            200,
+            "Formato do vergalh\\X2\\00E3\\X0\\o 8",
+            15,
+            &[('A', 185)],
+        );
+        n5.ajustada = true;
+        n5.quant_modelo = Some(10);
+        let antiga = nova_de(vec![n5]);
+        let nova = nova_de(vec![p_mescla(
+            5,
+            Bitola::D10,
+            200,
+            "Formato do vergalhão 8",
+            10,
+            &[('A', 185)],
+        )]);
+        let casos = [
+            antiga.mesclar_reimportacao_com_piso(nova.clone(), 0),
+            antiga.mesclar_reimportacao_com_n(nova.clone(), 0, true),
+            antiga.mesclar_reimportacao_com_n(nova, 0, false),
+        ];
+        for (m, rel) in casos {
+            assert_eq!(numeros(&m), vec![5]);
+            let p = m.posicoes.first().expect("N5");
+            assert!(p.ajustada, "{p:?}");
+            assert_eq!(p.quantidade, 15);
+            assert_eq!(p.quant_modelo, Some(10));
+            assert_eq!(p.formato, "Formato do vergalhão 8");
+            assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+        }
+    }
+
+    #[test]
+    fn mescla_ajuste_var_da_n2_fica_na_n2_com_n_gravado() {
+        // Duas antigas de mesma chave: N1 sem ajuste e N2 com VAR. (adotada 2, modelo 1). A nova
+        // traz N1 e N2 da mesma chave. Com N gravado, cada uma volta à sua: o ajuste fica na N2.
+        let mut n2 = p_mescla(2, Bitola::D10, 200, "L", 2, &[('A', 185)]);
+        n2.ajustada = true;
+        n2.quant_modelo = Some(1);
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            n2,
+        ]);
+        let nova = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+        ]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![1, 2]);
+        assert!(!m.posicoes[0].ajustada, "{:?}", m.posicoes[0]);
+        assert_eq!(m.posicoes[0].quant_modelo, None);
+        assert!(m.posicoes[1].ajustada, "{:?}", m.posicoes[1]);
+        assert_eq!(m.posicoes[1].quantidade, 2);
+        assert_eq!(m.posicoes[1].quant_modelo, Some(4));
+        assert_eq!(
+            rel.mensagens,
+            vec!["N2: quantidade do modelo mudou de 1 para 4; mantida a adotada 2 (VAR.)"]
+        );
+    }
+
+    #[test]
+    fn mescla_ajuste_var_da_n2_vai_para_a_n2_quando_so_ela_volta() {
+        // Mesma antiga, com a nova trazendo só a N2 (o IFC perdeu a N1). Com N gravado, a N2 casa
+        // com a N2 e leva o ajuste; a N1 sem par vira fundida nela, e não ganha o ajuste.
+        let mut n2 = p_mescla(2, Bitola::D10, 200, "L", 2, &[('A', 185)]);
+        n2.ajustada = true;
+        n2.quant_modelo = Some(1);
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            n2,
+        ]);
+        let nova = nova_de(vec![p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![2]);
+        let n2 = m.posicoes.first().expect("N2");
+        assert!(n2.ajustada, "{n2:?}");
+        assert_eq!(n2.quantidade, 2);
+        assert_eq!(n2.quant_modelo, Some(4));
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N1: fundida em N2 (mesma bitola, formato e comprimento)",
+                "N2: quantidade do modelo mudou de 1 para 4; mantida a adotada 2 (VAR.)",
+            ]
+        );
+    }
+
+    #[test]
+    fn mescla_formato_ja_decodificado_nao_decodifica_de_novo() {
+        // A nova traz `a\X\41b` já decodificado (o IFCLABEL só embrulha). A posição casada e a
+        // nova saem com esse texto, sem uma segunda decodificação que daria `aAb`.
+        let antiga = nova_de(vec![p_mescla(
+            1,
+            Bitola::D10,
+            200,
+            "a\\X\\41b",
+            3,
+            &[('A', 185)],
+        )]);
+        let nova = nova_de(vec![
+            p_mescla(
+                1,
+                Bitola::D10,
+                200,
+                "IFCLABEL('a\\X\\41b')",
+                4,
+                &[('A', 185)],
+            ),
+            p_mescla(
+                2,
+                Bitola::D10,
+                300,
+                "IFCLABEL('a\\X\\41b')",
+                5,
+                &[('A', 185)],
+            ),
+        ]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1, 2]);
+        for p in &m.posicoes {
+            assert_eq!(p.formato, "a\\X\\41b", "{p:?}");
+        }
+        assert_eq!(
+            rel.mensagens,
+            vec!["N2: posição nova (Ø10 C=300)".to_owned()]
+        );
+    }
+
+    #[test]
+    fn mescla_formato_antigo_so_com_aspas_casa_com_a_nova() {
+        // Antiga gravada `'16'` (só aspas) casa com a nova `16`: a forma decodificada vale.
+        let antiga = nova_de(vec![p_mescla(
+            1,
+            Bitola::D10,
+            200,
+            "'16'",
+            3,
+            &[('A', 185)],
+        )]);
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "16", 4, &[('A', 185)])]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1]);
+        assert_eq!(m.posicoes.first().map(|p| p.quantidade), Some(4));
+        assert_eq!(m.posicoes.first().map(|p| p.formato.as_str()), Some("16"));
+        assert!(rel.mensagens.is_empty(), "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_sumiu_so_diz_fundida_quando_a_outra_casou() {
+        // Duas antigas de mesma chave e nova vazia: as duas somem, nenhuma é «fundida».
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+        ]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova_de(Vec::new()));
+        assert!(m.posicoes.is_empty());
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N1: sumiu do modelo e foi retirada da lista",
+                "N2: sumiu do modelo e foi retirada da lista",
+            ]
+        );
+        // Mesma chave na N2 (que casa com a nova) e chave própria na N3 (que some): só a N2 é
+        // fundida, e a N3 sai como «sumiu».
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+            p_mescla(3, Bitola::D12_5, 300, "00", 5, &[('A', 300)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "L", 6, &[('A', 185)])]);
+        let (m, rel) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![1]);
+        assert_eq!(
+            rel.mensagens,
+            vec![
+                "N2: fundida em N1 (mesma bitola, formato e comprimento)",
+                "N3: sumiu do modelo e foi retirada da lista",
+            ]
+        );
+    }
+
+    #[test]
+    fn mescla_antigas_fora_de_ordem_de_n_dao_o_mesmo_resultado() {
+        // As duas antigas de mesma chave vêm com a N2 antes da N1: o resultado é o de ordem de N.
+        let em_ordem = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+        ]);
+        let fora_de_ordem = nova_de(vec![
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(5, Bitola::D10, 200, "L", 6, &[('A', 185)])]);
+        let (m1, r1) = em_ordem.mesclar_reimportacao_com_n(nova.clone(), 0, true);
+        let (m2, r2) = fora_de_ordem.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(m1, m2);
+        assert_eq!(r1, r2);
+        assert_eq!(numeros(&m2), vec![1]);
+        assert_eq!(m2.posicoes.first().map(|p| p.quantidade), Some(6));
+    }
+
+    #[test]
+    fn mescla_aco_diferente_nao_casa_c5() {
+        // Mesma bitola, formato e comprimento, mas aço diferente: não casa; a antiga sai e a nova
+        // vai ao fim (N2), como sempre.
+        let mut antiga_60 = p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]);
+        antiga_60.aco = Aco::CA60;
+        let antiga = nova_de(vec![antiga_60]);
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "L", 6, &[('A', 185)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![2]);
+        assert_eq!(m.posicoes.first().map(|p| p.aco), Some(Aco::CA50));
+        assert_eq!(rel.mensagens.len(), 2, "{:?}", rel.mensagens);
+    }
+
+    #[test]
+    fn mescla_duas_novas_de_mesma_chave_contra_uma_antiga_i2() {
+        // Segundo passe: a 2ª nova de chave igual não pode repetir a antiga já tomada (S7).
+        let antiga = nova_de(vec![p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)])]);
+        let nova = nova_de(vec![
+            p_mescla(3, Bitola::D10, 200, "L", 2, &[('A', 185)]),
+            p_mescla(4, Bitola::D10, 200, "L", 5, &[('A', 185)]),
+        ]);
+        let (m, _) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![1, 2]);
+        let quantidades: Vec<u32> = m.posicoes.iter().map(|p| p.quantidade).collect();
+        assert_eq!(quantidades, vec![2, 5]);
+    }
+
+    #[test]
+    fn mescla_duas_antigas_livres_de_mesma_chave_fica_a_de_menor_n_i2() {
+        // Segundo passe: a antiga livre de menor N é a que casa (S8); a outra é fundida nela.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 185)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(5, Bitola::D10, 200, "L", 6, &[('A', 185)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![1]);
+        assert_eq!(m.posicoes.first().map(|p| p.quantidade), Some(6));
+        assert_eq!(
+            rel.mensagens,
+            vec!["N2: fundida em N1 (mesma bitola, formato e comprimento)"]
+        );
+    }
+
+    #[test]
+    fn mescla_segundo_passe_usa_o_comprimento_do_modelo_i2() {
+        // A1 tem comprimento adotado 200 e modelo 185 (VAR.); A2 tem 200 e é normal. A nova (N1,
+        // comprimento 200) casa pelo modelo: 200 é o de A2. O primeiro passe não usa o adotado (S9).
+        let mut a1 = p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]);
+        a1.ajustada = true;
+        a1.c_unt_modelo_cm = Some(185);
+        let a2 = p_mescla(2, Bitola::D10, 200, "L", 4, &[('A', 200)]);
+        let antiga = nova_de(vec![a1, a2]);
+        let nova = nova_de(vec![p_mescla(1, Bitola::D10, 200, "L", 6, &[('A', 200)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![2]);
+        assert_eq!(m.posicoes.first().map(|p| p.quantidade), Some(6));
+        assert_eq!(rel.mensagens.len(), 1, "{:?}", rel.mensagens);
+        assert!(
+            rel.mensagens
+                .first()
+                .is_some_and(|t| t.starts_with("N1: sumiu")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn mescla_segundo_passe_casa_a_chave_quando_o_n_nao_bate() {
+        // Revit: N renumerado pelo leitor (N2 na lista nova), sem N igual na antiga com a mesma
+        // chave: a antiga N5 (chave da nova) casa como antes; a N1, sem par, sai.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "L", 3, &[('A', 185)]),
+            p_mescla(5, Bitola::D12_5, 300, "00", 4, &[('A', 300)]),
+        ]);
+        let nova = nova_de(vec![p_mescla(
+            2,
+            Bitola::D12_5,
+            300,
+            "00",
+            6,
+            &[('A', 300)],
+        )]);
+        let (m, _) = antiga.mesclar_reimportacao(nova);
+        assert_eq!(numeros(&m), vec![5]);
+        assert_eq!(m.posicoes.first().map(|p| p.quantidade), Some(6));
+    }
+
+    #[test]
     fn mescla_formato_antigo() {
         let mut antiga = lista_antiga_base();
         antiga.posicoes[1].formato = "IFCLABEL('16')".to_owned();
@@ -1770,6 +2576,130 @@ END-ISO-10303-21;
         assert_eq!(m.posicoes[0].quantidade, 3);
         assert_eq!(m.posicoes[1].quantidade, 12);
         assert_eq!(rel.mensagens, vec!["N3: posição nova (Ø10 C=200)"]);
+    }
+
+    /// Lista com só uma avulsa N3 (Ø10 C=200, 4 barras).
+    fn antiga_so_avulsa_n3() -> ListaDeFerros {
+        nova_de(vec![PosicaoLista {
+            avulsa: true,
+            ..p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])
+        }])
+    }
+
+    #[test]
+    fn avulsa_absorve_a_nova_de_mesmo_n_e_chave_com_n_gravado() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert_eq!(m.posicoes[0].quantidade, 4);
+        // Item 3b: a absorção com a mesma quantidade avisa (antes não avisava).
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3 (avulsa): já está na lista; não importada de novo"]
+        );
+    }
+
+    #[test]
+    fn avulsa_absorvida_com_quantidade_diferente_mantem_a_da_lista_e_avisa() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 6, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert_eq!(m.posicoes[0].quantidade, 4);
+        assert_eq!(
+            rel.mensagens,
+            vec!["N3 (avulsa): o arquivo traz 6 barras, a lista tem 4; mantida a da lista"]
+        );
+    }
+
+    #[test]
+    fn avulsa_n3_nao_absorve_a_nova_n5_de_mesma_chave() {
+        // I8: a avulsa N3 só absorve a nova de N3. A nova N5 de mesma chave entra, com N novo (N4).
+        let nova = nova_de(vec![p_mescla(5, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3, 4]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(!m.posicoes[1].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg.starts_with("N4: posição nova")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn avulsa_absorvida_nao_casa_de_novo_com_antiga_de_mesma_chave() {
+        // I8: a N3 avulsa absorve a nova N3. A antiga N1 (não avulsa, mesma chave) não casa outra vez com ela:
+        // sai como retirada, com o aviso de sempre.
+        let antiga = nova_de(vec![
+            p_mescla(1, Bitola::D10, 200, "00", 4, &[('A', 200)]),
+            PosicaoLista {
+                avulsa: true,
+                ..p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])
+            },
+        ]);
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (m, rel) = antiga.mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg == "N1: sumiu do modelo e foi retirada da lista"),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn avulsa_com_mesmo_n_e_outra_chave_nao_absorve_a_nova() {
+        let nova = nova_de(vec![p_mescla(
+            3,
+            Bitola::D12_5,
+            200,
+            "00",
+            4,
+            &[('A', 200)],
+        )]);
+        let (m, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, true);
+        assert_eq!(numeros(&m), vec![3, 4]);
+        assert!(m.posicoes[0].avulsa);
+        assert!(!m.posicoes[1].avulsa);
+        assert!(
+            rel.mensagens
+                .iter()
+                .any(|msg| msg.starts_with("N4: posição nova")),
+            "{:?}",
+            rel.mensagens
+        );
+    }
+
+    #[test]
+    fn avulsa_sem_n_gravado_nao_absorve_e_igual_ao_caminho_antigo() {
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (com_false, rel_false) =
+            antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova.clone(), 0, false);
+        let (antigo, rel_antigo) = antiga_so_avulsa_n3().mesclar_reimportacao(nova);
+        assert_eq!(numeros(&com_false), vec![3, 4]);
+        assert_eq!(com_false, antigo);
+        assert_eq!(rel_false.mensagens, rel_antigo.mensagens);
+    }
+
+    #[test]
+    fn avulsa_sem_n_gravado_nao_avisa_a_absorcao() {
+        // Item 3b: com `false` nada muda, então a mensagem «já está na lista» (só da absorção com N gravado) não sai.
+        let nova = nova_de(vec![p_mescla(3, Bitola::D10, 200, "00", 4, &[('A', 200)])]);
+        let (_, rel) = antiga_so_avulsa_n3().mesclar_reimportacao_com_n(nova, 0, false);
+        assert!(
+            !rel.mensagens
+                .iter()
+                .any(|msg| msg.contains("já está na lista")),
+            "{:?}",
+            rel.mensagens
+        );
     }
 
     #[test]

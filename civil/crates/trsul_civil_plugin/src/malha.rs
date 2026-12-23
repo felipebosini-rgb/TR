@@ -246,6 +246,12 @@ pub(crate) fn janela_malha(
             ID_MINIMO,
             ROTULO_MINIMO,
             "30",
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            conjunto_janela::ID_NOME_PECA,
+            conjunto_janela::ROTULO_NOME_PECA,
+            "",
         )));
     if edicao {
         def = def.with_row(DialogRow::single(escolha(
@@ -297,6 +303,8 @@ impl InteractiveCommand for JanelaMalha {
 /// Pedido a partir do mapa da janela: as escolhas validadas (ou o erro) e os campos.
 fn pedido_da_janela(mapa: &HashMap<String, DialogValue>) -> Result<Pedido, String> {
     let escolhas = malha_plano::escolhas_de(mapa, COMANDO, false)?;
+    // O nome da peça é conferido já na janela: o erro sai antes do clique no contorno.
+    conjunto_janela::nome_da_peca(mapa, COMANDO)?;
     Ok(Pedido {
         escolhas,
         campos: conjunto_janela::campos_do_mapa(mapa),
@@ -894,6 +902,21 @@ pub(crate) mod testes {
         ler_registro(host)
             .map(|r| r.conjuntos.iter().map(|c| c.distribuicao.n).sum())
             .unwrap_or(0)
+    }
+
+    /// R23 (I3): o nome inválido da janela do `TRS_MALHA` sai antes do clique no contorno, pela `pedido_da_janela`.
+    #[test]
+    fn pedido_da_janela_com_nome_invalido_da_erro_antes_do_clique() {
+        let mut pares = crate::malha::testes::pares_a1();
+        pares.push((crate::conjunto_janela::ID_NOME_PECA, texto("a|b")));
+        let erro = match super::pedido_da_janela(&mapa(&pares)) {
+            Err(motivo) => motivo,
+            Ok(_) => String::new(),
+        };
+        assert!(erro.starts_with("TRS_MALHA: "), "{erro}");
+        let mut ok = crate::malha::testes::pares_a1();
+        ok.push((crate::conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        assert!(super::pedido_da_janela(&mapa(&ok)).is_ok());
     }
 
     #[test]

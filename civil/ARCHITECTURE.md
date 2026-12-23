@@ -81,6 +81,7 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Relativa de teste | `RELATIVA_TESTE` | 1e-9 (adimensional) | testes que comparam um resultado com a conta à mão (`tol::igual_relativa_teste`) |
 | Relativa de área | `RELATIVA_AREA` | 1e-4 (adimensional) | conferência de área do volume entre superfícies: soma dos pedaços recortados ≤ área · (1 + 1e-4) + `AREA`, senão `AreaInconsistente` (`tol::area_cabe`) |
 | Relativa entre métodos | `RELATIVA_METODOS` | 5e-3 (adimensional) | aviso de volume entre superfícies (descontado) divergente da semissoma, igual a 0,5% do total de D5 (`tol::dentro_relativa_metodos`); com semissoma nula, avisa só acima de `RELATIVA_METODOS·(corte_total + aterro)` da semissoma |
+| Empate de fração | `EMPATE_FRACAO` | 1e-9 (adimensional) | peça de um conjunto de barras (`civil_bim::vinculo`): frações a até isto empatam; vence a de menor volume |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

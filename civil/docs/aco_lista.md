@@ -192,6 +192,13 @@ guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
   `max(maior N da lista, piso) + 1`, com `piso` vindo de `RegistroConjuntos::piso()`. Com piso 0,
   o comportamento é o de sempre. Numa mescla com lista antiga vazia e piso maior que zero, as
   posições novas são renumeradas em sequência a partir de `piso + 1`.
+- Casamento na reimportação (`mesclar_reimportacao`, `mesclar_reimportacao_com_piso`): casa só pela chave (aço,
+  bitola, formato, comprimento do modelo); a antiga casa se o formato dela, aparado, decodificado ou nu (com `\X\` ou
+  `\X2\` ainda sem decodificar), for igual ao da nova. `mesclar_reimportacao_com_n(nova, piso, n_gravado)` com `n_gravado = true` faz antes um
+  passe de MESMO N e mesma chave, para que um N gravado não passe para outra posição. Use `true` só com o N
+  vindo do arquivo: `ler_ifc_armaduras_com_origem` diz se a lista saiu pelo N gravado (no IFC do Revit o N é
+  inventado pelo leitor). Uma antiga que não casa e tem chave de outra que casou sai como «fundida» ou «sumiu do
+  modelo», conforme a chave.
 - Validação (`validar`): tudo finito; `id` e `pos` não nulos (regra D3: `id 0` ou `N 0` é
   `ValorInvalido`, e na leitura `LinhaInvalida`); `1 <= n <= MAX_BARRAS_CONJUNTO` (10 000); passo `>= 0`;
   cobrimento `>= 0`; `|eixo_x|` e `|eixo_y|` a menos de `tol::HV` de 1; `|eixo_x · eixo_y| <= tol::HV`.
@@ -441,3 +448,24 @@ ordem de `novos`.
   dos conjuntos) + 1`, e os seguintes, +1 cada.
 - `maior_pos` e `maior_id` sobem se preciso e nunca descem. Cada chave é calculada uma vez.
 - Em qualquer erro (inclusive estouro de id), o registro fica como estava.
+
+## Leitura de posição dos IFC do civil (Parte 5A)
+
+- `ler_ifc_armaduras` lê o N de cada barra de `Pset_TRSulArmadura.Posicao`, gravado como `IFCLABEL('N<n>')`.
+  A regra é estrita: `n` é inteiro maior ou igual a 1, sem espaço (`' N1 '` não é lido). N ausente ou
+  ilegível vale como «sem N».
+- Agrupamento: se todos os conjuntos têm N e não há conflito, agrupa por N. Conflito (dois conjuntos com o
+  mesmo N e aço, bitola, formato ou comprimento diferentes) volta à regra antiga (aço, bitola, formato,
+  comprimento) e emite um aviso que começa por `N<n> `. N só em parte dos conjuntos, ou nenhum N legível em
+  arquivo em que alguma barra tem `Pset_TRSulArmadura`, volta à regra antiga com o aviso «armadura com barras sem
+  N legível». Nenhum `Pset_TRSulArmadura` em nenhuma barra: regra antiga, sem aviso.
+- Mesmo N e mesma chave com cotas diferentes entre conjuntos: um aviso por arquivo com a contagem («N conjunto(s)
+  com cotas diferentes das do primeiro de mesmo N»); valem as cotas do primeiro conjunto.
+- Textos STEP (`'…'`): decodificados uma vez, na leitura. `''` é `'`; `\\` é `\`; `\X\hh` é o byte ISO 8859-1;
+  `\X2\HHHH…\X0\` são unidades UTF-16 (par substituto vira um caractere); `\X4\HHHHHHHH…\X0\` são caracteres;
+  `\S\c` é o caractere de código `c` + 128. Sequência malformada fica como está. Vale para o formato, o `Posicao`
+  e os nomes de Pset e propriedade. `normalizar_formato` faz isso no texto cru; `aparar_formato` (listas já lidas,
+  reimportação) só tira as pontas, para não decodificar duas vezes.
+- Os psets de cada barra são lidos na ordem do id STEP, então o resultado não depende da ordem do mapa de
+  entidades. Quantidade: `Pset_TRSulArmadura.Quantidade` quando existe, senão a contagem dos itens.
+- Arquivo sem `Pset_TRSulArmadura` (ex.: Revit) renumera as posições como antes, sem aviso.

@@ -93,6 +93,13 @@ Uso (diretório atual = ``civil/``)::
 
     python3 -I scripts/plugin_armaduras.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so> [--tempo 60]
 
+- A20 a A27 (Parte 5B, IFC de saída por conjunto): malha sem peça BIM (A20), grupo IFCELEMENTASSEMBLY pelo nome
+  «BL-1» (A21), laje L1 com a malha dentro e vínculo pela posição (A22), edição da malha sem mudança e com o nome
+  «L1» (A23), importação do IFC da A22 (A24), a opção «Só as lançadas no TRSul» contra «Todas» (A25), a
+  reimportação do próprio IFC no mesmo desenho, com laje, barra, avulsa e malha, sem dobrar o aço (A26), e a
+  reimportação do «Só as lançadas» de um desenho com a lista sintética do A1 (A27: nada novo, quadro igual). Os .ifc
+  desses casos vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
+  IfcOpenShell).
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -419,7 +426,10 @@ def importa_ifc(base: Base, ifc: Path) -> tuple[list[str], float]:
     acao(base, "submit")
     final = espera_texto(base, antes, f"{COMANDO_IFC}: ", PRAZO_COMANDO)
     decorrido = time.monotonic() - inicio
-    if "posições (" not in final and "o IFC não tem armaduras" not in final:
+    # «Nada novo a importar» (I6) é um fim normal: o arquivo não traz posição nova e nada é gravado. «O IFC não tem
+    # armaduras» é o fim do IFC só de concreto (o concreto do arquivo é gravado e a lista fica como estava).
+    if ("posições na lista importada (" not in final and "Nada novo a importar" not in final
+            and "o IFC não tem armaduras" not in final):
         raise Falha(f"a importação não deu certo: {final[:300]}")
     fecha_janela_se_aberta(base)
     return novas(antes, historico(base)), decorrido
@@ -2317,6 +2327,20 @@ def textos_da_lista(base: Base) -> list[str]:
     return [valor_texto(e) or "" for e in entidades_do_tipo(base, "Text")]
 
 
+def quadro_com_posicoes(base: Base) -> list[tuple[float, float, str]]:
+    """Roda ``TRS_LISTAFERROS`` e devolve (x, y, texto) de cada texto do quadro, ordenados por x, y e texto. O quadro
+    sai na origem (0; 0): a posição de cada texto tem de bater entre um desenho e outro (m9)."""
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    pontos: list[tuple[float, float, str]] = []
+    for entidade in entidades_do_tipo(base, "Text"):
+        xy = coords_xy(entidade)
+        if xy is None:
+            raise Falha("texto do quadro sem posição legível")
+        pontos.append((round(xy[0], 6), round(xy[1], 6), valor_texto(entidade) or ""))
+    return sorted(pontos)
+
+
 def posicoes_na_lista(textos: list[str], total: int) -> None:
     """A lista tem de trazer N1 a N<total>: uma posição por número N de malha."""
     faltam = [f"N{i}" for i in range(1, total + 1) if f"N{i}" not in textos]
@@ -2798,6 +2822,348 @@ def a19(base: Base, tmp: Path, ctx: dict) -> str:
     return (f"importação do concreto em {t_imp:.2f} s ({IMPORTA_CONCRETO_SFQ}); corte em planta z = {COTA_PLANO_SFQ} "
             f"com {chamadas} chamadas em {t:.2f} s e contorno de {pecas} peça(s) ({n_polis} polilinhas); salvo, "
             f"reaberto e refeito com Todos: contorno de {pecas_r} peça(s), {n_polis_r} polilinhas")
+# ---- Parte 5B: IFC de saída por conjunto (A20 a A27) ----
+COMANDO_LAJE = "TRS_LAJE"
+TITULO_LAJE = "TRSul BIM: Laje Maciça 3D"
+CAMPOS_LAJE_A22 = ["id=L1", "x=0", "y=0", "largura_x=6", "largura_y=4", "cota_topo=13", "espessura=1"]
+NOME_BARRA_A21 = "BL-1"
+RESUMO_EXPORTACAO_5B = re.compile(
+    r"(\d+) conjunto\(s\) de armadura: (\d+) pelo nome, (\d+) pela posição, (\d+) em grupo, (\d+) sem peça")
+IFCS_5B: list[Path] = []  # cada .ifc gravado pelos casos A20 a A27 (validador e --guardar-ifc)
+GUARDAR_IFC: Path | None = None  # pasta de --guardar-ifc: cada .ifc é copiado ao ser gravado
+
+
+def ids_conjunto_no_desenho(base: Base) -> set[str]:
+    """Ids distintos do carimbo ``CONJUNTO`` das barras do desenho (um por conjunto)."""
+    ids: set[str] = set()
+    for entidade in conjunto_no_desenho(base):
+        for valores in acha_listas(entidade, "values"):
+            if valores and valores[0] == {"String": "CONJUNTO"} and len(valores) >= 3:
+                ids.add(str(valores[2].get("String")))
+                break
+    return ids
+
+
+def cria_laje(base: Base, campos: list[str]) -> None:
+    """Laje BIM pelo ``TRS_LAJE`` com os campos dados (mesmo caminho do ``cria_pilar``)."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_LAJE)
+    if not espera_titulo(base, TITULO_LAJE, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_LAJE}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    criada = espera_texto(base, antes, ("TRS_BIM: ", "TRS_LAJE: ", "`L1`"), PRAZO_JANELA * 4)
+    if "criado" not in criada and "substituído" not in criada:
+        raise Falha(f"a laje não foi criada: {criada[:300]}")
+    fecha_janela_se_aberta(base)
+
+
+def exporta_ifc_msg(base: Base, ifc: Path, barras: str | None = None) -> tuple[str, str, float]:
+    """``TRS_EXPORTARIFC`` pela janela (EPSG, arquivo e, se dado, a opção de barras por texto). Devolve o texto do
+    IFC, a mensagem final e o tempo até ela. O arquivo entra em ``IFCS_5B`` para o validador."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_EXPORTAR)
+    if not espera_titulo(base, TITULO_EXPORTAR, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_EXPORTAR}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"epsg={EPSG}")
+    acao(base, f"arquivo={ifc}")
+    if barras is not None:
+        acao(base, f"barras={barras}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    final = espera_texto(base, antes, ("TRSul BIM: IFC ", "TRS_EXPORTARIFC: "), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    if "TRSul BIM: IFC " not in final:
+        raise Falha(f"a exportação não deu certo: {final[:300]}")
+    fecha_janela_se_aberta(base)
+    if not ifc.is_file():
+        raise Falha(f"o IFC não existe: {ifc}")
+    IFCS_5B.append(ifc)
+    if GUARDAR_IFC is not None:
+        GUARDAR_IFC.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ifc, GUARDAR_IFC / ifc.name)
+    return ifc.read_text(encoding="utf-8"), final, decorrido
+
+
+def resumo_vinculo(final: str) -> tuple[int, int, int, int, int]:
+    """Total, pelo nome, pela posição, em grupo e sem peça, da mensagem de ``TRS_EXPORTARIFC``."""
+    achado = RESUMO_EXPORTACAO_5B.search(final)
+    if achado is None:
+        raise Falha(f"mensagem sem o resumo de conjuntos: «{final[:300]}»")
+    return tuple(int(g) for g in achado.groups())  # type: ignore[return-value]
+
+
+def barras_ifc(texto: str) -> list[str]:
+    return re.findall(r"#(\d+)=IFCREINFORCINGBAR\(", texto)
+
+
+def agregadas_a(texto: str, pai: str) -> list[str]:
+    """Ids das barras que estão em ``IFCRELAGGREGATES`` cujo pai é ``#pai``."""
+    ids: list[str] = []
+    for corpo in re.findall(rf"=IFCRELAGGREGATES\('[^']*',#\d+,[^,]*,[^,]*,#{pai},\(([^)]*)\)\);", texto):
+        ids += re.findall(r"#(\d+)", corpo)
+    return ids
+
+
+def a20(base: Base, tmp: Path, ctx: dict) -> str:
+    """A20 (Parte 5B): desenho só com uma malha (A1, sem peça BIM), nome vazio. Exporta; uma IFCREINFORCINGBAR por
+    conjunto da malha; nenhum IFCELEMENTASSEMBLY; mensagem com «sem peça»."""
+    novo(base)
+    contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    lanca_malha(base, ["plano=0", "nome_peca="] + CAMPOS_BASE_MALHA, contorno, [abertura])
+    conjuntos = len(ids_conjunto_no_desenho(base))
+    texto, final, _ = exporta_ifc_msg(base, tmp / "a20-malha-sem-peca.ifc")
+    barras = barras_ifc(texto)
+    if len(barras) != conjuntos or conjuntos == 0:
+        raise Falha(f"{len(barras)} IFCREINFORCINGBAR para {conjuntos} conjunto(s) da malha")
+    if "IFCELEMENTASSEMBLY(" in texto:
+        raise Falha("há IFCELEMENTASSEMBLY sem nome digitado")
+    total, pelo_nome, pela_posicao, em_grupo, sem_peca = resumo_vinculo(final)
+    if "sem peça" not in final or sem_peca != conjuntos or total != conjuntos:
+        raise Falha(f"mensagem sem «sem peça» para os {conjuntos} conjuntos: «{final[:300]}»")
+    return (f"{len(barras)} IFCREINFORCINGBAR = {conjuntos} conjunto(s) da malha, nenhum IFCELEMENTASSEMBLY; "
+            f"«{final[:200]}»")
+
+
+def a21(base: Base, tmp: Path, ctx: dict) -> str:
+    """A21 (Parte 5B): ``TRS_BARRA`` com o nome «BL-1» (sem peça BIM com esse nome). Um IFCELEMENTASSEMBLY com
+    'BL-1' e a barra agregada a ele; 1 em grupo na mensagem."""
+    novo(base)
+    _, _, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0,
+                                     campos=CAMPOS_U_CONTORNO + [f"nome_peca={NOME_BARRA_A21}"])
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} barras da TRS_BARRA (esperadas {N_BARRAS_A10})")
+    texto, final, _ = exporta_ifc_msg(base, tmp / "a21-grupo.ifc")
+    achado = re.search(rf"#(\d+)=IFCELEMENTASSEMBLY\('[^']*',#\d+,'{re.escape(NOME_BARRA_A21)}'", texto)
+    if achado is None:
+        raise Falha(f"sem IFCELEMENTASSEMBLY '{NOME_BARRA_A21}'")
+    grupo = achado.group(1)
+    barras_ifc_ids = barras_ifc(texto)
+    agregadas = agregadas_a(texto, grupo)
+    if len(barras_ifc_ids) != 1 or sorted(agregadas) != sorted(barras_ifc_ids):
+        raise Falha(f"o grupo agrega {agregadas}; barras no IFC: {barras_ifc_ids}")
+    total, pelo_nome, pela_posicao, em_grupo, sem_peca = resumo_vinculo(final)
+    if em_grupo != 1 or pelo_nome != 0:
+        raise Falha(f"mensagem sem 1 conjunto em grupo: «{final[:300]}»")
+    return (f"IFCELEMENTASSEMBLY '{NOME_BARRA_A21}' agrega a única IFCREINFORCINGBAR; «{final[:200]}»")
+
+
+def a22(base: Base, tmp: Path, ctx: dict) -> str:
+    """A22 (Parte 5B): laje BIM L1 (6 × 4 m, cota 13, espessura 1) e a malha A1 dentro dela, nome vazio. Todas as
+    barras da malha em IFCRELAGGREGATES cujo pai é a IFCSLAB; mensagem com «pela posição». Guarda o IFC e o quadro
+    para A23 e A24."""
+    novo(base)
+    cria_laje(base, CAMPOS_LAJE_A22)
+    contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    lanca_malha(base, ["plano=0", "nome_peca="] + CAMPOS_BASE_MALHA, contorno, [abertura])
+    conjuntos = len(ids_conjunto_no_desenho(base))
+    ifc = tmp / "a22-laje.ifc"
+    texto, final, _ = exporta_ifc_msg(base, ifc)
+    lajes = re.findall(r"#(\d+)=IFCSLAB\(", texto)
+    if len(lajes) != 1:
+        raise Falha(f"{len(lajes)} IFCSLAB (esperada 1)")
+    barras = barras_ifc(texto)
+    if len(barras) != conjuntos:
+        raise Falha(f"{len(barras)} IFCREINFORCINGBAR para {conjuntos} conjunto(s)")
+    if sorted(agregadas_a(texto, lajes[0])) != sorted(barras):
+        raise Falha("nem todas as barras da malha estão agregadas à IFCSLAB")
+    total, pelo_nome, pela_posicao, em_grupo, sem_peca = resumo_vinculo(final)
+    if "pela posição" not in final or pela_posicao != conjuntos:
+        raise Falha(f"mensagem sem «pela posição» para os {conjuntos} conjuntos: «{final[:300]}»")
+    ctx["ifc_a22"] = ifc
+    ctx["quadro_a22"] = quadro_com_posicoes(base)
+    return (f"{len(barras)} IFCREINFORCINGBAR, todas agregadas à IFCSLAB L1; «{final[:200]}»")
+
+
+def a23(base: Base, tmp: Path, ctx: dict) -> str:
+    """A23 (Parte 5B): edita a malha da A22 (``TRS_MALHAEDITAR``) sem mudar nada: o nome (vazio) e a exportação ficam
+    iguais (texto do IFC sem GUIDs, números e carimbos); depois digita «L1» (nome da laje): mensagem com «pelo nome»."""
+    antes_txt, antes_msg, _ = exporta_ifc_msg(base, tmp / "a23-antes.ifc")
+    edita_malha(base, "A23 sem mudança", conjunto_no_desenho(base)[0], [])
+    depois_txt, depois_msg, _ = exporta_ifc_msg(base, tmp / "a23-depois.ifc")
+    # DESVIO DECLARADO: a chave J<id> (briefing, seção 2) muda quando a malha é reeditada (o id é novo). Ela sai no
+    # rótulo «Conjunto» (IFCLABEL) e na Tag da IFCREINFORCINGBAR. Só essa chave é ignorada; o resto tem de ser igual.
+    sem_chave = re.compile(r"'J\d+'")
+    antes_cmp = sem_chave.sub("'J'", antes_txt)
+    depois_cmp = sem_chave.sub("'J'", depois_txt)
+    if normaliza_ifc(antes_cmp) != normaliza_ifc(depois_cmp):
+        raise Falha("a exportação mudou depois da edição sem mudança")
+    if resumo_vinculo(antes_msg) != resumo_vinculo(depois_msg):
+        raise Falha(f"resumo mudou: «{antes_msg[:200]}» → «{depois_msg[:200]}»")
+    edita_malha(base, "A23 digita L1", conjunto_no_desenho(base)[0], ["nome_peca=L1"])
+    nome_txt, nome_msg, _ = exporta_ifc_msg(base, tmp / "a23-nome.ifc")
+    total, pelo_nome, pela_posicao, em_grupo, sem_peca = resumo_vinculo(nome_msg)
+    if "pelo nome" not in nome_msg or pelo_nome != total or total == 0:
+        raise Falha(f"mensagem sem «pelo nome» para os {total} conjuntos: «{nome_msg[:300]}»")
+    if len(re.findall(r"#\d+=IFCSLAB\(", nome_txt)) != 1:
+        raise Falha("a laje sumiu depois de digitar o nome")
+    return (f"edição sem mudança: IFC igual (sem GUIDs, números e carimbos); com «L1»: «{nome_msg[:200]}»")
+
+
+def a24(base: Base, tmp: Path, ctx: dict) -> str:
+    """A24 (Parte 5B): desenho novo, ``TRS_ARMADURAIFC`` do IFC da A22 → ``TRS_LISTAFERROS``: mesmo quadro da A22
+    (N, quantidade e comprimento, posição a posição)."""
+    if "ifc_a22" not in ctx:
+        raise Falha("o A22 não deixou o IFC da laje (o caso anterior falhou)")
+    novo(base)
+    novas, decorrido = importa_ifc(base, ctx["ifc_a22"])
+    quadro = quadro_com_posicoes(base)
+    if quadro != ctx["quadro_a22"]:
+        raise Falha("o quadro importado não é o da A22 (textos ou posições diferentes)")
+    return (f"quadro igual ao da A22 ({len(quadro)} textos, cada um na mesma posição), importação em {decorrido:.2f} s")
+
+
+def a25(base: Base, tmp: Path, ctx: dict) -> str:
+    """A25 (Parte 5B): no desenho da A24, ``TRS_BARRA`` lançada no contorno. Exporta «Só as lançadas no TRSul»: 1
+    IFCREINFORCINGBAR; «Todas»: as importadas mais 1."""
+    if "ifc_a22" not in ctx:
+        raise Falha("o A24 não rodou (o A22 falhou)")
+    texto0, _, _ = exporta_ifc_msg(base, tmp / "a25-importadas.ifc", barras="Todas")
+    importadas = len(barras_ifc(texto0))
+    _, _, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} barras da TRS_BARRA (esperadas {N_BARRAS_A10})")
+    texto_so, _, _ = exporta_ifc_msg(base, tmp / "a25-so-trsul.ifc", barras="Só as lançadas no TRSul")
+    so = len(barras_ifc(texto_so))
+    if so != 1:
+        raise Falha(f"«Só as lançadas no TRSul» deu {so} IFCREINFORCINGBAR (esperada 1)")
+    texto_todas, _, _ = exporta_ifc_msg(base, tmp / "a25-todas.ifc", barras="Todas")
+    todas = len(barras_ifc(texto_todas))
+    if todas != importadas + 1:
+        raise Falha(f"«Todas» deu {todas} IFCREINFORCINGBAR (esperadas {importadas} + 1)")
+    return f"Só as lançadas: {so}; Todas: {todas} = {importadas} importadas + 1"
+
+
+COMANDO_AVULSA_ROTEIRO = "TRS_POSICAOAVULSA"
+TITULO_AVULSA = "TRSul: posição avulsa (2D)"
+CAMPOS_AVULSA_A26 = ["aco=0", "bitola=12.5", "quantidade=4", "c_unt_cm=120", "formato=51", "cota_a=20", "cota_b=30"]
+
+
+def cria_avulsa(base: Base, campos: list[str]) -> str:
+    """``TRS_POSICAOAVULSA`` pela janela com os campos dados. Devolve a mensagem de cadastro."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_AVULSA_ROTEIRO)
+    if not espera_titulo(base, TITULO_AVULSA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_AVULSA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    cadastrada = espera_texto(base, antes, ("cadastrada", f"{COMANDO_AVULSA_ROTEIRO}: "), PRAZO_JANELA * 4)
+    if "cadastrada" not in cadastrada:
+        raise Falha(f"a avulsa não foi cadastrada: {cadastrada[:300]}")
+    fecha_janela_se_aberta(base)
+    return cadastrada
+
+
+X_RETAS_A26 = (650000.0, 650012.3)
+Y_RETAS_A26 = 7000000.0
+VAO_RETAS_A26 = 3.115
+CAMPOS_RETA_A26 = ["modo=0", "formato=0", "aco=0", "bitola=4", "a=", "b=", "c=", "gancho_inicio=0", "gancho_fim=0",
+                   "cobrimento=5", "peca=3", "espacamento=15", "quantidade="]
+
+
+def a26(base: Base, tmp: Path, ctx: dict) -> str:
+    """A26 (Parte 5B, I1c, I8, B1): desenho com laje, um TRS_BARRA (N1, Ø12,5, 21 barras), uma avulsa e uma malha A1 dentro
+    da laje (como no A20/A22). Exporta e importa o próprio arquivo (TRS_ARMADURAIFC): as posições já lançadas (a barra
+    e as da malha) não entram de novo; a avulsa não dobra (mensagem da absorção, item 3b); e o quadro (TRS_LISTAFERROS)
+    fica igual ao de antes, texto a texto e posição a posição. O quadro traz a tabela de peso e o total, então o peso
+    total também fica igual. B1: duas retas iguais de 3,115 m (x = 650000,0 e 650012,3, cortes 302 e 301 cm) caem no mesmo
+    N; o IFC tem de sair com 3,02 m nas duas, a reimportação não pode renumerar nem dobrar o aço."""
+    novo(base)
+    cria_laje(base, CAMPOS_LAJE_A22)
+    _, _, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} barras da TRS_BARRA (esperadas {N_BARRAS_A10})")
+    cadastrada = cria_avulsa(base, CAMPOS_AVULSA_A26)
+    contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
+    abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
+    lanca_malha(base, ["plano=0", "nome_peca="] + CAMPOS_BASE_MALHA, contorno, [abertura])
+    cortes_retas: list[tuple[str, str]] = []
+    for x in X_RETAS_A26:
+        pontos_reta = [(x, Y_RETAS_A26), (x + VAO_RETAS_A26, Y_RETAS_A26),
+                       (x + VAO_RETAS_A26, Y_RETAS_A26 + 0.6), (x, Y_RETAS_A26 + 0.6)]
+        final_reta, _, _ = passa_no_contorno(base, pontos_reta, 0.0, campos=CAMPOS_RETA_A26,
+                                             clique=[x + 1.0, Y_RETAS_A26 + 0.01, 0.0])
+        achado = re.search(r"TRS_BARRA: (N\d+), 21 × Reta .*\(corte (\d+) cm\)", final_reta)
+        if not achado:
+            raise Falha(f"reta do B1 sem a mensagem esperada: {final_reta[:300]}")
+        cortes_retas.append((achado.group(1), achado.group(2)))
+    antes = quadro_com_posicoes(base)
+    ifc = tmp / "a26-proprio.ifc"
+    # Um IFCREINFORCINGBAR por conjunto do desenho (a barra e as da malha) e mais a avulsa (1 conjunto).
+    esperadas = len(ids_conjunto_no_desenho(base)) + 1
+    texto, _, _ = exporta_ifc_msg(base, ifc)
+    if len(barras_ifc(texto)) != esperadas:
+        raise Falha(f"o IFC tem {len(barras_ifc(texto))} IFCREINFORCINGBAR (esperadas {esperadas}: barra, malha e avulsa)")
+    linhas, _ = importa_ifc(base, ifc)
+    # B1: as duas retas são o mesmo N, com cortes 302 e 301 nesta ordem (senão o caso não exercita o B1).
+    if len({n for n, _ in cortes_retas}) != 1 or [c for _, c in cortes_retas] != ["302", "301"]:
+        raise Falha(f"o caso não exercita o B1: as retas deveriam ser do mesmo N com cortes 302 e 301, saíram {cortes_retas}")
+    n_retas = cortes_retas[0][0]
+    comprimentos = [c for n, c in re.findall(
+        r"=IFCREINFORCINGBAR\('[^']*',#\d+,'(N\d+)',[^;]*,([0-9.]+),\.NOTDEFINED\.", texto) if n == n_retas]
+    if comprimentos != ["3.02", "3.02"]:
+        raise Falha(f"no IFC, as barras de {n_retas} deveriam ser duas de 3.02 m: {comprimentos}")
+    if any("renumeradas" in linha for linha in linhas):
+        raise Falha(f"a importação renumerou posições (B1): {linhas[-5:]}")
+    if not any(re.search(rf"\b{re.escape(n_retas)}\b", linha) and "já estão no desenho como conjuntos lançados" in linha
+               for linha in linhas):
+        raise Falha(f"{n_retas} das retas não aparece na linha de posições já lançadas: {linhas[-5:]}")
+    ja = [m for linha in linhas for m in re.findall(r"(\d+) posição\(ões\) do arquivo já estão no desenho", linha)]
+    if not ja or int(ja[0]) < 2:
+        raise Falha(f"sem a mensagem de posições já lançadas (a barra e as da malha): {linhas[-5:]}")
+    if not any("(avulsa): já está na lista; não importada de novo" in linha for linha in linhas):
+        raise Falha(f"sem a mensagem da avulsa absorvida (item 3b): {linhas[-5:]}")
+    depois = quadro_com_posicoes(base)
+    if depois != antes:
+        raise Falha("o quadro mudou depois de importar o próprio IFC (texto ou posição diferente)")
+    return (f"importar o próprio IFC: {ja[0]} posições já lançadas (barra e malha), avulsa absorvida, quadro igual "
+            f"({len(antes)} textos na mesma posição, com o peso); {cadastrada[:80]}")
+
+
+def a27(base: Base, tmp: Path, ctx: dict) -> str:
+    """A27 (Parte 5B, I6): desenho com a lista sintética do A1 (``eixos_sintetico.ifc``) e um TRS_BARRA no contorno.
+    Exporta «Só as lançadas no TRSul» (só a barra, 1 IFCREINFORCINGBAR) e reimporta o próprio arquivo: a barra já está
+    lançada, o comando diz «Nada novo a importar» e a lista do desenho (o quadro) fica igual."""
+    novo(base)
+    pasta = tmp / "a27"
+    pasta.mkdir()
+    sintetico = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, sintetico)
+    importa_ifc(base, sintetico)
+    _, _, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
+    if len(barras) != N_BARRAS_A10:
+        raise Falha(f"{len(barras)} barras da TRS_BARRA (esperadas {N_BARRAS_A10})")
+    antes = quadro_com_posicoes(base)
+    ifc = tmp / "a27-so-trsul.ifc"
+    texto, _, _ = exporta_ifc_msg(base, ifc, barras="Só as lançadas no TRSul")
+    if len(barras_ifc(texto)) != 1:
+        raise Falha(f"«Só as lançadas no TRSul» deu {len(barras_ifc(texto))} IFCREINFORCINGBAR (esperada 1)")
+    linhas, _ = importa_ifc(base, ifc)
+    if not any("Nada novo a importar" in linha for linha in linhas):
+        raise Falha(f"sem «Nada novo a importar» ao reimportar o próprio «Só as lançadas»: {linhas[-5:]}")
+    depois = quadro_com_posicoes(base)
+    if depois != antes:
+        raise Falha("o quadro mudou depois de reimportar o «Só as lançadas» (item 4: não deveria gravar nada)")
+    return (f"«Só as lançadas»: 1 IFCREINFORCINGBAR; reimportar: «Nada novo a importar»; quadro igual "
+            f"({len(antes)} textos na mesma posição)")
+
+
+def valida_ifc_5b(sfq: str | None) -> bool:
+    """Roda ``scripts/validar_ifc.py`` nos .ifc dos casos A20 a A27 se o Python do roteiro importa o IfcOpenShell;
+    senão escreve «validador não rodado» (não é erro). Devolve False só se o validador acusar erro."""
+    pronto = subprocess.run([sys.executable, "-I", "-c", "import ifcopenshell"],
+                            capture_output=True, check=False).returncode == 0
+    if not pronto or not IFCS_5B:
+        print("validador não rodado: ifcopenshell não importa no Python do roteiro (ou nenhum .ifc)")
+        return True
+    proc = subprocess.run([sys.executable, "-I", str(RAIZ_CIVIL / "scripts" / "validar_ifc.py"),
+                           *[str(p) for p in IFCS_5B]], capture_output=True, text=True, check=False)
+    print(censura(proc.stdout + proc.stderr, sfq).strip()[-1500:])
+    return proc.returncode == 0
 
 
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
@@ -2849,10 +3215,29 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "handles; salvar, reabrir e refazer Todos com a mesma quantidade e os mesmos primeiros vértices", a18),
     ("A19", "SFQ: importar o concreto em menos de 20 s, corte em planta z = 3 com contorno de 10 a 20 peças e 203 a 205 "
             "chamadas em menos de 20 s; salvar, reabrir e refazer Todos com o mesmo contorno", a19),
+    ("A20", "desenho só com a malha A1 (sem peça BIM) e nome vazio: exporta; uma IFCREINFORCINGBAR por conjunto da "
+            "malha, nenhum IFCELEMENTASSEMBLY, mensagem com «sem peça»", a20),
+    ("A21", "TRS_BARRA com o nome «BL-1» (sem peça BIM com esse nome): um IFCELEMENTASSEMBLY 'BL-1' com a barra "
+            "agregada a ele", a21),
+    ("A22", "laje BIM L1 (6 × 4 m, cota 13, espessura 1) e a malha A1 dentro dela, nome vazio: todas as barras em "
+            "IFCRELAGGREGATES com pai a IFCSLAB, mensagem com «pela posição»", a22),
+    ("A23", "sobre a A22: TRS_MALHAEDITAR sem mudança (IFC igual, sem GUIDs, números e carimbos); depois o nome «L1»: "
+            "mensagem com «pelo nome»", a23),
+    ("A24", "desenho novo com TRS_ARMADURAIFC do IFC da A22 e TRS_LISTAFERROS: o quadro é o da A22", a24),
+    ("A25", "no desenho da A24, TRS_BARRA no contorno; «Só as lançadas no TRSul» dá 1 IFCREINFORCINGBAR; «Todas» dá "
+            "as importadas mais 1", a25),
+    ("A26", "desenho com laje, TRS_BARRA, avulsa e malha A1 na laje: exportar e importar o próprio IFC: posições já "
+            "lançadas (barra e malha), a avulsa absorvida avisada, sem dobrar o aço, e o quadro igual (texto, posição "
+            "e peso)", a26),
+    ("A27", "desenho com a lista sintética do A1 e um TRS_BARRA no contorno: «Só as lançadas no TRSul» (1 barra), "
+            "reimportar o próprio arquivo: «Nada novo a importar» e o quadro igual", a27),
 ]
 
 
-def rodar(bin_base: Path, lib: Path, tempo: float) -> int:
+def rodar(bin_base: Path, lib: Path, tempo: float, guardar_ifc: Path | None = None,
+          validar_ifc: bool = False) -> int:
+    global GUARDAR_IFC
+    GUARDAR_IFC = guardar_ifc
     falhas = 0
     sfq = os.environ.get(VAR_SFQ) or None
     with tempfile.TemporaryDirectory(prefix="trs_armaduras_") as tmp_nome:
@@ -2872,6 +3257,11 @@ def rodar(bin_base: Path, lib: Path, tempo: float) -> int:
                 except Falha as erro:
                     falhas += 1
                     print(f"{codigo} FALHOU: {descricao}. Motivo: {censura(str(erro), sfq)}")
+            if not validar_ifc:
+                print("validador não rodado: sem --validar-ifc (o roteiro não importa o IfcOpenShell)")
+            elif not valida_ifc_5b(sfq):
+                falhas += 1
+                print("validador: FALHOU (ver a saída acima)")
         except Interrompido as erro:
             print(f"roteiro interrompido: {censura(str(erro), sfq)}", file=sys.stderr)
             falhas += 1
@@ -2892,13 +3282,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--lib", required=True, help="biblioteca libtrsul_civil_plugin.so")
     parser.add_argument("--tempo", type=float, default=PRAZO_PADRAO,
                         help="prazo por resposta da base, em segundos (padrão 60)")
+    parser.add_argument("--guardar-ifc", type=Path, default=None,
+                        help="pasta onde copiar os .ifc dos casos A20 a A27 (para o validador à mão)")
+    parser.add_argument("--validar-ifc", action="store_true",
+                        help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27 (importa o IfcOpenShell)")
     args = parser.parse_args(argv[1:])
     bin_base, lib = Path(args.bin), Path(args.lib)
     for caminho in (bin_base, lib, EIXOS_IFC, PLUGIN_TOML):
         if not caminho.is_file():
             print(f"ERRO: não encontrado: {caminho}", file=sys.stderr)
             return 1
-    return rodar(bin_base, lib, args.tempo)
+    return rodar(bin_base, lib, args.tempo, args.guardar_ifc, args.validar_ifc)
 
 
 if __name__ == "__main__":

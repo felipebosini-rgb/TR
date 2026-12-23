@@ -457,6 +457,12 @@ pub(crate) fn janela_barra(titulo: &str, padroes: &[(String, CampoJanela)]) -> D
             "Quantidade (se preenchida, vale no lugar do espaçamento)",
             "",
         )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
+            conjunto_janela::ID_NOME_PECA,
+            conjunto_janela::ROTULO_NOME_PECA,
+            "",
+        )))
         .with_row(DialogRow::single(DialogControl::InfoText {
             text: AJUDA_JANELA.into(),
             align_h: None,
@@ -620,6 +626,11 @@ fn despachar_inserir_em_com(
         host.push_error(&format!(
             "o pedido de {COMANDO} venceu; rode {COMANDO} de novo"
         ));
+        return;
+    }
+    // Nome da peça: erro antes do clique, com o prefixo do comando (nada é criado).
+    if let Err(motivo) = conjunto_janela::validar_nome_nos_campos(&pedido.campos, COMANDO) {
+        host.push_error(&motivo);
         return;
     }
     let modo = pedido.escolhas.modo;
@@ -2204,6 +2215,28 @@ mod testes {
     }
 
     #[test]
+    fn nome_com_separador_da_erro_antes_do_clique() {
+        let _g = trava();
+        let mut host = FakeHost::default();
+        let pedido = Pedido {
+            escolhas: u_n96(),
+            ponto: None,
+            alvo: None,
+            referencia_pontos: None,
+            campos: vec![(
+                conjunto_janela::ID_NOME_PECA.to_owned(),
+                CampoJanela::Texto("a|b".to_owned()),
+            )],
+        };
+        despachar_inserir_em(&mut host, Some((Instant::now(), pedido)), Instant::now());
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: nome da peça não pode ter «|»".to_owned()]
+        );
+        assert_eq!(host.janelas, 0, "nenhum passo de clique começou");
+    }
+
+    #[test]
     fn janela_cancelada_nao_encadeia() {
         let mut janela = JanelaBarra;
         assert!(matches!(
@@ -2218,7 +2251,7 @@ mod testes {
         assert_eq!(def.title, "TRSul: barra de armadura");
         let controles: Vec<&DialogControl> =
             def.rows.iter().flat_map(|r| r.controls.iter()).collect();
-        assert_eq!(controles.len(), 16, "15 controles e o texto de ajuda");
+        assert_eq!(controles.len(), 17, "16 controles e o texto de ajuda");
         let ids: Vec<&str> = controles
             .iter()
             .filter_map(|c| match c {
@@ -2246,6 +2279,7 @@ mod testes {
                 "peca",
                 "espacamento",
                 "quantidade",
+                "nome_peca",
             ]
         );
         match controles[0] {

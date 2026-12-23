@@ -21,6 +21,7 @@ pub mod geometria;
 pub mod guid;
 pub mod ifc;
 pub mod step;
+pub mod vinculo;
 
 pub use armadura::{
     AcoTipoBim, BarraBim, ResumoArmaduraElemento, ResumoProjetoBimArmaduras,
@@ -32,8 +33,9 @@ pub use elementos::{
 };
 pub use geometria::{MalhaBim, gerar_malha, volume_malha_fechada};
 pub use ifc::{
-    OpcoesIfc, ProjetoBim, VersaoIfc, exportar_ifc, exportar_ifc_com_armaduras,
-    exportar_ifc_com_opcoes, normalizar_epsg,
+    ConjuntoIfc, OpcoesIfc, ProjetoBim, ResumoVinculo, VersaoIfc, exportar_ifc,
+    exportar_ifc_com_armaduras, exportar_ifc_com_opcoes, exportar_ifc_de_conjuntos,
+    normalizar_epsg,
 };
 
 /// Erro retornado pelas operações do motor BIM.

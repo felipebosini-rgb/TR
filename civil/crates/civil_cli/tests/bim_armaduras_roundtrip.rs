@@ -94,20 +94,23 @@ fn roundtrip_ifc_com_armaduras_ifc4_e_ifc2x3() {
         let lista = ler_ifc_armaduras(&ifc).expect("leitura aco_lista do IFC gerado");
         assert_eq!(lista.posicoes.len(), 3);
 
-        // aco_lista ordena por (aco, bitola, c_unt_cm)
+        // As posições saem pelo N gravado (Pset_TRSulArmadura.Posicao), em ordem crescente de N.
         let p0 = &lista.posicoes[0];
+        assert_eq!(p0.pos, 1);
         assert_eq!(p0.aco, Aco::CA50);
-        assert_eq!(p0.bitola, Bitola::D10);
-        assert_eq!(p0.quantidade, 6);
-        assert_eq!(p0.c_unt_cm, 520);
+        assert_eq!(p0.bitola, Bitola::D12_5);
+        assert_eq!(p0.quantidade, 8);
+        assert_eq!(p0.c_unt_cm, 420);
 
         let p1 = &lista.posicoes[1];
+        assert_eq!(p1.pos, 2);
         assert_eq!(p1.aco, Aco::CA50);
-        assert_eq!(p1.bitola, Bitola::D12_5);
-        assert_eq!(p1.quantidade, 8);
-        assert_eq!(p1.c_unt_cm, 420);
+        assert_eq!(p1.bitola, Bitola::D10);
+        assert_eq!(p1.quantidade, 6);
+        assert_eq!(p1.c_unt_cm, 520);
 
         let p2 = &lista.posicoes[2];
+        assert_eq!(p2.pos, 3);
         assert_eq!(p2.aco, Aco::CA60);
         assert_eq!(p2.bitola, Bitola::D5);
         assert_eq!(p2.quantidade, 25);

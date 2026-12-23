@@ -648,3 +648,56 @@ fn grupo_com_dois_legiveis_e_um_sem_eixo_avisa_os_dois_legiveis() {
         lista.avisos
     );
 }
+
+#[test]
+fn ler_arquivo_com_origem_devolve_a_mesma_lista_e_a_mesma_origem() {
+    let caminho = std::path::Path::new(SINTETICO);
+    let (lista, n_gravado) =
+        aco_lista::ListaDeFerros::ler_arquivo_com_origem(caminho).expect("leitura do sintético");
+    let esperada = aco_lista::ListaDeFerros::ler_arquivo(caminho).expect("leitura do sintético");
+    assert_eq!(lista, esperada);
+    let (lista_texto, n_texto) =
+        aco_lista::ler_ifc_armaduras_com_origem(&texto_sintetico()).expect("texto do sintético");
+    assert_eq!(lista, lista_texto);
+    assert_eq!(n_gravado, n_texto);
+}
+
+#[test]
+fn ler_arquivo_com_origem_de_arquivo_inexistente_da_erro_de_leitura() {
+    let caminho = std::path::Path::new("/nao/existe/armadura.ifc");
+    assert!(matches!(
+        aco_lista::ListaDeFerros::ler_arquivo_com_origem(caminho),
+        Err(aco_lista::ErroLista::LeituraArquivo(_))
+    ));
+}
+
+#[test]
+fn ler_arquivo_com_origem_de_ifc_com_n_gravado_diz_que_o_n_veio_do_arquivo() {
+    let mut corpo = String::new();
+    let mut rels = String::new();
+    for (k, posicao) in ["IFCLABEL('N1')", "IFCLABEL('N2')"].iter().enumerate() {
+        let id = 100 + 10 * u32::try_from(k).expect("pouca barra");
+        corpo.push_str(&format!(
+            "#{id}=IFCREINFORCINGBAR('g',$,'x',$,'CA-50',$,$,'x','CA-50',0.0125,$,4.2,.NOTDEFINED.,$);\n\
+             #{p}=IFCPROPERTYSINGLEVALUE('Posicao',$,{posicao},$);\n\
+             #{q}=IFCPROPERTYSET('g',$,'Pset_TRSulArmadura',$,(#{p}));\n",
+            p = id + 1,
+            q = id + 2
+        ));
+        rels.push_str(&format!(
+            "#{r}=IFCRELDEFINESBYPROPERTIES('g',$,$,$,(#{id}),#{q});\n",
+            r = id + 3,
+            q = id + 2
+        ));
+    }
+    let texto = format!("ISO-10303-21;\nDATA;\n{corpo}{rels}ENDSEC;\n");
+    let caminho = std::env::temp_dir().join(format!("aco_lista_origem_{}.ifc", std::process::id()));
+    std::fs::write(&caminho, &texto).expect("gravar IFC temporário");
+    let resultado = aco_lista::ListaDeFerros::ler_arquivo_com_origem(&caminho);
+    let _ = std::fs::remove_file(&caminho);
+    let (_, por_n) = resultado.expect("leitura");
+    assert!(
+        por_n,
+        "com N legível em todas as barras, a origem é o N gravado"
+    );
+}

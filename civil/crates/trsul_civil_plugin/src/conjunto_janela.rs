@@ -491,12 +491,82 @@ pub(crate) fn campos_do_mapa(mapa: &HashMap<String, DialogValue>) -> Vec<(String
         .iter()
         .filter_map(|(chave, valor)| match valor {
             DialogValue::Choice { index, .. } => Some((chave.clone(), CampoJanela::Indice(*index))),
+            // O nome da peça vai aparado (m8): o que o desenho guarda é o que o IFC usa.
+            DialogValue::Text(texto) if chave == ID_NOME_PECA => {
+                Some((chave.clone(), CampoJanela::Texto(texto.trim().to_owned())))
+            }
             DialogValue::Text(texto) => Some((chave.clone(), CampoJanela::Texto(texto.clone()))),
             _ => None,
         })
         .collect();
     campos.sort_by(|a, b| a.0.cmp(&b.0));
     campos
+}
+
+/// Id do campo de texto «Peça de concreto no IFC» das janelas de barra e de malha (o nome da peça no IFC).
+pub(crate) const ID_NOME_PECA: &str = "nome_peca";
+/// Tamanho máximo do nome da peça, em caracteres (depois de aparado).
+pub(crate) const MAX_NOME_PECA: usize = 60;
+/// Rótulo do campo do nome da peça nas janelas.
+pub(crate) const ROTULO_NOME_PECA: &str =
+    "Peça de concreto no IFC (nome; vazio = achar pela posição)";
+
+/// Nome da peça digitado na janela, aparado e validado. Vazio = achar a peça pela posição. Recusa mais de
+/// [`MAX_NOME_PECA`] caracteres e `|`, `;`, `=` ou caractere de controle (quebra de linha): o nome vai para a linha
+/// do desenho. A mensagem sai com o prefixo do comando.
+pub(crate) fn nome_da_peca(
+    mapa: &HashMap<String, DialogValue>,
+    comando: &str,
+) -> Result<String, String> {
+    let bruto = match mapa.get(ID_NOME_PECA) {
+        Some(DialogValue::Text(texto)) => texto.as_str(),
+        _ => "",
+    };
+    validar_nome_peca(bruto, comando)
+}
+
+/// Nome da peça guardado nos campos de uma janela, aparado. Vazio se o campo não existe (desenho antigo) ou não é texto.
+pub(crate) fn nome_dos_campos(campos: &[(String, CampoJanela)]) -> String {
+    campos
+        .iter()
+        .find_map(|(chave, campo)| match campo {
+            CampoJanela::Texto(texto) if chave == ID_NOME_PECA => Some(texto.trim().to_owned()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Confere o nome guardado nos campos (o que a janela mandou): usado antes do clique, para um pedido que chega
+/// sem passar por [`nome_da_peca`]. Nome vazio passa.
+pub(crate) fn validar_nome_nos_campos(
+    campos: &[(String, CampoJanela)],
+    comando: &str,
+) -> Result<(), String> {
+    validar_nome_peca(&nome_dos_campos(campos), comando).map(|_| ())
+}
+
+/// Aparado, com no máximo [`MAX_NOME_PECA`] caracteres e sem os caracteres proibidos.
+fn validar_nome_peca(bruto: &str, comando: &str) -> Result<String, String> {
+    let nome = bruto.trim();
+    if nome.chars().count() > MAX_NOME_PECA {
+        return Err(format!(
+            "{comando}: nome da peça passa de {MAX_NOME_PECA} caracteres"
+        ));
+    }
+    if let Some(proibido) = nome
+        .chars()
+        .find(|c| matches!(c, '|' | ';' | '=') || c.is_control())
+    {
+        return Err(format!(
+            "{comando}: nome da peça não pode ter {}",
+            if proibido.is_control() {
+                "quebra de linha ou controle".to_owned()
+            } else {
+                format!("«{proibido}»")
+            }
+        ));
+    }
+    Ok(nome.to_owned())
 }
 
 #[cfg(test)]
