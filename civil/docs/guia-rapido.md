@@ -78,13 +78,14 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 
 ## Barra de armadura (`TRS_BARRA`)
 
-- Comando: `TRS_BARRA` abre a janela (formato, aço, bitola, cotas a, b, c e os ganchos). As cotas são texto:
-  vírgula ou ponto decimal (padrões 100, 30 e 30). Clique um ponto e o
-  TRSul desenha UMA barra (o eixo) como linha 3D no plano do desenho, na camada `ARM_<bitola>`. A barra sai solta:
-  não entra na lista de ferros, e um `undo` a apaga.
+- Comando: `TRS_BARRA` abre a janela (lançamento «No contorno» ou «Por cotas», formato, aço, bitola, cotas a, b, c e os
+  ganchos). As cotas são texto: vírgula ou ponto decimal (padrões vazios). Clique um ponto (por cotas) ou um lado de
+  uma polilinha fechada (no contorno), e o TRSul desenha um CONJUNTO de barras iguais: uma linha 3D por barra, na
+  camada `ARM_<bitola>`. O conjunto entra na lista de ferros (`TRS_LISTAFERROS`), com o seu N, e no IFC (uma barra do
+  IFC por conjunto). Um `undo` desfaz o conjunto inteiro.
 - Cotas são externas. Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b e o gancho do início nas duas pontas.
 - Gancho do Revit: «no Revit era Estrutura > Vergalhão, escolhendo o formato no navegador de formatos; no TRSul é
-  TRS_BARRA (por enquanto uma barra por vez, solta no desenho)».
+  TRS_BARRA (um conjunto de barras iguais por lançamento, na lista de ferros)».
 - Peça de concreto no IFC: o campo «Peça de concreto no IFC» põe a barra na peça BIM com esse nome (até 60 caracteres,
   sem `|`, `;`, `=`). Vazio: o IFC acha a peça pela posição da barra.
 
