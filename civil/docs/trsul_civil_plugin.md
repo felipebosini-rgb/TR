@@ -431,6 +431,26 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
+## Concreto guardado no desenho (`ARMADURA_CONCRETO`, Parte C2a)
+- `armadura_concreto.rs` guarda no desenho as peças de concreto do IFC, no XRecord `ARMADURA_CONCRETO` do
+  dicionário `TRSUL_CIVIL`. Esquema 1: 1ª entrada código 70 `Int16` = 1; depois linhas de texto, uma por entrada:
+  `P|<id>|<tipo>|<nome>` (peça), `S` (sólido), `V` (abertura), `F|x,y,z;…` (face: laço de fora), `H|x,y,z;…` (furo),
+  `+|x,y,z;…` (continua o laço). Números com `Display` do `f64`, sem arredondar; até 400 pontos por linha.
+  Leitura estrita: qualquer desvio é erro, e o XRecord ilegível não é gravado por cima.
+- R1: um IFC com peças de concreto SUBSTITUI o `ARMADURA_CONCRETO` antes da lista, no mesmo grupo de desfazer.
+- R2: um IFC sem peça de concreto não toca no `ARMADURA_CONCRETO`; se ele existe, sai uma informação. Se o IFC tem
+  barras e o concreto dele não se lê, a lista é gravada e saem os avisos do concreto.
+- R3: um IFC só de concreto (sem barras) não lê nem grava a lista `ARMADURAS`; sai a mensagem «o IFC não tem armaduras».
+  Se nenhuma peça de concreto se lê (geometria que o leitor não entende), o IFC só de concreto não grava nada: sai o
+  aviso do concreto e «nada foi gravado».
+- Texto de um XRecord de concreto acima de 65 535 unidades UTF-16 (limite da string no DWG) é erro na gravação: nada
+  é gravado, nem em linha de pontos nem em `P|`.
+- Se a lista de armaduras falha depois de o concreto ter sido trocado no mesmo grupo de desfazer, o erro termina com
+  «; o concreto do IFC já foi guardado no desenho».
+- Mensagens: `aviso: concreto: …` (no máximo 20, depois `e mais <n> avisos`) e `TRS_ARMADURAIFC: concreto: <p> peças, <s> sólidos, <a> aberturas guardados no desenho`.
+- Peças BIM (`TRS_PILAR` etc.) entram como concreto por `pecas_do_desenho` (malha triangulada, um sólido por peça), sem serem gravadas no XRecord.
+- Limitação: peça BIM exportada para IFC e reimportada aparece duas vezes (a peça BIM do desenho e a do IFC).
+
 ## Corte de armaduras (`TRS_ARMADURACORTE`, `TRS_ARMADURACORTEREFAZER`, Parte 2B-2)
 - `armadura_corte` (função pura: planos, cortes, chamadas, desenho e XRecord) e `armadura_corte_comando`
   (comandos). `TRS_ARMADURA3D` (Parte 2B-1) mostra as barras em 3D; o corte usa as mesmas barras.
@@ -458,12 +478,12 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   giradas ou copiadas), o refazer recusa esse corte com «as barras do corte <nome> saíram do lugar de modos
   diferentes», sem gravar nem apagar nada; em `Todos`, se algum corte estiver nessa situação, nenhum é
   refeito. A saída é desfazer, apagar as barras soltas ou a cópia inteira (com os textos e o título) ou
-  mover o corte inteiro, e refazer. Cortes sem barras e cortes feitos antes desta versão seguem a regra do
-  título (título e pelo menos metade dos textos). Nesse caso o deslocamento é o do título (`CORTE <nome>`
+  mover o corte inteiro, e refazer. Cortes sem barras nem contorno do concreto e cortes feitos antes desta
+  versão seguem a regra do título (título e pelo menos metade dos textos). Nesse caso o deslocamento é o do título (`CORTE <nome>`
   contra a posição padrão, `inserção + (0; −2,5·h)`, com mais de 0,1 mm). Sem título (apagado), nada se
   desloca. Depois de atualizar, rode `TRS_ARMADURACORTEREFAZER` `Todos` uma vez antes de mover cortes antigos.
 - Camada travada: se alguma das camadas do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`,
-  `ARM_CORTE_CHAMADAS`) estiver travada, o refazer desse corte recusa com «camada <nome> travada; destrave e
+  `ARM_CORTE_CHAMADAS`, `ARM_CORTE_CONCRETO`) estiver travada, o refazer desse corte recusa com «camada <nome> travada; destrave e
   refaça», sem mudar o XRecord nem as entidades.
 - Título: no refazer ele volta à posição padrão, salvo quando o corte inteiro foi movido pelas barras,
   em que tudo acompanha.
@@ -482,6 +502,41 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Gancho para o fluxo do Revit (nomes do Revit a confirmar): «No Revit: vista de Corte + Identificar por
   categoria + Anotação de vários vergalhões. No TRSul: TRS_ARMADURA3D para ver as barras, TRS_ARMADURACORTE
   para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
+- Contorno do concreto (Parte C2b): o corte também desenha o contorno das peças de concreto do desenho (as do
+  XRecord `ARMADURA_CONCRETO` e as peças BIM do TRSul), na camada `ARM_CORTE_CONCRETO`. Sai sempre por peça, sem
+  hachura: uma polilinha por laço cortado pelo plano (fechada se a peça fecha no plano; aberta se a janela ou as
+  cotas cortam o contorno). O contorno é recortado pela janela do corte (A–B e cotas) e sai com o mesmo
+  deslocamento das barras, mas fora da caixa de inserção: a caixa continua sendo a das barras e das chamadas; só
+  sem barra nem chamada a caixa é a do concreto.
+- No refazer, o contorno do concreto é apagado e refeito com o corte. As BARRAS decidem o deslocamento do corte: com
+  barras no corte, o concreto acompanha o corte inteiro e volta ao lugar se foi movido sozinho (o refazer não
+  recusa). Só num corte sem barras o concreto decide, porque o contorno leva um carimbo próprio (marca `CONCRETO`);
+  se os contornos desse corte andaram de modos diferentes, o refazer recusa com a mesma mensagem das barras.
+  Cópia só do contorno (COPY) leva o carimbo do corte: num corte com barras, o refazer a apaga sem avisar, como já
+  faz com a cópia de um título ou de uma linha de chamada.
+  Com a camada `ARM_CORTE_CONCRETO` desligada ou congelada, o concreto não atrapalha: volta ao lugar certo no refazer.
+  Camada travada: o refazer recusa («camada ARM_CORTE_CONCRETO travada; destrave e refaça»), como nas outras três.
+- Corte só de concreto: sem a lista `ARMADURAS` no desenho (nem XRecord nem conjuntos) mas com peça de concreto, o
+  `TRS_ARMADURACORTE` abre e o corte e o refazer seguem só com o contorno do concreto; sai a linha «sem lista de
+  armaduras no desenho; o corte sai só com o concreto». Sem concreto, continua o erro de sempre. Se a lista existe e
+  não se lê (por exemplo, gravada por um plugin mais novo), o corte e o refazer dão erro e não mexem nas barras.
+- Mensagens: com peça de concreto no desenho, saem `TRS_ARMADURACORTE: corte <nome>: contorno do concreto de <k>
+  peça(s)` (ou `nenhuma peça de concreto no corte`), uma linha `aviso` por peça aberta («pode estar aberta; o
+  contorno dela pode sair incompleto») e, uma vez por comando, os avisos das peças BIM (`aviso: <comando>: …`). Os
+  avisos BIM saem sempre que existem, mesmo sem nenhuma peça de concreto (caso típico: sólido BIM copiado com COPY;
+  enquanto a cópia existir, nenhuma peça BIM entra no corte). A linha de resumo (`desenhado:` ou `refeito:`) continua sendo a última do corte. Sem peça
+  de concreto e sem aviso BIM, as mensagens são as de antes.
+- Concreto ilegível (XRecord `ARMADURA_CONCRETO` que não se lê): o corte e o refazer dão «concreto do desenho
+  ilegível» e não mudam nada.
+- Limitações do contorno: só o que o plano corta (sem arestas em vista); para esconder o concreto, congele ou
+  desligue a camada `ARM_CORTE_CONCRETO`; «pontas soltas» indica peça possivelmente aberta, não prova; peça BIM
+  exportada e reimportada sai duas vezes (ver a seção da C2a).
+- Sólido BIM movido com MOVE: o contorno sai na posição dos parâmetros da peça, não onde o sólido foi parar (o
+  projeto BIM guarda parâmetros, não a posição do sólido).
+- Plano exatamente em cima de vértices de peça BIM inclinada ou girada pode deixar uma polilinha de poucos
+  micrômetros; às vezes é a única, e a mensagem diz «1 peça».
+- Corte só de concreto que depois ganha barras: o contorno muda de lugar no refazer, porque a caixa passa a ser a
+  das barras (a regra da caixa só usa o concreto quando não há barra nem chamada).
 - Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
   tirar um corte do registro.
 

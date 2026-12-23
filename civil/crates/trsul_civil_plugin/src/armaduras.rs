@@ -23,6 +23,7 @@ use ocs_plugin_api::host::{
     XDataValue, XRecordEntry, XRecordValue,
 };
 
+use crate::armadura_concreto;
 use crate::canal_escrita::APP_XDATA;
 use crate::conjunto_dwg;
 use crate::csv_saida;
@@ -608,6 +609,17 @@ fn contar_reimportacao(
     (casaram, novas, sairam)
 }
 
+/// Mensagens do concreto gravado: os avisos do leitor (no máximo 20) e a contagem.
+fn emitir_concreto(host: &mut dyn HostApi, leitura: &aco_lista::LeituraConcreto) {
+    for linha in armadura_concreto::linhas_avisos_concreto(&leitura.avisos) {
+        host.push_info(&linha);
+    }
+    let (pecas, solidos, aberturas) = armadura_concreto::contar(&leitura.pecas);
+    host.push_info(&format!(
+        "{COMANDO_IFC}: concreto: {pecas} peças, {solidos} sólidos, {aberturas} aberturas guardados no desenho"
+    ));
+}
+
 /// Lê o arquivo IFC em `caminho` e grava a lista no XRecord `ARMADURAS`. Se o desenho já tem
 /// lista, a nova é mesclada nela: avulsas, ajustes `VAR.` e números de posição são preservados.
 /// Se o XRecord existe mas não lê, nada é gravado.
@@ -626,6 +638,48 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
             return;
         }
     };
+    let concreto = match armadura_concreto::ler_concreto_do_arquivo(caminho) {
+        Ok(leitura) => leitura,
+        Err(e) => {
+            host.push_error(&format!("{COMANDO_IFC}: {e}"));
+            return;
+        }
+    };
+    let tem_concreto = !concreto.pecas.is_empty();
+    let sem_barras = nova.posicoes.is_empty();
+    if !tem_concreto && sem_barras && !concreto.avisos.is_empty() {
+        // IFC só de concreto, e nenhuma peça se leu: não há o que gravar. Seguir adiante mesclaria uma lista
+        // vazia e tiraria do desenho todas as posições importadas.
+        for aviso in &nova.avisos {
+            host.push_info(&format!("aviso: {aviso}"));
+        }
+        for linha in armadura_concreto::linhas_avisos_concreto(&concreto.avisos) {
+            host.push_info(&linha);
+        }
+        host.push_error(&format!(
+            "{COMANDO_IFC}: o IFC não tem armaduras e nenhuma peça de concreto dele foi lida; nada foi gravado"
+        ));
+        return;
+    }
+    if tem_concreto && sem_barras {
+        // R3: IFC só de concreto. A lista de armaduras do desenho não é lida nem tocada.
+        host.begin_undo_group("TRSul: importar armaduras IFC");
+        let gravacao = armadura_concreto::gravar_concreto_dwg(host, &concreto.pecas);
+        host.end_undo_group();
+        if let Err(motivo) = gravacao {
+            host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
+            return;
+        }
+        host.set_dirty();
+        for aviso in &nova.avisos {
+            host.push_info(&format!("aviso: {aviso}"));
+        }
+        host.push_info(&format!(
+            "{COMANDO_IFC}: o IFC não tem armaduras; a lista de armaduras do desenho ficou como estava"
+        ));
+        emitir_concreto(host, &concreto);
+        return;
+    }
     let antiga = match host.read_xrecord(DICIONARIO, NOME_XRECORD) {
         Err(_) => None,
         Ok(entradas) => match entradas_para_lista(&entradas) {
@@ -668,10 +722,25 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     };
 
     host.begin_undo_group("TRSul: importar armaduras IFC");
+    if tem_concreto {
+        // R1: o concreto é substituído antes da lista, no mesmo grupo de desfazer.
+        if let Err(motivo) = armadura_concreto::gravar_concreto_dwg(host, &concreto.pecas) {
+            host.end_undo_group();
+            host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
+            return;
+        }
+        host.set_dirty();
+    }
     let gravacao = gravar_lista_dwg(host, &lista);
     host.end_undo_group();
 
     if let Err(motivo) = gravacao {
+        // Com o concreto já trocado no mesmo grupo, a mensagem diz que ele ficou no desenho.
+        let motivo = if tem_concreto {
+            format!("{motivo}; o concreto do IFC já foi guardado no desenho")
+        } else {
+            motivo
+        };
         host.push_error(&format!("{COMANDO_IFC}: {motivo}"));
         return;
     }
@@ -689,6 +758,22 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
         resumo.total_barras,
         resumo.total_sem_perda_kg
     ));
+    if tem_concreto {
+        emitir_concreto(host, &concreto);
+        return;
+    }
+    for linha in armadura_concreto::linhas_avisos_concreto(&concreto.avisos) {
+        host.push_info(&linha);
+    }
+    if host
+        .read_xrecord(DICIONARIO, armadura_concreto::NOME_CONCRETO)
+        .is_ok()
+    {
+        // R2: sem concreto no IFC, o concreto guardado no desenho não é tocado.
+        host.push_info(&format!(
+            "{COMANDO_IFC}: o IFC não tem peça de concreto lida; o concreto guardado no desenho ficou como estava"
+        ));
+    }
 }
 
 // --------------------------------------------------------------------------

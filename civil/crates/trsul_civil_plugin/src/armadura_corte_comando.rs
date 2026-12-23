@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use aco_lista::ListaDeFerros;
+use aco_lista::concreto::PecaConcreto;
 use civil_base::tol;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{
@@ -25,10 +26,14 @@ use ocs_plugin_api::host::{
 };
 
 use crate::armadura_3d::criar_em_lotes;
+use crate::armadura_concreto;
+#[cfg(test)]
+use crate::armadura_corte::montar;
 use crate::armadura_corte::{
     CLASSE_CORTE, CLASSE_CORTE_TEXTO, CamposCorte, CorteGravado, Montagem, camada_corte,
-    cortes_para_entradas, desenhar_corte, entidades_do_corte, entradas_para_cortes, montar,
-    nome_padrao, origem_do_carimbo_geometria, posicao_da_barra, seis_casas, validar_campos,
+    cortes_para_entradas, desenhar_corte, e_carimbo_de_concreto, entidades_do_corte,
+    entradas_para_cortes, montar_com_concreto, nome_padrao, origem_do_carimbo_geometria,
+    posicao_da_barra, seis_casas, validar_campos,
 };
 use crate::canal_escrita::APP_XDATA;
 use crate::projeto::vencido;
@@ -158,9 +163,12 @@ impl InteractiveCommand for PontosCorte {
     }
 }
 
-/// Abre `TRS_ARMADURACORTE`. Sem a lista `ARMADURAS` no desenho, só dá a mensagem.
+/// Abre `TRS_ARMADURACORTE`. Sem a lista `ARMADURAS` e sem peça de concreto no desenho, só dá a mensagem.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    if let Err(motivo) = ler_lista(host) {
+    let lido = armadura_concreto::pecas_do_desenho(host).and_then(|(pecas, avisos)| {
+        ler_lista_ou_vazia(host, !pecas.is_empty()).map_err(|m| com_avisos_do_concreto(m, &avisos))
+    });
+    if let Err(motivo) = lido {
         host.push_error(&format!("{COMANDO}: {motivo}"));
         return;
     }
@@ -358,7 +366,9 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
 }
 
 /// Valida o pedido, monta o corte e o cria num grupo de desfazer, com o XRecord `ARMADURA_CORTES`.
-/// Nome repetido, janela sem área e cota só de um lado são erros: nada muda no desenho.
+/// Nome repetido, janela sem área e cota só de um lado são erros: nada muda no desenho. Com peça de
+/// concreto no desenho (`pecas_do_desenho`), o contorno dela sai junto, em `ARM_CORTE_CONCRETO`; sem a
+/// lista `ARMADURAS`, mas com concreto, o corte sai só com o concreto. Erro ao ler o concreto: nada muda.
 pub(crate) fn executar_corte_com(host: &mut dyn HostApi, pedido: &Pedido) {
     let (Some(campos), Some(insercao)) = (pedido.campos.as_ref(), pedido.insercao) else {
         host.push_error(&format!(
@@ -373,9 +383,18 @@ pub(crate) fn executar_corte_com(host: &mut dyn HostApi, pedido: &Pedido) {
             return;
         }
     };
-    let lista = match ler_lista(host) {
-        Ok(l) => l,
+    let (pecas, avisos) = match armadura_concreto::pecas_do_desenho(host) {
+        Ok(lidas) => lidas,
         Err(motivo) => {
+            host.push_error(&format!("{COMANDO}: {motivo}"));
+            return;
+        }
+    };
+    // Corte só de concreto: sem lista de armaduras, mas com peça de concreto, segue com lista vazia.
+    let (lista, sem_lista) = match ler_lista_ou_vazia(host, !pecas.is_empty()) {
+        Ok(lida) => lida,
+        Err(motivo) => {
+            let motivo = com_avisos_do_concreto(motivo, &avisos);
             host.push_error(&format!("{COMANDO}: {motivo}"));
             return;
         }
@@ -394,7 +413,7 @@ pub(crate) fn executar_corte_com(host: &mut dyn HostApi, pedido: &Pedido) {
         ));
         return;
     }
-    let montagem = match montar(&corte, &lista) {
+    let montagem = match montar_com_concreto(&corte, &lista, &pecas) {
         Ok(m) => m,
         Err(motivo) => {
             host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -442,7 +461,28 @@ pub(crate) fn executar_corte_com(host: &mut dyn HostApi, pedido: &Pedido) {
         host.push_error(&format!("{COMANDO}: {motivo}"));
         return;
     }
-    mensagens_do_corte(host, COMANDO, &corte.nome, "desenhado", &montagem);
+    avisar_concreto(host, COMANDO, &avisos);
+    if sem_lista {
+        host.push_info(&format!(
+            "{COMANDO}: sem lista de armaduras no desenho; o corte sai só com o concreto"
+        ));
+    }
+    mensagens_do_corte(
+        host,
+        COMANDO,
+        &corte.nome,
+        "desenhado",
+        &montagem,
+        !pecas.is_empty(),
+    );
+}
+
+/// Avisos de `pecas_do_desenho` (BIM), uma vez por comando e antes do 1º corte. Saem mesmo sem nenhuma
+/// peça: é o caso em que o BIM inteiro ficou fora do corte (cópia de um sólido, por exemplo).
+fn avisar_concreto(host: &mut dyn HostApi, comando: &str, avisos: &[String]) {
+    for aviso in avisos {
+        host.push_info(&format!("aviso: {comando}: {aviso}"));
+    }
 }
 
 /// Volta o XRecord de cortes à lista de antes; se ele ainda não existia, apaga-o.
@@ -460,16 +500,36 @@ fn reverter_xrecord(
     }
 }
 
-/// Mensagens de um corte desenhado ou refeito: o aviso de corte vazio e o resumo.
+/// Mensagens de um corte desenhado ou refeito: o aviso de corte vazio, e, só com peça de concreto no
+/// desenho (`com_concreto`), os avisos de peça aberta e a linha do contorno do concreto. O resumo é
+/// sempre a última linha.
 fn mensagens_do_corte(
     host: &mut dyn HostApi,
     comando: &str,
     nome: &str,
     verbo: &str,
     montagem: &Montagem,
+    com_concreto: bool,
 ) {
     if montagem.vazio {
         host.push_info(&format!("{comando}: nenhuma barra no corte {nome}"));
+    }
+    if com_concreto {
+        for peca in &montagem.pecas_abertas {
+            host.push_info(&format!(
+                "aviso: {comando}: corte {nome}: a peça «{peca}» pode estar aberta; o contorno dela pode sair incompleto"
+            ));
+        }
+        if montagem.pecas_cortadas == 0 {
+            host.push_info(&format!(
+                "{comando}: corte {nome}: nenhuma peça de concreto no corte"
+            ));
+        } else {
+            host.push_info(&format!(
+                "{comando}: corte {nome}: contorno do concreto de {} peça(s)",
+                montagem.pecas_cortadas
+            ));
+        }
     }
     host.push_info(&format!(
         "{comando}: corte {nome} {verbo}: {} chamadas, {} pontos cortados",
@@ -558,7 +618,9 @@ pub(crate) fn executar_refazer(host: &mut dyn HostApi) {
     executar_refazer_com(host, &escolha, instante, Instant::now());
 }
 
-/// Corpo do refazer. `instante` é quando a janela pediu; `agora`, quando o executor roda.
+/// Corpo do refazer. `instante` é quando a janela pediu; `agora`, quando o executor roda. As peças de
+/// concreto são lidas uma vez para todos os cortes do pedido (com a mesma regra de erro e de lista
+/// ausente do desenho do corte).
 fn executar_refazer_com(host: &mut dyn HostApi, escolha: &str, instante: Instant, agora: Instant) {
     if vencido(instante, agora) {
         host.push_error(&format!(
@@ -579,9 +641,18 @@ fn executar_refazer_com(host: &mut dyn HostApi, escolha: &str, instante: Instant
         ));
         return;
     }
-    let lista = match ler_lista(host) {
-        Ok(l) => l,
+    let (pecas, avisos) = match armadura_concreto::pecas_do_desenho(host) {
+        Ok(lidas) => lidas,
         Err(motivo) => {
+            host.push_error(&format!("{COMANDO_REFAZER}: {motivo}"));
+            return;
+        }
+    };
+    // Corte só de concreto: sem lista de armaduras, mas com peça de concreto, segue com lista vazia.
+    let (lista, sem_lista) = match ler_lista_ou_vazia(host, !pecas.is_empty()) {
+        Ok(lida) => lida,
+        Err(motivo) => {
+            let motivo = com_avisos_do_concreto(motivo, &avisos);
             host.push_error(&format!("{COMANDO_REFAZER}: {motivo}"));
             return;
         }
@@ -603,10 +674,16 @@ fn executar_refazer_com(host: &mut dyn HostApi, escolha: &str, instante: Instant
         return;
     }
 
+    avisar_concreto(host, COMANDO_REFAZER, &avisos);
+    if sem_lista {
+        host.push_info(&format!(
+            "{COMANDO_REFAZER}: sem lista de armaduras no desenho; o corte sai só com o concreto"
+        ));
+    }
     host.begin_undo_group(ROTULO_REFAZER);
     let mut resultado = Ok(());
     for corte in &alvos {
-        if let Err(motivo) = refazer_um(host, corte, &lista) {
+        if let Err(motivo) = refazer_um_com_concreto(host, corte, &lista, &pecas) {
             resultado = Err(motivo);
             break;
         }
@@ -648,10 +725,22 @@ fn confere_desencontro(host: &dyn HostApi, alvos: &[CorteGravado]) -> Result<(),
 /// nova (a gravada mais o deslocamento, com 6 casas) vai para o XRecord antes de apagar. Apaga o corte e o
 /// desenha de novo, com os textos movidos na posição deles. Se o desenho for recusado, o XRecord volta à
 /// inserção de antes. Só depois do desenho dar certo é que os avisos de deslocamento saem.
+#[cfg(test)]
 fn refazer_um(
     host: &mut dyn HostApi,
     corte: &CorteGravado,
     lista: &ListaDeFerros,
+) -> Result<(), String> {
+    refazer_um_com_concreto(host, corte, lista, &[])
+}
+
+/// Corpo de `refazer_um` com as peças de concreto do desenho (`pecas`, vazio sem concreto). O contorno do
+/// concreto sai no refazer como as barras: entra na regra do corte movido e é apagado e refeito junto.
+fn refazer_um_com_concreto(
+    host: &mut dyn HostApi,
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    pecas: &[PecaConcreto],
 ) -> Result<(), String> {
     if let Some(camada) = camada_travada(host) {
         return Err(format!("camada {camada} travada; destrave e refaça"));
@@ -670,7 +759,7 @@ fn refazer_um(
         insercao: [seis_casas(ix + dx), seis_casas(iy + dy)],
         ..corte.clone()
     };
-    let montagem = montar(&atual, lista)?;
+    let montagem = montar_com_concreto(&atual, lista, pecas)?;
     let antes = ler_cortes(host)?;
     if delta.is_some() {
         gravar_insercao(host, &atual)?;
@@ -696,7 +785,14 @@ fn refazer_um(
             corte.nome
         ));
     }
-    mensagens_do_corte(host, COMANDO_REFAZER, &corte.nome, "refeito", &montagem);
+    mensagens_do_corte(
+        host,
+        COMANDO_REFAZER,
+        &corte.nome,
+        "refeito",
+        &montagem,
+        !pecas.is_empty(),
+    );
     let preservadas = movidas
         .keys()
         .filter(|id| montagem.larguras.contains_key(*id))
@@ -746,14 +842,15 @@ fn criar_corte(
     }
 }
 
-/// Primeira camada do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`, `ARM_CORTE_CHAMADAS`) travada no
-/// desenho, ou `None`. A trava é `flags.locked` da camada na tabela `layers`; o nome compara sem
-/// diferenciar maiúsculas.
+/// Primeira camada do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`, `ARM_CORTE_CHAMADAS`,
+/// `ARM_CORTE_CONCRETO`) travada no desenho, ou `None`. A trava é `flags.locked` da camada na tabela
+/// `layers`; o nome compara sem diferenciar maiúsculas.
 fn camada_travada(host: &dyn HostApi) -> Option<&'static str> {
     [
         camada_corte("barras"),
         camada_corte("pontos"),
         camada_corte("chamadas"),
+        camada_corte("concreto"),
     ]
     .into_iter()
     .find(|nome| {
@@ -778,10 +875,13 @@ enum Deslocamento {
 /// Deslocamento do corte inteiro, pelas barras (XDATA versão 2, com a posição de origem). Cada barra dá
 /// o seu desvio (atual menos origem). Se todas ficam a 0,1 mm (no plano) da primeira, Δ é essa primeira
 /// (ou `Nenhum`, se ela não passa de 0,1 mm). Se alguma sai de 0,1 mm dela, `Desencontrado`. Sem barra
-/// legível (corte sem barras ou desenho de antes da versão 2), vale a regra do título
-/// (`deslocamento_pelo_titulo`).
+/// legível, a mesma conta vale para os contornos do concreto; sem eles também (desenho de antes da
+/// versão 2, por exemplo), vale a regra do título (`deslocamento_pelo_titulo`).
 fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Deslocamento {
-    let desvios = desvios_das_barras(host, &corte.nome);
+    // As barras mandam. O contorno do concreto só decide num corte sem barras: a camada dele costuma ficar
+    // desligada ou travada, e aí ele não vai junto quando o usuário move o corte.
+    let (barras, concreto) = desvios_das_barras(host, &corte.nome);
+    let desvios = if barras.is_empty() { concreto } else { barras };
     let Some(&primeiro) = desvios.first() else {
         return match deslocamento_pelo_titulo(host, corte) {
             Some(d) => Deslocamento::Corte(d),
@@ -799,17 +899,23 @@ fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Deslocamen
     }
 }
 
-/// Desvio (posição atual menos a origem gravada) de cada barra do corte `nome` com carimbo versão 2 legível.
-fn desvios_das_barras(host: &dyn HostApi, nome: &str) -> Vec<[f64; 2]> {
-    host.document()
-        .entities()
-        .filter_map(|ent| {
-            let atual = posicao_da_barra(ent)?;
+/// Desvio (posição atual menos a origem gravada) de cada entidade do corte `nome` com carimbo versão 2
+/// legível, em duas listas: as barras e o contorno do concreto.
+fn desvios_das_barras(host: &dyn HostApi, nome: &str) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let (mut barras, mut concreto) = (Vec::new(), Vec::new());
+    for ent in host.document().entities() {
+        let lido = posicao_da_barra(ent).and_then(|atual| {
             let r = host.read_record(ent.common().handle, APP_XDATA)?;
             let origem = origem_do_carimbo_geometria(r, nome)?;
-            Some(desvio(atual, origem))
-        })
-        .collect()
+            Some((desvio(atual, origem), e_carimbo_de_concreto(r)))
+        });
+        match lido {
+            Some((d, true)) => concreto.push(d),
+            Some((d, false)) => barras.push(d),
+            None => {}
+        }
+    }
+    (barras, concreto)
 }
 
 /// Regra antiga (I4), para corte sem barras legíveis: Δt é o título atual menos a posição padrão. Se Δt não
@@ -961,6 +1067,31 @@ fn e_do_corte(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
     })
 }
 
+/// A lista e `false`; ou, sem nenhuma lista no desenho e com peça de concreto, a lista vazia e `true`.
+/// Lista que existe e não se lê continua sendo erro: tratá-la como ausente faria o refazer apagar as barras.
+fn ler_lista_ou_vazia(
+    host: &dyn HostApi,
+    tem_concreto: bool,
+) -> Result<(ListaDeFerros, bool), String> {
+    let ausente = crate::conjunto_dwg::lista_do_desenho(host)?.is_none()
+        && crate::conjunto_dwg::ler_registro(host)?
+            .conjuntos
+            .is_empty();
+    if ausente && tem_concreto {
+        return Ok((ListaDeFerros::default(), true));
+    }
+    ler_lista(host).map(|lista| (lista, false))
+}
+
+/// Junta ao erro da lista o motivo de o concreto ter ficado de fora (peça BIM copiada, por exemplo).
+fn com_avisos_do_concreto(motivo: String, avisos: &[String]) -> String {
+    if avisos.is_empty() {
+        motivo
+    } else {
+        format!("{motivo} ({})", avisos.join("; "))
+    }
+}
+
 /// Lista de armaduras (XRecord `ARMADURAS`), com a mensagem pedida quando ela não existe.
 fn ler_lista(host: &dyn HostApi) -> Result<ListaDeFerros, String> {
     crate::conjunto_dwg::ler_lista_completa(
@@ -999,10 +1130,16 @@ mod testes {
     use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
 
     use super::*;
+    use crate::armadura_concreto::{
+        NOME_CONCRETO, entradas_para_pecas, gravar_concreto_dwg, ler_concreto_dwg,
+        pecas_para_entradas,
+    };
     use crate::armadura_corte::{carimbo_corte, origem_do_carimbo_geometria, posicao_da_barra};
-    use crate::armaduras::{NOME_XRECORD, lista_para_entradas};
+    use crate::armaduras::{NOME_XRECORD, executar_ifc_com_caminho, lista_para_entradas};
+    use crate::bim::{XRECORD_BIM_PROJETO, criar_elemento};
     use crate::teste_host::FakeHost;
     use aco_lista::corte::EstiloChamada;
+    use civil_bim::{ElementoBim, MaterialConcreto};
 
     /// Os testes que passam pelos passos usam `PENDENTE` e `PENDENTE_REFAZER` (estado global): uma
     /// trava compartilhada deixa um por vez.
@@ -3627,5 +3764,1118 @@ mod testes {
             hachuras > 0 && polilinhas > 0,
             "hachuras {hachuras}, polilinhas {polilinhas}"
         );
+    }
+
+    /// Caixa de concreto de `lo` a `hi`, com as 6 faces (mesmo formato dos testes da biblioteca).
+    fn caixa_de_teste(id: &str, lo: [f64; 3], hi: [f64; 3]) -> PecaConcreto {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        let quads: [[[f64; 3]; 4]; 6] = [
+            [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+        ];
+        PecaConcreto {
+            id: id.into(),
+            tipo: "Pilar".into(),
+            nome: id.into(),
+            solidos: vec![quads.iter().map(|q| vec![q.to_vec()]).collect()],
+            aberturas: Vec::new(),
+        }
+    }
+
+    /// Caixa de (10; 20; 0) a (11; 20,6; 3): o plano vertical de `pedido_vertical` (x = 10,5) a corta.
+    fn caixa_cortada() -> PecaConcreto {
+        caixa_de_teste("P1", [10.0, 20.0, 0.0], [11.0, 20.6, 3.0])
+    }
+
+    /// Polilinhas do concreto no desenho, como `(fechada, pontos)`, na ordem das entidades.
+    fn polilinhas_de_concreto(host: &FakeHost) -> Vec<(bool, Vec<[f64; 2]>)> {
+        host.doc
+            .entities()
+            .filter_map(|e| {
+                if e.common().layer != "ARM_CORTE_CONCRETO" {
+                    return None;
+                }
+                let EntityType::LwPolyline(p) = e else {
+                    return None;
+                };
+                Some((
+                    p.is_closed,
+                    p.vertices
+                        .iter()
+                        .map(|v| [v.location.x, v.location.y])
+                        .collect(),
+                ))
+            })
+            .collect()
+    }
+
+    fn handles_de_concreto(host: &FakeHost) -> Vec<Handle> {
+        host.doc
+            .entities()
+            .filter(|e| e.common().layer == "ARM_CORTE_CONCRETO")
+            .map(|e| e.common().handle)
+            .collect()
+    }
+
+    /// Posição e camada de cada entidade do desenho que não é do concreto, em ordem fixa (para comparar
+    /// o corte antes e depois do refazer, sem depender dos handles).
+    fn geometria_sem_concreto(host: &FakeHost) -> Vec<(String, [f64; 2])> {
+        let mut saida: Vec<(String, [f64; 2])> = host
+            .doc
+            .entities()
+            .filter(|e| e.common().layer != "ARM_CORTE_CONCRETO")
+            .filter_map(|e| {
+                let p = match e {
+                    EntityType::Line(l) => [l.start.x, l.start.y],
+                    EntityType::Text(t) => [t.insertion_point.x, t.insertion_point.y],
+                    outra => posicao_da_barra(outra)?,
+                };
+                Some((e.common().layer.clone(), p))
+            })
+            .collect();
+        saida.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1[0].total_cmp(&b.1[0]))
+                .then(a.1[1].total_cmp(&b.1[1]))
+        });
+        saida
+    }
+
+    fn gravar_concreto(host: &mut FakeHost, pecas: &[PecaConcreto]) {
+        gravar_concreto_dwg(host, pecas).expect("concreto gravado");
+    }
+
+    fn ocorrencias(host: &FakeHost, trecho: &str) -> usize {
+        host.infos.iter().filter(|m| m.contains(trecho)).count()
+    }
+
+    fn posicao_info(host: &FakeHost, trecho: &str) -> Option<usize> {
+        host.infos.iter().position(|m| m.contains(trecho))
+    }
+
+    #[test]
+    fn corte_desenha_concreto() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("C"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(!polilinhas_de_concreto(&host).is_empty());
+        assert_eq!(
+            contar(&host, |e| e.common().layer == "ARM_CORTE_CONCRETO"),
+            polilinhas_de_concreto(&host).len()
+        );
+        let aviso = posicao_info(
+            &host,
+            "TRS_ARMADURACORTE: corte C: contorno do concreto de 1 peça(s)",
+        )
+        .expect("linha do concreto");
+        let resumo = posicao_info(&host, "TRS_ARMADURACORTE: corte C desenhado:").expect("resumo");
+        assert!(aviso < resumo, "{:?}", host.infos);
+        assert_eq!(resumo, host.infos.len() - 1, "o resumo é a última linha");
+        assert_eq!(
+            host.sequencia
+                .iter()
+                .filter(|s| s.starts_with("begin:"))
+                .count(),
+            1
+        );
+        assert_eq!(host.sequencia.iter().filter(|s| *s == "end").count(), 1);
+    }
+
+    #[test]
+    fn corte_sem_concreto_mensagens_iguais() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("C"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.infos.len(), 1, "{:?}", host.infos);
+        assert!(!host.infos.iter().any(|m| m.contains("concreto")));
+        assert_eq!(
+            contar(&host, |e| e.common().layer == "ARM_CORTE_CONCRETO"),
+            0
+        );
+        let (pontos, chamadas) = esperado_vertical(&lista, &pedido_vertical("C"));
+        assert_eq!(hachuras(&host), pontos);
+        assert_eq!(textos(&host), chamadas + 1);
+    }
+
+    #[test]
+    fn corte_so_concreto_sem_lista() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("S"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(
+            host.infos
+                .iter()
+                .any(|m| m.contains("nenhuma barra no corte S"))
+        );
+        assert!(!polilinhas_de_concreto(&host).is_empty());
+        assert!(host.xrecords.contains_key("ARMADURA_CORTES"));
+    }
+
+    #[test]
+    fn corte_sem_lista_sem_concreto() {
+        let mut host = FakeHost::default();
+        executar_corte_com(&mut host, &pedido_vertical("N"));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("nenhuma lista de armaduras no desenho")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn concreto_ilegivel_recusa() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.xrecords
+            .insert(NOME_CONCRETO.to_owned(), vec![XRecordEntry::int16(70, 9)]);
+        let entidades = host.doc.entities().count();
+        let xrecords = host.xrecords.clone();
+        executar_corte_com(&mut host, &pedido_vertical("I"));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("concreto do desenho ilegível")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.doc.entities().count(), entidades);
+        assert_eq!(host.xrecords, xrecords);
+    }
+
+    #[test]
+    fn concreto_ilegivel_recusa_o_refazer() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("I"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        host.xrecords
+            .insert(NOME_CONCRETO.to_owned(), vec![XRecordEntry::int16(70, 9)]);
+        let entidades = host.doc.entities().count();
+        let xrecords = host.xrecords.clone();
+        refazer_agora(&mut host, "I");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("concreto do desenho ilegível")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.doc.entities().count(), entidades);
+        assert_eq!(host.xrecords, xrecords);
+    }
+
+    #[test]
+    fn refazer_nao_duplica() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("R"));
+        let antes = polilinhas_de_concreto(&host);
+        assert!(!antes.is_empty());
+        refazer_agora(&mut host, "R");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(polilinhas_de_concreto(&host), antes);
+    }
+
+    #[test]
+    fn refazer_corte_antigo_ganha_concreto() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("G"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let antes = geometria_sem_concreto(&host);
+        assert!(!antes.is_empty());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        refazer_agora(&mut host, "G");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(!polilinhas_de_concreto(&host).is_empty());
+        let depois = geometria_sem_concreto(&host);
+        assert_eq!(antes.len(), depois.len());
+        for (a, b) in antes.iter().zip(&depois) {
+            assert_eq!(a.0, b.0);
+            assert!(perto2(a.1, b.1), "{:?} e {:?}", a.1, b.1);
+        }
+    }
+
+    #[test]
+    fn refazer_corte_movido_com_concreto() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("M"));
+        let ins = inser_do(&host, "M");
+        let antes = polilinhas_de_concreto(&host);
+        assert!(mover_tudo_do_corte(&mut host, "M", 50.0, 0.0) > 0);
+        refazer_agora(&mut host, "M");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(perto2(inser_do(&host, "M"), [ins[0] + 50.0, ins[1]]));
+        let depois = polilinhas_de_concreto(&host);
+        assert_eq!(antes.len(), depois.len());
+        for ((_, a), (_, b)) in antes.iter().zip(&depois) {
+            assert_eq!(a.len(), b.len());
+            for (p, q) in a.iter().zip(b) {
+                assert!((q[0] - (p[0] + 50.0)).abs() < 1e-6, "{p:?} {q:?}");
+                assert!((q[1] - p[1]).abs() < 1e-6, "{p:?} {q:?}");
+            }
+        }
+        assert_eq!(ocorrencias(&host, "estava deslocado"), 1);
+    }
+
+    #[test]
+    fn refazer_concreto_movido_sozinho_volta() {
+        // Com barras no corte, as barras decidem: o concreto movido sozinho não recusa e volta ao lugar.
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("S1"));
+        let antes = polilinhas_de_concreto(&host);
+        let h = *handles_de_concreto(&host).first().expect("concreto");
+        mover_entidade(&mut host, h, 1.0, 0.0);
+        refazer_agora(&mut host, "S1");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let depois = polilinhas_de_concreto(&host);
+        assert_eq!(antes.len(), depois.len());
+        for ((_, a), (_, b)) in antes.iter().zip(&depois) {
+            assert_eq!(a.len(), b.len());
+            for (p, q) in a.iter().zip(b) {
+                assert!(
+                    (q[0] - p[0]).abs() < 1e-6 && (q[1] - p[1]).abs() < 1e-6,
+                    "{p:?} {q:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refazer_corte_so_concreto_movido_grava_insercao_nova() {
+        // Corte sem barras: o concreto decide o deslocamento. Movido de (50; 0), a inserção nova é a antiga + (50; 0).
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("SC"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let ins = inser_do(&host, "SC");
+        assert!(mover_tudo_do_corte(&mut host, "SC", 50.0, 0.0) > 0);
+        refazer_agora(&mut host, "SC");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(perto2(inser_do(&host, "SC"), [ins[0] + 50.0, ins[1]]));
+        assert_eq!(
+            ocorrencias(&host, "estava deslocado"),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn refazer_concreto_apagado() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("AP"));
+        let antes = polilinhas_de_concreto(&host);
+        assert!(!antes.is_empty());
+        let apagadas = host.remove_entities(handles_de_concreto(&host));
+        assert!(apagadas.iter().all(|ok| *ok));
+        assert!(polilinhas_de_concreto(&host).is_empty());
+        refazer_agora(&mut host, "AP");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(polilinhas_de_concreto(&host), antes);
+    }
+
+    #[test]
+    fn camada_concreto_travada() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("T"));
+        let mut camada = ocs_plugin_api::host::document::Layer::new("ARM_CORTE_CONCRETO");
+        camada.flags.locked = true;
+        host.doc.layers.add(camada).expect("camada");
+        let entidades = host.doc.entities().count();
+        refazer_agora(&mut host, "T");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("camada ARM_CORTE_CONCRETO travada; destrave e refaça")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.doc.entities().count(), entidades);
+    }
+
+    #[test]
+    fn refazer_todos_le_uma_vez() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("A"));
+        let sem_barras = Pedido {
+            a: [5000.0, -1000.0, 0.0],
+            b: [5000.0, 1000.0, 0.0],
+            campos: Some(campos("B", true)),
+            insercao: Some([100.0, 0.0]),
+        };
+        executar_corte_com(&mut host, &sem_barras);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        // Um projeto BIM com esquema que não se lê: vira aviso de BIM, e o concreto segue.
+        host.xrecords.insert(
+            XRECORD_BIM_PROJETO.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        host.infos.clear();
+        refazer_agora(&mut host, TODOS);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "aviso: TRS_ARMADURACORTEREFAZER: peças BIM fora do corte"
+            ),
+            1,
+            "{:?}",
+            host.infos
+        );
+        // A corta a peça; B (plano em x = 5000) não corta: a linha de B é a de «nenhuma peça».
+        assert_eq!(ocorrencias(&host, "contorno do concreto de"), 1);
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "TRS_ARMADURACORTEREFAZER: corte B: nenhuma peça de concreto no corte"
+            ),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn peca_bim_no_corte() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        criar_elemento(
+            &mut host,
+            ElementoBim::PilarRetangular {
+                id: "B1".to_owned(),
+                pavimento: "Térreo".to_owned(),
+                // Base em x = 10,4: a peça cruza o plano x = 10,5 (o teste confere o contorno).
+                base: [10.4, 20.0, 0.0],
+                largura: 0.3,
+                profundidade: 0.4,
+                altura: 3.0,
+                rotacao_rad: 0.0,
+                material: MaterialConcreto::padrao(),
+            },
+        )
+        .expect("pilar BIM");
+        executar_corte_com(&mut host, &pedido_vertical("B"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(!polilinhas_de_concreto(&host).is_empty());
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "TRS_ARMADURACORTE: corte B: contorno do concreto de 1 peça(s)"
+            ),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn concreto_sem_corte_avisa_nenhuma() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(
+            &mut host,
+            &[caixa_de_teste("P2", [20.0, 20.0, 0.0], [21.0, 20.6, 3.0])],
+        );
+        executar_corte_com(&mut host, &pedido_vertical("Z"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "TRS_ARMADURACORTE: corte Z: nenhuma peça de concreto no corte"
+            ),
+            1
+        );
+        assert_eq!(ocorrencias(&host, "contorno do concreto de"), 0);
+        assert!(polilinhas_de_concreto(&host).is_empty());
+    }
+
+    #[test]
+    fn peca_aberta_avisa_antes_do_resumo() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        // Sem a face de cima: o contorno sai com pontas soltas.
+        let mut aberta = caixa_cortada();
+        aberta.solidos[0].remove(1);
+        gravar_concreto(&mut host, &[aberta]);
+        executar_corte_com(&mut host, &pedido_vertical("O"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let aviso = posicao_info(
+            &host,
+            "aviso: TRS_ARMADURACORTE: corte O: a peça «P1» pode estar aberta; o contorno dela pode sair incompleto",
+        )
+        .expect("aviso de peça aberta");
+        let resumo = posicao_info(&host, "TRS_ARMADURACORTE: corte O desenhado:").expect("resumo");
+        assert!(aviso < resumo, "{:?}", host.infos);
+        assert_eq!(resumo, host.infos.len() - 1);
+    }
+
+    #[test]
+    fn bim_sem_concreto_avisa() {
+        // Sem concreto de IFC, o aviso do BIM (projeto que não se lê) sai mesmo assim: antes ficava calado.
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.xrecords.insert(
+            XRECORD_BIM_PROJETO.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        executar_corte_com(&mut host, &pedido_vertical("NB"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(&host, "aviso: TRS_ARMADURACORTE: peças BIM fora do corte"),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn aviso_bim_no_corte_com_concreto() {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        // Projeto BIM que não se lê: o concreto segue e o aviso sai uma vez, antes do resumo.
+        host.xrecords.insert(
+            XRECORD_BIM_PROJETO.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        executar_corte_com(&mut host, &pedido_vertical("AV"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(&host, "aviso: TRS_ARMADURACORTE: peças BIM fora do corte"),
+            1,
+            "{:?}",
+            host.infos
+        );
+        let aviso = posicao_info(&host, "aviso: TRS_ARMADURACORTE: peças BIM fora do corte")
+            .expect("aviso");
+        let resumo = posicao_info(&host, "TRS_ARMADURACORTE: corte AV desenhado:").expect("resumo");
+        assert!(aviso < resumo, "{:?}", host.infos);
+        assert_eq!(resumo, host.infos.len() - 1);
+    }
+
+    #[test]
+    fn refazer_sem_lista_so_com_concreto() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("SL"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        // Sem a lista ARMADURAS, o refazer segue com o concreto (o corte sai só com o contorno dele).
+        host.xrecords.remove(NOME_XRECORD);
+        let antes = polilinhas_de_concreto(&host);
+        assert!(!antes.is_empty());
+        refazer_agora(&mut host, "SL");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        // Sem barra nem chamada, a caixa do desenho é a do concreto: o contorno vai para a inserção (0; 0),
+        // com a mesma forma (0,6 de largura e 3 de altura).
+        let depois = polilinhas_de_concreto(&host);
+        assert_eq!(depois.len(), antes.len());
+        let (fechada, pontos) = depois.first().expect("contorno");
+        assert!(*fechada);
+        for esperado in [[0.0, 0.0], [0.0, 3.0], [0.6, 3.0], [0.6, 0.0]] {
+            assert!(pontos.iter().any(|p| perto2(*p, esperado)), "{esperado:?}");
+        }
+    }
+
+    #[test]
+    fn refazer_sem_lista_sem_concreto_da_erro() {
+        let _trava = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        executar_corte_com(&mut host, &pedido_vertical("SE"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        host.xrecords.remove(NOME_XRECORD);
+        let entidades = host.doc.entities().count();
+        refazer_agora(&mut host, "SE");
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("nenhuma lista de armaduras no desenho")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(host.doc.entities().count(), entidades);
+    }
+
+    fn pilar_bim(id: &str, altura: f64) -> ElementoBim {
+        ElementoBim::PilarRetangular {
+            id: id.to_owned(),
+            pavimento: "Térreo".to_owned(),
+            base: [10.4, 20.3, 0.0],
+            largura: 0.4,
+            profundidade: 0.6,
+            altura,
+            rotacao_rad: 0.0,
+            material: MaterialConcreto::padrao(),
+        }
+    }
+
+    const DADOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../aco_lista/tests/dados/");
+
+    fn dado(nome: &str) -> String {
+        std::fs::read_to_string(format!("{DADOS}{nome}")).expect("IFC sintético")
+    }
+
+    fn importar(host: &mut FakeHost, nome: &str, texto: &str) {
+        let arquivo = std::env::temp_dir().join(format!("trsul-{nome}-{}.ifc", std::process::id()));
+        std::fs::write(&arquivo, texto).expect("IFC");
+        executar_ifc_com_caminho(host, &arquivo);
+        let _ = std::fs::remove_file(&arquivo);
+    }
+
+    /// Sintético de concreto com toda a geometria num tipo que o leitor não conhece (comum no IFC4).
+    fn concreto_ilegivel() -> String {
+        dado("concreto_sintetico.ifc")
+            .replace("IFCEXTRUDEDAREASOLID(", "IFCTRIANGULATEDFACESET(")
+            .replace("IFCFACETEDBREP(", "IFCTRIANGULATEDFACESET(")
+    }
+
+    /// Barras do sintético de eixo mais o corpo de `concreto`, com os ids dele longe dos das barras.
+    fn misto(concreto: &str) -> String {
+        let barras = dado("eixos_sintetico.ifc");
+        let corpo = concreto
+            .split("DATA;")
+            .nth(1)
+            .and_then(|t| t.split("ENDSEC;").next())
+            .expect("corpo")
+            .replace('#', "#9000");
+        let fim = barras.rfind("ENDSEC;").expect("fim");
+        format!("{}{corpo}{}", &barras[..fim], &barras[fim..])
+    }
+
+    // ---- Defeitos ----
+
+    #[test]
+    fn defeito_b1_lista_ilegivel_com_concreto_nao_apaga_as_barras() {
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("I"));
+        let antes = (hachuras(&host), textos(&host));
+        assert!(antes.0 > 0);
+        // Lista de um plugin mais novo: existe, mas este não a lê.
+        host.xrecords
+            .insert(NOME_XRECORD.to_owned(), vec![XRecordEntry::int16(70, 99)]);
+        refazer_agora(&mut host, "I");
+        assert_eq!(
+            (hachuras(&host), textos(&host)),
+            antes,
+            "as barras sumiram; infos {:?}",
+            host.infos
+        );
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+    }
+
+    #[test]
+    fn defeito_i1_ifc_so_de_concreto_ilegivel_nao_toca_na_lista() {
+        let mut host = host_com(&lista_sintetica());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        let antes = host.xrecords.clone();
+        importar(&mut host, "ilegivel", &concreto_ilegivel());
+        assert_eq!(host.xrecords, antes, "infos {:?}", host.infos);
+        assert_eq!(
+            ocorrencias(&host, "aviso: concreto: "),
+            8,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn defeito_i1_ifc_misto_com_concreto_ilegivel_avisa() {
+        let mut host = FakeHost::default();
+        importar(&mut host, "misto-ilegivel", &misto(&concreto_ilegivel()));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(&host, "aviso: concreto: "),
+            8,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn defeito_i2_bim_todo_fora_do_corte_avisa() {
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        let h = criar_elemento(&mut host, pilar_bim("P1", 3.0)).expect("pilar");
+        executar_corte_com(&mut host, &pedido_vertical("B"));
+        assert_eq!(polilinhas_de_concreto(&host).len(), 1);
+        // Cópia do sólido com o carimbo do BIM, como o COPY da base.
+        let mut copia = host.doc.get_entity(h).expect("sólido").clone();
+        copia.common_mut().handle = Handle::NULL;
+        let r = host.read_record(h, "TRSBIM").expect("carimbo").clone();
+        copia.common_mut().extended_data.add_record(r);
+        assert!(!host.add_entity(copia).is_null());
+        host.infos.clear();
+        refazer_agora(&mut host, "B");
+        assert!(polilinhas_de_concreto(&host).is_empty());
+        let aviso = "aviso: TRS_ARMADURACORTEREFAZER: peças BIM fora do corte";
+        assert_eq!(ocorrencias(&host, aviso), 1, "{:?}", host.infos);
+    }
+
+    #[test]
+    fn defeito_i3_corte_movido_com_o_concreto_parado_leva_o_concreto() {
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("E"));
+        let antes = polilinhas_de_concreto(&host);
+        // Camada do concreto desligada ou travada: o contorno fica para trás no MOVE.
+        mover_do_corte(&mut host, "E", 50.0, 0.0, |e| {
+            e.common().layer != "ARM_CORTE_CONCRETO"
+        });
+        refazer_agora(&mut host, "E");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let depois = polilinhas_de_concreto(&host);
+        assert_eq!(antes.len(), depois.len());
+        assert!((depois[0].1[0][0] - antes[0].1[0][0] - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn defeito_d1_sem_lista_e_com_concreto_o_primeiro_passo_abre() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
+    }
+
+    // ---- Buracos de teste (mutantes vivos) ----
+
+    #[test]
+    fn duas_aberturas_e_espaco_no_numero() {
+        let face = |x: f64| vec![vec![[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 1.0, 1.0]]];
+        let mut p = caixa_cortada();
+        p.aberturas = vec![vec![face(1.0)], vec![face(2.0), face(3.0)]];
+        let volta =
+            entradas_para_pecas(&pecas_para_entradas(&[p.clone()]).expect("grava")).expect("lê");
+        assert_eq!(volta, vec![p]); // O03
+        let e: Vec<XRecordEntry> = std::iter::once(XRecordEntry::int16(70, 1))
+            .chain(["P|a|b|c", "S", "F| 1,2,3"].map(|l| XRecordEntry::string(1, l)))
+            .collect();
+        assert!(entradas_para_pecas(&e).is_err()); // O01
+    }
+
+    #[test]
+    fn z_nao_finito_recusa() {
+        let mut p = caixa_cortada();
+        p.solidos[0][0][0][1][2] = f64::INFINITY;
+        assert!(pecas_para_entradas(&[p]).is_err()); // O04
+    }
+
+    #[test]
+    fn todos_os_avisos_do_bim_saem() {
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, pilar_bim("P1", 3.0)).expect("P1");
+        criar_elemento(&mut host, pilar_bim("P2", 3.0)).expect("P2");
+        let entradas = host.xrecords.get_mut(XRECORD_BIM_PROJETO).expect("projeto");
+        for e in entradas {
+            if let XRecordValue::String(t) = &mut e.value
+                && t.contains(".altura = ")
+            {
+                *t = t.replace("= 3", "= 0");
+            }
+        }
+        let (_, avisos) = crate::armadura_concreto::pecas_do_desenho(&host).expect("lê");
+        assert_eq!(avisos.len(), 2, "{avisos:?}"); // O05
+    }
+
+    #[test]
+    fn falha_do_concreto_fecha_o_grupo_de_desfazer() {
+        let mut host = host_com(&lista_sintetica());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        host.falha_update = Some(NOME_CONCRETO.to_owned());
+        importar(
+            &mut host,
+            "falha-concreto",
+            &misto(&dado("concreto_sintetico.ifc")),
+        );
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        let conta = |t: &str| host.eventos.iter().filter(|e| e.starts_with(t)).count();
+        assert_eq!((conta("begin:"), conta("end")), (1, 1)); // O06
+    }
+
+    #[test]
+    fn r3_marca_o_desenho_como_alterado() {
+        let mut host = FakeHost::default();
+        importar(&mut host, "r3", &dado("concreto_sintetico.ifc"));
+        assert!(host.sujo); // O07
+    }
+
+    #[test]
+    fn lista_recusada_depois_do_concreto_deixa_o_desenho_alterado() {
+        let mut host = host_com(&lista_sintetica());
+        host.falha_update = Some(NOME_XRECORD.to_owned());
+        importar(
+            &mut host,
+            "falha-lista",
+            &misto(&dado("concreto_sintetico.ifc")),
+        );
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(
+            host.erros[0].ends_with("; o concreto do IFC já foi guardado no desenho"),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(ler_concreto_dwg(&host).expect("concreto").len(), 6);
+        assert!(host.sujo); // O09
+    }
+
+    #[test]
+    fn caixa_so_de_concreto_usa_todas_as_pecas() {
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        let longe = caixa_de_teste("P2", [10.0, 22.0, 1.0], [11.0, 22.6, 3.0]);
+        gravar_concreto(&mut host, &[longe, caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("C"));
+        let pontos: Vec<[f64; 2]> = polilinhas_de_concreto(&host)
+            .into_iter()
+            .flat_map(|(_, p)| p)
+            .collect();
+        let min = |i: usize| pontos.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+        assert!(perto2([min(0), min(1)], [0.0, 0.0]), "{pontos:?}"); // O13
+    }
+
+    #[test]
+    fn concreto_ilegivel_no_refazer_leva_o_nome_do_refazer() {
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        executar_corte_com(&mut host, &pedido_vertical("N"));
+        host.xrecords
+            .insert(NOME_CONCRETO.to_owned(), vec![XRecordEntry::int16(70, 9)]);
+        refazer_agora(&mut host, "N");
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(
+            host.erros[0].starts_with("TRS_ARMADURACORTEREFAZER: "),
+            "{:?}",
+            host.erros
+        ); // O15
+    }
+
+    #[test]
+    fn ifc_misto_com_concreto_ilegivel_nao_apaga_o_concreto_guardado() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        importar(&mut host, "guardado", &misto(&concreto_ilegivel()));
+        assert_eq!(ler_concreto_dwg(&host).expect("concreto").len(), 1); // O18
+    }
+
+    #[test]
+    fn ifc_com_concreto_e_aviso_das_barras_avisa() {
+        // Barras com aviso do leitor (eixo quebrado) e concreto lido: os avisos saem, no ramo R1. No R3 (sem barras)
+        // não há como testar: `ler_ifc_armaduras` só avisa sobre barra que virou posição, então sem posição não há aviso.
+        let barras =
+            dado("eixos_sintetico.ifc").replace("IFCSWEPTDISKSOLID(", "IFCTRIANGULATEDFACESET(");
+        let corpo = dado("concreto_sintetico.ifc")
+            .split("DATA;")
+            .nth(1)
+            .and_then(|t| t.split("ENDSEC;").next())
+            .expect("corpo")
+            .replace('#', "#9000");
+        let fim = barras.rfind("ENDSEC;").expect("fim");
+        let texto = format!("{}{corpo}{}", &barras[..fim], &barras[fim..]);
+        let mut host = FakeHost::default();
+        importar(&mut host, "so-concreto-avisa", &texto);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(ler_concreto_dwg(&host).expect("concreto").len(), 6);
+        assert!(
+            ocorrencias(&host, "aviso: eixo 3D") >= 1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn corte_so_concreto_diz_a_linha_sem_lista() {
+        // D2: sem lista e com concreto, o corte diz por que a lista não aparece.
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("SL"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "TRS_ARMADURACORTE: sem lista de armaduras no desenho; o corte sai só com o concreto"
+            ),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn refazer_so_concreto_diz_a_linha_sem_lista() {
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("RL"));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        host.infos.clear();
+        refazer_agora(&mut host, "RL");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(
+                &host,
+                "TRS_ARMADURACORTEREFAZER: sem lista de armaduras no desenho; o corte sai só com o concreto"
+            ),
+            1,
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn despachar_sem_lista_e_sem_concreto_nao_abre() {
+        let mut host = FakeHost::default();
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert_eq!(host.janelas, 0);
+    }
+
+    #[test]
+    fn lista_ilegivel_com_aviso_do_bim_leva_o_aviso_no_erro() {
+        // Lista que existe e não se lê não vira lista vazia; o aviso do BIM vai junto no erro.
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        host.xrecords
+            .insert(NOME_XRECORD.to_owned(), vec![XRecordEntry::int16(70, 99)]);
+        host.xrecords.insert(
+            XRECORD_BIM_PROJETO.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        executar_corte_com(&mut host, &pedido_vertical("IL"));
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(
+            host.erros[0].contains("(peças BIM fora do corte"),
+            "{:?}",
+            host.erros
+        );
+        assert!(host.doc.entities().next().is_none());
+    }
+
+    // ---- 2ª revisão da C2 ----
+
+    /// Conjunto modelado de uma barra reta de 1 m em x, que cruza o plano x = 10,5 do `pedido_vertical`.
+    fn conjunto_no_plano() -> aco_lista::conjunto::NovoConjunto {
+        use aco_lista::conjunto::NovoConjunto;
+        use aco_lista::encosto::Distribuicao;
+        use aco_lista::formato::{Receita, UsoDobra};
+        NovoConjunto {
+            aco: aco_lista::Aco::CA50,
+            bitola: aco_lista::Bitola::D10,
+            uso: UsoDobra::Barra,
+            receita: Receita::reta(100.0),
+            origem_m: [10.0, 20.3, 1.0],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao::unica(),
+            cobrimento_cm: 0.0,
+        }
+    }
+
+    #[test]
+    fn conjuntos_sem_lista_do_ifc_e_com_concreto_entram_no_corte_e_no_refazer() {
+        // B1 dos conjuntos: sem o XRecord ARMADURAS, mas com barra modelada (TRS_BARRA), a lista NÃO é ausente.
+        // Tratá-la como ausente apagaria as barras do corte no refazer.
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(&ListaDeFerros::default(), conjunto_no_plano())
+            .expect("conjunto");
+        crate::conjunto_dwg::gravar_registro(&mut host, &registro).expect("registro");
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("CJ"));
+        assert_eq!(hachuras(&host), 1, "{:?} {:?}", host.erros, host.infos);
+        refazer_agora(&mut host, "CJ");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(hachuras(&host), 1);
+        assert_eq!(polilinhas_de_concreto(&host).len(), 1);
+        assert_eq!(ocorrencias(&host, "sem lista de armaduras"), 0);
+    }
+
+    #[test]
+    fn registro_de_conjuntos_ilegivel_com_concreto_nao_apaga_as_barras() {
+        // Mesmo caso com o registro que não se lê (plugin mais novo): erro nos três comandos, desenho intacto.
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        gravar_concreto(&mut host, &[caixa_cortada()]);
+        executar_corte_com(&mut host, &pedido_vertical("RG"));
+        host.xrecords.remove(NOME_XRECORD);
+        host.xrecords.insert(
+            crate::conjunto_dwg::NOME_CONJUNTOS.to_owned(),
+            vec![XRecordEntry::int16(70, 99)],
+        );
+        let antes = (handles_de(&host), host.xrecords.clone());
+        host.sujo = false;
+        refazer_agora(&mut host, "RG");
+        executar_corte_com(&mut host, &pedido_vertical("RG2"));
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 3, "{:?}", host.erros);
+        assert!(
+            host.erros
+                .iter()
+                .all(|e| e.contains("esquema de conjuntos 99 desconhecido")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!((handles_de(&host), host.xrecords.clone()), antes);
+        assert!(!host.sujo);
+        assert_eq!(host.janelas, 0);
+    }
+
+    #[test]
+    fn corte_so_de_concreto_com_uma_peca_movida_recusa() {
+        // Sem barras, os contornos decidem: se andaram de modos diferentes, recusa e nada muda.
+        let _trava = trava();
+        let mut host = FakeHost::default();
+        let outra = caixa_de_teste("P2", [10.0, 22.0, 0.0], [11.0, 22.6, 3.0]);
+        gravar_concreto(&mut host, &[caixa_cortada(), outra]);
+        executar_corte_com(&mut host, &pedido_vertical("U"));
+        let h = handles_de_concreto(&host);
+        assert_eq!(h.len(), 2);
+        mover_entidade(&mut host, *h.last().expect("contorno"), 1.0, 0.0);
+        let antes = (handles_de(&host), host.xrecords.clone());
+        refazer_agora(&mut host, "U");
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("saíram do lugar de modos diferentes"));
+        assert_eq!((handles_de(&host), host.xrecords.clone()), antes);
+    }
+
+    #[test]
+    fn as_barras_decidem_mesmo_em_menor_numero_que_os_contornos() {
+        // I3 com mais contornos do que barras, e num corte chamado «CONCRETO» (o nome não é a marca).
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        let pecas: Vec<PecaConcreto> = (0..20)
+            .map(|i| {
+                let y = 15.5 + 0.4 * f64::from(i);
+                caixa_de_teste(&format!("P{i}"), [10.0, y, 0.0], [11.0, y + 0.2, 3.0])
+            })
+            .collect();
+        gravar_concreto(&mut host, &pecas);
+        executar_corte_com(&mut host, &pedido_vertical("CONCRETO"));
+        let barras = contar(&host, e_barra);
+        assert!(barras > 0 && barras < handles_de_concreto(&host).len());
+        let ins = inser_do(&host, "CONCRETO");
+        mover_do_corte(&mut host, "CONCRETO", 50.0, 0.0, |e| {
+            e.common().layer != "ARM_CORTE_CONCRETO"
+        });
+        refazer_agora(&mut host, "CONCRETO");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert!(perto2(inser_do(&host, "CONCRETO"), [ins[0] + 50.0, ins[1]]));
+    }
+
+    #[test]
+    fn erro_da_lista_leva_o_motivo_do_bim_no_primeiro_passo_e_no_refazer() {
+        let _trava = trava();
+        let mut host = host_com(&lista_sintetica());
+        executar_corte_com(&mut host, &pedido_vertical("EB"));
+        host.xrecords.remove(NOME_XRECORD);
+        host.xrecords.insert(
+            XRECORD_BIM_PROJETO.to_owned(),
+            vec![XRecordEntry::int16(70, 9)],
+        );
+        despachar(&mut host);
+        refazer_agora(&mut host, "EB");
+        assert_eq!(host.erros.len(), 2, "{:?}", host.erros);
+        for erro in &host.erros {
+            assert!(
+                erro.contains("nenhuma lista de armaduras no desenho")
+                    && erro.contains("(peças BIM fora do corte"),
+                "{erro}"
+            );
+        }
+    }
+
+    #[test]
+    fn ifc_so_de_concreto_ilegivel_diz_que_nada_foi_gravado() {
+        let mut host = host_com(&lista_sintetica());
+        importar(&mut host, "ilegivel-diz", &concreto_ilegivel());
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(
+            host.erros[0].ends_with("nada foi gravado"),
+            "{:?}",
+            host.erros
+        );
+        assert!(!host.sujo);
+        assert!(host.eventos.is_empty(), "{:?}", host.eventos);
+    }
+
+    #[test]
+    fn ifc_misto_diz_cada_aviso_do_concreto_uma_vez() {
+        let mut host = FakeHost::default();
+        importar(
+            &mut host,
+            "misto-uma-vez",
+            &misto(&dado("concreto_sintetico.ifc")),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            ocorrencias(&host, "aviso: concreto: "),
+            3,
+            "{:?}",
+            host.infos
+        );
+        assert_eq!(ocorrencias(&host, "ficou como estava"), 0);
+    }
+
+    #[test]
+    fn lista_recusada_sem_concreto_no_ifc_nao_fala_do_concreto() {
+        let mut host = host_com(&lista_sintetica());
+        host.falha_update = Some(NOME_XRECORD.to_owned());
+        importar(
+            &mut host,
+            "falha-sem-concreto",
+            &dado("eixos_sintetico.ifc"),
+        );
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(!host.erros[0].contains("concreto"), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn linha_de_pontos_acima_do_limite_do_dwg_recusa() {
+        // Número muito pequeno sai por extenso no `Display`: 400 pontos de 1e-300 passam de 65 535 caracteres.
+        // Na 2ª peça, para provar que não é só a 1ª que se confere.
+        let mut p = caixa_cortada();
+        p.solidos = vec![vec![vec![vec![[1e-300, 0.0, 0.0]; 400]]]];
+        let erro = pecas_para_entradas(&[caixa_cortada(), p]).expect_err("linha grande");
+        assert!(erro.contains("texto grande demais"), "{erro}");
     }
 }

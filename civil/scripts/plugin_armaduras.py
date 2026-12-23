@@ -72,6 +72,20 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   sem peça, clique (0,32; 0,61): edição sem mudança dá os mesmos vértices (1e-6) e o mesmo «C = …»; cobrimento 4 e
   de volta a 3 dão de novo os vértices do lançamento.
 
+- A18 (Parte C2b, ``TRS_ARMADURACORTE`` com concreto, no sintético ``concreto_sintetico.ifc``, sem SFQ): desenho novo,
+  SEM lista de barras (prova o corte só de concreto): importa o IFC só de concreto (6 peças, 7 sólidos, 1 abertura) e
+  exige a linha «o IFC não tem armaduras»; corte «K1» em planta, cota 4,5, janela (0; 15) a (20; 35), inserção
+  (100; 200; 0), escala 50: «contorno do concreto de 4 peça(s)», a linha «sem lista de armaduras no desenho» e 5
+  polilinhas fechadas em ``ARM_CORTE_CONCRETO``. Cria um pilar BIM com os valores padrão (centro em (0; 0), z de 0 a 3,
+  que o plano z = 4,5 não corta) e refaz K1 (o concreto não diminui). Um 2º corte «K2» em planta, cota 1, janela
+  (-2; -2) a (2; 2), cruza o pilar: exige «contorno do concreto de N peça(s)» com N ≥ 1 e pelo menos 1 polilinha.
+  Move todo o corte K1 (inclusive o concreto) 50 m em x e refaz: o concreto de K1 vai com ele e o de K2 fica. Um
+  ``undo`` volta ao estado de antes do refazer (confere os handles, que o refazer trocou). Salva, reabre a cópia e
+  refaz «Todos»: mesma quantidade e mesmos primeiros vértices.
+- A19 (Parte C2b, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ e o concreto (57 peças, 130 sólidos,
+  2 aberturas) em menos de 20 s; corte em planta z = 3 com o modelo inteiro: contorno de 10 a 20 peças, em menos de
+  20 s, e 203 a 205 chamadas; salva, reabre e refaz «Todos» com o mesmo contorno.
+
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
 
@@ -405,7 +419,7 @@ def importa_ifc(base: Base, ifc: Path) -> tuple[list[str], float]:
     acao(base, "submit")
     final = espera_texto(base, antes, f"{COMANDO_IFC}: ", PRAZO_COMANDO)
     decorrido = time.monotonic() - inicio
-    if "posições (" not in final:
+    if "posições (" not in final and "o IFC não tem armaduras" not in final:
         raise Falha(f"a importação não deu certo: {final[:300]}")
     fecha_janela_se_aberta(base)
     return novas(antes, historico(base)), decorrido
@@ -2561,6 +2575,231 @@ def trecho_direcao(msg: str, numero: int) -> str:
     return msg[inicio:] if fim < 0 else msg[inicio:fim]
 
 
+# ---- Parte C2b: contorno do concreto no corte e no refazer (A18 e A19) ----
+CONCRETO_SINTETICO = RAIZ_CIVIL / "crates" / "aco_lista" / "tests" / "dados" / "concreto_sintetico.ifc"
+CAMADA_CONCRETO_CORTE = "ARM_CORTE_CONCRETO"
+IMPORTA_CONCRETO_SINTETICO = "concreto: 6 peças, 7 sólidos, 1 aberturas guardados no desenho"
+IMPORTA_CONCRETO_SFQ = "concreto: 57 peças, 130 sólidos, 2 aberturas guardados no desenho"
+CONTORNO_CONCRETO_A18 = "contorno do concreto de 4 peça(s)"
+SEM_LISTA_CORTE_A18 = "sem lista de armaduras no desenho; o corte sai só com o concreto"
+RE_CONTORNO_CONCRETO = re.compile(r"contorno do concreto de (\d+) peça\(s\)")
+POLILINHAS_CONCRETO_A18 = 5
+CONTORNO_CONCRETO_SFQ = (10, 20)
+DESLOCAMENTO_CONCRETO_A18 = 50.0
+TOL_CONCRETO_M = 1e-6
+
+
+def polilinhas_concreto_corte(base: Base) -> list[dict]:
+    """As polilinhas da camada do contorno do concreto (``LwPolyline``, tipo ``Polyline`` no query)."""
+    return [e for e in entidades_do_tipo(base, "Polyline") if e.get("layer") == CAMADA_CONCRETO_CORTE]
+
+
+def vertices_lwpolyline(entidade: dict) -> list[list[float]]:
+    """Vértices (x, y) de uma ``LwPolyline`` do query: a lista de dicionários com ``location``."""
+    for lista in acha_listas(entidade, "vertices"):
+        if lista and isinstance(lista[0], dict) and "location" in lista[0]:
+            saida = []
+            for v in lista:
+                loc = v.get("location", {}) if isinstance(v, dict) else {}
+                saida.append([_numero(loc.get("x")), _numero(loc.get("y"))])
+            return saida
+    raise Falha("a polilinha de concreto não mostra os vértices no query")
+
+
+def primeiros_vertices(polis: list[dict]) -> list[tuple[float, float]]:
+    """Primeiro vértice (x, y) de cada polilinha, em ordem."""
+    saida = []
+    for e in polis:
+        vertices = vertices_lwpolyline(e)
+        if not vertices:
+            raise Falha("polilinha de concreto sem vértices")
+        saida.append((vertices[0][0], vertices[0][1]))
+    return sorted(saida)
+
+
+def perto_listas_xy(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> bool:
+    """Duas listas de (x, y) do mesmo tamanho, ponto a ponto, dentro de ``TOL_CONCRETO_M``."""
+    return len(a) == len(b) and all(
+        abs(p[0] - q[0]) <= TOL_CONCRETO_M and abs(p[1] - q[1]) <= TOL_CONCRETO_M for p, q in zip(a, b))
+
+
+def fechada_do_query(entidade: dict) -> bool | None:
+    """``is_closed`` da polilinha no query, ou ``None`` se o query não mostra o fechamento."""
+    valor = procura_chave(entidade, "is_closed")
+    if valor is None:
+        valor = procura_chave(entidade, "closed")
+    return None if valor is None else bool(valor)
+
+
+def contorno_do_history(linhas: list[str]) -> int:
+    """Número de peças do «contorno do concreto de N peça(s)» da linha do history."""
+    for linha in linhas:
+        m = RE_CONTORNO_CONCRETO.search(linha)
+        if m:
+            return int(m.group(1))
+    raise Falha("o history não mostrou o contorno do concreto do corte")
+
+
+def concreto_do_corte(base: Base, nome: str) -> list[dict]:
+    """As polilinhas de concreto que são do corte ``nome`` (pelos handles do corte)."""
+    alvos = set(handles_do_corte(base, nome))
+    return [e for e in polilinhas_concreto_corte(base) if str(e.get("handle")) in alvos]
+
+
+def a18(base: Base, tmp: Path, ctx: dict) -> str:
+    if not CONCRETO_SINTETICO.is_file():
+        raise Falha("o IFC sintético de concreto não existe em crates/aco_lista/tests/dados")
+    # Desenho novo SEM lista de barras: só o IFC de concreto (prova o corte só de concreto).
+    novo(base)
+    importadas, _ = importa_ifc(base, CONCRETO_SINTETICO)
+    exige(importadas, IMPORTA_CONCRETO_SINTETICO)
+    # Corte «K1» em planta, cota 4,5, janela (0; 15) a (20; 35) (pega as 4 peças inteiras), inserção (100; 200), escala 50.
+    final, novas_corte, t = monta_corte(base, "K1", [0.0, 15.0, 4.5], [20.0, 35.0, 4.5], [100.0, 200.0, 0.0],
+                                        tipo="1", escala="50", cota_planta="4,5")
+    if RESUMO_CORTE.search(final) is None:
+        raise Falha(f"o corte K1 não foi desenhado: {final[:300]}")
+    exige(novas_corte, CONTORNO_CONCRETO_A18)
+    exige(novas_corte, SEM_LISTA_CORTE_A18)
+    if t >= LIMITE_CORTE_S:
+        raise Falha(f"TRS_ARMADURACORTE levou {t:.2f} s (limite {LIMITE_CORTE_S:g} s)")
+    polis = concreto_do_corte(base, "K1")
+    if len(polis) != POLILINHAS_CONCRETO_A18:
+        raise Falha(f"{len(polis)} polilinhas de concreto no corte K1 (esperado {POLILINHAS_CONCRETO_A18})")
+    fechamentos = [fechada_do_query(e) for e in polis]
+    if any(f is False for f in fechamentos):
+        raise Falha("há polilinha de concreto aberta (esperado todas fechadas)")
+    sem_fechamento = sum(1 for f in fechamentos if f is None)
+    # Pilar BIM com os valores padrão (centro em (0; 0), z de 0 a 3): o plano z = 4,5 não o corta, então refaz K1
+    # (o concreto não pode diminuir) e desenha um 2º corte «K2» em cota 1, sobre o pilar.
+    cria_pilar(base)
+    final_r, _ = refaz_corte(base, "K1")
+    if RESUMO_REFEITO.search(final_r) is None:
+        raise Falha(f"o TRS_ARMADURACORTEREFAZER não refez K1: {final_r[:300]}")
+    n_com_pilar = len(concreto_do_corte(base, "K1"))
+    if n_com_pilar < POLILINHAS_CONCRETO_A18:
+        raise Falha(f"o refazer com o pilar diminuiu o concreto de K1: {n_com_pilar} polilinhas")
+    final_k2, novas_k2, _ = monta_corte(base, "K2", [-2.0, -2.0, 1.0], [2.0, 2.0, 1.0], [300.0, 200.0, 0.0],
+                                        tipo="1", escala="50", cota_planta="1")
+    if RESUMO_CORTE.search(final_k2) is None:
+        raise Falha(f"o corte K2 sobre o pilar não foi desenhado: {final_k2[:300]}")
+    n_pecas_k2 = contorno_do_history(novas_k2)
+    if n_pecas_k2 < 1:
+        raise Falha("o corte K2 sobre o pilar não pegou peça de concreto")
+    polis_k2 = concreto_do_corte(base, "K2")
+    if not polis_k2:
+        raise Falha("o corte K2 sobre o pilar não tem polilinha de concreto")
+    # Move todo o corte K1 (inclusive o concreto) 50 m em x e refaz: o concreto de K1 acompanha, o de K2 fica.
+    antes_mover = primeiros_vertices(concreto_do_corte(base, "K1"))
+    k2_antes = primeiros_vertices(polis_k2)
+    alvos = handles_do_corte(base, "K1")
+    if not alvos:
+        raise Falha("o corte K1 não tem entidades para mover")
+    resposta = move_entidades(base, "mover o corte K1 inteiro", alvos, [DESLOCAMENTO_CONCRETO_A18, 0.0])
+    if resposta.get("ok") is not True:
+        raise Falha(f"o move do corte K1 não foi aceito: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    handles_movidos = sorted(str(e.get("handle")) for e in concreto_do_corte(base, "K1"))
+    final_m, novas_m = refaz_corte(base, "K1")
+    exige(novas_m, "estava deslocado")
+    depois_mover = concreto_do_corte(base, "K1")
+    if set(handles_movidos) & {str(e.get("handle")) for e in depois_mover}:
+        raise Falha("o refazer não trocou as polilinhas de concreto de K1 (os handles são os mesmos de antes)")
+    deslocados = sorted((x + DESLOCAMENTO_CONCRETO_A18, y) for x, y in antes_mover)
+    if len(depois_mover) != len(antes_mover) or not perto_listas_xy(deslocados, primeiros_vertices(depois_mover)):
+        raise Falha("depois de mover o corte 50 m e refazer, o concreto de K1 não foi com ele")
+    if not perto_listas_xy(k2_antes, primeiros_vertices(concreto_do_corte(base, "K2"))):
+        raise Falha("o refazer de K1 mexeu no concreto de K2")
+    movido = primeiros_vertices(depois_mover)
+    # Um undo volta ao estado de antes do refazer: as polilinhas de antes (handles), na posição já movida.
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    apos_undo = concreto_do_corte(base, "K1")
+    if sorted(str(e.get("handle")) for e in apos_undo) != handles_movidos:
+        raise Falha("o undo depois do refazer não trouxe de volta as polilinhas de antes (handles diferentes)")
+    if len(apos_undo) != len(antes_mover) or not perto_listas_xy(movido, primeiros_vertices(apos_undo)):
+        raise Falha("o undo depois do refazer não voltou ao estado de antes dele")
+    # Salva, reabre a cópia e refaz «Todos»: mesma quantidade e mesmos primeiros vértices de antes de salvar.
+    antes_salvar = primeiros_vertices(polilinhas_concreto_corte(base))
+    pasta = tmp / "a18"
+    pasta.mkdir()
+    dwg = pasta / "concreto-corte.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    final_t, _ = refaz_corte(base, "Todos")
+    if RESUMO_REFEITO.search(final_t) is None:
+        raise Falha(f"o refazer depois de reabrir não refez: {final_t[:300]}")
+    reaberto = polilinhas_concreto_corte(base)
+    if len(reaberto) != len(antes_salvar) or not perto_listas_xy(antes_salvar, primeiros_vertices(reaberto)):
+        raise Falha("depois de reabrir e refazer, o concreto mudou de quantidade ou de posição")
+    return (f"contorno de 4 peça(s) com {POLILINHAS_CONCRETO_A18} polilinhas ({sem_fechamento} sem o fechamento no "
+            f"query) em {t:.2f} s, sem lista de barras; pilar BIM padrão: K1 com {n_com_pilar} polilinhas (anotado); "
+            f"K2 sobre o pilar: contorno de {n_pecas_k2} peça(s) e {len(polis_k2)} polilinha(s); move de 50 m e refaz: "
+            f"concreto de K1 junto, K2 parado; undo volta (handles conferidos); salvo, reaberto e refeito com Todos: "
+            f"{len(reaberto)} polilinhas, mesmos primeiros vértices")
+
+
+def janela_do_modelo_sfq(base: Base) -> tuple[list[float], list[float], list[float]]:
+    """Janela que pega o modelo SFQ inteiro (pelos vértices das Polyline3D), em z = 3, como no A8."""
+    desenha_3d(base, "*")
+    xs: list[float] = []
+    ys: list[float] = []
+    for e in entidades_3d(base):
+        for vertices in acha_listas(e, "vertices"):
+            for v in vertices:
+                pos = v.get("position", {}) if isinstance(v, dict) else {}
+                xs.append(_numero(pos.get("x")))
+                ys.append(_numero(pos.get("y")))
+    if not xs:
+        raise Falha("o modelo não tem vértices para dimensionar a janela")
+    a = [min(xs) - 1.0, min(ys) - 1.0, float(COTA_PLANO_SFQ)]
+    b = [max(xs) + 1.0, max(ys) + 1.0, float(COTA_PLANO_SFQ)]
+    return a, b, [max(xs) + 10.0, min(ys), 0.0]
+
+
+def a19(base: Base, tmp: Path, ctx: dict) -> str:
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    importadas, t_imp = importa_ifc(base, sfq)
+    exige(importadas, IMPORTA_CONCRETO_SFQ)
+    if t_imp >= LIMITE_IMPORTAR_S:
+        raise Falha(f"a importação levou {t_imp:.2f} s (limite {LIMITE_IMPORTAR_S:g} s)")
+    a, b, insercao = janela_do_modelo_sfq(base)
+    final, novas_c, t = monta_corte(base, "P4", a, b, insercao, tipo="1", escala="50", cota_planta=COTA_PLANO_SFQ)
+    m = RESUMO_CORTE.search(final)
+    if not m:
+        raise Falha(f"o corte do SFQ não foi desenhado: {final[:300]}")
+    chamadas = int(m.group(1))
+    if not CHAMADAS_SFQ[0] <= chamadas <= CHAMADAS_SFQ[1]:
+        raise Falha(f"{chamadas} chamadas (esperado {CHAMADAS_SFQ[0]} a {CHAMADAS_SFQ[1]})")
+    if t >= LIMITE_CORTE_S:
+        raise Falha(f"TRS_ARMADURACORTE levou {t:.2f} s (limite {LIMITE_CORTE_S:g} s)")
+    pecas = contorno_do_history(novas_c)
+    if not CONTORNO_CONCRETO_SFQ[0] <= pecas <= CONTORNO_CONCRETO_SFQ[1]:
+        raise Falha(f"contorno de {pecas} peças (esperado {CONTORNO_CONCRETO_SFQ[0]} a {CONTORNO_CONCRETO_SFQ[1]})")
+    n_polis = len(polilinhas_concreto_corte(base))
+    pasta = tmp / "a19"
+    pasta.mkdir()
+    dwg = pasta / "sfq-concreto.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    final_r, novas_r = refaz_corte(base, "Todos")
+    if RESUMO_REFEITO.search(final_r) is None:
+        raise Falha(f"o refazer depois de reabrir não refez: {final_r[:300]}")
+    pecas_r = contorno_do_history(novas_r)
+    if pecas_r != pecas:
+        raise Falha(f"refazer depois de reabrir deu contorno de {pecas_r} peças (antes {pecas})")
+    n_polis_r = len(polilinhas_concreto_corte(base))
+    if n_polis_r != n_polis:
+        raise Falha(f"depois de reabrir e refazer, {n_polis_r} polilinhas de concreto (antes {n_polis})")
+    return (f"importação do concreto em {t_imp:.2f} s ({IMPORTA_CONCRETO_SFQ}); corte em planta z = {COTA_PLANO_SFQ} "
+            f"com {chamadas} chamadas em {t:.2f} s e contorno de {pecas} peça(s) ({n_polis} polilinhas); salvo, "
+            f"reaberto e refeito com Todos: contorno de {pecas_r} peça(s), {n_polis_r} polilinhas")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -2604,6 +2843,12 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A17", "A1 com «Escolher de novo» e a abertura: 148; depois só OK: 148; TRS_MALHAEDITAR com espacamento2=25 "
             "(direção 1 igual), undo; vértices em x 7 e edição; TRS_MALHAAPAGAR apaga a malha inteira; undo traz de "
             "volta", a17),
+    ("A18", "concreto sintético sem lista de barras (sem SFQ): corte K1 em planta com contorno de 4 peças, a linha "
+            "«sem lista de armaduras» e 5 polilinhas fechadas em ARM_CORTE_CONCRETO; pilar BIM e refazer não diminuem; "
+            "corte K2 sobre o pilar com contorno ≥ 1 peça; move de 50 m e refaz com o concreto junto; undo confere os "
+            "handles; salvar, reabrir e refazer Todos com a mesma quantidade e os mesmos primeiros vértices", a18),
+    ("A19", "SFQ: importar o concreto em menos de 20 s, corte em planta z = 3 com contorno de 10 a 20 peças e 203 a 205 "
+            "chamadas em menos de 20 s; salvar, reabrir e refazer Todos com o mesmo contorno", a19),
 ]
 
 
