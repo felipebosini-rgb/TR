@@ -6,6 +6,7 @@
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
 //! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
+//! `peca`: armação padrão de pilar e viga retangular, estribos, fileiras e pele (Parte 6A).
 //! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a); o leitor do
 //! concreto do IFC (`ifc::concreto`, Parte C1b) entrega as peças que esse corte recebe.
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
@@ -18,6 +19,7 @@ pub mod corte;
 pub mod encosto;
 mod ifc;
 pub mod malha;
+pub mod peca;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};

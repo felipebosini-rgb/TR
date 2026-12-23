@@ -469,3 +469,83 @@ ordem de `novos`.
 - Os psets de cada barra são lidos na ordem do id STEP, então o resultado não depende da ordem do mapa de
   entidades. Quantidade: `Pset_TRSulArmadura.Quantidade` quando existe, senão a contagem dos itens.
 - Arquivo sem `Pset_TRSulArmadura` (ex.: Revit) renumera as posições como antes, sem aviso.
+
+## Módulo `peca` (Parte 6A: armação padrão de pilar e viga)
+
+Biblioteca pura: `aco_lista::peca`, função `armar_prisma(prisma, pedido, pose)`. Tradução de
+`prototipo/prisma.py` (Diretor, 23/12/2026, versão 2), função a função (`estribos`, `longitudinais`,
+`armar_prisma`), na mesma ordem das comparações. Tudo em cm no referencial local; a pose leva ao 3D, em metros.
+O plugin (parte seguinte) usa as duas fileiras e a pele para as quatro faces do pilar.
+
+- Referencial local destro `(A, B, L)`, `L = A × B`: `L` é o comprimento (de 0 a `comprimento_cm`), `A` a largura
+  (de −a/2 a +a/2) e `B` a altura da seção (de −b/2 a +b/2). A origem é o centro da seção na face `L = 0`. A pose
+  traz a origem em metros e os eixos unitários `a` (A) e `b` (B), perpendiculares; `L = a × b`, também unitário.
+  Pilar: `L` = +Z. Viga: `L` vai do início ao fim, `A = Z × L`, `B = L × A` (sobe).
+- Saída, na ordem: estribos (início, meio, fim; só os que existem), inferior (face `B−`), superior (`B+`), pele `A−`
+  e pele `A+`. Cada conjunto tem a origem já na 1ª barra, com `inicio_cm = 0`.
+- Estribos: fechado `(a − 2c) × (b − 2c)`, gancho de 135° com ponta `ponta_gancho_cm` (estribo). O primeiro
+  estribo fica a `c + dt/2` da face `L = 0`, e o último a `c + dt/2` da face `L = comprimento`.
+  - Zona adensada do início (e do fim, idem): comprimento medido a partir do EIXO do 1º estribo da zona (a
+    `c + Øt/2` da face), não da face, com passo `≤ espaçamento da zona`, pontas incluídas. Zona com comprimento
+    zero não existe. No P2 (zona de 50 cm), a zona vai até 53,4 cm da face.
+  - Meio: pontos internos de `(x0 + z_ini, x1 − z_fim)` com passo `≤ espaçamento`. As pontas do meio são das
+    zonas, ou do próprio meio quando a zona vizinha não existe.
+  - Junção: com as duas zonas, sobra do meio menor que `Øt` conta como junção (não cabe estribo ali). Sai sem
+    conjunto do meio, e a zona do fim perde o 1º estribo, que já é o da zona do início (V3: 6 + 5 = 11 estribos,
+    último em 103,315 cm; V4, sobra de 0,37 cm: 6 + 5 = 11, último em 103,685 cm, maior vão 10,37 cm).
+  - Estribos vizinhos (de qualquer conjunto de estribo) com eixos a menos de `Øt` um do outro: `NaoCabe`.
+    Dentro de cada conjunto basta o passo; entre conjuntos vizinhos, o último de um com o 1º do seguinte.
+- Recuos das fileiras em U (regra nova, para as pernas e as curvas não atravessarem outra fileira nem a pele).
+  `r(Ø)` é o raio do eixo da dobra da barra (`raio_eixo_cm`, uso barra):
+  - inferior em U: a superior (reta ou em U) recua `Ø_inf + r(Ø_inf)`;
+  - superior em U e inferior reta: a inferior recua `Ø_sup + r(Ø_sup)`;
+  - pele: recua o maior `recuo da fileira em U + Ø + r(Ø)` entre as fileiras em U (0 se nenhuma é em U);
+  - as duas em U: a perna da superior é recusada se passar de `b − 2(c + Øt) − Ø_inf`.
+  «Recuar» é a ponta da barra ficar a `c + recuo` das faces `L = 0` e `L = comprimento`: a origem anda `recuo`
+  em `+L` e a cota do corpo perde `2·recuo`. Corpo negativo (`comprimento − 2c − 2·recuo < 0`) é `NaoCabe`.
+  Exemplo V1 (20×50×500, c 3, Øt 6,3; inferior 3Ø16 perna 30; superior 2Ø10 perna 30; pele 2Ø8): a superior começa
+  em `L = 9,9` (corpo 481,2) e a pele em `L = 13,4` (corpo 473,2); a inferior fica em `L = 3,8`.
+- Longitudinais: fileira reta (sem perna) de `comprimento − 2c − 2·recuo + espera` ao longo de L, com a origem em
+  `L = c + recuo`. Fileira com perna: U de duas pernas para dentro da seção (cota externa `perna`) e corpo de
+  `comprimento − 2c − 2·recuo`; com perna, não há espera. A perna é recusada (`PernaMaiorQueASecao`) se passar de
+  `b − 2c − 2Øt` (a ponta não pode passar do lado oposto do estribo). `n = 1` fica no meio da largura. A barra de
+  canto não acompanha a curva do estribo.
+- Pele: `n` barras retas por lado (`A−`, `A+`), entre a fileira de baixo e a de cima, em partes iguais; o eixo a
+  `c + dt + d_pele/2` da face lateral; origem em `L = c + recuo da pele`. Só com as duas fileiras.
+- Espera: prolonga a ponta reta além de `L = comprimento`. Espera com alguma perna é `ValorInvalido`. A espera não
+  tem teto.
+- Recusas, na ordem: validação dos números (`ValorInvalido`; pose com `a` e `b` unitários, perpendiculares e
+  `a × b` unitário, tudo a menos de `tol::HV`); fileiras que se sobrepõem (`NaoCabe`); estribo que não cabe nas
+  dobras ou nos ganchos (`EstriboPequeno`); `D < 0` (`NaoCabe`); zonas maiores que `D` (`ZonasMaioresQueAPeca`);
+  conjunto de estribo com mais de `MAX_BARRAS_CONJUNTO` barras (`MuitasBarras`, dentro dos estribos, antes da
+  conferência de passo); estribos vizinhos mais juntos que `Øt` (`NaoCabe`); com as duas fileiras em U, a perna
+  da superior (`PernaMaiorQueASecao`); depois cada fileira (inferior, superior) e a pele (`NaoCabe`, ou
+  `PernaMaiorQueASecao` na perna); por último, conjunto com mais de `MAX_BARRAS_CONJUNTO` barras (`MuitasBarras`).
+  `Formato` vem do motor de formatos (pino da norma, receita).
+- Folgas: as comparações de `1e-9` do protótipo usam `tol::FOLGA_ARREDONDAMENTO_CORTE` (mesmo valor); as de
+  `1e-6` da caixa do estribo usam `tol::HV`.
+- Limites (a biblioteca não resolve, o plugin ou a norma tratam):
+  - o gancho do estribo cai sempre no mesmo canto e pode ATRAVESSAR, em alguns milímetros, barra interna, pele e a
+    curva ou a perna da barra em U, também em seção comum;
+  - a barra de canto não acompanha a curva do estribo;
+  - barra maior que 12 m não é dividida aqui (a lista de ferros avisa);
+  - espera sem teto;
+  - com as duas zonas e sobra de `Øt` ou mais sem estribo interno, os dois estribos da sobra ficam tão perto
+    quanto a sobra;
+  - zona única que deixa sobra menor que `Øt` é recusada (`NaoCabe`); com as duas zonas a mesma sobra vira junção.
+    Quem chama deve limitar a zona a `D − Øt` ou usar `D` inteiro;
+  - não há comprimento mínimo de corpo reto: em peça muito curta o recuo pode deixar barra de milímetros, e corpo
+    curto demais para as dobras sai como `Formato(...)`. Quem chama (o plugin) deve recusar peça curta antes;
+  - tamanho do recuo: `Ø + r(Ø)` = 3,5Ø até Ø16 e 5,5Ø de Ø20 em diante (CA-50); o da pele soma os das duas fileiras
+    em U; os estribos dentro do recuo ficam sem a barra de canto da fileira recuada;
+  - pele só existe com as duas fileiras;
+  - não há conferência de espaçamento mínimo entre barras pela norma (só a de caber lado a lado); a relação com
+    os valores da NBR 6118 não é conferida;
+  - cobrimento de cada barra é conferido nos testes, não na função;
+  - o teste de choque do repositório cobre só longitudinais e pele, em CA-50, pose identidade e até 60 cm das
+    pontas; não cobre estribos.
+- Testes: `tests/peca_dourado.rs` com `tests/dados/prisma_dourado.txt` (360 casos: 300 aceitos, 60 recusados,
+  1 381 conjuntos; o tipo do erro e aço, uso, `inicio_cm` e cobrimento de cada conjunto são conferidos);
+  `tests/peca_revisao.rs` (testes sugeridos pela revisão da Parte 6A); em `peca.rs`, os casos P1, P2, V1 a V7,
+  R1 a R4 e o teste de choque (V1, V6, V7 e três peças a mais: a folga entre o eixo de uma barra em U e o de
+  outra fileira ou da pele, junto das pontas, é ao menos a soma dos raios − 0,02 cm).
