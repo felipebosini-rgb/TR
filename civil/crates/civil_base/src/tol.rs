@@ -89,6 +89,22 @@ pub const ALINHAMENTO_BARRA_GRAUS: f64 = 0.1;
 /// conta como quase paralelo à barra. Dois vértices arredondados a 1 mm desencontram até 1,41 mm,
 /// então isto não é degrau (`aco_lista::malha`, extremos b0 e b1).
 pub const FOLGA_ALINHAMENTO_CM: f64 = 0.15;
+/// Solda de nós do contorno do concreto cortado por plano, em casas da grade de 1 µm (3 casas,
+/// 3 µm): dois nós a até isto viram um só (`aco_lista::concreto`).
+pub const SOLDA_CONCRETO_EM_QUANTA: f64 = 3.0;
+/// Tolerância de ponto sobre um segmento do contorno do concreto, em casas da grade de 1 µm (4
+/// casas, 4 µm): um ponto a até isto da reta conta como em cima dela (`aco_lista::concreto`).
+pub const TOL_PONTO_CONCRETO_EM_QUANTA: f64 = 4.0;
+/// Afastamento das amostras de cada lado de um pedaço do contorno do concreto, em casas da grade
+/// de 1 µm (10 casas, 10 µm), para decidir se o pedaço é borda (`aco_lista::concreto`).
+pub const EPS_LADO_CONCRETO_EM_QUANTA: f64 = 10.0;
+/// Vértice a até isto, em casas da grade de 1 µm (4 casas, 4 µm), da reta dos seus vizinhos é
+/// colinear e sai do contorno do concreto (`aco_lista::concreto`).
+pub const DIST_COLINEAR_CONCRETO_EM_QUANTA: f64 = 4.0;
+/// Distância, na unidade do próprio arquivo IFC (metro ou milímetro, como o arquivo gravar, e não em
+/// metros), abaixo da qual o último ponto de uma polilinha de perfil repete o primeiro e sai
+/// (`aco_lista::ifc::concreto`, B5). 1e-9: uma parte em um bilhão da unidade do arquivo.
+pub const PONTO_REPETIDO_PERFIL_IFC: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -276,6 +292,14 @@ mod testes {
         assert_eq!(RELATIVA_TESTE.to_bits(), 1e-9_f64.to_bits());
         assert_eq!(RELATIVA_AREA.to_bits(), 1e-4_f64.to_bits());
         assert_eq!(RELATIVA_METODOS.to_bits(), 5e-3_f64.to_bits());
+        assert_eq!(SOLDA_CONCRETO_EM_QUANTA.to_bits(), 3.0_f64.to_bits());
+        assert_eq!(TOL_PONTO_CONCRETO_EM_QUANTA.to_bits(), 4.0_f64.to_bits());
+        assert_eq!(EPS_LADO_CONCRETO_EM_QUANTA.to_bits(), 10.0_f64.to_bits());
+        assert_eq!(
+            DIST_COLINEAR_CONCRETO_EM_QUANTA.to_bits(),
+            4.0_f64.to_bits()
+        );
+        assert_eq!(PONTO_REPETIDO_PERFIL_IFC.to_bits(), 1e-9_f64.to_bits());
     }
 
     #[test]

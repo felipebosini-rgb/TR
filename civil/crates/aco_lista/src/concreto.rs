@@ -18,12 +18,20 @@
 //! - C4 (janela): recorte Liang-Barsky ao retângulo `(u0, u1, v0, v1)`.
 //! - C5 (polilinhas): emenda nós de grau 2; tira vértice colinear em sequência (4 µm), normaliza e
 //!   ordena.
-//! - Pontas soltas: por sólido e por abertura, quantos pontos da grade têm número ímpar de
-//!   segmentos. Sólido fechado dá 0; caixa sem uma face dá 2.
+//! - Pontas soltas: por sólido e por abertura, contam-se os pontos da grade com número ímpar de
+//!   segmentos. É INDÍCIO de sólido aberto, não prova: dá 0 quando as faces vizinhas dividem a
+//!   aresta com as mesmas duas pontas; uma face com vértice no meio da aresta da vizinha pode dar
+//!   falso positivo. Sólido fechado, em geral, dá 0; caixa sem uma face dá 2.
 //!
-//! Toda posição usa a grade de 1 micrômetro (`q`), nunca o `f64` cru. Constantes, todas no topo
-//! deste arquivo: `QUANTUM` (1 µm), `SOLDA_EM_QUANTA` (3 µm), `TOL_PONTO_EM_QUANTA` (4 µm),
-//! `EPS_LADO_EM_QUANTA` (10 µm) e `DIST_COLINEAR_EM_QUANTA` (4 µm). `t`, distância e lado são `f64`.
+//! Toda posição usa a grade de 1 micrômetro (`q`), nunca o `f64` cru. Constantes: `QUANTUM` (1 µm,
+//! `civil_base::tol::QUANTUM_ORDEM_CORTE`) e, em casas da grade, as quatro de `civil_base::tol`:
+//! `SOLDA_CONCRETO_EM_QUANTA` (3 µm), `TOL_PONTO_CONCRETO_EM_QUANTA` (4 µm),
+//! `EPS_LADO_CONCRETO_EM_QUANTA` (10 µm) e `DIST_COLINEAR_CONCRETO_EM_QUANTA` (4 µm). `t`, distância
+//! e lado são `f64`.
+//!
+//! Detalhe mínimo da regra de contorno: até 3 µm os nós se juntam; faces paralelas da MESMA peça a
+//! menos de 11 µm uma da outra (vão ou película de 4 a 10 µm) podem fazer sumir uma face inteira,
+//! sem aviso (limitação conhecida, I1 da 2ª revisão; não ocorre no IFC do Revit medido).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,14 +41,17 @@ use crate::corte::PlanoDeCorte;
 
 /// Grade de 1 micrômetro: tamanho de uma casa, em metros.
 const QUANTUM: f64 = tol::QUANTUM_ORDEM_CORTE;
-/// Nós a até esta distância, em casas, viram um só (solda, 3 µm).
-const SOLDA_EM_QUANTA: f64 = 3.0;
-/// Ponto a até esta distância, em casas, de um segmento conta como em cima dele (4 µm).
-const TOL_PONTO_EM_QUANTA: f64 = 4.0;
-/// Afastamento, em casas, das amostras de cada lado de um pedaço (10 µm).
-const EPS_LADO_EM_QUANTA: f64 = 10.0;
-/// Vértice a até esta distância, em casas, da reta dos vizinhos é colinear (4 µm).
-const DIST_COLINEAR_EM_QUANTA: f64 = 4.0;
+/// Nós a até esta distância, em casas, viram um só (solda, 3 µm). Valor em `civil_base::tol`.
+const SOLDA_EM_QUANTA: f64 = tol::SOLDA_CONCRETO_EM_QUANTA;
+/// Ponto a até esta distância, em casas, de um segmento conta como em cima dele (4 µm). Valor em
+/// `civil_base::tol`.
+const TOL_PONTO_EM_QUANTA: f64 = tol::TOL_PONTO_CONCRETO_EM_QUANTA;
+/// Afastamento, em casas, das amostras de cada lado de um pedaço (10 µm). Valor em
+/// `civil_base::tol`.
+const EPS_LADO_EM_QUANTA: f64 = tol::EPS_LADO_CONCRETO_EM_QUANTA;
+/// Vértice a até esta distância, em casas, da reta dos vizinhos é colinear (4 µm). Valor em
+/// `civil_base::tol`.
+const DIST_COLINEAR_EM_QUANTA: f64 = tol::DIST_COLINEAR_CONCRETO_EM_QUANTA;
 /// Folga, em casas, da busca por faixa de `u` (maior que a solda e a tolerância de ponto).
 const FOLGA_BUSCA: i64 = 5;
 
@@ -83,7 +94,8 @@ pub struct ContornoConcreto {
     /// Polilinhas do contorno.
     pub polilinhas: Vec<PolilinhaConcreto>,
     /// Pontos da grade em que chega um número ímpar de segmentos, somados sobre os sólidos e as
-    /// aberturas da peça. Sólido fechado dá 0; sólido com face faltando dá mais de 0.
+    /// aberturas da peça. É indício de sólido aberto, não prova (ver o módulo): sólido fechado
+    /// costuma dar 0; sólido com face faltando costuma dar mais de 0.
     pub pontas_soltas: usize,
 }
 
@@ -242,6 +254,8 @@ fn secao_solido(
 }
 
 /// Nº de pontos da grade em que chega um número ímpar de segmentos (pontas soltas de uma seção).
+/// Indício de sólido aberto, não prova: dá 0 quando as faces vizinhas dividem a aresta com as
+/// mesmas duas pontas, e uma face com vértice no meio da aresta da vizinha pode dar falso positivo.
 fn pontas_soltas(segs: &[Segmento]) -> usize {
     let mut grau: BTreeMap<Grade, usize> = BTreeMap::new();
     for &(a, b) in segs {
@@ -1257,5 +1271,72 @@ mod testes {
             ..PecaConcreto::default()
         };
         assert!(cortar_concreto(&[peca], &plano).is_empty());
+    }
+
+    // Testes sugeridos na 2ª revisão (Opus, I2 e menores): passam no código atual.
+
+    #[test]
+    fn quebrar_no_ao_lado_de_segmento_vertical_fora_da_faixa_de_u_corta() {
+        // O nó está a 4 µm em `u`, fora de [umin, umax] do segmento: só a folga da busca o acha.
+        let base = ((0, 0), (0, 2000));
+        assert_eq!(quebrar(&[base, ((4, 1000), (900, 1000))]).len(), 3);
+        assert_eq!(quebrar(&[base, ((-900, 1000), (-4, 1000))]).len(), 3);
+        assert_eq!(quebrar(&[base, ((5, 1000), (900, 1000))]).len(), 2);
+        assert_eq!(quebrar(&[base, ((-900, 1000), (-5, 1000))]).len(), 2);
+    }
+
+    #[test]
+    fn quebrar_solda_ao_longo_de_u_e_so_ate_3_um() {
+        // 3 µm em `u`: um nó só. A (1, 3), que dá 3,16 µm: dois nós.
+        let a = ((0, 0), (0, 2000));
+        assert_eq!(
+            quebrar(&[a, ((3, 0), (900, 0))]),
+            vec![((0, 0), (0, 2000)), ((0, 0), (900, 0))]
+        );
+        assert_eq!(
+            quebrar(&[((0, 0), (1000, 0)), ((1001, 3), (2000, 3))]),
+            vec![((0, 0), (1000, 0)), ((1001, 3), (2000, 3))]
+        );
+    }
+
+    #[test]
+    fn quebrar_devolve_as_pontas_em_ordem() {
+        let esperado = vec![((0, 1000), (1000, 0))];
+        assert_eq!(quebrar(&[((1000, 0), (0, 1000))]), esperado);
+        // A mesma face vinda nos dois sentidos é um pedaço só.
+        let dois = [((1000, 0), (0, 1000)), ((0, 1000), (1000, 0))];
+        assert_eq!(quebrar(&dois), esperado);
+    }
+
+    #[test]
+    fn limpar_fechada_que_comeca_em_vertice_colinear_tira_esse_vertice() {
+        let lista = [(1000, 0), (2000, 0), (2000, 2000), (0, 2000), (0, 0)];
+        assert_eq!(
+            limpar(&lista, true),
+            vec![(0, 0), (2000, 0), (2000, 2000), (0, 2000)]
+        );
+    }
+
+    #[test]
+    fn pontas_soltas_somam_todos_os_solidos_e_contam_grau_3() {
+        let plano = PlanoDeCorte::horizontal(1.0, 0.5, None).expect("plano");
+        let aberto = |x: f64| {
+            let mut s = caixa(x, x + 1.0, 0.0, 1.0, 0.0, 2.0);
+            s.remove(5);
+            s
+        };
+        let peca = PecaConcreto {
+            solidos: vec![aberto(0.0), aberto(3.0)],
+            ..PecaConcreto::default()
+        };
+        assert_eq!(cortar_concreto(&[peca], &plano)[0].pontas_soltas, 4);
+        let t = [((0, 0), (9, 0)), ((0, 0), (0, 9)), ((-9, 0), (0, 0))];
+        assert_eq!(pontas_soltas(&t), 4);
+    }
+
+    #[test]
+    fn e_borda_amostra_entre_9_e_11_um() {
+        assert!(e_borda((0, 0), (1000, 0), &|p: [f64; 2]| p[1] > 9.0));
+        assert!(!e_borda((0, 0), (1000, 0), &|p: [f64; 2]| p[1] > 11.0));
     }
 }

@@ -7,6 +7,7 @@ use aco_catalogo::{Aco, Bitola, excede_comprimento_padrao};
 use civil_base::tol;
 
 use crate::{ErroLista, ListaDeFerros, PosicaoLista, normalizar_formato};
+pub(crate) mod concreto;
 
 /// Chave do grupo de posição: aço, bitola, formato e comprimento. As cotas não entram na chave
 /// (um mesmo formato com cota em ruído de ponto flutuante continua sendo uma posição só).
