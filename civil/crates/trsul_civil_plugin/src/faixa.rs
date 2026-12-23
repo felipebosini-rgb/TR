@@ -11,6 +11,7 @@ use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, Ribb
 use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
+use crate::armar;
 use crate::barra;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -436,6 +437,20 @@ const GRUPOS: &[GrupoDef] = &[
                 grande: false,
                 icone: include_bytes!("../assets/icons/malha_apagar.svg"),
             },
+            BotaoDef {
+                id: "TRS_BTN_ARMAR",
+                rotulo: "Armar peça",
+                comando: armar::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armar.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMAR_APAGAR",
+                rotulo: "Apagar armação",
+                comando: armar::COMANDO_APAGAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armar_apagar.svg"),
+            },
         ],
     },
 ];
@@ -536,8 +551,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 14]);
-        assert_eq!(contagens.iter().sum::<usize>(), 48);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 16]);
+        assert_eq!(contagens.iter().sum::<usize>(), 50);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -650,6 +665,8 @@ mod tests {
                     ("Malha", malha::COMANDO),
                     ("Editar malha", malha_editar::COMANDO_EDITAR),
                     ("Apagar malha", malha_editar::COMANDO_APAGAR),
+                    ("Armar peça", armar::COMANDO),
+                    ("Apagar armação", armar::COMANDO_APAGAR),
                 ],
             ),
         ];

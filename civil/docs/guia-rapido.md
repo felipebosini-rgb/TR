@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -22,7 +22,7 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`)<br>9. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>10. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>11. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>12. Malha (`TRS_MALHA`)<br>13. Editar malha (`TRS_MALHAEDITAR`)<br>14. Apagar malha (`TRS_MALHAAPAGAR`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`)<br>9. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>10. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>11. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>12. Malha (`TRS_MALHA`)<br>13. Editar malha (`TRS_MALHAEDITAR`)<br>14. Apagar malha (`TRS_MALHAAPAGAR`)<br>15. Armar peça (`TRS_ARMAR`)<br>16. Apagar armação (`TRS_ARMARAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
 

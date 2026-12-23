@@ -1,0 +1,727 @@
+//! `TRS_ARMAR` e `TRS_ARMARAPAGAR` (Parte 6C1): armação padrão de pilar e viga do TRSul. Clique na peça → janela do
+//! tipo → desenho (barras e conjuntos) e a linha `A|…` num só grupo de desfazer. O apagar tira a armação de uma peça
+//! (ou de uma barra dela), e o sólido da peça nunca é apagado. A conta é de `armar_peca` (biblioteca `aco_lista::peca`);
+//! o XRecord é de `armar_dwg`.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use aco_lista::conjunto::{NovoConjunto, RegistroConjuntos};
+use aco_lista::peca::ConjuntoDaPeca;
+use civil_bim::ElementoBim;
+use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow};
+use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
+
+use crate::armadura_3d::criar_em_lotes;
+use crate::armar_dwg::{self, DadosPeca, OrigemPeca, TipoArmacao};
+use crate::armar_peca::{self, Controle, Opcoes, PONTAS_TEXTO};
+use crate::barra::{self, campo_texto, cota_texto, escolha};
+use crate::bim;
+use crate::conjunto_dwg;
+use crate::conjunto_janela::{self, CampoJanela};
+use crate::malha::{self, HINT_UNDO};
+use crate::malha_plano;
+use crate::projeto::vencido;
+
+/// Comando de armação de peça.
+pub(crate) const COMANDO: &str = "TRS_ARMAR";
+/// Passo interno: a janela do tipo, com a peça clicada.
+pub(crate) const COMANDO_JANELA: &str = "TRS_ARMAR_JANELA";
+/// Passo interno: calcula e grava a armação com a resposta guardada.
+pub(crate) const COMANDO_EXECUTAR: &str = "TRS_ARMAR_EXECUTAR";
+/// Comando de apagar a armação de peça.
+pub(crate) const COMANDO_APAGAR: &str = "TRS_ARMARAPAGAR";
+/// Passo interno: apaga as armações da seleção guardada.
+pub(crate) const COMANDO_APAGAR_EXECUTAR: &str = "TRS_ARMARAPAGAR_EXECUTAR";
+/// Rótulo do grupo de desfazer da armação.
+const ROTULO_DESFAZER: &str = "TRSul: armar peça";
+/// Rótulo do grupo de desfazer do apagar.
+const ROTULO_APAGAR: &str = "TRSul: apagar armação";
+/// Prompt do clique na peça.
+const PROMPT_PECA: &str = "TRS_ARMAR: clique na peça de concreto (pilar ou viga do TRSul)";
+/// Aviso de pedido vencido (o mesmo texto do `TRS_MALHA`, com este comando).
+const TEXTO_VENCIDO: &str = "o pedido de TRS_ARMAR venceu; rode TRS_ARMAR de novo";
+/// Texto de ajuda no rodapé da janela, próprio de cada tipo. O pilar não tem barra em U, e a espera dele é medida do topo.
+fn ajuda_de(tipo: TipoArmacao) -> &'static str {
+    match tipo {
+        TipoArmacao::Pilar => {
+            "Pilar: barras longitudinais nas quatro faces (sem barra em U); as intermediárias ficam nas faces laterais. A espera é medida do topo. Peça com menos de 50 cm livres é recusada."
+        }
+        TipoArmacao::Viga => {
+            "Viga: fileiras inferior e superior (retas ou em U), pele e estribos. Peça com menos de 50 cm livres é recusada."
+        }
+        TipoArmacao::Laje | TipoArmacao::Sapata | TipoArmacao::Muro | TipoArmacao::Parede => "",
+    }
+}
+
+/// Entre o clique e a janela: a peça clicada, com a hora do clique.
+static PENDENTE: Mutex<Option<(Instant, Handle)>> = Mutex::new(None);
+/// Resposta da janela, entre a janela e o desenho: id da peça (BIM) e os campos.
+static RESPOSTA: Mutex<Option<(Instant, Resposta)>> = Mutex::new(None);
+/// Handles selecionados para apagar, entre a seleção e o desenho.
+static APAGAR: Mutex<Option<(Instant, Vec<Handle>)>> = Mutex::new(None);
+
+/// O que a janela devolveu: o id da peça BIM e os campos da janela.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Resposta {
+    /// Id da peça BIM.
+    pub id: String,
+    /// Campos da janela (chave e valor), como vão para o XRecord.
+    pub campos: Vec<(String, CampoJanela)>,
+}
+
+/// Guarda o clique com a hora de agora.
+fn guardar_alvo(instante: Instant, handle: Handle) {
+    if let Ok(mut guarda) = PENDENTE.lock() {
+        *guarda = Some((instante, handle));
+    }
+}
+
+/// Guarda a resposta da janela com a hora de agora.
+fn guardar_resposta(instante: Instant, resposta: Resposta) {
+    if let Ok(mut guarda) = RESPOSTA.lock() {
+        *guarda = Some((instante, resposta));
+    }
+}
+
+/// Clique na peça: guarda o handle e segue para a janela. Clique no vazio pede de novo.
+struct PegarPeca;
+
+impl InteractiveCommand for PegarPeca {
+    fn prompt(&self) -> String {
+        PROMPT_PECA.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn needs_object_pick(&self) -> bool {
+        true
+    }
+
+    fn on_object_pick(&mut self, handle: Handle, _pt: [f64; 3]) -> CommandStep {
+        guardar_alvo(Instant::now(), handle);
+        CommandStep::Dispatch(COMANDO_JANELA.into())
+    }
+}
+
+/// Abre `TRS_ARMAR`: pede a peça.
+pub(crate) fn despachar(host: &mut dyn HostApi) {
+    host.start_interactive(Box::new(PegarPeca));
+}
+
+/// Elemento BIM do projeto ativo com esse id. Erro do projeto sai com o prefixo do comando.
+fn elemento_do_projeto(host: &dyn HostApi, id: &str) -> Result<ElementoBim, String> {
+    let projeto = bim::carregar_projeto_ativo(host).map_err(|m| format!("{COMANDO}: {m}"))?;
+    projeto
+        .elementos
+        .into_iter()
+        .find(|e| e.id() == id)
+        .ok_or_else(|| format!("{COMANDO}: a peça {id} não está no projeto BIM"))
+}
+
+/// Dados da janela da peça clicada: a peça existe no projeto, o id serve e o tipo tem armação padrão. Os padrões da
+/// janela: os campos da própria armação (se a peça já está armada), senão os da armação do mesmo tipo com o maior
+/// `ultimo` no desenho, senão a tabela.
+/// Id da peça BIM do clique. O clique numa BARRA de uma armação vale como clique na peça dela (a armação se acha pelo
+/// id do conjunto, como o apagar faz). Armação de peça do IFC não é rearmada aqui. Outro objeto é recusado.
+fn peca_do_clique(host: &dyn HostApi, handle: Handle) -> Result<String, String> {
+    if let Some(id) = bim::id_do_carimbo_bim(host, handle) {
+        return Ok(id);
+    }
+    let conjunto = host
+        .document()
+        .get_entity(handle)
+        .and_then(conjunto_dwg::id_do_carimbo);
+    if let Some(cid) = conjunto {
+        let lido = armar_dwg::ler(host).map_err(|m| format!("{COMANDO}: {m}"))?;
+        let registro = conjunto_dwg::ler_registro(host).map_err(|m| format!("{COMANDO}: {m}"))?;
+        let achada = lido
+            .legiveis
+            .iter()
+            .find(|p| p.contem(cid) && registro.conjuntos.iter().any(|c| c.id == cid));
+        if let Some(peca) = achada {
+            return match &peca.origem {
+                OrigemPeca::Bim(id) => Ok(id.clone()),
+                OrigemPeca::Ifc(_) => Err(format!(
+                    "{COMANDO}: esta armação é de uma peça do IFC; ainda não dá para rearmá-la aqui"
+                )),
+            };
+        }
+    }
+    Err(format!(
+        "{COMANDO}: o objeto clicado não é uma peça BIM do TRSul"
+    ))
+}
+
+/// Recusa de uma peça cuja armação guardada não se lê (linha ilegível dela, com conjuntos ainda no registro): nada muda.
+fn recusa_ilegivel(id: &str) -> String {
+    format!(
+        "{COMANDO}: a armação guardada da peça {id} não se lê; apague as barras dela com TRS_CONJUNTOAPAGAR e arme de novo"
+    )
+}
+
+fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, String> {
+    let id = peca_do_clique(host, handle)?;
+    let elemento = elemento_do_projeto(host, &id)?;
+    armar_dwg::validar_id_peca(&id)?;
+    let tipo = armar_peca::tipo_da_peca(&elemento)?;
+    let lido = armar_dwg::ler(host).map_err(|m| format!("{COMANDO}: {m}"))?;
+    let registro = conjunto_dwg::ler_registro(host).map_err(|m| format!("{COMANDO}: {m}"))?;
+    let origem = OrigemPeca::Bim(id.clone());
+    if armar_dwg::ilegivel_da_origem(&lido, &registro, &origem) {
+        return Err(recusa_ilegivel(&id));
+    }
+    let (padroes, rearmar) = match armar_dwg::armacao_da_origem(&lido, &registro, &origem) {
+        Some(armada) => (armada.campos.clone(), true),
+        None => match armar_dwg::ultima_do_tipo(&lido, &registro, tipo) {
+            Some(ultima) => (ultima.campos.clone(), false),
+            None => (
+                armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
+                false,
+            ),
+        },
+    };
+    Ok(JanelaArmar {
+        id,
+        tipo,
+        rearmar,
+        padroes,
+    })
+}
+
+/// Passo `TRS_ARMAR_JANELA` (interno): consome o clique e abre a janela do tipo da peça.
+pub(crate) fn despachar_janela(host: &mut dyn HostApi) {
+    let guardado = PENDENTE.lock().ok().and_then(|mut g| g.take());
+    let handle = match guardado {
+        None => return host.push_error(&format!("{COMANDO_JANELA} é interno; use {COMANDO}")),
+        Some((instante, _)) if vencido(instante, Instant::now()) => {
+            return host.push_error(TEXTO_VENCIDO);
+        }
+        Some((_, handle)) => handle,
+    };
+    match preparar_janela(host, handle) {
+        Ok(janela) => host.start_interactive(Box::new(janela)),
+        Err(motivo) => host.push_error(&motivo),
+    }
+}
+
+/// Janela da armação de um pilar ou de uma viga. Ao confirmar, guarda a resposta e segue para o desenho; cancelar
+/// não faz nada.
+pub(crate) struct JanelaArmar {
+    id: String,
+    tipo: TipoArmacao,
+    rearmar: bool,
+    padroes: Vec<(String, CampoJanela)>,
+}
+
+impl InteractiveCommand for JanelaArmar {
+    fn prompt(&self) -> String {
+        COMANDO.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::Cancel
+    }
+
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        Some(janela_armacao(
+            &titulo(self.tipo, &self.id, self.rearmar),
+            self.tipo,
+            &self.padroes,
+        ))
+    }
+
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
+        match response {
+            DialogResponse::Submitted(mapa) => {
+                guardar_resposta(
+                    Instant::now(),
+                    Resposta {
+                        id: self.id.clone(),
+                        campos: conjunto_janela::campos_do_mapa(&mapa),
+                    },
+                );
+                CommandStep::Dispatch(COMANDO_EXECUTAR.into())
+            }
+            DialogResponse::Cancelled => CommandStep::Cancel,
+        }
+    }
+}
+
+/// Título da janela: «TRSul: armar pilar P1», ou «TRSul: rearmar …» quando a peça já está armada.
+fn titulo(tipo: TipoArmacao, id: &str, rearmar: bool) -> String {
+    let verbo = if rearmar { "rearmar" } else { "armar" };
+    format!("TRSul: {verbo} {} {id}", tipo.texto())
+}
+
+/// Textos das opções de um Choice.
+fn opcoes_texto(opcoes: Opcoes) -> Vec<String> {
+    match opcoes {
+        Opcoes::Aco => ["CA-50", "CA-60"].iter().map(|t| (*t).to_owned()).collect(),
+        Opcoes::Bitola => aco_lista::Bitola::TODAS
+            .iter()
+            .map(|b| format!("Ø{} mm", cota_texto(b.diametro_mm())))
+            .collect(),
+        Opcoes::Ponta => PONTAS_TEXTO.iter().map(|t| (*t).to_owned()).collect(),
+    }
+}
+
+/// A janela do tipo: os campos da tabela, com os padrões dados (os guardados ou os da tabela).
+fn janela_armacao(titulo: &str, tipo: TipoArmacao, padroes: &[(String, CampoJanela)]) -> DialogDef {
+    let mut def = DialogDef::new(titulo);
+    for campo in armar_peca::campos_do(tipo) {
+        let controle = match campo.controle {
+            Controle::Escolha { opcoes, padrao } => escolha(
+                padroes,
+                campo.id,
+                &campo.rotulo,
+                opcoes_texto(opcoes),
+                padrao,
+            ),
+            Controle::Texto { padrao } => campo_texto(padroes, campo.id, &campo.rotulo, padrao),
+        };
+        def = def.with_row(DialogRow::single(controle));
+    }
+    def.with_row(DialogRow::single(DialogControl::InfoText {
+        text: ajuda_de(tipo).into(),
+        align_h: None,
+    }))
+}
+
+/// Passo `TRS_ARMAR_EXECUTAR` (interno): calcula e grava a armação com a resposta guardada.
+pub(crate) fn executar(host: &mut dyn HostApi) {
+    let guardado = RESPOSTA.lock().ok().and_then(|mut g| g.take());
+    match resposta_vigente(guardado, Instant::now()).and_then(|r| lancar(host, &r)) {
+        Ok(linhas) => {
+            for linha in linhas {
+                host.push_info(&linha);
+            }
+        }
+        Err(motivo) => host.push_error(&motivo),
+    }
+}
+
+/// A resposta guardada, se existe e não venceu.
+fn resposta_vigente(
+    guardado: Option<(Instant, Resposta)>,
+    agora: Instant,
+) -> Result<Resposta, String> {
+    let Some((instante, resposta)) = guardado else {
+        return Err(format!("{COMANDO_EXECUTAR} é interno; use {COMANDO}"));
+    };
+    if vencido(instante, agora) {
+        return Err(TEXTO_VENCIDO.to_owned());
+    }
+    Ok(resposta)
+}
+
+/// Armação de uma peça: relê o projeto e a peça pelo id, confere, calcula e grava. Erro antes da gravação não muda nada.
+fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, String> {
+    let elemento = elemento_do_projeto(host, &resposta.id)?;
+    armar_dwg::validar_id_peca(&resposta.id)?;
+    let tipo = armar_peca::tipo_da_peca(&elemento)?;
+    let conjuntos = armar_peca::conta(&elemento, tipo, &resposta.campos)?;
+    let origem = OrigemPeca::Bim(resposta.id.clone());
+    let gravado = gravar(host, &origem, tipo, &resposta.campos, &conjuntos)?;
+    Ok(mensagens(&resposta.id, tipo, &gravado, conjuntos.len()))
+}
+
+/// Resultado da gravação: o registro depois da troca, `(id, N)` de cada conjunto novo, se havia armação antes, e as
+/// barras de cópias que saíram junto.
+struct Gravado {
+    registro: RegistroConjuntos,
+    ids: Vec<(u32, u32)>,
+    rearmou: bool,
+    copiadas: u32,
+}
+
+/// Grava uma armação: troca os conjuntos antigos da peça pelos novos no registro, apaga as barras antigas, desenha as
+/// novas e grava a linha `A|…`, num só grupo de desfazer.
+fn gravar(
+    host: &mut dyn HostApi,
+    origem: &OrigemPeca,
+    tipo: TipoArmacao,
+    campos: &[(String, CampoJanela)],
+    conjuntos: &[ConjuntoDaPeca],
+) -> Result<Gravado, String> {
+    let sem_troca = |motivo: &str| format!("{COMANDO}: {motivo}; nada mudou");
+    let lista = conjunto_dwg::lista_do_desenho(host)
+        .map_err(|motivo| sem_troca(&motivo))?
+        .unwrap_or_default();
+    let mut registro = conjunto_dwg::ler_registro(host).map_err(|motivo| sem_troca(&motivo))?;
+    let antes = registro.clone();
+    let lido = armar_dwg::ler(host).map_err(|motivo| sem_troca(&motivo))?;
+    if armar_dwg::ilegivel_da_origem(&lido, &registro, origem) {
+        return Err(recusa_ilegivel(origem.texto()));
+    }
+    let anterior = armar_dwg::armacao_da_origem(&lido, &registro, origem).cloned();
+    let existentes: Vec<u32> = anterior
+        .as_ref()
+        .map(|a| {
+            registro
+                .conjuntos
+                .iter()
+                .map(|c| c.id)
+                .filter(|id| a.contem(*id))
+                .collect()
+        })
+        .unwrap_or_default();
+    let id_linha = anterior
+        .as_ref()
+        .map_or_else(|| armar_dwg::proximo_id(&lido), |a| a.id);
+    let novos: Vec<NovoConjunto> = conjuntos.iter().map(|c| c.novo.clone()).collect();
+    let ids = registro
+        .trocar_grupo(&lista, &existentes, novos)
+        .map_err(|erro| sem_troca(&format!("{erro}")))?;
+    let (Some(primeiro), Some(ultimo)) = (ids.first().map(|p| p.0), ids.last().map(|p| p.0)) else {
+        return Err(sem_troca("nenhum conjunto"));
+    };
+    // Barras que o registro previa para os conjuntos que saem; o que sai além disso é de cópia da peça.
+    let previstas: u32 = antes
+        .conjuntos
+        .iter()
+        .filter(|c| existentes.contains(&c.id))
+        .map(|c| c.distribuicao.n)
+        .sum();
+    let dados = DadosPeca {
+        id: id_linha,
+        origem: origem.clone(),
+        tipo,
+        campos: campos.to_vec(),
+        primeiro,
+        ultimo,
+    };
+    // Conferência da linha nova antes de qualquer desenho ou gravação (id, texto e tamanho).
+    dados.para_linha()?;
+    let mut mudou = false;
+    host.begin_undo_group(ROTULO_DESFAZER);
+    let resultado = trocar(
+        host,
+        &antes,
+        &registro,
+        &ids,
+        &existentes,
+        dados,
+        &mut mudou,
+    );
+    host.end_undo_group();
+    if mudou {
+        host.set_dirty();
+    }
+    let saiu = resultado?;
+    Ok(Gravado {
+        registro,
+        ids,
+        rearmou: anterior.is_some(),
+        copiadas: saiu.saturating_sub(previstas),
+    })
+}
+
+/// Miolo da gravação, dentro do grupo de desfazer: apaga as barras antigas, desenha as novas, grava o registro e a
+/// linha da armação. Devolve quantas barras antigas saíram do desenho.
+fn trocar(
+    host: &mut dyn HostApi,
+    antes: &RegistroConjuntos,
+    registro: &RegistroConjuntos,
+    ids: &[(u32, u32)],
+    existentes: &[u32],
+    dados: DadosPeca,
+    mudou: &mut bool,
+) -> Result<u32, String> {
+    let antigas = conjunto_dwg::handles_dos_conjuntos(host, existentes);
+    let remocao = conjunto_dwg::apagar_entidades(host, &antigas);
+    *mudou |= remocao.saiu > 0;
+    let saiu = u32::try_from(remocao.saiu).unwrap_or(u32::MAX);
+    if remocao.recusou > 0 {
+        return Err(format!(
+            "{COMANDO}: o desenho recusou apagar {} barra(s) (camada travada?); nada mudou no registro{}",
+            remocao.recusou,
+            if remocao.saiu > 0 {
+                format!(
+                    "; {} barra(s) já saíram do desenho; {HINT_UNDO}",
+                    remocao.saiu
+                )
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let mut entidades = Vec::new();
+    for (id, _) in ids {
+        let conjunto = registro
+            .conjuntos
+            .iter()
+            .find(|c| c.id == *id)
+            .ok_or_else(|| format!("{COMANDO}: conjunto {id} não está no registro"))?;
+        entidades.extend(
+            barra::entidades_do_conjunto(conjunto)
+                .map_err(|motivo| malha::do_comando(COMANDO, &motivo))?,
+        );
+    }
+    let total = entidades.len();
+    let criadas = criar_em_lotes(host, entidades);
+    *mudou |= criadas > 0;
+    let novos: Vec<u32> = ids.iter().map(|(id, _)| *id).collect();
+    if criadas != total {
+        let ficaram = apagar_novos(host, &novos);
+        let motivo = barra::com_ficaram(barra::mensagem_recusa(total, criadas), ficaram);
+        return Err(format!(
+            "{COMANDO}: {motivo}; {}",
+            dica(saiu > 0 || ficaram > 0)
+        ));
+    }
+    if let Err(motivo) = conjunto_dwg::gravar_registro(host, registro) {
+        let ficaram = apagar_novos(host, &novos);
+        return Err(format!(
+            "{COMANDO}: {}; {}",
+            barra::com_ficaram(motivo, ficaram),
+            dica(saiu > 0 || ficaram > 0)
+        ));
+    }
+    if let Err(motivo) = armar_dwg::atualizar(host, registro, Some(dados)) {
+        let ficaram = apagar_novos(host, &novos);
+        let volta = conjunto_dwg::gravar_registro(host, antes);
+        // O registro só muda de fato se o retorno dele também falhou (senão volta ao de antes).
+        let de_fato = saiu > 0 || ficaram > 0 || volta.is_err();
+        let extra = match volta {
+            Ok(()) => String::new(),
+            Err(m) => format!("; o registro não voltou ({m})"),
+        };
+        return Err(format!(
+            "{COMANDO}: {}{extra}; {}",
+            barra::com_ficaram(motivo, ficaram),
+            dica(de_fato)
+        ));
+    }
+    Ok(saiu)
+}
+
+/// Fim da mensagem de uma falha: a dica de desfazer só quando algo mudou no desenho de fato; senão, «nada mudou».
+fn dica(de_fato: bool) -> &'static str {
+    if de_fato { HINT_UNDO } else { "nada mudou" }
+}
+
+/// Aviso das barras de cópias da peça que saíram junto com a armação (além das que o registro previa).
+fn aviso_de_copias(quantas: u32) -> String {
+    format!("{quantas} barra(s) a mais saíram junto (cópia das barras da armação?)")
+}
+
+/// Apaga as barras dos conjuntos dados (retrocesso). Devolve quantas ficaram no desenho.
+fn apagar_novos(host: &mut dyn HostApi, ids: &[u32]) -> usize {
+    ids.iter()
+        .map(|id| barra::apagar_do_conjunto(host, *id))
+        .sum()
+}
+
+/// Mensagem final de uma armação gravada, e o aviso de barras de cópias que saíram junto.
+fn mensagens(id: &str, tipo: TipoArmacao, gravado: &Gravado, conjuntos: usize) -> Vec<String> {
+    let barras: u32 = gravado
+        .registro
+        .conjuntos
+        .iter()
+        .filter(|c| gravado.ids.iter().any(|(i, _)| *i == c.id))
+        .map(|c| c.distribuicao.n)
+        .sum();
+    let posicoes: Vec<u32> = gravado.ids.iter().map(|(_, pos)| *pos).collect();
+    let verbo = verbo_do_tipo(tipo, gravado.rearmou);
+    let mut linhas = vec![format!(
+        "{COMANDO}: {} {id} {verbo}: {conjuntos} conjunto(s), {barras} barra(s), {}",
+        tipo.texto(),
+        malha_plano::faixas(&posicoes)
+    )];
+    if gravado.copiadas > 0 {
+        linhas.push(aviso_de_copias(gravado.copiadas));
+    }
+    linhas
+}
+
+/// Verbo da mensagem final, com a concordância do tipo: pilar e muro são masculinos; viga, laje, sapata e parede,
+/// femininos.
+fn verbo_do_tipo(tipo: TipoArmacao, rearmou: bool) -> &'static str {
+    match (tipo, rearmou) {
+        (TipoArmacao::Pilar | TipoArmacao::Muro, false) => "armado",
+        (TipoArmacao::Pilar | TipoArmacao::Muro, true) => "rearmado",
+        (
+            TipoArmacao::Viga | TipoArmacao::Laje | TipoArmacao::Sapata | TipoArmacao::Parede,
+            false,
+        ) => "armada",
+        (
+            TipoArmacao::Viga | TipoArmacao::Laje | TipoArmacao::Sapata | TipoArmacao::Parede,
+            true,
+        ) => "rearmada",
+    }
+}
+
+/// Abre `TRS_ARMARAPAGAR`: com seleção, apaga direto; sem ela, pede as peças e as barras.
+pub(crate) fn despachar_apagar(host: &mut dyn HostApi) {
+    let selecao = host.selection();
+    if !selecao.is_empty() {
+        apagar(host, &selecao);
+        return;
+    }
+    host.start_interactive(Box::new(SelecionarArmacoes {
+        handles: BTreeSet::new(),
+    }));
+}
+
+/// Seleção das peças e das barras cujas armações saem, até o Enter.
+struct SelecionarArmacoes {
+    handles: BTreeSet<Handle>,
+}
+
+impl InteractiveCommand for SelecionarArmacoes {
+    fn prompt(&self) -> String {
+        "TRS_ARMARAPAGAR: selecione as peças (ou barras) das armações a apagar e tecle Enter".into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn is_selection_gathering(&self) -> bool {
+        true
+    }
+
+    fn accepts_drag_selection(&self) -> bool {
+        true
+    }
+
+    fn on_selection_complete(&mut self, handles: Vec<Handle>) -> CommandStep {
+        self.handles.extend(handles);
+        CommandStep::NeedPoint
+    }
+
+    fn on_enter(&mut self) -> CommandStep {
+        if let Ok(mut guarda) = APAGAR.lock() {
+            *guarda = Some((Instant::now(), self.handles.iter().copied().collect()));
+        }
+        CommandStep::Dispatch(COMANDO_APAGAR_EXECUTAR.into())
+    }
+}
+
+/// Passo `TRS_ARMARAPAGAR_EXECUTAR` (interno): apaga as armações da seleção guardada.
+pub(crate) fn executar_apagar(host: &mut dyn HostApi) {
+    let guardado = APAGAR.lock().ok().and_then(|mut g| g.take());
+    let Some((instante, handles)) = guardado else {
+        return host.push_error(&format!(
+            "{COMANDO_APAGAR_EXECUTAR} é interno; use {COMANDO_APAGAR}"
+        ));
+    };
+    if vencido(instante, Instant::now()) {
+        return host.push_error(&format!(
+            "o pedido de {COMANDO_APAGAR} venceu; rode {COMANDO_APAGAR} de novo"
+        ));
+    }
+    apagar(host, &handles);
+}
+
+/// Apaga as armações de cada peça ou barra da seleção, e mostra a mensagem (ou o erro).
+fn apagar(host: &mut dyn HostApi, selecao: &[Handle]) {
+    match apagar_armacoes(host, selecao) {
+        Ok(mensagem) => host.push_info(&mensagem),
+        Err(motivo) => host.push_error(&motivo),
+    }
+}
+
+/// Armações da seleção: a da peça BIM clicada (pelo carimbo) e a da barra (pelo id do conjunto). Apaga as barras, os
+/// conjuntos e as linhas num grupo de desfazer. Seleção sem armação é erro, e nada muda.
+fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String, String> {
+    let sem_nada =
+        format!("{COMANDO_APAGAR}: a seleção não tem peça armada nem barra de armação; nada mudou");
+    let lido = armar_dwg::ler(host).map_err(|m| format!("{COMANDO_APAGAR}: {m}; nada mudou"))?;
+    let mut registro = conjunto_dwg::ler_registro(host)
+        .map_err(|m| format!("{COMANDO_APAGAR}: {m}; nada mudou"))?;
+    let mut alvo: Vec<DadosPeca> = Vec::new();
+    for handle in selecao {
+        let achada = if let Some(id) = bim::id_do_carimbo_bim(host, *handle) {
+            armar_dwg::armacao_da_origem(&lido, &registro, &OrigemPeca::Bim(id)).cloned()
+        } else {
+            host.document()
+                .get_entity(*handle)
+                .and_then(conjunto_dwg::id_do_carimbo)
+                .and_then(|cid| {
+                    lido.legiveis
+                        .iter()
+                        .find(|p| p.contem(cid) && registro.conjuntos.iter().any(|c| c.id == cid))
+                        .cloned()
+                })
+        };
+        if let Some(peca) = achada.filter(|p| !alvo.iter().any(|a| a.id == p.id)) {
+            alvo.push(peca);
+        }
+    }
+    if alvo.is_empty() {
+        return Err(sem_nada);
+    }
+    let conjuntos: BTreeSet<u32> = alvo
+        .iter()
+        .flat_map(|p| malha_plano::ids_do_registro(&registro, p.primeiro, p.ultimo))
+        .collect();
+    let lista: Vec<u32> = conjuntos.iter().copied().collect();
+    let previstas: usize = registro
+        .conjuntos
+        .iter()
+        .filter(|c| lista.contains(&c.id))
+        .map(|c| c.distribuicao.n as usize)
+        .sum();
+    let handles = conjunto_dwg::handles_dos_conjuntos(host, &lista);
+
+    host.begin_undo_group(ROTULO_APAGAR);
+    let remocao = conjunto_dwg::apagar_entidades(host, &handles);
+    let mut registro_gravado = false;
+    let resultado = if remocao.recusou > 0 {
+        Err(format!(
+            "{COMANDO_APAGAR}: o desenho recusou apagar {} barra(s) (camada travada?); nada mudou no registro{}",
+            remocao.recusou,
+            if remocao.saiu > 0 {
+                format!(
+                    "; {} barra(s) já saíram do desenho; {HINT_UNDO}",
+                    remocao.saiu
+                )
+            } else {
+                String::new()
+            }
+        ))
+    } else {
+        for id in &lista {
+            registro.remover(*id);
+        }
+        conjunto_dwg::gravar_registro(host, &registro)
+            .and_then(|()| {
+                registro_gravado = true;
+                armar_dwg::atualizar(host, &registro, None)
+            })
+            .map_err(|motivo| {
+                let de_fato = remocao.saiu > 0 || registro_gravado;
+                format!("{COMANDO_APAGAR}: {motivo}; {}", dica(de_fato))
+            })
+    };
+    host.end_undo_group();
+    // Só suja o desenho se algo saiu dele ou se o registro mudou (a base recusando tudo não suja).
+    if remocao.saiu > 0 || registro_gravado {
+        host.set_dirty();
+    }
+    let copiadas = remocao.saiu.saturating_sub(previstas);
+    resultado.map(|()| {
+        let mut texto = format!(
+            "{COMANDO_APAGAR}: {} armação(ões) apagada(s), {} conjunto(s), {} barra(s)",
+            alvo.len(),
+            lista.len(),
+            remocao.saiu
+        );
+        if copiadas > 0 {
+            texto.push_str(&format!(
+                "; {}",
+                aviso_de_copias(u32::try_from(copiadas).unwrap_or(u32::MAX))
+            ));
+        }
+        texto
+    })
+}
+
+#[cfg(test)]
+#[path = "armar_testes.rs"]
+mod testes;

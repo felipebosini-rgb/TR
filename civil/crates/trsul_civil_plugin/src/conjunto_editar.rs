@@ -23,6 +23,7 @@ use ocs_plugin_api::dialog::{DialogDef, DialogResponse, DialogValue};
 use ocs_plugin_api::host::{CommandStep, EntityType, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_3d::criar_em_lotes;
+use crate::armar_dwg;
 use crate::barra::{self, Escolhas, Modo, Planejado, Plano};
 use crate::barra_contorno;
 use crate::conjunto_dwg::{self, Remocao};
@@ -130,7 +131,10 @@ fn despachar_janela_com(
 
 /// Dados da janela da barra clicada e o N do conjunto. Erro, sem janela, se o objeto não é barra de conjunto, se o
 /// conjunto não está no registro (barra órfã), se o conjunto não tem dados da janela, ou se o registro não se lê.
-fn dados_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(DadosJanela, u32), String> {
+pub(crate) fn dados_da_barra(
+    host: &dyn HostApi,
+    handle: Handle,
+) -> Result<(DadosJanela, u32), String> {
     let id = host
         .document()
         .get_entity(handle)
@@ -151,6 +155,13 @@ fn dados_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(DadosJanela, u3
     if malha_dwg::ler(host).is_ok_and(|lido| lido.legiveis.iter().any(|m| m.contem(id))) {
         return Err(format!(
             "{COMANDO}: o conjunto N{} é de uma malha; use TRS_MALHAEDITAR",
+            conjunto.pos
+        ));
+    }
+    // Conjunto de armação de peça (TRS_ARMAR): a edição é a da peça, refazendo a armação dela.
+    if armar_dwg::ler(host).is_ok_and(|lido| lido.legiveis.iter().any(|p| p.contem(id))) {
+        return Err(format!(
+            "{COMANDO}: o conjunto N{} é da armação de uma peça; use TRS_ARMAR na peça",
             conjunto.pos
         ));
     }

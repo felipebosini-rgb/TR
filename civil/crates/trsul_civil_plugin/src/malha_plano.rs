@@ -190,7 +190,7 @@ pub(crate) struct Escolhas {
 }
 
 /// Lê um campo Choice pelo índice; ausente ou fora das opções, vale `padrao`.
-fn escolha_de<T: Copy>(
+pub(crate) fn escolha_de<T: Copy>(
     mapa: &HashMap<String, DialogValue>,
     id: &str,
     opcoes: &[T],
@@ -211,7 +211,7 @@ fn texto_de(mapa: &HashMap<String, DialogValue>, id: &str) -> String {
 }
 
 /// Número digitado (com vírgula ou ponto). Vazio dá `None`; texto que não é número finito dá erro com o rótulo.
-fn numero_de(
+pub(crate) fn numero_de(
     mapa: &HashMap<String, DialogValue>,
     id: &str,
     rotulo: &str,
@@ -232,7 +232,7 @@ fn numero_de(
 }
 
 /// Número obrigatório e maior que zero.
-fn positivo_de(
+pub(crate) fn positivo_de(
     mapa: &HashMap<String, DialogValue>,
     id: &str,
     rotulo: &str,

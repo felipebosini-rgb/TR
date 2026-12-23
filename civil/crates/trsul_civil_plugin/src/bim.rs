@@ -589,7 +589,7 @@ fn material_do_elemento(elem: &ElementoBim) -> &MaterialConcreto {
     }
 }
 
-fn id_do_carimbo_bim(host: &dyn HostApi, handle: Handle) -> Option<String> {
+pub(crate) fn id_do_carimbo_bim(host: &dyn HostApi, handle: Handle) -> Option<String> {
     let reg = host.read_record(handle, APP_XDATA_BIM)?;
     match reg.values.first() {
         Some(XDataValue::String(id))

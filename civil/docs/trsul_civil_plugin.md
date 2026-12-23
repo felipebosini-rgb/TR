@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 48 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 14, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 50 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 16, com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -363,7 +363,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 48 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 50 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -371,7 +371,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 48 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 50 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -431,6 +431,74 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   barra de malha dá erro e nada muda.
 - `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
+
+## Armar peça (`TRS_ARMAR`, `TRS_ARMARAPAGAR`, Parte 6C1)
+- `TRS_ARMAR`: clique numa peça BIM do TRSul (pilar ou viga retangular). Clique numa barra de uma armação vale como clique
+  na peça dela (a armação se acha pelo id do conjunto). Abre a janela «TRSul: armar pilar P1» (ou «rearmar»,
+  se a peça já tem armação de peça), com os padrões: (a) os campos da armação que a própria peça já tem; (b) senão, os da
+  última armação do mesmo tipo; (c) senão, a tabela padrão desta parte. Enter executa: a armação sai da biblioteca
+  `aco_lista::peca::armar_prisma`, troca os conjuntos da peça no registro (`trocar_grupo`), grava a linha da peça e
+  lança as barras no desenho, tudo num grupo de desfazer «TRSul: armar peça». Botão «Armar peça» no grupo Armaduras.
+  Comandos internos: `TRS_ARMAR_JANELA` e `TRS_ARMAR_EXECUTAR` (não são de digitação).
+- `TRS_ARMARAPAGAR`: apaga a armação de peça escolhida (barras, conjuntos e a linha da peça). Com seleção, apaga direto
+  (a armação de cada peça selecionada e a armação inteira de cada barra selecionada); sem seleção, pede as peças e as
+  barras. O sólido da peça nunca é apagado. Botão
+  «Apagar armação». Interno: `TRS_ARMARAPAGAR_EXECUTAR`. Seleção sem armação de peça nem barra de armação dá erro e nada muda.
+- Tipos armáveis nesta parte: pilar e viga retangulares. Os demais (pilar circular, laje, sapata, muro etc.) dão
+  `TRS_ARMAR: <tipo> ainda não tem armação padrão`; laje, sapata e muro entram na Parte 6C2.
+- XRecord `ARMADURA_PECAS` (dicionário `TRSUL_CIVIL`), esquema `1`: uma linha por armação, no formato
+  `A|id|origem|tipo|campos|primeiro-ultimo`.
+  - `id`: número da armação no desenho (maior id, contando as linhas ilegíveis cujo id se lê, mais um).
+  - `origem`: `B:<id da peça BIM>` (carimbo `TRSBIM`) ou `I:<texto>` (peça do IFC do Revit). Divide no primeiro `:`, então
+    o id BIM pode ter `:`. `I:` só é lido, guardado e regravado nesta parte.
+  - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Só pilar e viga são usados pelo comando.
+  - `campos`: os da janela, no mesmo formato de `ARMADURA_CONJUNTOS_JANELA`, separados por `;`.
+  - `primeiro-ultimo`: faixa contígua dos ids dos conjuntos da armação (`ultimo < primeiro` é linha ilegível).
+  - Linha ilegível e entrada que não é texto são preservadas como estão na gravação. Cabeçalho ilegível conta 1 em
+    `ilegiveis`; não para a exportação IFC (como nos outros registros).
+- Id da peça na linha: até 60 caracteres, sem `|`, `;` nem `=`; caso contrário `TRS_ARMAR: o id da peça «…» não pode ter
+  |, ; ou = nem passar de 60 caracteres; recrie a peça com outro id`.
+- Campos do pilar (`campos_do_pilar`): `aco`, `cobrimento` (cm, padrão 3), `long_bitola` (padrão Ø12,5 mm), `long_n`
+  (barras em cada face perpendicular à profundidade, inclui os cantos; padrão 2), `inter_n` (barras intermediárias por
+  lado, a pele; padrão 0), `estribo_aco`, `estribo_bitola` (padrão Ø6,3 mm), `estribo_esp` (cm, padrão 15), zonas adensadas
+  `zona_ini_comp`/`zona_ini_esp` (pé) e `zona_fim_comp`/`zona_fim_esp` (topo) (comprimento 0 = sem zona; o espaçamento
+  só é lido se o comprimento for maior que zero), `espera` (cm acima do topo; 0 = sem). A espera é medida do topo do
+  pilar: com espera 40, a barra sai 40 cm acima do topo; com espera 0, ela para o cobrimento abaixo do topo.
+- Campos da viga (`campos_da_viga`): `aco`, `cobrimento`, `estribo_aco`, `estribo_bitola`, `estribo_esp`, zonas de estribo
+  (`zona_ini_*`, `zona_fim_*`), e por fileira (`inf_*` e `sup_*`): `inf_n`/`sup_n` (número de barras; padrão 3 e 2; 0 = sem
+  fileira), `inf_bitola`/`sup_bitola` (padrão Ø12,5 e Ø10 mm), `inf_ponta`/`sup_ponta` (pontas: reta ou em U) e
+  `inf_perna`/`sup_perna` (perna da dobra em cm, lida só se a ponta é em U; padrão 20). `pele_n` (barras por lado, padrão 0),
+  `pele_bitola` (padrão Ø8 mm); a pele pede as duas fileiras (inferior e superior), senão `TRS_ARMAR: a pele pede as
+  fileiras inferior e superior`.
+- Geometria: a seção do pilar fica em `a` = largura e `b` = profundidade, com a rotação do pilar, e L = +Z. A viga vai de
+  `inicio` a `fim`; `a` é horizontal e perpendicular ao eixo, `b` é `u × a` (para cima numa viga horizontal). Viga vertical:
+  `a = [1, 0, 0]`. Eixo de comprimento nulo dá erro.
+- Mensagens (sucesso): `TRS_ARMAR: pilar P1 armado: 3 conjunto(s), 25 barra(s), <faixas>` (ou `rearmado`; a viga sai
+  `armada`/`rearmada`); `TRS_ARMARAPAGAR: 1 armação(ões) apagada(s), 3 conjunto(s), 25 barra(s)`. Se barras de cópias da
+  peça saíram junto, a mensagem acrescenta `N barra(s) a mais saíram junto (cópia das barras da armação?)`.
+- Falha na gravação: a mensagem termina com `desfaça (undo) para voltar ao estado anterior` quando algo mudou no desenho
+  de fato; quando nada mudou, termina com `nada mudou`.
+- Linha ilegível da própria peça: se a armação guardada de uma peça não se lê e ainda tem conjuntos no registro,
+  `TRS_ARMAR` recusa antes da janela e antes de gravar: `TRS_ARMAR: a armação guardada da peça P1 não se lê; apague as
+  barras dela com TRS_CONJUNTOAPAGAR e arme de novo`. Linha ilegível que não tem mais conjunto não impede o armar.
+- Linha nova com mais de 60 000 unidades UTF-16 é recusada antes de gravar: `TRS_ARMAR: os campos da janela são longos
+  demais para guardar no desenho`, sem nada gravado.
+- Limites conhecidos:
+  - Peça movida com `MOVE` não é vista: a armação sai no lugar dos parâmetros da peça (o `base` do sólido).
+  - Mudar o tamanho da peça não rearma sozinho: rode `TRS_ARMAR` de novo na peça.
+  - Peça apagada deixa a armação no desenho: apague com `TRS_ARMARAPAGAR`, selecionando as barras da armação.
+  - Com qualquer cópia de peça BIM no desenho (COPY leva o carimbo `TRSBIM`), `TRS_ARMAR` recusa todas as peças até a
+    cópia sair.
+  - `TRS_ARMARAPAGAR` numa cópia do sólido apaga a armação da peça original, sem avisar pelo nome dela.
+  - Uma barra selecionada apaga a armação inteira (não só a barra).
+  - O pilar não tem barra em U (a mesma barra nas duas faces B- e B+).
+  - Peça curta (comprimento menor que 2 × cobrimento + 50 cm) é recusada: `TRS_ARMAR: peça curta demais para a armação
+    padrão (menos de 50 cm livres); lance as barras com TRS_BARRA`.
+  - Conjunto de armação de peça não se edita com `TRS_CONJUNTOEDITAR` (a mensagem manda usar `TRS_ARMAR` na peça);
+    `TRS_CONJUNTOAPAGAR` segue por conjunto; apagar um conjunto de armação deixa a linha da peça sem esse conjunto, e a
+    linha sem conjunto nenhum vale como peça não armada.
+  - No IFC, todo conjunto da armação leva o nome da peça (o id BIM, ou o texto da peça do IFC do Revit), o que é o que
+    o campo «Peça de concreto no IFC» faria.
 
 ## Concreto guardado no desenho (`ARMADURA_CONCRETO`, Parte C2a)
 - `armadura_concreto.rs` guarda no desenho as peças de concreto do IFC, no XRecord `ARMADURA_CONCRETO` do
