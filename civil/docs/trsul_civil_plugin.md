@@ -438,7 +438,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   `P|<id>|<tipo>|<nome>` (peça), `S` (sólido), `V` (abertura), `F|x,y,z;…` (face: laço de fora), `H|x,y,z;…` (furo),
   `+|x,y,z;…` (continua o laço). Números com `Display` do `f64`, sem arredondar; até 400 pontos por linha.
   Leitura estrita: qualquer desvio é erro, e o XRecord ilegível não é gravado por cima.
-- R1: um IFC com peças de concreto SUBSTITUI o `ARMADURA_CONCRETO` antes da lista, no mesmo grupo de desfazer.
+- R1: um IFC com peças de concreto SUBSTITUI o `ARMADURA_CONCRETO` antes da lista, no mesmo grupo de desfazer. Exceção: quando o comando diz «Nada novo a importar» (arquivo do TRSul só com posições já lançadas), nada é gravado, nem o concreto.
 - R2: um IFC sem peça de concreto não toca no `ARMADURA_CONCRETO`; se ele existe, sai uma informação. Se o IFC tem
   barras e o concreto dele não se lê, a lista é gravada e saem os avisos do concreto.
 - R3: um IFC só de concreto (sem barras) não lê nem grava a lista `ARMADURAS`; sai a mensagem «o IFC não tem armaduras».
