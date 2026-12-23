@@ -6,10 +6,12 @@
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
 //! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
+//! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
 pub mod chamadas;
+pub mod concreto;
 pub mod conjunto;
 pub mod corte;
 pub mod encosto;
