@@ -3058,12 +3058,20 @@ def cria_avulsa(base: Base, campos: list[str]) -> str:
     return cadastrada
 
 
+X_RETAS_A26 = (650000.0, 650012.3)
+Y_RETAS_A26 = 7000000.0
+VAO_RETAS_A26 = 3.115
+CAMPOS_RETA_A26 = ["modo=0", "formato=0", "aco=0", "bitola=4", "a=", "b=", "c=", "gancho_inicio=0", "gancho_fim=0",
+                   "cobrimento=5", "peca=3", "espacamento=15", "quantidade="]
+
+
 def a26(base: Base, tmp: Path, ctx: dict) -> str:
-    """A26 (Parte 5B, I1c, I8): desenho com laje, um TRS_BARRA (N1, Ø12,5, 21 barras), uma avulsa e uma malha A1 dentro
+    """A26 (Parte 5B, I1c, I8, B1): desenho com laje, um TRS_BARRA (N1, Ø12,5, 21 barras), uma avulsa e uma malha A1 dentro
     da laje (como no A20/A22). Exporta e importa o próprio arquivo (TRS_ARMADURAIFC): as posições já lançadas (a barra
     e as da malha) não entram de novo; a avulsa não dobra (mensagem da absorção, item 3b); e o quadro (TRS_LISTAFERROS)
     fica igual ao de antes, texto a texto e posição a posição. O quadro traz a tabela de peso e o total, então o peso
-    total também fica igual."""
+    total também fica igual. B1: duas retas iguais de 3,115 m (x = 650000,0 e 650012,3, cortes 302 e 301 cm) caem no mesmo
+    N; o IFC tem de sair com 3,02 m nas duas, a reimportação não pode renumerar nem dobrar o aço."""
     novo(base)
     cria_laje(base, CAMPOS_LAJE_A22)
     _, _, barras = passa_no_contorno(base, PONTOS_CONTORNO_A10, 0.0)
@@ -3073,6 +3081,16 @@ def a26(base: Base, tmp: Path, ctx: dict) -> str:
     contorno = cria_polilinha(base, CONTORNO_A1_MALHA, ELEV_MALHA)
     abertura = cria_polilinha(base, ABERTURA_A1_MALHA, 0.0)
     lanca_malha(base, ["plano=0", "nome_peca="] + CAMPOS_BASE_MALHA, contorno, [abertura])
+    cortes_retas: list[tuple[str, str]] = []
+    for x in X_RETAS_A26:
+        pontos_reta = [(x, Y_RETAS_A26), (x + VAO_RETAS_A26, Y_RETAS_A26),
+                       (x + VAO_RETAS_A26, Y_RETAS_A26 + 0.6), (x, Y_RETAS_A26 + 0.6)]
+        final_reta, _, _ = passa_no_contorno(base, pontos_reta, 0.0, campos=CAMPOS_RETA_A26,
+                                             clique=[x + 1.0, Y_RETAS_A26 + 0.01, 0.0])
+        achado = re.search(r"TRS_BARRA: (N\d+), 21 × Reta .*\(corte (\d+) cm\)", final_reta)
+        if not achado:
+            raise Falha(f"reta do B1 sem a mensagem esperada: {final_reta[:300]}")
+        cortes_retas.append((achado.group(1), achado.group(2)))
     antes = quadro_com_posicoes(base)
     ifc = tmp / "a26-proprio.ifc"
     # Um IFCREINFORCINGBAR por conjunto do desenho (a barra e as da malha) e mais a avulsa (1 conjunto).
@@ -3081,6 +3099,19 @@ def a26(base: Base, tmp: Path, ctx: dict) -> str:
     if len(barras_ifc(texto)) != esperadas:
         raise Falha(f"o IFC tem {len(barras_ifc(texto))} IFCREINFORCINGBAR (esperadas {esperadas}: barra, malha e avulsa)")
     linhas, _ = importa_ifc(base, ifc)
+    # B1: as duas retas são o mesmo N, com cortes 302 e 301 nesta ordem (senão o caso não exercita o B1).
+    if len({n for n, _ in cortes_retas}) != 1 or [c for _, c in cortes_retas] != ["302", "301"]:
+        raise Falha(f"o caso não exercita o B1: as retas deveriam ser do mesmo N com cortes 302 e 301, saíram {cortes_retas}")
+    n_retas = cortes_retas[0][0]
+    comprimentos = [c for n, c in re.findall(
+        r"=IFCREINFORCINGBAR\('[^']*',#\d+,'(N\d+)',[^;]*,([0-9.]+),\.NOTDEFINED\.", texto) if n == n_retas]
+    if comprimentos != ["3.02", "3.02"]:
+        raise Falha(f"no IFC, as barras de {n_retas} deveriam ser duas de 3.02 m: {comprimentos}")
+    if any("renumeradas" in linha for linha in linhas):
+        raise Falha(f"a importação renumerou posições (B1): {linhas[-5:]}")
+    if not any(re.search(rf"\b{re.escape(n_retas)}\b", linha) and "já estão no desenho como conjuntos lançados" in linha
+               for linha in linhas):
+        raise Falha(f"{n_retas} das retas não aparece na linha de posições já lançadas: {linhas[-5:]}")
     ja = [m for linha in linhas for m in re.findall(r"(\d+) posição\(ões\) do arquivo já estão no desenho", linha)]
     if not ja or int(ja[0]) < 2:
         raise Falha(f"sem a mensagem de posições já lançadas (a barra e as da malha): {linhas[-5:]}")

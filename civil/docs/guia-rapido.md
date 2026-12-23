@@ -97,16 +97,26 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   aparecem como aviso quando o desenho tem peças BIM.
 - «Em grupo» é o nome digitado no campo «Peça de concreto no IFC» que não é o nome de nenhuma peça BIM do desenho: o IFC
   cria um grupo com esse nome e põe a barra nele.
+- Conjuntos do mesmo N saem no IFC com o comprimento e as cotas do quadro (os do primeiro conjunto lançado desse N).
 - Linha ilegível nos dados da janela das barras ou das malhas não para a exportação: o arquivo é gravado, os conjuntos
   dela saem pela posição (ou sem peça) e a mensagem final ganha uma linha «k linha(s) de dados de janela ilegíveis: o
-  nome da peça desses conjuntos não foi lido». Sem linha ilegível, essa linha não aparece.
+  nome da peça desses conjuntos não foi lido». Sem linha ilegível, essa linha não aparece. Cabeçalho ilegível de um
+  desses dois registros (vazio, sem esquema ou esquema desconhecido) também não para a exportação: conta como uma linha,
+  e nenhum nome desse registro é lido.
 - Reimportar no mesmo desenho o IFC que ele mesmo exportou (`TRS_ARMADURAIFC`) não dobra o aço. A posição do arquivo só
-  é tida como já lançada quando N, barra, comprimento e quantidade batem com os conjuntos lançados do mesmo N e os eixos
+  é tida como já lançada quando N, barra, comprimento (o do conjunto de menor id do N) e quantidade batem com os conjuntos lançados do mesmo N e os eixos
   também batem (a caixa envolvente dos eixos, com 1 mm de tolerância em cada um dos seis números). Se só os eixos
   diferem, a posição entra e vai para o aviso «confira se o aço não entrou em dobro». A avulsa absorvida com a mesma
   quantidade avisa «já está na lista; não importada de novo».
 - Se o arquivo não traz nenhuma posição nova (todas já lançadas), o comando diz «Nada novo a importar: as posições do
   arquivo já estão lançadas neste desenho.» e não grava nada: a lista do Revit, o quadro e o desenho ficam como estavam.
+- Resíduo aceito: um arquivo exportado com «Só as lançadas no TRSul» e reimportado depois de mover ou mudar um conjunto (a
+  posição deixa de ser «já lançada») passa pela mescla como arquivo completo: as posições do Revit que não estão no
+  arquivo saem da lista, com o aviso de posições retiradas, e a posição do conjunto entra de novo, com o aviso «confira se
+  o aço não entrou em dobro». Desfaça e reimporte um arquivo exportado com «Todas».
+- Limite da regra: dois desenhos diferentes com o mesmo detalhe nas mesmas coordenadas (por exemplo, os dois desenhados
+  na origem) têm N, barra, quantidade e caixa iguais. Importar no segundo o arquivo do primeiro pula a posição, com «Nada
+  novo a importar» e o N: o aço do outro desenho não entra na lista.
 - Reeditar uma malha (`TRS_MALHAEDITAR`) muda a chave e o GUID dos conjuntos dela;
   editar uma barra simples (`TRS_CONJUNTOEDITAR`) não muda.
 - Peça de concreto no IFC: o nome é guardado aparado (espaços das pontas saem).

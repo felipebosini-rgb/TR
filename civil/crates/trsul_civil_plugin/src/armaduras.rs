@@ -585,7 +585,8 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
 }
 
 /// Tolerância da caixa dos eixos na conferência de «já lançada» (I7), em metros: 1 mm. `civil_base::tol` não tem
-/// tolerância de 1 mm; o IFC grava os eixos com 0,1 mm, então a mesma barra bate bem abaixo de 1 mm.
+/// tolerância de 1 mm; o IFC grava os eixos com 9 casas (desvio medido de 1e-9 m na ida e volta); 1 mm cobre com folga,
+/// então a mesma barra bate bem abaixo de 1 mm.
 const TOL_CAIXA_EIXOS_M: f64 = 1e-3;
 
 /// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade
@@ -641,10 +642,12 @@ fn eixos_batem(p: &PosicaoLista, do_n: &[&ConjuntoModelado], passo_rad: f64) -> 
 }
 
 /// Regra I1a/I7 (função pura): tira da lista do arquivo as posições já lançadas no desenho como conjuntos modelados.
-/// Para cada posição `p`, juntam-se os conjuntos de mesmo N. Se existem e todos têm o aço, a bitola e o comprimento
-/// unitário de `p`, a posição sai (já lançada) só se, além disso, a soma das quantidades bate com `p.quantidade` e a
-/// caixa dos eixos bate com a dos lançados (ver [`eixos_batem`]). Com a mesma barra e outra soma ou outros eixos, entra
-/// e vai para as suspeitas. Sem conjunto de mesmo N, ou com barra diferente, entra sem aviso.
+/// Para cada posição `p`, juntam-se os conjuntos de mesmo N. Se existem, todos têm o aço e a bitola de `p`, e o
+/// comprimento unitário do de menor id do N (o que o quadro usa) é o de `p`, a posição é a mesma barra. Então ela sai
+/// (já lançada) só se, além disso, a soma das quantidades bate com `p.quantidade` e a caixa dos eixos bate com a dos
+/// lançados (ver [`eixos_batem`]). Com a mesma barra e outra soma ou outros eixos, entra e vai para as suspeitas. Sem
+/// conjunto de mesmo N, com barra diferente, ou com o comprimento do primeiro em erro, entra sem aviso. O comprimento
+/// não é comparado com os demais conjuntos do N (B1: o arredondamento ao cm é por conjunto).
 pub(crate) fn sem_ja_lancadas(
     lista: ListaDeFerros,
     lancados: &[ConjuntoModelado],
@@ -654,13 +657,11 @@ pub(crate) fn sem_ja_lancadas(
     let mut posicoes = Vec::with_capacity(lista.posicoes.len());
     for p in lista.posicoes {
         let do_n: Vec<&ConjuntoModelado> = lancados.iter().filter(|c| c.pos == p.pos).collect();
-        let mesma_barra = !do_n.is_empty()
-            && do_n.iter().all(|c| {
-                c.aco == p.aco
-                    && c.bitola == p.bitola
-                    && c.c_unt_cm()
-                        .is_ok_and(|comprimento| comprimento == p.c_unt_cm)
-            });
+        let mesma_barra = do_n.iter().min_by_key(|c| c.id).is_some_and(|primeiro| {
+            primeiro
+                .c_unt_cm()
+                .is_ok_and(|comprimento| comprimento == p.c_unt_cm)
+        }) && do_n.iter().all(|c| c.aco == p.aco && c.bitola == p.bitola);
         if !mesma_barra {
             posicoes.push(p);
             continue;
@@ -818,7 +819,8 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
         return;
     }
     // I1a: só com N gravado pelo TRSul (arquivo do Revit não tem o conjunto de mesmo N como garantia). As posições já
-    // lançadas no desenho saem antes da mescla; sem registro legível, avisa e segue como antes.
+    // lançadas no desenho saem antes da mescla; sem registro legível, a conferência não roda (sem aviso); o erro do
+    // piso, logo abaixo, para o comando.
     let mut conferencia = ConferenciaLancados::default();
     let nova = if n_gravado {
         match conjunto_dwg::ler_registro(host) {
@@ -2003,6 +2005,68 @@ mod testes {
         assert_eq!(saida.posicoes.len(), 1);
         assert!(conf.pos_ja_lancadas.is_empty());
         assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    /// Soma `d` ao x dos pontos de eixo da posição que estão no x extremo (`maximo`: o maior; senão, o menor). Devolve
+    /// quantos pontos mudaram.
+    fn mover_x_extremo(p: &mut PosicaoLista, maximo: bool, d: f64) -> usize {
+        let xs = p.eixos.iter().flatten().map(|q| q[0]);
+        let extremo = if maximo {
+            xs.fold(f64::MIN, f64::max)
+        } else {
+            xs.fold(f64::MAX, f64::min)
+        };
+        let mut movidos = 0usize;
+        for q in p.eixos.iter_mut().flatten() {
+            if (q[0] - extremo).abs() < 1e-9 {
+                q[0] += d;
+                movidos += 1;
+            }
+        }
+        movidos
+    }
+
+    #[test]
+    fn m5_caixa_so_o_canto_maximo_muda_e_suspeita() {
+        // Só o canto de x máximo sai do lugar (42 pontos): a caixa muda, e a posição entra como suspeita.
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        assert_eq!(mover_x_extremo(&mut p, true, 0.05), 42);
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn m5_caixa_so_o_canto_minimo_muda_para_menos_e_suspeita() {
+        // Só o canto de x mínimo sai do lugar, para menos (42 pontos): a caixa muda, e a posição entra como suspeita.
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        assert_eq!(mover_x_extremo(&mut p, false, -0.05), 42);
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn m5_caixa_deslocada_menos_2_mm_e_suspeita() {
+        // Deslocamento negativo de 2 mm (acima da tolerância de 1 mm): entra como suspeita.
+        let (saida, conf) = conferir_com_eixos_deslocados([-0.002, 0.0, 0.0]);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas.len(), 1);
+    }
+
+    #[test]
+    fn m5_arquivo_sem_eixo_com_o_resto_igual_e_suspeita() {
+        // Mesma barra, mesma quantidade e sem eixo no arquivo: não há como provar que é a mesma; entra como suspeita.
+        let (lancados, mut p) = lancado_e_posicao_igual();
+        p.eixos.clear();
+        let n = p.pos;
+        let (saida, conf) = sem_ja_lancadas(lista_de(vec![p]), &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas, vec![n]);
     }
 
     #[test]

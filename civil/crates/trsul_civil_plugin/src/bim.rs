@@ -1011,7 +1011,7 @@ pub(crate) fn exportar_ifc_para_arquivo(
         return Err(motivo_sem_nada(host, so_trsul));
     }
     // Linha ilegível da janela ou das malhas não para a exportação (I5): os conjuntos dela saem pela posição.
-    let ilegiveis = conjuntos_ifc::linhas_ilegiveis(host)?;
+    let ilegiveis = conjuntos_ifc::linhas_ilegiveis(host);
     // Posições da lista do Revit com cota ilegível saem sem cotas (m4): a mensagem final as conta.
     let sem_cotas = if so_trsul {
         0

@@ -20,10 +20,11 @@ use crate::malha_dwg;
 /// janela das barras (`ARMADURA_CONJUNTOS_JANELA`) e os das malhas (`ARMADURA_MALHAS`): o nome de uma malha vale para
 /// todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível
 /// nos dois registros não é erro (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem
-/// peça); quem conta essas linhas é [`linhas_ilegiveis`]. Cabeçalho que não se lê segue como erro.
+/// peça); quem conta essas linhas é [`linhas_ilegiveis`]. Cabeçalho ilegível de um dos dois registros vale como registro
+/// sem nome nenhum (m3): não para a exportação, e o outro registro é lido normalmente.
 pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>, String> {
-    let (dados, _) = conjunto_janela::ler_tolerante(host)?;
-    let malhas = malha_dwg::ler(host)?;
+    let dados = conjunto_janela::ler_tolerante(host).map_or_else(|_| Vec::new(), |(d, _)| d);
+    let malhas = malha_dwg::ler(host).unwrap_or_default();
     let mut nomes: BTreeMap<u32, String> = BTreeMap::new();
     for d in &dados {
         let nome = conjunto_janela::nome_dos_campos(&d.campos);
@@ -50,17 +51,21 @@ pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>,
     Ok(nomes)
 }
 
-/// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`) e de malhas (`ARMADURA_MALHAS`) são ilegíveis. A
-/// exportação segue com elas (I5) e a mensagem final conta esse número.
-pub(crate) fn linhas_ilegiveis(host: &dyn HostApi) -> Result<usize, String> {
-    let (_, ilegiveis_janela) = conjunto_janela::ler_tolerante(host)?;
-    let malhas = malha_dwg::ler(host)?;
-    Ok(ilegiveis_janela + malhas.ilegiveis.len() + malhas.nao_texto.len())
+/// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`) e de malhas (`ARMADURA_MALHAS`) não se leem. Cabeçalho
+/// ilegível conta como uma linha em cada registro (a mesma conta de [`crate::barra::ilegiveis_do_desenho`]). A exportação
+/// segue com elas (I5) e a mensagem final conta esse número.
+pub(crate) fn linhas_ilegiveis(host: &dyn HostApi) -> usize {
+    crate::barra::ilegiveis_do_desenho(host)
 }
 
 /// Os conjuntos de armadura do desenho para o IFC, na ordem de N; no mesmo N, primeiro os modelados (por id) e depois
 /// os da lista do Revit (por tamanho). Com `so_trsul`, só os modelados (a lista do Revit nem é lida). Erro de leitura
 /// sai com o motivo, e nada é montado.
+///
+/// Os modelados de um mesmo N saem com o comprimento unitário, as cotas e o formato do primeiro deles (o de menor id,
+/// como o quadro em `compor`); cada um leva a quantidade e os eixos dele. Motivo (B1): a chave do N arredonda as cotas
+/// a 0,1 mm, mas o comprimento arredonda ao cm por conjunto; sem isto, o mesmo N sairia com 301 num conjunto e 302 no
+/// outro, e o leitor devolveria `n_gravado = false`.
 pub(crate) fn conjuntos_do_desenho(
     host: &dyn HostApi,
     so_trsul: bool,
@@ -70,10 +75,12 @@ pub(crate) fn conjuntos_do_desenho(
     let passo_rad = conjunto_dwg::PASSO_GRAUS.to_radians();
     let mut modelados: Vec<&ConjuntoModelado> = registro.conjuntos.iter().collect();
     modelados.sort_by_key(|c| c.id);
+    let mut primeiros: BTreeMap<u32, &ConjuntoModelado> = BTreeMap::new();
     let mut saida: Vec<(u32, u8, ConjuntoIfc)> = Vec::new();
     for c in modelados {
+        let primeiro = *primeiros.entry(c.pos).or_insert(c);
         let peca = nomes.get(&c.id).cloned().unwrap_or_default();
-        saida.push((c.pos, 0, do_modelado(c, peca, passo_rad)?));
+        saida.push((c.pos, 0, do_modelado(c, primeiro, peca, passo_rad)?));
     }
     if !so_trsul && let Some(lista) = conjunto_dwg::lista_do_desenho(host)? {
         let modelados_n: BTreeSet<u32> = registro.conjuntos.iter().map(|c| c.pos).collect();
@@ -103,11 +110,21 @@ pub(crate) fn eixos_do_modelado(
         .map_err(|erro| format!("conjunto N{} (id {}): {erro}", c.pos, c.id))
 }
 
-/// Conjunto modelado: quantidade `n`, eixos de cada barra, comprimento unitário, peso e distribuição.
-fn do_modelado(c: &ConjuntoModelado, peca: String, passo_rad: f64) -> Result<ConjuntoIfc, String> {
+/// Conjunto modelado `c`: quantidade `n` e eixos de cada barra são dele; comprimento unitário, cotas e formato vêm de
+/// `primeiro` (o de menor id do mesmo N, como no quadro). O peso é `n` de `c` vezes o comprimento de `primeiro` vezes a
+/// massa nominal. Motivo (B1): o IFC de todos os conjuntos de um N tem de sair com os valores do quadro, não com os do
+/// próprio arredondamento.
+fn do_modelado(
+    c: &ConjuntoModelado,
+    primeiro: &ConjuntoModelado,
+    peca: String,
+    passo_rad: f64,
+) -> Result<ConjuntoIfc, String> {
     let rotulo = format!("conjunto N{} (id {})", c.pos, c.id);
     let eixos = eixos_do_modelado(c, passo_rad)?;
-    let comprimento = c.c_unt_cm().map_err(|erro| format!("{rotulo}: {erro}"))?;
+    let comprimento = primeiro
+        .c_unt_cm()
+        .map_err(|erro| format!("{rotulo}: {erro}"))?;
     let n = c.distribuicao.n;
     let passo = c.distribuicao.passo_cm;
     let barra = BarraBim {
@@ -124,8 +141,8 @@ fn do_modelado(c: &ConjuntoModelado, peca: String, passo_rad: f64) -> Result<Con
     Ok(ConjuntoIfc {
         barra,
         chave: format!("J{}", c.id),
-        formato: c.formato().to_owned(),
-        parametros_cm: c.parametros_cm(),
+        formato: primeiro.formato().to_owned(),
+        parametros_cm: primeiro.parametros_cm(),
     })
 }
 
@@ -971,13 +988,360 @@ mod testes {
         let caminho = pasta.0.join("sem.ifc");
         let mut h = FakeHost::default();
         lancar(&mut h, "BL-1");
-        assert_eq!(linhas_ilegiveis(&h), Ok(0));
+        assert_eq!(linhas_ilegiveis(&h), 0);
         exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false).expect("exportar");
         assert!(
             !h.infos.iter().any(|i| i.contains("ilegíveis")),
             "{:?}",
             h.infos
         );
+    }
+
+    /// Mapa de uma reta lançada no contorno (modo 0, formato Reta, Ø12,5 CA-50, cobrimento 5, peça 3), sem nome de peça.
+    fn mapa_reta(espacamento: &str) -> HashMap<String, DialogValue> {
+        let mut mapa: HashMap<String, DialogValue> = HashMap::new();
+        mapa.insert("modo".into(), escolha(0));
+        mapa.insert("plano".into(), escolha(0));
+        mapa.insert("cota_ref".into(), texto("0"));
+        mapa.insert("formato".into(), escolha(0));
+        mapa.insert("aco".into(), escolha(0));
+        mapa.insert("bitola".into(), escolha(4));
+        mapa.insert("a".into(), texto(""));
+        mapa.insert("b".into(), texto(""));
+        mapa.insert("c".into(), texto(""));
+        mapa.insert("gancho_inicio".into(), escolha(0));
+        mapa.insert("gancho_fim".into(), escolha(0));
+        mapa.insert("cobrimento".into(), texto("5"));
+        mapa.insert("peca".into(), texto("3"));
+        mapa.insert("espacamento".into(), texto(espacamento));
+        mapa.insert("quantidade".into(), texto(""));
+        mapa.insert(conjunto_janela::ID_NOME_PECA.into(), texto(""));
+        mapa
+    }
+
+    /// Reta lançada no contorno retangular `[(x, y), (x + vao, y), (x + vao, y + 0,6), (x, y + 0,6)]` (B1: o caminho do
+    /// `TRS_BARRA` no contorno, sem peça). A elevação do contorno é 0.
+    fn reta_no_contorno(host: &mut FakeHost, x: f64, y: f64, vao: f64, espacamento: &str) {
+        let contorno = crate::malha::testes::poligono(
+            host,
+            &[(x, y), (x + vao, y), (x + vao, y + 0.6), (x, y + 0.6)],
+            0.0,
+        );
+        let mapa = mapa_reta(espacamento);
+        let e = barra::escolhas_de(&mapa);
+        let ultima = barra::ultima_do_desenho(host);
+        barra::desenhar_no_contorno_com(
+            host,
+            &e,
+            contorno,
+            [x + 1.0, y + 0.01, 0.0],
+            None,
+            ultima,
+            conjunto_janela::campos_do_mapa(&mapa),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+    }
+
+    /// Ordem A do B1: a reta de x = 650000,0 (cota 301,5, `c_unt_cm` 302) lançada antes da de x = 650012,3 (cota
+    /// 301,4999999925494, `c_unt_cm` 301). A ordem B é a inversa. y = 7000000,0, vão 3,115 m.
+    const ORDEM_A: [f64; 2] = [650_000.0, 650_012.3];
+    const ORDEM_B: [f64; 2] = [650_012.3, 650_000.0];
+
+    fn retas_b1(host: &mut FakeHost, ordem: [f64; 2], espacamento: &str) {
+        for x in ordem {
+            reta_no_contorno(host, x, 7_000_000.0, 3.115, espacamento);
+        }
+    }
+
+    /// Comprimentos unitários dos conjuntos lançados, por id. O B1 precisa de 302 e 301 no mesmo N para ser exercido.
+    fn unts_por_id(host: &FakeHost) -> Vec<(u32, u32)> {
+        let registro = conjunto_dwg::ler_registro(host).expect("registro");
+        let mut pares: Vec<(u32, u32)> = registro
+            .conjuntos
+            .iter()
+            .map(|c| (c.id, c.c_unt_cm().expect("comprimento")))
+            .collect();
+        pares.sort();
+        pares
+    }
+
+    /// Cota (primeira) de cada conjunto lançado, por id, sem arredondar.
+    fn cotas_por_id(host: &FakeHost) -> Vec<(u32, f64)> {
+        let registro = conjunto_dwg::ler_registro(host).expect("registro");
+        let mut pares: Vec<(u32, f64)> = registro
+            .conjuntos
+            .iter()
+            .map(|c| (c.id, c.receita.cotas_cm[0]))
+            .collect();
+        pares.sort_by_key(|(id, _)| *id);
+        pares
+    }
+
+    #[test]
+    fn b1_conjuntos_do_mesmo_n_saem_com_os_valores_do_primeiro() {
+        for (ordem, comprimento, peso, unts, cotas) in [
+            (
+                ORDEM_A,
+                302.0,
+                61.07346,
+                vec![(1, 302), (2, 301)],
+                vec![(1, 301.5), (2, 301.499_999_992_549_4)],
+            ),
+            (
+                ORDEM_B,
+                301.0,
+                60.87123,
+                vec![(1, 301), (2, 302)],
+                vec![(1, 301.499_999_992_549_4), (2, 301.5)],
+            ),
+        ] {
+            let mut h = FakeHost::default();
+            retas_b1(&mut h, ordem, "15");
+            assert_eq!(unts_por_id(&h), unts, "o cenário do B1 não se reproduziu");
+            for ((id, medida), (id_esperado, esperada)) in cotas_por_id(&h).iter().zip(cotas.iter())
+            {
+                assert_eq!(id, id_esperado);
+                assert!(
+                    (medida - esperada).abs() < 1e-9,
+                    "cota do id {id}: {medida}"
+                );
+            }
+            let conjuntos = conjuntos_do_desenho(&h, true).expect("conjuntos");
+            assert_eq!(conjuntos.len(), 2);
+            for (k, c) in conjuntos.iter().enumerate() {
+                assert_eq!(c.chave, format!("J{}", k + 1));
+                assert_eq!(c.barra.posicao, "N1");
+                assert_eq!(c.barra.quantidade, 21);
+                assert!(
+                    (c.barra.comprimento_cm - comprimento).abs() < 1e-9,
+                    "{}",
+                    c.barra.comprimento_cm
+                );
+                assert!((c.barra.peso_kg - peso).abs() < 1e-6, "{}", c.barra.peso_kg);
+                assert_eq!(c.parametros_cm, vec![('A', comprimento as i32)]);
+                assert_eq!(c.formato, "Reta");
+            }
+        }
+    }
+
+    #[test]
+    fn b1_ja_lancada_compara_com_o_primeiro_por_id() {
+        let mut h = FakeHost::default();
+        retas_b1(&mut h, ORDEM_A, "15");
+        let mut lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        // Ordem decrescente de id: o de id 2 (301) vem antes do de id 1 (302) na fatia; `first()` pegaria o errado.
+        lancados.sort_by_key(|c| std::cmp::Reverse(c.id));
+        assert_eq!(lancados[0].id, 2);
+        let lista = conjunto_dwg::ler_lista_completa(&h, "sem lista").expect("lista");
+        assert_eq!(lista.posicoes[0].c_unt_cm, 302);
+        let (saida, conf) = crate::armaduras::sem_ja_lancadas(lista.clone(), &lancados);
+        assert!(saida.posicoes.is_empty());
+        assert_eq!(conf.pos_ja_lancadas, vec![1]);
+        assert!(conf.suspeitas.is_empty());
+        // Com o comprimento 301 (o do conjunto de id 2), a posição não é a mesma barra: entra, sem suspeita.
+        let mut outra = lista;
+        outra.posicoes[0].c_unt_cm = 301;
+        let (saida, conf) = crate::armaduras::sem_ja_lancadas(outra, &lancados);
+        assert_eq!(saida.posicoes.len(), 1);
+        assert!(conf.suspeitas.is_empty() && conf.pos_ja_lancadas.is_empty());
+    }
+
+    #[test]
+    fn b1_peso_usa_a_quantidade_do_proprio_conjunto() {
+        let mut h = FakeHost::default();
+        reta_no_contorno(&mut h, 650_000.0, 7_000_000.0, 3.115, "15");
+        reta_no_contorno(&mut h, 650_012.3, 7_000_000.0, 3.115, "20");
+        let conjuntos = conjuntos_do_desenho(&h, true).expect("conjuntos");
+        assert_eq!(conjuntos.len(), 2);
+        assert_eq!(conjuntos[0].barra.quantidade, 21);
+        assert_eq!(conjuntos[1].barra.quantidade, 16);
+        for c in &conjuntos {
+            assert_eq!(c.barra.posicao, "N1");
+            assert!(
+                (c.barra.comprimento_cm - 302.0).abs() < 1e-9,
+                "{}",
+                c.barra.comprimento_cm
+            );
+        }
+        assert!(
+            (conjuntos[0].barra.peso_kg - 61.07346).abs() < 1e-6,
+            "{}",
+            conjuntos[0].barra.peso_kg
+        );
+        assert!(
+            (conjuntos[1].barra.peso_kg - 46.53216).abs() < 1e-6,
+            "{}",
+            conjuntos[1].barra.peso_kg
+        );
+    }
+
+    #[test]
+    fn b1_cada_n_usa_o_seu_primeiro() {
+        let mut h = FakeHost::default();
+        lancar(&mut h, "");
+        retas_b1(&mut h, ORDEM_A, "15");
+        let conjuntos = conjuntos_do_desenho(&h, true).expect("conjuntos");
+        assert_eq!(conjuntos.len(), 3);
+        let u = &conjuntos[0];
+        assert_eq!(u.barra.posicao, "N1");
+        assert!(
+            (u.barra.comprimento_cm - 500.0).abs() < 1e-9,
+            "{}",
+            u.barra.comprimento_cm
+        );
+        assert_eq!(u.formato, "U");
+        assert_eq!(u.parametros_cm, vec![('A', 56), ('B', 394), ('C', 56)]);
+        for c in &conjuntos[1..] {
+            assert_eq!(c.barra.posicao, "N2");
+            assert!(
+                (c.barra.comprimento_cm - 302.0).abs() < 1e-9,
+                "{}",
+                c.barra.comprimento_cm
+            );
+            assert_eq!(c.formato, "Reta");
+            assert_eq!(c.parametros_cm, vec![('A', 302)]);
+        }
+    }
+
+    #[test]
+    fn b1_reimportar_o_proprio_ifc_nao_muda_nada() {
+        for (ordem, comprimento) in [(ORDEM_A, 302u32), (ORDEM_B, 301)] {
+            for versao in [VersaoIfc::Ifc4, VersaoIfc::Ifc2x3] {
+                let pasta = PastaTemp::nova("b1-ida-volta");
+                let caminho = pasta.0.join("b1.ifc");
+                let mut h = FakeHost::default();
+                retas_b1(&mut h, ordem, "15");
+                let quadro_antes =
+                    conjunto_dwg::ler_lista_completa(&h, "sem lista").expect("lista");
+                let xrecords_antes = h.xrecords.clone();
+                exportar_ifc_para_arquivo(&mut h, &caminho, versao, "", false).expect("exportar");
+                let (lido, n_gravado) =
+                    ListaDeFerros::ler_arquivo_com_origem(&caminho).expect("ler IFC");
+                assert!(n_gravado);
+                assert!(lido.avisos.is_empty(), "{:?}", lido.avisos);
+                assert_eq!(lido.posicoes.len(), 1);
+                let p = &lido.posicoes[0];
+                assert_eq!(p.pos, 1);
+                assert_eq!(p.quantidade, 42);
+                assert_eq!(p.c_unt_cm, comprimento);
+                assert_eq!(p.conjuntos, vec![21, 21]);
+                h.infos.clear();
+                executar_ifc_com_caminho(&mut h, &caminho);
+                assert!(h.erros.is_empty(), "{:?}", h.erros);
+                assert_eq!(
+                    conjunto_dwg::ler_lista_completa(&h, "sem lista").expect("lista"),
+                    quadro_antes
+                );
+                assert_eq!(h.xrecords, xrecords_antes);
+                assert!(
+                    h.infos.iter().any(|i| i.contains("Nada novo a importar")),
+                    "{:?}",
+                    h.infos
+                );
+                assert!(
+                    !h.infos
+                        .iter()
+                        .any(|i| i.contains("renumeradas") || i.contains("cotas diferentes")),
+                    "{:?}",
+                    h.infos
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn b1_ifc_em_desenho_novo_tem_um_n_so() {
+        let pasta = PastaTemp::nova("b1-novo");
+        let caminho = pasta.0.join("b1-novo.ifc");
+        let mut origem = FakeHost::default();
+        retas_b1(&mut origem, ORDEM_A, "15");
+        exportar_ifc_para_arquivo(&mut origem, &caminho, VersaoIfc::Ifc4, "", false)
+            .expect("exportar");
+        let mut novo = FakeHost::default();
+        executar_ifc_com_caminho(&mut novo, &caminho);
+        assert!(novo.erros.is_empty(), "{:?}", novo.erros);
+        let lista = conjunto_dwg::ler_lista_completa(&novo, "sem lista").expect("lista");
+        assert_eq!(lista.posicoes.len(), 1);
+        let p = &lista.posicoes[0];
+        assert_eq!(p.pos, 1);
+        assert_eq!(p.quantidade, 42);
+        assert_eq!(p.c_unt_cm, 302);
+        assert_eq!(p.formato, "Reta");
+        assert_eq!(p.parametros_cm, vec![('A', 302)]);
+        assert!(
+            !novo
+                .infos
+                .iter()
+                .any(|i| i.contains("renumeradas") || i.contains("cotas diferentes")),
+            "{:?}",
+            novo.infos
+        );
+        assert!(
+            novo.infos
+                .iter()
+                .any(|i| i.contains("42 barras, 122.15 kg")),
+            "{:?}",
+            novo.infos
+        );
+    }
+
+    /// Estraga o cabeçalho de um dos dois registros: 0 = primeira entrada vira texto `lixo`; 1 = vira `Int16(2)` (esquema
+    /// desconhecido); 2 = XRecord esvaziado.
+    fn estraga_cabecalho(host: &mut FakeHost, nome: &str, modo: u8) {
+        let entradas = host.xrecords.get_mut(nome).expect("registro");
+        match modo {
+            0 => {
+                if let Some(x) = entradas.first_mut() {
+                    x.value = XRecordValue::String("lixo".into());
+                }
+            }
+            1 => {
+                if let Some(x) = entradas.first_mut() {
+                    x.value = XRecordValue::Int16(2);
+                }
+            }
+            _ => entradas.clear(),
+        }
+    }
+
+    #[test]
+    fn m3_cabecalho_ilegivel_nao_para_a_exportacao() {
+        for nome in [conjunto_janela::NOME_JANELA, crate::malha_dwg::NOME_MALHAS] {
+            for modo in 0..3u8 {
+                let pasta = PastaTemp::nova("m3");
+                let caminho = pasta.0.join("m3.ifc");
+                let mut h = FakeHost::default();
+                let (c, a) = crate::malha::testes::laje_a1(&mut h);
+                let mut pares = crate::malha::testes::pares_a1();
+                pares.push((conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+                let mut p = crate::malha::testes::pedido(&pares, c, vec![a]);
+                p.campos =
+                    conjunto_janela::campos_do_mapa(&crate::malha_plano::testes::mapa(&pares));
+                crate::malha::lancar(&mut h, &p).expect("lança");
+                reta_no_contorno(&mut h, 100.0, 0.0, 3.0, "15");
+                estraga_cabecalho(&mut h, nome, modo);
+                let grupo = if nome == conjunto_janela::NOME_JANELA {
+                    "16 em grupo, 1 sem peça"
+                } else {
+                    "0 em grupo, 17 sem peça"
+                };
+                exportar_ifc_para_arquivo(&mut h, &caminho, VersaoIfc::Ifc4, "", false)
+                    .expect("exportar");
+                let texto_ifc = std::fs::read_to_string(&caminho).expect("ler IFC");
+                assert_eq!(barras_ifc(&texto_ifc), 17, "{nome} modo {modo}");
+                assert!(
+                    h.infos.iter().any(|i| i == AVISO_ILEGIVEIS_1),
+                    "{nome} modo {modo}: {:?}",
+                    h.infos
+                );
+                assert!(
+                    h.infos.iter().any(|i| i.contains(grupo)),
+                    "{nome} modo {modo}: {:?}",
+                    h.infos
+                );
+                assert!(h.erros.is_empty(), "{nome} modo {modo}: {:?}", h.erros);
+            }
+        }
     }
 
     #[test]
