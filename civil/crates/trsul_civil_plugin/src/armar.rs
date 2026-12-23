@@ -1,5 +1,6 @@
-//! `TRS_ARMAR` e `TRS_ARMARAPAGAR` (Parte 6C1): armação padrão de pilar e viga do TRSul. Clique na peça → janela do
-//! tipo → desenho (barras e conjuntos) e a linha `A|…` num só grupo de desfazer. O apagar tira a armação de uma peça
+//! `TRS_ARMAR` e `TRS_ARMARAPAGAR` (Partes 6C1 e 6C2): armação padrão de pilar, viga, laje, sapata e muro do TRSul.
+//! Clique na peça → janela do tipo → desenho (barras e conjuntos) e a linha `A|…` num só grupo de desfazer. O apagar
+//! tira a armação de uma peça
 //! (ou de uma barra dela), e o sólido da peça nunca é apagado. A conta é de `armar_peca` (biblioteca `aco_lista::peca`);
 //! o XRecord é de `armar_dwg`.
 
@@ -8,14 +9,13 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use aco_lista::conjunto::{NovoConjunto, RegistroConjuntos};
-use aco_lista::peca::ConjuntoDaPeca;
 use civil_bim::ElementoBim;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow};
 use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armar_dwg::{self, DadosPeca, OrigemPeca, TipoArmacao};
-use crate::armar_peca::{self, Controle, Opcoes, PONTAS_TEXTO};
+use crate::armar_peca::{self, Controle, Opcoes, PONTAS_TEXTO, Sobre};
 use crate::barra::{self, campo_texto, cota_texto, escolha};
 use crate::bim;
 use crate::conjunto_dwg;
@@ -39,21 +39,40 @@ const ROTULO_DESFAZER: &str = "TRSul: armar peça";
 /// Rótulo do grupo de desfazer do apagar.
 const ROTULO_APAGAR: &str = "TRSul: apagar armação";
 /// Prompt do clique na peça.
-const PROMPT_PECA: &str = "TRS_ARMAR: clique na peça de concreto (pilar ou viga do TRSul)";
+const PROMPT_PECA: &str = "TRS_ARMAR: clique na peça de concreto (pilar, viga, laje, sapata ou muro do TRSul) ou numa barra da armação dela";
 /// Aviso de pedido vencido (o mesmo texto do `TRS_MALHA`, com este comando).
 const TEXTO_VENCIDO: &str = "o pedido de TRS_ARMAR venceu; rode TRS_ARMAR de novo";
 /// Texto de ajuda no rodapé da janela, próprio de cada tipo. O pilar não tem barra em U, e a espera dele é medida do topo.
 fn ajuda_de(tipo: TipoArmacao) -> &'static str {
     match tipo {
         TipoArmacao::Pilar => {
-            "Pilar: barras longitudinais nas quatro faces (sem barra em U); as intermediárias ficam nas faces laterais. A espera é medida do topo. Peça com menos de 50 cm livres é recusada."
+            "Pilar: barras nas duas faces perpendiculares à profundidade; as intermediárias vão nas outras duas, se pedidas. A espera é medida do topo. Peça com menos de 50 cm livres é recusada."
         }
         TipoArmacao::Viga => {
             "Viga: fileiras inferior e superior (retas ou em U), pele e estribos. Peça com menos de 50 cm livres é recusada."
         }
-        TipoArmacao::Laje | TipoArmacao::Sapata | TipoArmacao::Muro | TipoArmacao::Parede => "",
+        TipoArmacao::Laje => {
+            "Laje: a direção 1 corre ao longo de X com ângulo 0 (o ângulo a gira no plano). Malha na face de baixo e na de cima; traspasse 0 = sem emenda; as pontas nas bordas podem ser dobradas a 90° para dentro."
+        }
+        TipoArmacao::Sapata => {
+            "Sapata: malha inferior nas duas direções, sem traspasse. Arranque: o pilar sobre a sapata, com as barras da armação dele se ela existe; a espera é medida do topo da sapata. Pilar na borda da sapata não tem arranque padrão."
+        }
+        TipoArmacao::Muro => {
+            "Muro: faces esquerda (olhando do início para o fim) e direita, com verticais (pé dentro da sapata) e horizontais; malha superior e inferior da sapata, com transversais na direção 1. Traspasse 0 = sem emenda."
+        }
+        TipoArmacao::Parede => "",
     }
 }
+
+/// Campos do pilar (à esquerda, na janela dele) copiados para o arranque da sapata (à direita, na janela dela).
+const CAMPOS_DO_PILAR_NO_ARRANQUE: [(&str, &str); 6] = [
+    ("cobrimento", "p_cobrimento"),
+    ("long_bitola", "p_bitola"),
+    ("long_n", "p_n"),
+    ("inter_n", "p_inter"),
+    ("estribo_aco", "p_estribo_aco"),
+    ("estribo_bitola", "p_estribo_bitola"),
+];
 
 /// Entre o clique e a janela: a peça clicada, com a hora do clique.
 static PENDENTE: Mutex<Option<(Instant, Handle)>> = Mutex::new(None);
@@ -112,19 +131,22 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
     host.start_interactive(Box::new(PegarPeca));
 }
 
-/// Elemento BIM do projeto ativo com esse id. Erro do projeto sai com o prefixo do comando.
-fn elemento_do_projeto(host: &dyn HostApi, id: &str) -> Result<ElementoBim, String> {
-    let projeto = bim::carregar_projeto_ativo(host).map_err(|m| format!("{COMANDO}: {m}"))?;
-    projeto
-        .elementos
-        .into_iter()
+/// Elementos do projeto ativo (só os que estão no desenho). Erro do projeto sai com o prefixo do comando.
+fn elementos_do_projeto(host: &dyn HostApi) -> Result<Vec<ElementoBim>, String> {
+    bim::carregar_projeto_ativo(host)
+        .map(|projeto| projeto.elementos)
+        .map_err(|m| format!("{COMANDO}: {m}"))
+}
+
+/// Elemento BIM com esse id entre os elementos dados.
+fn elemento_com_id(elementos: &[ElementoBim], id: &str) -> Result<ElementoBim, String> {
+    elementos
+        .iter()
         .find(|e| e.id() == id)
+        .cloned()
         .ok_or_else(|| format!("{COMANDO}: a peça {id} não está no projeto BIM"))
 }
 
-/// Dados da janela da peça clicada: a peça existe no projeto, o id serve e o tipo tem armação padrão. Os padrões da
-/// janela: os campos da própria armação (se a peça já está armada), senão os da armação do mesmo tipo com o maior
-/// `ultimo` no desenho, senão a tabela.
 /// Id da peça BIM do clique. O clique numa BARRA de uma armação vale como clique na peça dela (a armação se acha pelo
 /// id do conjunto, como o apagar faz). Armação de peça do IFC não é rearmada aqui. Outro objeto é recusado.
 fn peca_do_clique(host: &dyn HostApi, handle: Handle) -> Result<String, String> {
@@ -163,9 +185,13 @@ fn recusa_ilegivel(id: &str) -> String {
     )
 }
 
+/// Janela da peça clicada, com os padrões dela. Peça já armada: os campos da própria armação. Peça não armada: os da
+/// armação do mesmo tipo com o maior `ultimo` no desenho, senão a tabela; a sapata tem o arranque do pilar sobre ela
+/// (ver [`padroes_da_sapata`]). Os avisos da sapata saem junto com a janela.
 fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, String> {
     let id = peca_do_clique(host, handle)?;
-    let elemento = elemento_do_projeto(host, &id)?;
+    let projeto = elementos_do_projeto(host)?;
+    let elemento = elemento_com_id(&projeto, &id)?;
     armar_dwg::validar_id_peca(&id)?;
     let tipo = armar_peca::tipo_da_peca(&elemento)?;
     let lido = armar_dwg::ler(host).map_err(|m| format!("{COMANDO}: {m}"))?;
@@ -174,22 +200,130 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
     if armar_dwg::ilegivel_da_origem(&lido, &registro, &origem) {
         return Err(recusa_ilegivel(&id));
     }
-    let (padroes, rearmar) = match armar_dwg::armacao_da_origem(&lido, &registro, &origem) {
-        Some(armada) => (armada.campos.clone(), true),
-        None => match armar_dwg::ultima_do_tipo(&lido, &registro, tipo) {
-            Some(ultima) => (ultima.campos.clone(), false),
-            None => (
-                armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
-                false,
-            ),
-        },
-    };
+    // A armação guardada só vale de padrão (e só faz «rearmar» no título) se é do tipo atual da peça: id igual com
+    // outro tipo abre como peça nova. Ao gravar, a armação antiga dessa origem sai de qualquer modo (ver `gravar`).
+    let (padroes, rearmar, avisos) =
+        match armar_dwg::armacao_da_origem(&lido, &registro, &origem).filter(|a| a.tipo == tipo) {
+            Some(armada) => (armada.campos.clone(), true, Vec::new()),
+            None => {
+                let lembrada = armar_dwg::ultima_do_tipo(&lido, &registro, tipo)
+                    .map(|ultima| ultima.campos.clone());
+                if tipo == TipoArmacao::Sapata {
+                    let (padroes, avisos) =
+                        padroes_da_sapata(&lido, &registro, &projeto, &elemento, lembrada);
+                    (padroes, false, avisos)
+                } else {
+                    let padroes = match lembrada {
+                        Some(campos) => campos,
+                        None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
+                    };
+                    (padroes, false, Vec::new())
+                }
+            }
+        };
     Ok(JanelaArmar {
         id,
         tipo,
         rearmar,
         padroes,
+        avisos,
     })
+}
+
+/// Troca (ou põe) o valor de um campo nos padrões da janela.
+fn define(padroes: &mut Vec<(String, CampoJanela)>, id: &str, valor: CampoJanela) {
+    match padroes.iter_mut().find(|(chave, _)| chave == id) {
+        Some((_, campo)) => *campo = valor,
+        None => padroes.push((id.to_owned(), valor)),
+    }
+}
+
+/// Padrões da janela de uma sapata ainda não armada, e os avisos delas. Base: os campos da sapata armada mais recente (se
+/// há), senão a tabela. Mas o arranque e a seção (`p_largura`, `p_profundidade`, em cm) são desta sapata: partem sempre de
+/// «Não» e do topo dela. Um pilar sobre a sapata põe o arranque «Sim» com as medidas dele; se ele está armado, copia
+/// também as barras dele (aviso «preenchido»); se não, só as medidas (aviso «confira as barras»). Mais de um pilar:
+/// arranque «Não», com aviso.
+fn padroes_da_sapata(
+    lido: &armar_dwg::Lido,
+    registro: &RegistroConjuntos,
+    projeto: &[ElementoBim],
+    sapata: &ElementoBim,
+    lembrada: Option<Vec<(String, CampoJanela)>>,
+) -> (Vec<(String, CampoJanela)>, Vec<String>) {
+    let mut padroes = match lembrada {
+        Some(campos) => campos,
+        None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(TipoArmacao::Sapata)),
+    };
+    // O arranque e a seção são desta sapata, nunca da última armada: sem pilar, «Não» e o topo dela.
+    define(&mut padroes, "arranque", CampoJanela::Indice(0));
+    if let ElementoBim::SapataIsolada { topo_x, topo_y, .. } = sapata {
+        define(
+            &mut padroes,
+            "p_largura",
+            CampoJanela::Texto(cota_texto(topo_x * 100.0)),
+        );
+        define(
+            &mut padroes,
+            "p_profundidade",
+            CampoJanela::Texto(cota_texto(topo_y * 100.0)),
+        );
+    }
+    let mut avisos = Vec::new();
+    let id_sapata = sapata.id();
+    match armar_peca::pilar_sobre(projeto, sapata) {
+        Sobre::Nenhum => {}
+        Sobre::Varios => {
+            avisos.push(format!(
+                "{COMANDO}: há mais de um pilar sobre a sapata {id_sapata}; o arranque padrão serve a um pilar só"
+            ));
+        }
+        Sobre::Um(pilar) => {
+            define(&mut padroes, "arranque", CampoJanela::Indice(1));
+            if let ElementoBim::PilarRetangular {
+                id,
+                largura,
+                profundidade,
+                ..
+            } = pilar
+            {
+                define(
+                    &mut padroes,
+                    "p_largura",
+                    CampoJanela::Texto(cota_texto(largura * 100.0)),
+                );
+                define(
+                    &mut padroes,
+                    "p_profundidade",
+                    CampoJanela::Texto(cota_texto(profundidade * 100.0)),
+                );
+                let armada =
+                    armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(id.clone()))
+                        .filter(|a| a.tipo == TipoArmacao::Pilar)
+                        .cloned();
+                match armada {
+                    Some(armada) => {
+                        for (de, para) in CAMPOS_DO_PILAR_NO_ARRANQUE {
+                            let valor = armada
+                                .campos
+                                .iter()
+                                .find(|(chave, _)| chave == de)
+                                .map(|(_, campo)| campo.clone());
+                            if let Some(valor) = valor {
+                                define(&mut padroes, para, valor);
+                            }
+                        }
+                        avisos.push(format!(
+                            "{COMANDO}: arranque preenchido com as barras do pilar {id}"
+                        ));
+                    }
+                    None => avisos.push(format!(
+                        "{COMANDO}: arranque com as medidas do pilar {id}, que ainda não tem armação; confira as barras"
+                    )),
+                }
+            }
+        }
+    }
+    (padroes, avisos)
 }
 
 /// Passo `TRS_ARMAR_JANELA` (interno): consome o clique e abre a janela do tipo da peça.
@@ -203,18 +337,25 @@ pub(crate) fn despachar_janela(host: &mut dyn HostApi) {
         Some((_, handle)) => handle,
     };
     match preparar_janela(host, handle) {
-        Ok(janela) => host.start_interactive(Box::new(janela)),
+        Ok(janela) => {
+            for aviso in &janela.avisos {
+                host.push_info(aviso);
+            }
+            host.start_interactive(Box::new(janela));
+        }
         Err(motivo) => host.push_error(&motivo),
     }
 }
 
-/// Janela da armação de um pilar ou de uma viga. Ao confirmar, guarda a resposta e segue para o desenho; cancelar
+/// Janela da armação de uma peça armada pelo comando. Ao confirmar, guarda a resposta e segue para o desenho; cancelar
 /// não faz nada.
 pub(crate) struct JanelaArmar {
     id: String,
     tipo: TipoArmacao,
     rearmar: bool,
     padroes: Vec<(String, CampoJanela)>,
+    /// Avisos da janela (o arranque da sapata), mostrados ao abrir.
+    avisos: Vec<String>,
 }
 
 impl InteractiveCommand for JanelaArmar {
@@ -266,6 +407,16 @@ fn opcoes_texto(opcoes: Opcoes) -> Vec<String> {
             .map(|b| format!("Ø{} mm", cota_texto(b.diametro_mm())))
             .collect(),
         Opcoes::Ponta => PONTAS_TEXTO.iter().map(|t| (*t).to_owned()).collect(),
+        Opcoes::SimNao => ["Sim", "Não"].iter().map(|t| (*t).to_owned()).collect(),
+        Opcoes::NaoSim => ["Não", "Sim"].iter().map(|t| (*t).to_owned()).collect(),
+        Opcoes::DobraLaje => ["Retas", "Dobradas a 90° para dentro"]
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect(),
+        Opcoes::DobraSapata => ["Retas", "Dobradas a 90° para cima"]
+            .iter()
+            .map(|t| (*t).to_owned())
+            .collect(),
     }
 }
 
@@ -320,13 +471,19 @@ fn resposta_vigente(
 
 /// Armação de uma peça: relê o projeto e a peça pelo id, confere, calcula e grava. Erro antes da gravação não muda nada.
 fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, String> {
-    let elemento = elemento_do_projeto(host, &resposta.id)?;
+    let projeto = elementos_do_projeto(host)?;
+    let elemento = elemento_com_id(&projeto, &resposta.id)?;
     armar_dwg::validar_id_peca(&resposta.id)?;
     let tipo = armar_peca::tipo_da_peca(&elemento)?;
-    let conjuntos = armar_peca::conta(&elemento, tipo, &resposta.campos)?;
+    let conjuntos = armar_peca::conta_da_peca(&projeto, &elemento, tipo, &resposta.campos)?;
     let origem = OrigemPeca::Bim(resposta.id.clone());
     let gravado = gravar(host, &origem, tipo, &resposta.campos, &conjuntos)?;
-    Ok(mensagens(&resposta.id, tipo, &gravado, conjuntos.len()))
+    let mut linhas = mensagens(&resposta.id, tipo, &gravado, conjuntos.len());
+    // Depois da mensagem final: a sapata com arranque que não acha o pilar dela (ou tem outra seção) avisa.
+    if let Some(aviso) = armar_peca::aviso_do_arranque(&projeto, &elemento, &resposta.campos) {
+        linhas.push(aviso);
+    }
+    Ok(linhas)
 }
 
 /// Resultado da gravação: o registro depois da troca, `(id, N)` de cada conjunto novo, se havia armação antes, e as
@@ -345,7 +502,7 @@ fn gravar(
     origem: &OrigemPeca,
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
-    conjuntos: &[ConjuntoDaPeca],
+    conjuntos: &[NovoConjunto],
 ) -> Result<Gravado, String> {
     let sem_troca = |motivo: &str| format!("{COMANDO}: {motivo}; nada mudou");
     let lista = conjunto_dwg::lista_do_desenho(host)
@@ -372,7 +529,7 @@ fn gravar(
     let id_linha = anterior
         .as_ref()
         .map_or_else(|| armar_dwg::proximo_id(&lido), |a| a.id);
-    let novos: Vec<NovoConjunto> = conjuntos.iter().map(|c| c.novo.clone()).collect();
+    let novos: Vec<NovoConjunto> = conjuntos.to_vec();
     let ids = registro
         .trocar_grupo(&lista, &existentes, novos)
         .map_err(|erro| sem_troca(&format!("{erro}")))?;

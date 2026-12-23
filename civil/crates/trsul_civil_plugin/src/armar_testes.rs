@@ -740,8 +740,8 @@ fn t12_recusas_nao_mudam_nada() {
         ),
         (
             l1,
-            "TRS_ARMAR: Laje Maciça ainda não tem armação padrão",
-            vec![],
+            "TRS_ARMAR: ligue ao menos uma face da laje",
+            vec![("inf", opcao(1)), ("sup", opcao(1))],
         ),
         (
             com_barra,
@@ -1730,4 +1730,2062 @@ fn m8_ajuda_da_janela_e_propria_de_cada_tipo() {
     assert_ne!(do_pilar, da_viga);
     assert!(!do_pilar.contains("pele"), "{do_pilar}");
     assert!(da_viga.contains("pele"), "{da_viga}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parte 6C2: laje, sapata com arranque e muro. Oráculo novo: a folga de cada ponto de eixo ao SÓLIDO de `gerar_malha`
+// (distância ao triângulo mais próximo, com sinal: positiva por dentro, pela paridade de cortes de um raio torto). Vale
+// para sólido não convexo (laje em L, muro); não usa a pose do código.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Direção torta do raio de paridade: não bate em aresta nem em vértice dos triângulos do sólido.
+const RAIO_TORTO: [f64; 3] = [0.3713, 0.5291, 0.7633];
+
+fn norma(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn soma(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn escala(k: f64, a: [f64; 3]) -> [f64; 3] {
+    [k * a[0], k * a[1], k * a[2]]
+}
+
+/// Distância de `p` ao triângulo `(a, b, c)`: o ponto mais próximo do triângulo (Ericson, «Real-Time Collision Detection»).
+fn dist_ao_triangulo(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return norma(sub(p, a));
+    }
+    let bp = sub(p, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return norma(sub(p, b));
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return norma(sub(p, soma(a, escala(d1 / (d1 - d3), ab))));
+    }
+    let cp = sub(p, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return norma(sub(p, c));
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return norma(sub(p, soma(a, escala(d2 / (d2 - d6), ac))));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return norma(sub(p, soma(b, escala(w, sub(c, b)))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    norma(sub(p, soma(a, soma(escala(v, ab), escala(w, ac)))))
+}
+
+/// `true` se o raio de `p` na direção `d` corta o triângulo (Möller–Trumbore) com `t > 0`.
+fn raio_corta(p: [f64; 3], d: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> bool {
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let h = cruz(d, e2);
+    let det = dot(e1, h);
+    if det.abs() < 1e-14 {
+        return false;
+    }
+    let f = 1.0 / det;
+    let s = sub(p, a);
+    let u = f * dot(s, h);
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = cruz(s, e1);
+    let v = f * dot(d, q);
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    f * dot(e2, q) > 0.0
+}
+
+/// Folga de `p` ao sólido de `malha`: a distância ao triângulo mais próximo, positiva por dentro.
+fn folga_no_solido(malha: &MalhaBim, p: [f64; 3]) -> f64 {
+    let mut menor = f64::INFINITY;
+    let mut cortes = 0_usize;
+    for [i, j, k] in &malha.faces_triangulares {
+        let (a, b, c) = (malha.vertices[*i], malha.vertices[*j], malha.vertices[*k]);
+        menor = menor.min(dist_ao_triangulo(p, a, b, c));
+        if raio_corta(p, RAIO_TORTO, a, b, c) {
+            cortes += 1;
+        }
+    }
+    if cortes % 2 == 1 { menor } else { -menor }
+}
+
+/// Menor folga (com sinal) de todos os pontos de eixo do desenho ao sólido de `elemento`.
+fn folga_no_solido_minima(host: &FakeHost, elemento: &ElementoBim) -> f64 {
+    let malha = gerar_malha(elemento).expect("malha do elemento");
+    let registro = ler_registro(host).expect("registro");
+    pontos_do_registro(&registro)
+        .iter()
+        .map(|p| folga_no_solido(&malha, *p))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Menor e maior `z` dos pontos (m).
+fn faixa_z(pontos: &[[f64; 3]]) -> (f64, f64) {
+    pontos
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[2]), hi.max(p[2]))
+        })
+}
+
+/// Comprimento (m) de uma barra: a soma dos trechos do eixo.
+fn comprimento_da_barra(eixo: &[[f64; 3]]) -> f64 {
+    eixo.windows(2).map(|w| norma(sub(w[1], w[0]))).sum()
+}
+
+/// Direção unitária de uma barra (do primeiro ao último ponto do eixo).
+fn direcao_da_barra(eixo: &[[f64; 3]]) -> [f64; 3] {
+    let d = sub(eixo[eixo.len() - 1], eixo[0]);
+    escala(1.0 / norma(d), d)
+}
+
+/// Direção da primeira barra de um conjunto.
+fn direcao_do_conjunto(c: &ConjuntoModelado) -> [f64; 3] {
+    let eixos = c.eixos_m(passo()).expect("eixo");
+    direcao_da_barra(eixos.first().expect("barra"))
+}
+
+/// Índice de uma bitola em `Bitola::TODAS` (o da janela).
+fn indice_da_bitola(bitola: Bitola) -> usize {
+    Bitola::TODAS
+        .iter()
+        .position(|b| *b == bitola)
+        .expect("bitola da lista")
+}
+
+/// `true` se as duas direções são iguais a menos de 1e-9 (vetores unitários).
+fn mesma_direcao(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9)
+}
+
+/// Laje L1: retangular, 5 × 4 m, topo em z = 10, espessura 0,20.
+fn laje_l1(id: &str) -> ElementoBim {
+    ElementoBim::LajeMacica {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: vec![[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]],
+        cota_topo: 10.0,
+        espessura: 0.20,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Sapata S1: bloco 2,00 × 2,00 × 0,50, pescoço 0,30, topo 0,60 × 0,60, na origem.
+fn sapata_s1(id: &str) -> ElementoBim {
+    ElementoBim::SapataIsolada {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        centro_base: [0.0, 0.0, 0.0],
+        largura_x: 2.0,
+        largura_y: 2.0,
+        altura_base: 0.5,
+        altura_pescoco: 0.3,
+        topo_x: 0.6,
+        topo_y: 0.6,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Pilar retangular sobre a sapata: base `(x, y, z)`, seção `largura × profundidade` (m), rotação `rot_rad`.
+fn pilar_sobre_sapata(id: &str, base: [f64; 3], seccao: (f64, f64), rot_rad: f64) -> ElementoBim {
+    ElementoBim::PilarRetangular {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        base,
+        largura: seccao.0,
+        profundidade: seccao.1,
+        altura: 3.0,
+        rotacao_rad: rot_rad,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Muro M1: de `inicio` a `fim`, base 0,40, topo 0,25, altura 3, sapata 2,00 × 0,40.
+fn muro_m1(id: &str, inicio: [f64; 3], fim: [f64; 3]) -> ElementoBim {
+    ElementoBim::MuroArrimo {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        inicio,
+        fim,
+        espessura_base: 0.40,
+        espessura_topo: 0.25,
+        altura: 3.0,
+        largura_sapata: 2.00,
+        espessura_sapata: 0.40,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Armação com o pilar P1 armado (Ø16, 3 por face, 1 de pele, cobrimento 2,5) e a sapata S1 sobre ele: a S2 do briefing.
+fn sapata_com_pilar_armado() -> (FakeHost, Handle, Handle) {
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(
+        &mut host,
+        p1,
+        &[
+            ("long_bitola", opcao(indice_da_bitola(Bitola::D16))),
+            ("long_n", txt("3")),
+            ("inter_n", txt("1")),
+            ("cobrimento", txt("2,5")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    host.infos.clear();
+    host.eventos.clear();
+    host.sujo = false;
+    (host, s1, p1)
+}
+
+/// `true` se o campo da janela está na opção `indice` (a comparação é pelo índice; o texto da opção não importa aqui).
+fn escolhido(campos: &HashMap<String, DialogValue>, campo: &str, indice: usize) -> bool {
+    matches!(campos.get(campo), Some(DialogValue::Choice { index, .. }) if *index == indice)
+}
+
+/// Janela aberta pela peça `handle`, com os padrões (sem resposta).
+fn janela_de(host: &mut FakeHost, handle: Handle) -> HashMap<String, DialogValue> {
+    guardar_alvo(Instant::now(), handle);
+    despachar_janela(host);
+    let janela = host.janela_aberta.take().expect("janela");
+    mapa_padrao(janela.as_ref())
+}
+
+/// Pontos de eixo de uma faixa de conjuntos (m).
+fn pontos_dos(
+    registro: &RegistroConjuntos,
+    quais: impl Fn(&ConjuntoModelado) -> bool,
+) -> Vec<[f64; 3]> {
+    registro
+        .conjuntos
+        .iter()
+        .filter(|c| quais(c))
+        .flat_map(|c| c.eixos_m(passo()).unwrap_or_default())
+        .flatten()
+        .collect()
+}
+
+#[test]
+fn l1_laje_retangular_padrao_no_solido_com_as_faces_e_os_conjuntos() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let elemento = laje_l1("L1");
+    let h = criar_elemento(&mut host, elemento.clone()).expect("laje");
+    armar(&mut host, h, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    let folga = folga_no_solido_minima(&host, &elemento);
+    eprintln!("L1 folga = {folga:.12} m");
+    assert!(folga >= 0.03 - 1e-6, "{folga}");
+    let (zmin, zmax) = faixa_z(&pontos_do_registro(&registro));
+    eprintln!(
+        "L1 z mínimo {zmin:.12} m, máximo {zmax:.12} m, conjuntos {}",
+        registro.conjuntos.len()
+    );
+    assert!(perto(zmin, 9.835, 1e-6), "{zmin}");
+    assert!(perto(zmax, 9.965, 1e-6), "{zmax}");
+    assert_eq!(registro.conjuntos.len(), 4, "2 faces × 2 direções");
+    for c in &registro.conjuntos {
+        assert_eq!((c.aco, c.bitola), (aco_lista::Aco::CA50, Bitola::D10));
+        eprintln!(
+            "L1 conjunto n = {}, direção {:?}",
+            c.distribuicao.n,
+            direcao_do_conjunto(c)
+        );
+    }
+    // Medido: a direção 1 da laje (ângulo 0) corre ao longo de X nas duas faces; a 2 ao longo de Y.
+    let de_x = registro
+        .conjuntos
+        .iter()
+        .filter(|c| mesma_direcao(direcao_do_conjunto(c), [1.0, 0.0, 0.0]))
+        .count();
+    assert_eq!(de_x, 2, "direção 1 nas duas faces");
+}
+
+/// Rótulos da sapata com a direção medida em S1 (direção 1 ao longo de X, 2 ao longo de Y) e a ajuda da laje.
+#[test]
+fn s1c_rotulos_da_sapata_e_ajuda_da_laje_dizem_a_direcao_medida() {
+    let rotulo = |id: &str| {
+        armar_peca::campos_do(crate::armar_dwg::TipoArmacao::Sapata)
+            .into_iter()
+            .find(|c| c.id == id)
+            .map(|c| c.rotulo)
+    };
+    assert_eq!(
+        rotulo("m_bitola1").as_deref(),
+        Some("Malha inferior, direção 1 (barras ao longo de X): bitola")
+    );
+    assert_eq!(
+        rotulo("m_esp1").as_deref(),
+        Some("Malha inferior, direção 1 (barras ao longo de X): espaçamento máximo (cm)")
+    );
+    assert_eq!(
+        rotulo("m_bitola2").as_deref(),
+        Some("Malha inferior, direção 2 (barras ao longo de Y): bitola")
+    );
+    assert_eq!(
+        rotulo("m_esp2").as_deref(),
+        Some("Malha inferior, direção 2 (barras ao longo de Y): espaçamento máximo (cm)")
+    );
+    let ajuda_laje = ajuda_de(crate::armar_dwg::TipoArmacao::Laje);
+    assert!(
+        ajuda_laje.contains("a direção 1 corre ao longo de X com ângulo 0"),
+        "{ajuda_laje}"
+    );
+}
+
+#[test]
+fn l2_laje_em_l_em_utm_com_angulo_e_dobras_fica_no_solido() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let (x0, y0) = (650_000.0, 7_000_000.0);
+    let borda = [
+        (0.0, 0.0),
+        (6.0, 0.0),
+        (6.0, 2.0),
+        (2.0, 2.0),
+        (2.0, 5.0),
+        (0.0, 5.0),
+    ];
+    let elemento = ElementoBim::LajeMacica {
+        id: "L2".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: borda.iter().map(|(x, y)| [x0 + x, y0 + y]).collect(),
+        cota_topo: 100.0,
+        espessura: 0.20,
+        material: MaterialConcreto::padrao(),
+    };
+    let h = criar_elemento(&mut host, elemento.clone()).expect("laje em L");
+    armar(&mut host, h, &[("angulo", txt("30")), ("dobra", opcao(1))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let folga = folga_no_solido_minima(&host, &elemento);
+    eprintln!("L2 folga = {folga:.12} m");
+    assert!(folga >= 0.03 - 1e-6, "{folga}");
+    let registro = ler_registro(&host).expect("registro");
+    assert!(
+        registro
+            .conjuntos
+            .iter()
+            .all(|c| c.aco == aco_lista::Aco::CA50 && c.bitola == Bitola::D10)
+    );
+}
+
+#[test]
+fn l3_laje_de_15_m_traspasse_60_divide_a_barra_e_0_nao() {
+    let _t = trava();
+    let comprida = || ElementoBim::LajeMacica {
+        id: "L3".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: vec![[0.0, 0.0], [15.0, 0.0], [15.0, 4.0], [0.0, 4.0]],
+        cota_topo: 10.0,
+        espessura: 0.20,
+        material: MaterialConcreto::padrao(),
+    };
+    for (traspasse, cabe) in [("60", true), ("0", false)] {
+        let mut host = FakeHost::default();
+        let h = criar_elemento(&mut host, comprida()).expect("laje");
+        armar(&mut host, h, &[("traspasse", txt(traspasse))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let registro = ler_registro(&host).expect("registro");
+        let maior = registro
+            .conjuntos
+            .iter()
+            .flat_map(|c| c.eixos_m(passo()).unwrap_or_default())
+            .map(|eixo| comprimento_da_barra(&eixo) * 100.0)
+            .fold(0.0_f64, f64::max);
+        eprintln!("L3 traspasse {traspasse}: maior barra {maior:.6} cm");
+        assert_eq!(
+            maior <= 1200.0 + 1e-6,
+            cabe,
+            "traspasse {traspasse}: {maior}"
+        );
+    }
+}
+
+#[test]
+fn l4_laje_com_uma_face_so_tem_conjuntos_abaixo_do_meio() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, laje_l1("L4")).expect("laje");
+    armar(&mut host, h, &[("sup", opcao(1))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    assert_eq!(
+        registro.conjuntos.len(),
+        2,
+        "só a face de baixo, duas direções"
+    );
+    let (_, zmax) = faixa_z(&pontos_do_registro(&registro));
+    assert!(zmax < 9.90, "meio da laje é 9,90: {zmax}");
+}
+
+/// L5 (dobra, M19): «dobradas» sobe as pontas das barras de borda para dentro da laje (há pontos entre as faces);
+/// «retas» deixa todas as barras nas faces (nenhum ponto entre elas).
+#[test]
+fn l5_dobra_dobradas_sobe_as_pontas_e_retas_nao() {
+    let _t = trava();
+    for (indice, dobrada) in [(0, false), (1, true)] {
+        let mut host = FakeHost::default();
+        let h = criar_elemento(&mut host, laje_l1("L5")).expect("laje");
+        armar(&mut host, h, &[("dobra", opcao(indice))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let registro = ler_registro(&host).expect("registro");
+        let entre_as_faces = pontos_do_registro(&registro)
+            .iter()
+            .filter(|p| p[2] > 9.85 && p[2] < 9.95)
+            .count();
+        eprintln!("L5 dobrada = {dobrada}: pontos entre as faces = {entre_as_faces}");
+        assert_eq!(
+            entre_as_faces > 0,
+            dobrada,
+            "dobra {indice}: {entre_as_faces}"
+        );
+    }
+}
+
+/// L6 (emendas alternadas, M20): com «emendas alternadas», as linhas ímpares emendam do outro lado (ida e volta). Laje de
+/// 15 m com traspasse 60 e direção X: as emendas caem na metade direita (11,43 m e 12,03 m) e na esquerda (2,97 m e 3,57 m).
+/// Sem alternar, todas cairiam do mesmo lado.
+#[test]
+fn l6_emendas_de_barras_vizinhas_alternam_pelo_traspasse() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(
+        &mut host,
+        ElementoBim::LajeMacica {
+            id: "L6".to_owned(),
+            pavimento: "Térreo".to_owned(),
+            contorno_xy: vec![[0.0, 0.0], [15.0, 0.0], [15.0, 4.0], [0.0, 4.0]],
+            cota_topo: 10.0,
+            espessura: 0.20,
+            material: MaterialConcreto::padrao(),
+        },
+    )
+    .expect("laje");
+    armar(&mut host, h, &[("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    let mut emendas: Vec<f64> = Vec::new();
+    for c in registro.conjuntos.iter().filter(|c| {
+        let d = direcao_do_conjunto(c);
+        mesma_direcao([d[0].abs(), d[1].abs(), d[2].abs()], [1.0, 0.0, 0.0])
+    }) {
+        for eixo in c.eixos_m(passo()).unwrap_or_default() {
+            for p in [eixo.first(), eixo.last()].into_iter().flatten() {
+                if p[0] > 0.1 && p[0] < 14.9 {
+                    emendas.push(p[0]);
+                }
+            }
+        }
+    }
+    eprintln!("L6 emendas em x (m): {emendas:?}");
+    let a_esquerda = emendas.iter().any(|x| *x < 7.5);
+    let a_direita = emendas.iter().any(|x| *x > 7.5);
+    assert!(a_esquerda && a_direita, "{emendas:?}");
+}
+
+#[test]
+fn s1_sapata_sem_arranque_folga_cota_do_fundo_e_dois_conjuntos() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let elemento = sapata_s1("S1");
+    let h = criar_elemento(&mut host, elemento.clone()).expect("sapata");
+    armar(&mut host, h, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    let folga = folga_no_solido_minima(&host, &elemento);
+    eprintln!("S1 folga = {folga:.12} m");
+    assert!(folga >= 0.05 - 1e-6, "{folga}");
+    let (zmin, _) = faixa_z(&pontos_do_registro(&registro));
+    eprintln!("S1 z mínimo {zmin:.12} m");
+    assert!(perto(zmin, 0.05625, 1e-6), "{zmin}");
+    assert_eq!(registro.conjuntos.len(), 2);
+    for c in &registro.conjuntos {
+        assert_eq!((c.aco, c.bitola), (aco_lista::Aco::CA50, Bitola::D12_5));
+        eprintln!(
+            "S1 conjunto n = {}, direção {:?}",
+            c.distribuicao.n,
+            direcao_do_conjunto(c)
+        );
+    }
+    // Medido: a direção 1 corre ao longo de X, a 2 ao longo de Y.
+    let primeiro = registro.conjuntos.first().expect("direção 1");
+    assert!(mesma_direcao(
+        direcao_do_conjunto(primeiro),
+        [1.0, 0.0, 0.0]
+    ));
+}
+
+#[test]
+fn s1b_direcao_1_da_sapata_e_a_de_x_com_bitola_propria() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(
+        &mut host,
+        h,
+        &[("m_bitola1", opcao(indice_da_bitola(Bitola::D10)))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    let de_x: Vec<&ConjuntoModelado> = registro
+        .conjuntos
+        .iter()
+        .filter(|c| mesma_direcao(direcao_do_conjunto(c), [1.0, 0.0, 0.0]))
+        .collect();
+    assert_eq!(de_x.len(), 1);
+    assert_eq!(
+        de_x.first().map(|c| c.bitola),
+        Some(Bitola::D10),
+        "direção 1 = Ø10"
+    );
+}
+
+#[test]
+fn s2_sapata_com_pilar_armado_puxa_as_barras_e_arma_os_arranques() {
+    let _t = trava();
+    let (mut host, s1, _p1) = sapata_com_pilar_armado();
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(
+        host.infos.last().map(String::as_str),
+        Some("TRS_ARMAR: arranque preenchido com as barras do pilar P1")
+    );
+    assert!(escolhido(&campos, "arranque", 1), "arranque Sim");
+    assert!(escolhido(
+        &campos,
+        "p_bitola",
+        indice_da_bitola(Bitola::D16)
+    ));
+    assert_eq!(campos.get("p_n"), Some(&txt("3")));
+    assert_eq!(campos.get("p_inter"), Some(&txt("1")));
+    assert_eq!(campos.get("p_cobrimento"), Some(&txt("2,5")));
+    assert_eq!(campos.get("p_largura"), Some(&txt("40")));
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    // Só os arranques da sapata (topo até 1,40 m); o Ø16 do próprio P1 sobe até 3,775 m e fica de fora.
+    let arranque = |c: &ConjuntoModelado| {
+        c.bitola == Bitola::D16 && faixa_z(&pontos_dos(&registro, |d| d.id == c.id)).1 < 1.5
+    };
+    let hastes: Vec<&ConjuntoModelado> =
+        registro.conjuntos.iter().filter(|c| arranque(c)).collect();
+    let n_hastes: u32 = hastes.iter().map(|c| c.distribuicao.n).sum();
+    for c in &hastes {
+        let eixos = c.eixos_m(passo()).expect("eixo");
+        let (zlo, zhi) = faixa_z(&eixos.iter().flatten().copied().collect::<Vec<_>>());
+        eprintln!(
+            "S2 haste id {} pos {} n {} direção {:?} z {zlo:.6}..{zhi:.6} barras {}",
+            c.id,
+            c.pos,
+            c.distribuicao.n,
+            direcao_da_barra(eixos.first().expect("barra")),
+            eixos.len()
+        );
+    }
+    assert_eq!(n_hastes, 8, "2·3 + 2·1 arranques");
+    assert!(
+        registro
+            .conjuntos
+            .iter()
+            .all(|c| c.aco == aco_lista::Aco::CA50)
+    );
+    let (zmin_haste, zmax_haste) = faixa_z(&pontos_dos(&registro, arranque));
+    eprintln!("S2 hastes z mínimo {zmin_haste:.12} m, topo {zmax_haste:.12} m");
+    assert!(perto(zmax_haste, 1.40, 1e-6), "{zmax_haste}");
+    assert!(perto(zmin_haste, 0.083, 1e-6), "{zmin_haste}");
+    let malha = gerar_malha(&sapata_s1("S1")).expect("malha");
+    let abaixo = pontos_do_registro(&registro)
+        .into_iter()
+        .filter(|p| p[2] <= 0.80 + 1e-9);
+    let pior = abaixo
+        .map(|p| folga_no_solido(&malha, p))
+        .fold(f64::INFINITY, f64::min);
+    eprintln!("S2 folga mínima abaixo do topo = {pior:.12} m");
+    assert!(pior >= 0.025 - 1e-6, "{pior}");
+    for p in pontos_do_registro(&registro)
+        .into_iter()
+        .filter(|p| p[2] > 0.80 + 1e-9)
+    {
+        assert!(
+            p[0].abs() <= 0.20 + 1e-6 && p[1].abs() <= 0.20 + 1e-6,
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn s3_pilar_deslocado_e_girado_o_centro_das_hastes_e_o_do_pilar() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let sapata = ElementoBim::SapataIsolada {
+        id: "S3".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        centro_base: [0.0, 0.0, 0.0],
+        largura_x: 3.0,
+        largura_y: 3.0,
+        altura_base: 0.5,
+        altura_pescoco: 0.3,
+        topo_x: 1.2,
+        topo_y: 1.2,
+        material: MaterialConcreto::padrao(),
+    };
+    let pilar = pilar_sobre_sapata("P3", [0.20, -0.10, 0.80], (0.30, 0.50), 30f64.to_radians());
+    let s3 = criar_elemento(&mut host, sapata).expect("sapata");
+    criar_elemento(&mut host, pilar.clone()).expect("pilar");
+    armar(&mut host, s3, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    assert!(registro.conjuntos.iter().all(|c| c.distribuicao.n >= 1));
+    let acima = pontos_dos(&registro, |_| true)
+        .into_iter()
+        .filter(|p| p[2] > 0.81)
+        .collect::<Vec<_>>();
+    let total = acima.len() as f64;
+    let cx = acima.iter().map(|p| p[0]).sum::<f64>() / total;
+    let cy = acima.iter().map(|p| p[1]).sum::<f64>() / total;
+    eprintln!("S3 centro das hastes = ({cx:.9}, {cy:.9})");
+    assert!(
+        (cx - 0.20).abs() <= 0.03 && (cy + 0.10).abs() <= 0.03,
+        "{cx} {cy}"
+    );
+    let (s, c) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+    for p in &acima {
+        let (dx, dy) = (p[0] - 0.20, p[1] + 0.10);
+        let a = dx * c + dy * s;
+        let b = -dx * s + dy * c;
+        assert!(
+            a.abs() <= 0.15 + 1e-6 && b.abs() <= 0.25 + 1e-6,
+            "{p:?}: a {a} b {b}"
+        );
+    }
+}
+
+#[test]
+fn s4_pilar_sem_armacao_vários_e_nenhum() {
+    let _t = trava();
+    // Um pilar sem armação: a janela põe o arranque e avisa para conferir as barras.
+    let (mut host, s1) = {
+        let mut host = FakeHost::default();
+        let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+        criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+        )
+        .expect("pilar");
+        (host, s1)
+    };
+    let campos = janela_de(&mut host, s1);
+    assert!(escolhido(&campos, "arranque", 1));
+    assert_eq!(
+        host.infos.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: arranque com as medidas do pilar P1, que ainda não tem armação; confira as barras"
+        )
+    );
+    // Dois pilares: a janela põe arranque «Não» e avisa; com arranque «Sim» forçado, a conta recusa e nada grava.
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P2", [0.20, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P2");
+    host.infos.clear();
+    let campos = janela_de(&mut host, s1);
+    assert!(escolhido(&campos, "arranque", 0));
+    assert_eq!(
+        host.infos.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: há mais de um pilar sobre a sapata S1; o arranque padrão serve a um pilar só"
+        )
+    );
+    let antes = host.xrecords.clone();
+    let entidades = host.doc.entities().count();
+    pedir(&mut host, s1, &[("arranque", opcao(1))]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: há mais de um pilar sobre a sapata; arme com arranque = Não ou deixe um pilar só"
+        )
+    );
+    assert_eq!(host.xrecords, antes);
+    assert_eq!(host.doc.entities().count(), entidades);
+    // Nenhum pilar: arranque «Não», sem aviso, e a sapata arma com as duas malhas.
+    let mut solta = FakeHost::default();
+    let s9 = criar_elemento(&mut solta, sapata_s1("S9")).expect("sapata");
+    solta.infos.clear();
+    let campos = janela_de(&mut solta, s9);
+    assert!(escolhido(&campos, "arranque", 0));
+    assert!(solta.infos.is_empty(), "{:?}", solta.infos);
+    armar(&mut solta, s9, &[]);
+    assert!(solta.erros.is_empty(), "{:?}", solta.erros);
+    assert_eq!(ler_registro(&solta).expect("registro").conjuntos.len(), 2);
+}
+
+#[test]
+fn s5_sapata_ja_armada_mostra_os_campos_guardados_e_nao_puxa_de_novo() {
+    let _t = trava();
+    let (mut host, s1, p1) = sapata_com_pilar_armado();
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    // Muda a armação de P1 (agora 2 por face): a sapata armada não puxa de novo.
+    armar(&mut host, p1, &[("long_n", txt("2"))]);
+    host.infos.clear();
+    guardar_alvo(Instant::now(), s1);
+    despachar_janela(&mut host);
+    assert!(host.infos.is_empty(), "{:?}", host.infos);
+    let janela = host.janela_aberta.take().expect("janela");
+    assert_eq!(
+        janela.modal_dialog().map(|d| d.title),
+        Some("TRSul: rearmar sapata S1".to_owned())
+    );
+    let campos = mapa_padrao(janela.as_ref());
+    assert_eq!(
+        campos.get("p_n"),
+        Some(&txt("3")),
+        "os campos guardados de S1"
+    );
+    assert!(escolhido(&campos, "arranque", 1));
+}
+
+/// Rótulo de `Sobre` para comparar nos testes de `pilar_sobre`.
+fn rotulo_sobre(sobre: Sobre<'_>) -> String {
+    match sobre {
+        Sobre::Nenhum => "nenhum".to_owned(),
+        Sobre::Um(pilar) => format!("um {}", pilar.id()),
+        Sobre::Varios => "varios".to_owned(),
+    }
+}
+
+/// S6: `pilar_sobre` sem armação e sem janela. Sapata S1: cota do topo 0,80, topo 0,60 × 0,60 (bordas em ±0,30).
+#[test]
+fn s6_pilar_sobre_nenhum_um_varios_cota_e_borda_exata() {
+    let sapata = sapata_s1("S1");
+    let p = |id: &str, base: [f64; 3]| pilar_sobre_sapata(id, base, (0.40, 0.40), 0.0);
+    let casos: Vec<(&str, Vec<ElementoBim>, &str)> = vec![
+        ("sem pilares", vec![], "nenhum"),
+        (
+            "um pilar no centro do topo",
+            vec![p("P1", [0.0, 0.0, 0.80])],
+            "um P1",
+        ),
+        (
+            "dois pilares sobre o topo",
+            vec![p("P1", [0.0, 0.0, 0.80]), p("P2", [0.20, 0.0, 0.80])],
+            "varios",
+        ),
+        (
+            "um sobre o topo e outro fora do retângulo",
+            vec![p("P1", [0.0, 0.0, 0.80]), p("P3", [0.50, 0.0, 0.80])],
+            "um P1",
+        ),
+        (
+            "base em z diferente da cota do topo",
+            vec![p("P1", [0.0, 0.0, 0.81])],
+            "nenhum",
+        ),
+        (
+            "centro na borda exata do topo em x",
+            vec![p("P1", [0.30, 0.0, 0.80])],
+            "um P1",
+        ),
+        (
+            "centro na borda exata do topo em y",
+            vec![p("P1", [0.0, -0.30, 0.80])],
+            "um P1",
+        ),
+        (
+            "logo fora da borda do topo em x",
+            vec![p("P1", [0.3002, 0.0, 0.80])],
+            "nenhum",
+        ),
+        (
+            "logo fora da borda do topo em y",
+            vec![p("P1", [0.0, 0.3002, 0.80])],
+            "nenhum",
+        ),
+    ];
+    for (nome, pilares, esperado) in casos {
+        let obtido = rotulo_sobre(armar_peca::pilar_sobre(&pilares, &sapata));
+        assert_eq!(obtido, esperado, "{nome}");
+    }
+    // Quem não é sapata isolada não tem pilar sobre si.
+    let pilar = p("P1", [0.0, 0.0, 0.80]);
+    assert_eq!(
+        rotulo_sobre(armar_peca::pilar_sobre(
+            std::slice::from_ref(&pilar),
+            &pilar
+        )),
+        "nenhum"
+    );
+}
+
+#[test]
+fn m1_muro_padrao_folga_verticais_malha_inferior() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let elemento = muro_m1("M1", [0.0, 0.0, 0.0], [6.0, 0.0, 0.0]);
+    let h = criar_elemento(&mut host, elemento.clone()).expect("muro");
+    armar(&mut host, h, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let folga = folga_no_solido_minima(&host, &elemento);
+    eprintln!("M1 folga = {folga:.12} m");
+    assert!(folga >= 0.04 - 1e-6, "{folga}");
+    let registro = ler_registro(&host).expect("registro");
+    // Verticais: Ø12,5 que sobe além de 1 m (a malha da sapata fica abaixo de 0,4 m).
+    let verticais: Vec<&ConjuntoModelado> = registro
+        .conjuntos
+        .iter()
+        .filter(|c| c.bitola == Bitola::D12_5)
+        .filter(|c| faixa_z(&pontos_dos(&registro, |d| d.id == c.id)).1 > 1.0)
+        .collect();
+    assert_eq!(verticais.len(), 2, "uma vertical por face");
+    let pontos_verticais = pontos_dos(&registro, |c| verticais.iter().any(|v| v.id == c.id));
+    let (zmin_v, zmax_v) = faixa_z(&pontos_verticais);
+    eprintln!("M1 verticais z mínimo {zmin_v:.12} m, topo {zmax_v:.12} m");
+    assert!(perto(zmin_v, 0.06875, 1e-6), "{zmin_v}");
+    // Topo do EIXO das verticais: a vertical acompanha a face inclinada (espessura 0,40 → 0,25 em 3,00 m, tan α = 0,025),
+    // e o canto da ponta fica a c = 0,04 do coroamento em 3,40. Conta: 3,36 − (Ø12,5 / 2)·tan α = 3,36 − 0,00625 × 0,025
+    // = 3,36 − 0,00015625 = 3,35984375 m. Medido em 23/12: 3,359843798805 m (diferença de 5e-8 m, dentro da faixa).
+    // Faixa pedida pelo diretor: entre 3,3595 e 3,3600 m.
+    eprintln!("M1 topo do eixo das verticais medido = {zmax_v:.12} m");
+    assert!((3.3595..=3.3600).contains(&zmax_v), "{zmax_v}");
+    let inferior: Vec<[f64; 3]> = pontos_dos(&registro, |c| {
+        faixa_z(&pontos_dos(&registro, |d| d.id == c.id)).1 < 0.2
+    });
+    let (zmin_inf, _) = faixa_z(&inferior);
+    eprintln!("M1 malha inferior z mínimo {zmin_inf:.12} m");
+    assert!((0.045..=0.0463).contains(&zmin_inf), "{zmin_inf}");
+    for c in &registro.conjuntos {
+        eprintln!(
+            "M1 conjunto bitola {:?}, n = {}, direção {:?}",
+            c.bitola,
+            c.distribuicao.n,
+            direcao_do_conjunto(c)
+        );
+    }
+    // Sapata (malhas da face superior e inferior, tudo abaixo de 0,40 m): transversais Ø12,5 correm ao longo de Y
+    // (perpendiculares à parede, que corre em X); longitudinais Ø10, ao longo de X.
+    let da_sapata: Vec<&ConjuntoModelado> = registro
+        .conjuntos
+        .iter()
+        .filter(|c| faixa_z(&pontos_dos(&registro, |d| d.id == c.id)).1 < 0.40)
+        .collect();
+    assert_eq!(
+        da_sapata.len(),
+        4,
+        "malha superior e inferior, duas direções cada"
+    );
+    for c in da_sapata {
+        let esperado = if c.bitola == Bitola::D12_5 {
+            [0.0, 1.0, 0.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        // Sentido da barra não importa aqui (o eixo sai de um ponto qualquer do conjunto): compara o valor absoluto.
+        let d = direcao_do_conjunto(c);
+        let sem_sentido = [d[0].abs(), d[1].abs(), d[2].abs()];
+        assert!(
+            mesma_direcao(sem_sentido, esperado),
+            "{:?}: {d:?}",
+            c.bitola
+        );
+    }
+}
+
+/// M8: o pé das verticais sai da face da parede pela medida `pe`. Medido: com pe = 30 cm, o ponto do pé mais afastado
+/// do eixo do muro (|y|, abaixo de 0,20 m) fica em 0,455921096313 m; com pe = 20 cm, 10 cm mais perto, em
+/// 0,355921096313 m. A diferença tem de ser exatamente 0,10 m (pe é a medida da face, sem ser recalculada).
+#[test]
+fn m8_pe_das_verticais_sai_pela_medida_do_pe() {
+    let _t = trava();
+    let mut afastados = Vec::new();
+    for pe in ["20", "30"] {
+        let mut host = FakeHost::default();
+        let h = criar_elemento(&mut host, muro_m1("M8", [0.0, 0.0, 0.0], [6.0, 0.0, 0.0]))
+            .expect("muro");
+        armar(&mut host, h, &[("pe", txt(pe))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let registro = ler_registro(&host).expect("registro");
+        // Só as verticais (Ø12,5 que sobem além de 1 m): as transversais da sapata correm em Y e teriam |y| de 1 m.
+        let verticais: Vec<&ConjuntoModelado> = registro
+            .conjuntos
+            .iter()
+            .filter(|c| c.bitola == Bitola::D12_5)
+            .filter(|c| faixa_z(&pontos_dos(&registro, |d| d.id == c.id)).1 > 1.0)
+            .collect();
+        let pe_pontos = pontos_dos(&registro, |c| verticais.iter().any(|v| v.id == c.id))
+            .into_iter()
+            .filter(|p| p[2] < 0.2);
+        let afastado = pe_pontos.map(|p| p[1].abs()).fold(0.0_f64, f64::max);
+        eprintln!("M8 pe {pe} cm: pé mais afastado |y| = {afastado:.12} m");
+        afastados.push(afastado);
+    }
+    let [vinte, trinta] = afastados.as_slice() else {
+        panic!("duas medidas: {afastados:?}");
+    };
+    assert!(perto(*trinta, 0.455921096313, 1e-6), "{trinta}");
+    assert!(perto(trinta - vinte, 0.10, 1e-6), "{}", trinta - vinte);
+}
+
+#[test]
+fn m2_lado_esquerdo_e_o_de_quem_olha_do_inicio_para_o_fim() {
+    let _t = trava();
+    for (fim, lado) in [([6.0, 0.0, 0.0], 1.0), ([-6.0, 0.0, 0.0], -1.0)] {
+        let mut host = FakeHost::default();
+        let h = criar_elemento(&mut host, muro_m1("M2", [0.0, 0.0, 0.0], fim)).expect("muro");
+        // Só a face esquerda (T+), sem as malhas da sapata: «dir» fica desligada.
+        armar(
+            &mut host,
+            h,
+            &[("dir", opcao(1)), ("ss", opcao(1)), ("si", opcao(1))],
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let registro = ler_registro(&host).expect("registro");
+        let acima = pontos_do_registro(&registro)
+            .into_iter()
+            .filter(|p| p[2] > 0.40);
+        for p in acima {
+            assert!(p[1] * lado > 0.0, "fim {fim:?}: {p:?}");
+        }
+    }
+}
+
+#[test]
+fn m3_muro_inclinado_e_girado_em_utm_com_folga() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let elemento = muro_m1(
+        "M3",
+        [650_000.0, 7_000_000.0, 100.0],
+        [650_004.0, 7_000_003.0, 100.5],
+    );
+    let h = criar_elemento(&mut host, elemento.clone()).expect("muro");
+    armar(&mut host, h, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let folga = folga_no_solido_minima(&host, &elemento);
+    eprintln!("M3 folga = {folga:.12} m");
+    assert!(folga >= 0.04 - 1e-6, "{folga}");
+}
+
+#[test]
+fn m4_recusas_do_muro_nao_gravam_nada() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let topo_grosso = criar_elemento(&mut host, {
+        let mut e = muro_m1("M4", [0.0, 0.0, 0.0], [6.0, 0.0, 0.0]);
+        if let ElementoBim::MuroArrimo { espessura_topo, .. } = &mut e {
+            *espessura_topo = 0.50;
+        }
+        e
+    })
+    .expect("muro");
+    let sem_faces =
+        criar_elemento(&mut host, muro_m1("M5", [0.0, 5.0, 0.0], [6.0, 5.0, 0.0])).expect("muro");
+    // Sapata de 0,12 m: o pé da vertical (7,5 cm) não cabe abaixo da malha superior (12 − 4 − 2,25 = 5,75 cm).
+    let fina = criar_elemento(&mut host, {
+        let mut e = muro_m1("M6", [0.0, 10.0, 0.0], [6.0, 10.0, 0.0]);
+        if let ElementoBim::MuroArrimo {
+            espessura_sapata, ..
+        } = &mut e
+        {
+            *espessura_sapata = 0.12;
+        }
+        e
+    })
+    .expect("muro");
+    // Positivo: sapata de 0,15 m cabe (o pé a 7,5 cm fica abaixo da malha superior a 8,75 cm).
+    let sapata_15 = criar_elemento(&mut host, {
+        let mut e = muro_m1("M7", [0.0, 15.0, 0.0], [6.0, 15.0, 0.0]);
+        if let ElementoBim::MuroArrimo {
+            espessura_sapata, ..
+        } = &mut e
+        {
+            *espessura_sapata = 0.15;
+        }
+        e
+    })
+    .expect("muro");
+    let antes = host.xrecords.clone();
+    let entidades = host.doc.entities().count();
+    let casos: Vec<Caso> = vec![
+        (
+            topo_grosso,
+            "TRS_ARMAR: muro com o topo mais grosso que a base não tem armação padrão",
+            vec![],
+        ),
+        (
+            sem_faces,
+            "TRS_ARMAR: ligue ao menos uma face da parede",
+            vec![("esq", opcao(1)), ("dir", opcao(1))],
+        ),
+        (
+            fina,
+            "TRS_ARMAR: as barras não cabem na peça: confira cobrimento, bitolas, pé, espera e a altura da sapata",
+            vec![],
+        ),
+    ];
+    for (handle, esperado, pares) in casos {
+        host.erros.clear();
+        let aceito = pedir(&mut host, handle, &pares);
+        let erro = host.erros.last().cloned().unwrap_or_default();
+        eprintln!("M4 caso {handle:?}: aceito = {aceito}, erro = «{erro}»");
+        assert_eq!(erro, esperado);
+    }
+    assert_eq!(host.xrecords, antes);
+    assert_eq!(host.doc.entities().count(), entidades);
+    // Positivo: a sapata de 0,15 m é aceita e grava conjuntos (8 na rodada 1: as verticais e a malha da sapata).
+    host.erros.clear();
+    assert!(pedir(&mut host, sapata_15, &[]));
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(!ler_registro(&host).expect("registro").conjuntos.is_empty());
+}
+
+#[test]
+fn g1_rearmar_laje_troca_a_linha_sem_duplicar() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, laje_l1("L1")).expect("laje");
+    armar(&mut host, h, &[]);
+    let linha = armar_dwg::ler(&host).expect("lê").legiveis;
+    let id_linha = linha.first().map(|p| p.id).expect("uma armação");
+    armar(&mut host, h, &[("inf_esp1", txt("12"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        host.infos.last().map(|m| m.contains("laje L1 rearmada: ")),
+        Some(true),
+        "{:?}",
+        host.infos
+    );
+    let lido = armar_dwg::ler(&host).expect("lê");
+    let [unica] = lido.legiveis.as_slice() else {
+        panic!("uma linha só: {:?}", lido.legiveis);
+    };
+    assert_eq!(unica.id, id_linha, "mesmo id");
+    assert_eq!(
+        total_de_barras_no_desenho(&host) as u32,
+        barras_do_registro(&host)
+    );
+}
+
+#[test]
+fn g1_janela_lembra_por_tipo_e_sapata_nao_herda_da_laje() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar_elemento(&mut host, laje_l1("L1")).expect("laje");
+    armar(&mut host, l1, &[("cobrimento", txt("2,5"))]);
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    assert_eq!(
+        padrao_na_janela(&mut host, s1, "cobrimento").as_deref(),
+        Some("5"),
+        "tabela, não a laje"
+    );
+    armar(&mut host, s1, &[("cobrimento", txt("7"))]);
+    let l2 = criar_elemento(&mut host, {
+        let mut e = laje_l1("L2");
+        if let ElementoBim::LajeMacica { contorno_xy, .. } = &mut e {
+            for p in contorno_xy.iter_mut() {
+                p[0] += 20.0;
+            }
+        }
+        e
+    })
+    .expect("laje 2");
+    assert_eq!(
+        padrao_na_janela(&mut host, l2, "cobrimento").as_deref(),
+        Some("2,5"),
+        "a última laje"
+    );
+    let s2 = criar_elemento(&mut host, {
+        let mut e = sapata_s1("S2");
+        if let ElementoBim::SapataIsolada { centro_base, .. } = &mut e {
+            centro_base[0] = 10.0;
+        }
+        e
+    })
+    .expect("sapata 2");
+    assert_eq!(
+        padrao_na_janela(&mut host, s2, "cobrimento").as_deref(),
+        Some("7"),
+        "a última sapata"
+    );
+}
+
+#[test]
+fn g1_apagar_por_solido_e_por_barra_nos_tres_tipos() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar_elemento(&mut host, laje_l1("L1")).expect("laje");
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let m1 =
+        criar_elemento(&mut host, muro_m1("M1", [0.0, 0.0, 0.0], [6.0, 0.0, 0.0])).expect("muro");
+    armar(&mut host, l1, &[]);
+    armar(&mut host, s1, &[]);
+    armar(&mut host, m1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let lido = armar_dwg::ler(&host).expect("lê");
+    let barra_de = |texto: &str| {
+        let peca = lido
+            .legiveis
+            .iter()
+            .find(|p| p.origem.texto() == texto)
+            .expect("armação");
+        barras_do_conjunto(&host, peca.primeiro)[0]
+    };
+    let (b_sapata, b_muro) = (barra_de("S1"), barra_de("M1"));
+    host.set_selection(&[l1]).expect("seleção");
+    despachar_apagar(&mut host);
+    assert!(
+        host.infos
+            .last()
+            .is_some_and(|m| m.starts_with("TRS_ARMARAPAGAR: 1 armação(ões) apagada(s)"))
+    );
+    host.set_selection(&[b_sapata]).expect("seleção");
+    despachar_apagar(&mut host);
+    assert!(
+        host.infos
+            .last()
+            .is_some_and(|m| m.starts_with("TRS_ARMARAPAGAR: 1 armação(ões) apagada(s)"))
+    );
+    host.set_selection(&[b_muro]).expect("seleção");
+    despachar_apagar(&mut host);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(linhas_de_armacao(&host).is_empty());
+    assert_eq!(barras_do_registro(&host), 0);
+    for h in [l1, s1, m1] {
+        assert!(
+            host.doc.entities().any(|e| e.common().handle == h),
+            "o sólido fica"
+        );
+    }
+}
+
+#[test]
+fn g1_nomes_de_peca_com_os_tres_tipos_e_clique_em_barra_de_laje() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar_elemento(&mut host, laje_l1("L1")).expect("laje");
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let m1 =
+        criar_elemento(&mut host, muro_m1("M1", [0.0, 0.0, 0.0], [6.0, 0.0, 0.0])).expect("muro");
+    armar(&mut host, l1, &[]);
+    armar(&mut host, s1, &[]);
+    armar(&mut host, m1, &[]);
+    let registro = ler_registro(&host).expect("registro");
+    let nomes = nomes_de_peca(&host).expect("nomes");
+    let lido = armar_dwg::ler(&host).expect("lê");
+    for peca in &lido.legiveis {
+        for c in &registro.conjuntos {
+            if peca.contem(c.id) {
+                assert_eq!(
+                    nomes.get(&c.id).map(String::as_str),
+                    Some(peca.origem.texto()),
+                    "conjunto {}",
+                    c.id
+                );
+            }
+        }
+    }
+    let barra = barras_do_conjunto(&host, lido.legiveis.first().expect("laje").primeiro)[0];
+    guardar_alvo(Instant::now(), barra);
+    despachar_janela(&mut host);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let janela = host.janela_aberta.take().expect("janela da laje");
+    assert_eq!(
+        janela.modal_dialog().map(|d| d.title),
+        Some("TRSul: rearmar laje L1".to_owned())
+    );
+}
+
+#[test]
+fn g2_face_desligada_nao_valida_os_campos_dela() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, laje_l1("L1")).expect("laje");
+    armar(&mut host, h, &[("sup", opcao(1)), ("sup_esp1", txt("abc"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(ler_registro(&host).expect("registro").conjuntos.len(), 2);
+}
+
+#[test]
+fn p1_viga_com_50_cm_livres_em_utm_e_aceita_em_qualquer_direcao() {
+    let _t = trava();
+    for k in 0..20 {
+        let mut host = FakeHost::default();
+        let angulo = f64::from(k) * 0.31;
+        let inicio = [650_000.0, 7_000_000.0, 3.0];
+        let fim = [
+            inicio[0] + 0.56 * angulo.cos(),
+            inicio[1] + 0.56 * angulo.sin(),
+            3.0,
+        ];
+        let h = criar_viga(&mut host, "V1", inicio, fim);
+        armar(&mut host, h, &[]);
+        assert!(host.erros.is_empty(), "direção {k}: {:?}", host.erros);
+    }
+}
+
+/// Testes sugeridos pela 2ª revisão (m2): ramos do código da rodada 2 que ficaram sem teste.
+/// I2: a linha ilegível de P10 não trava P1; e basta UM conjunto da faixa ainda no registro para recusar.
+#[test]
+fn s1_linha_ilegivel_de_outra_peca_e_faixa_parcial() {
+    let _t = trava();
+    let (mut host, p1) = com_p1_armado();
+    host.xrecords.get_mut(NOME_PECAS).expect("linhas")[1] =
+        XRecordEntry::string(1, "A|1|B:P10|pilar||1-3|versão futura".to_owned());
+    assert!(pedir(&mut host, p1, &[]), "{:?}", host.erros);
+
+    let (mut host, p1) = com_p1_armado();
+    host.xrecords.get_mut(NOME_PECAS).expect("linhas")[1] =
+        XRecordEntry::string(1, "A|1|B:P1|pilar||1-3|versão futura".to_owned());
+    let barra = barras_do_conjunto(&host, 1)[0];
+    host.set_selection(&[barra]).expect("seleção");
+    crate::conjunto_apagar::despachar(&mut host);
+    assert_eq!(ler_registro(&host).expect("registro").conjuntos.len(), 2);
+    assert!(!pedir(&mut host, p1, &[]), "restam os conjuntos 2 e 3");
+    assert!(host.erros.last().is_some_and(|m| m.contains("não se lê")));
+}
+
+/// I3 na gravação: o retrocesso que não tira as barras novas mudou o desenho, e a mensagem manda desfazer.
+#[test]
+fn s2_barras_novas_que_ficaram_pedem_desfazer() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar_pilar(&mut host, "P1");
+    host.falha_create = true;
+    host.falha_remocao = true;
+    armar(&mut host, p1, &[]);
+    assert_eq!(total_de_barras_no_desenho(&host), 25);
+    let erro = host.erros.last().cloned().unwrap_or_default();
+    assert!(erro.contains("25 barra(s) ficaram"), "{erro}");
+    assert!(erro.ends_with(malha::HINT_UNDO), "{erro}");
+}
+
+/// I3 e m3 no apagar, com as barras já fora do desenho: só o registro pode mudar. Se ele falha, nada mudou; se é a linha
+/// que falha, o registro já mudou.
+#[test]
+fn s3_apagar_sem_barra_no_desenho_e_xrecord_que_falha() {
+    let _t = trava();
+    for (nome, mudou) in [(conjunto_dwg::NOME_CONJUNTOS, false), (NOME_PECAS, true)] {
+        let (mut host, p1) = com_p1_armado();
+        for id in [1, 2, 3] {
+            for barra in barras_do_conjunto(&host, id) {
+                host.doc.remove_entity(barra);
+            }
+        }
+        host.falha_update = Some(nome.to_owned());
+        host.set_selection(&[p1]).expect("seleção");
+        despachar_apagar(&mut host);
+        let erro = host.erros.last().cloned().unwrap_or_default();
+        let fim = if mudou {
+            malha::HINT_UNDO
+        } else {
+            "; nada mudou"
+        };
+        assert!(erro.ends_with(fim), "{nome}: {erro}");
+        assert_eq!(host.sujo, mudou, "{nome}");
+    }
+}
+
+/// m2: o limite é em unidades UTF-16 (nem caracteres, nem bytes).
+#[test]
+fn s4_limite_da_linha_e_em_utf16() {
+    let _t = trava();
+    // 35 000 «é»: 35 000 unidades e 70 000 bytes: cabe. 31 000 «𝟗» (fora do plano básico): 62 000 unidades: não cabe.
+    for (texto, cabe) in [("é".repeat(35_000), true), ("𝟗".repeat(31_000), false)] {
+        let mut host = FakeHost::default();
+        let p1 = criar_pilar(&mut host, "P1");
+        armar(&mut host, p1, &[("zona_ini_esp", txt(&texto))]);
+        assert_eq!(host.erros.is_empty(), cabe, "{:?}", host.erros.last());
+        assert_eq!(linhas_de_armacao(&host).len(), usize::from(cabe));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Revisão da Parte 6C2 (Opus), rodada 3: testes sem ramo descoberto. v1 a v10 passam desde a entrega; w1 a w5 e os m4
+// falhavam antes da correção, e passam agora.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Mapa da janela a partir de pares (sem os padrões: campo esquecido vira erro ou padrão errado, e aparece).
+fn mapa_de_pares(pares: &[(&str, DialogValue)]) -> HashMap<String, DialogValue> {
+    pares
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.clone()))
+        .collect()
+}
+
+/// Escolha de bitola pelo índice da lista.
+fn bit(bitola: Bitola) -> DialogValue {
+    opcao(indice_da_bitola(bitola))
+}
+
+/// Direção de malha esperada.
+fn direcao(bitola: Bitola, esp: f64, traspasse_cm: Option<f64>) -> aco_lista::malha::DirecaoMalha {
+    aco_lista::malha::DirecaoMalha {
+        bitola,
+        regra: aco_lista::encosto::RegraDistribuicao::Espacamento(esp),
+        traspasse_cm,
+    }
+}
+
+/// Face de malha esperada: a direção 1 por fora, sem dobra em abertura e com a perna até a outra face.
+fn face(
+    d1: aco_lista::malha::DirecaoMalha,
+    d2: aco_lista::malha::DirecaoMalha,
+    dobra: bool,
+) -> aco_lista::peca_malha::MalhaDeFace {
+    aco_lista::peca_malha::MalhaDeFace {
+        direcao_1: d1,
+        direcao_2: Some(d2),
+        externa_e_a_2: false,
+        dobra_na_borda: dobra,
+        dobra_na_abertura: false,
+        perna_cm: None,
+    }
+}
+
+/// Laje: cada campo no seu lugar do pedido, com valores todos diferentes; e as duas pontas do traspasse.
+#[test]
+fn v1_laje_cada_campo_vai_para_o_seu_lugar() {
+    let pares = |traspasse: &str| {
+        vec![
+            ("aco", opcao(1)),
+            ("cobrimento", txt("2,5")),
+            ("angulo", txt("30")),
+            ("inf", opcao(0)),
+            ("inf_bitola1", bit(Bitola::D6_3)),
+            ("inf_esp1", txt("11")),
+            ("inf_bitola2", bit(Bitola::D8)),
+            ("inf_esp2", txt("12")),
+            ("sup", opcao(0)),
+            ("sup_bitola1", bit(Bitola::D10)),
+            ("sup_esp1", txt("13")),
+            ("sup_bitola2", bit(Bitola::D12_5)),
+            ("sup_esp2", txt("14")),
+            ("dobra", opcao(1)),
+            ("traspasse", txt(traspasse)),
+        ]
+    };
+    let pedido = armar_peca::pedido_laje(&mapa_de_pares(&pares("55"))).expect("laje");
+    let t = Some(55.0);
+    assert_eq!(
+        pedido,
+        aco_lista::peca_malha::PedidoLaje {
+            aco: aco_lista::Aco::CA60,
+            cobrimento_cm: 2.5,
+            angulo_rad: Some(30f64.to_radians()),
+            comprimento_minimo_cm: 30.0,
+            emendas_alternadas: true,
+            face_do_contorno: Some(face(
+                direcao(Bitola::D6_3, 11.0, t),
+                direcao(Bitola::D8, 12.0, t),
+                true
+            )),
+            face_oposta: Some(face(
+                direcao(Bitola::D10, 13.0, t),
+                direcao(Bitola::D12_5, 14.0, t),
+                true
+            )),
+        }
+    );
+    let sem = armar_peca::pedido_laje(&mapa_de_pares(&pares("0"))).expect("sem emenda");
+    assert_eq!(
+        sem.face_do_contorno.map(|f| f.direcao_1.traspasse_cm),
+        Some(None)
+    );
+    assert_eq!(
+        armar_peca::pedido_laje(&mapa_de_pares(&pares("-5"))).expect_err("negativo"),
+        "TRS_ARMAR: Traspasse das emendas (cm; 0 = não emendar): o valor não pode ser negativo"
+    );
+}
+
+/// O ângulo gira a direção 1 no sentido anti-horário a partir de X, no desenho (laje mais comprida em Y).
+#[test]
+fn v2_laje_com_angulo_corre_na_direcao_digitada() {
+    let _t = trava();
+    for graus in [0.0, 30.0] {
+        let mut host = FakeHost::default();
+        let mut e = laje_l1("L1");
+        if let ElementoBim::LajeMacica { contorno_xy, .. } = &mut e {
+            *contorno_xy = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 7.0], [0.0, 7.0]];
+        }
+        let h = criar_elemento(&mut host, e).expect("laje");
+        armar(
+            &mut host,
+            h,
+            &[
+                ("angulo", txt(&graus.to_string())),
+                ("inf_bitola1", bit(Bitola::D8)),
+                ("sup", opcao(1)),
+            ],
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let registro = ler_registro(&host).expect("registro");
+        let (s, c) = f64::to_radians(graus).sin_cos();
+        for conjunto in &registro.conjuntos {
+            let alvo = if conjunto.bitola == Bitola::D8 {
+                [c, s, 0.0]
+            } else {
+                [-s, c, 0.0]
+            };
+            let d = dot(direcao_do_conjunto(conjunto), alvo).abs();
+            assert!(perto(d, 1.0, 1e-9), "{graus}: {:?}", conjunto.bitola);
+        }
+    }
+}
+
+/// Sapata: as seis medidas em cm, cada uma no seu lugar.
+#[test]
+fn v3_sapata_e_muro_medidas_no_lugar() {
+    let sapata = ElementoBim::SapataIsolada {
+        id: "S1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        centro_base: [1.0, 2.0, 3.0],
+        largura_x: 2.5,
+        largura_y: 1.5,
+        altura_base: 0.5,
+        altura_pescoco: 0.25,
+        topo_x: 1.0,
+        topo_y: 0.75,
+        material: MaterialConcreto::padrao(),
+    };
+    let (medidas, pose) = armar_peca::sapata_da_peca(&sapata).expect("sapata");
+    assert_eq!(
+        medidas,
+        aco_lista::peca_malha::Sapata {
+            largura_x_cm: 250.0,
+            largura_y_cm: 150.0,
+            altura_bloco_cm: 50.0,
+            altura_pescoco_cm: 25.0,
+            topo_x_cm: 100.0,
+            topo_y_cm: 75.0,
+        }
+    );
+    let origem = pose.origem_m.iter().zip([1.0, 2.0, 3.0]);
+    assert!(origem.into_iter().all(|(a, b)| perto(*a, b, 1e-12)));
+    // Muro inclinado: o comprimento é o do eixo (5 m), não o da planta (4 m).
+    let (muro, _) = armar_peca::muro_da_peca(&muro_m1("M1", [0.0; 3], [4.0, 0.0, 3.0]))
+        .expect("muro")
+        .expect("eixo");
+    assert!(perto(muro.parede.comprimento_cm, 500.0, 1e-9));
+    // Topo igual à base tem armação padrão; só o topo mais grosso é recusado.
+    let mut reto = muro_m1("M2", [0.0; 3], [6.0, 0.0, 0.0]);
+    if let ElementoBim::MuroArrimo { espessura_topo, .. } = &mut reto {
+        *espessura_topo = 0.40;
+    }
+    assert!(armar_peca::muro_da_peca(&reto).expect("muro").is_ok());
+}
+
+/// Sapata com arranque sem pilar no projeto: cada campo aparece no desenho (valores todos diferentes dos padrões).
+#[test]
+fn v4_sapata_cada_campo_aparece_na_armacao() {
+    use aco_lista::Aco;
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut e = sapata_s1("S1");
+    if let ElementoBim::SapataIsolada { topo_x, topo_y, .. } = &mut e {
+        (*topo_x, *topo_y) = (0.9, 0.5);
+    }
+    let h = criar_elemento(&mut host, e).expect("sapata");
+    armar(
+        &mut host,
+        h,
+        &[
+            ("cobrimento", txt("4")),
+            ("m_bitola1", bit(Bitola::D8)),
+            ("m_esp1", txt("11")),
+            ("m_bitola2", bit(Bitola::D10)),
+            ("m_esp2", txt("19")),
+            ("m_dobra", opcao(1)),
+            ("arranque", opcao(1)),
+            ("p_largura", txt("80")),
+            ("p_profundidade", txt("30")),
+            ("p_cobrimento", txt("2,5")),
+            ("p_bitola", bit(Bitola::D16)),
+            ("p_n", txt("4")),
+            ("p_inter", txt("0")),
+            ("p_estribo_aco", opcao(1)),
+            ("p_estribo_bitola", bit(Bitola::D5)),
+            ("p_estribos", txt("3")),
+            ("pe", txt("25")),
+            ("espera", txt("45")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let registro = ler_registro(&host).expect("registro");
+    // Malha: direção 1 em X com Ø8 a cada 11 cm, direção 2 em Y com Ø10 a cada 19 cm, e as pernas a 4 cm do topo do bloco.
+    for (bitola, eixo, esp) in [
+        (Bitola::D8, [1.0, 0.0, 0.0], 11.0),
+        (Bitola::D10, [0.0, 1.0, 0.0], 19.0),
+    ] {
+        let malha = conjuntos_de(&registro, bitola, UsoDobra::Barra);
+        let [conjunto] = malha.as_slice() else {
+            panic!("um conjunto {bitola:?}: {}", malha.len());
+        };
+        assert!(perto(
+            dot(direcao_do_conjunto(conjunto), eixo).abs(),
+            1.0,
+            1e-9
+        ));
+        let livre: f64 = 200.0 - 2.0 * 4.0 - bitola.diametro_cm();
+        let passo_cm = livre / (livre / esp).ceil();
+        assert!(
+            perto(conjunto.distribuicao.passo_cm, passo_cm, 1e-6),
+            "{bitola:?}: {}",
+            conjunto.distribuicao.passo_cm
+        );
+        let (_, topo) = faixa_z(&pontos_dos(&registro, |c| c.id == conjunto.id));
+        assert!(perto(topo, 0.46, 1e-6), "{bitola:?}: perna até {topo}");
+    }
+    // Arranques: 2 × 4 Ø16 em CA-50, espera de 45 cm, pé de 25 cm.
+    let hastes = conjuntos_de(&registro, Bitola::D16, UsoDobra::Barra);
+    assert_eq!(hastes.iter().map(|c| c.distribuicao.n).sum::<u32>(), 8);
+    assert!(hastes.iter().all(|c| c.aco == Aco::CA50));
+    let pontos = pontos_dos(&registro, |c| c.bitola == Bitola::D16);
+    assert!(perto(faixa_z(&pontos).1, 0.80 + 0.45, 1e-6));
+    // Face da barra do pilar: 15 − 2,5 − 0,5 = 12 cm; eixo da haste, um Ø para dentro: 12 − 0,8 − 1,6 = 9,6 cm. O pé vai
+    // para fora 25 − 0,8 cm.
+    let ponta = pontos.iter().map(|p| p[1].abs()).fold(0.0_f64, f64::max);
+    assert!(
+        perto(ponta, 0.096 + 0.25 - 0.008, 1e-6),
+        "ponta do pé {ponta}"
+    );
+    // Estribos: três Ø5 em CA-60, com 80 − 2 × 2,5 cm por fora.
+    let estribos = conjuntos_de(&registro, Bitola::D5, UsoDobra::Estribo);
+    let [estribo] = estribos.as_slice() else {
+        panic!("um conjunto de estribos: {}", estribos.len());
+    };
+    assert_eq!((estribo.aco, estribo.distribuicao.n), (Aco::CA60, 3));
+    let meia = pontos_dos(&registro, |c| c.id == estribo.id)
+        .iter()
+        .map(|p| p[0].abs())
+        .fold(0.0_f64, f64::max);
+    assert!(perto(meia, 0.40 - 0.025 - 0.0025, 1e-6), "{meia}");
+}
+
+/// Com arranque «Não» os campos do pilar não são lidos; com «Sim», são (e o mínimo é 2 barras por face).
+#[test]
+fn v5_campos_do_pilar_so_valem_com_arranque() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(&mut host, h, &[("p_n", txt("1")), ("espera", txt("abc"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    armar(&mut host, h, &[("arranque", opcao(1)), ("p_n", txt("1"))]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: Pilar: barras em cada face perpendicular à profundidade (inclui os cantos): use um número inteiro de 2 a 10000"
+        )
+    );
+}
+
+/// Padrões da sapata nova: o topo da sapata sem pilar; as medidas e os estribos do pilar armado (seção não quadrada).
+#[test]
+fn v6_padroes_da_sapata_com_e_sem_pilar() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut e = sapata_s1("S1");
+    if let ElementoBim::SapataIsolada { topo_x, topo_y, .. } = &mut e {
+        (*topo_x, *topo_y) = (0.9, 0.7);
+    }
+    let s1 = criar_elemento(&mut host, e).expect("sapata");
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(campos.get("p_largura"), Some(&txt("90")));
+    assert_eq!(campos.get("p_profundidade"), Some(&txt("70")));
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.50), 0.0),
+    )
+    .expect("pilar");
+    armar(
+        &mut host,
+        p1,
+        &[
+            ("estribo_aco", opcao(1)),
+            ("estribo_bitola", bit(Bitola::D8)),
+        ],
+    );
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(campos.get("p_largura"), Some(&txt("30")));
+    assert_eq!(campos.get("p_profundidade"), Some(&txt("50")));
+    assert!(escolhido(&campos, "p_estribo_aco", 1));
+    assert!(escolhido(
+        &campos,
+        "p_estribo_bitola",
+        indice_da_bitola(Bitola::D8)
+    ));
+    // Um 2º pilar desliga o arranque, mesmo quando a última sapata do desenho tinha arranque.
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let mut outra = sapata_s1("S2");
+    if let ElementoBim::SapataIsolada { centro_base, .. } = &mut outra {
+        centro_base[0] = 10.0;
+    }
+    let s2 = criar_elemento(&mut host, outra).expect("S2");
+    for (id, x) in [("P2", 9.85), ("P3", 10.15)] {
+        criar_elemento(
+            &mut host,
+            pilar_sobre_sapata(id, [x, 0.0, 0.80], (0.20, 0.20), 0.0),
+        )
+        .expect("pilar");
+    }
+    assert!(escolhido(&janela_de(&mut host, s2), "arranque", 0));
+}
+
+/// A armação de quando P1 era viga não conta como armação do pilar P1.
+#[test]
+fn v7_armacao_de_outro_tipo_nao_enche_o_arranque() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let v = criar_viga(&mut host, "P1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[("cobrimento", txt("2"))]);
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar com o id da viga");
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(campos.get("p_cobrimento"), Some(&txt("3")));
+    assert!(
+        host.infos
+            .last()
+            .is_some_and(|m| m.ends_with("ainda não tem armação; confira as barras")),
+        "{:?}",
+        host.infos.last()
+    );
+}
+
+/// Muro: cada campo no seu lugar do pedido, com valores todos diferentes; e a malha desligada fora do pedido.
+#[test]
+fn v8_muro_cada_campo_vai_para_o_seu_lugar() {
+    let mut pares = vec![
+        ("aco", opcao(1)),
+        ("cobrimento", txt("3,5")),
+        ("esq", opcao(0)),
+        ("esq_v_bitola", bit(Bitola::D6_3)),
+        ("esq_v_esp", txt("11")),
+        ("esq_h_bitola", bit(Bitola::D8)),
+        ("esq_h_esp", txt("12")),
+        ("dir", opcao(0)),
+        ("dir_v_bitola", bit(Bitola::D10)),
+        ("dir_v_esp", txt("13")),
+        ("dir_h_bitola", bit(Bitola::D12_5)),
+        ("dir_h_esp", txt("14")),
+        ("pe", txt("27")),
+        ("ss", opcao(0)),
+        ("ss_t_bitola", bit(Bitola::D16)),
+        ("ss_t_esp", txt("16")),
+        ("ss_l_bitola", bit(Bitola::D8)),
+        ("ss_l_esp", txt("17")),
+        ("si", opcao(0)),
+        ("si_t_bitola", bit(Bitola::D20)),
+        ("si_t_esp", txt("18")),
+        ("si_l_bitola", bit(Bitola::D10)),
+        ("si_l_esp", txt("19")),
+        ("traspasse", txt("55")),
+    ];
+    let t = Some(55.0);
+    let parede = |v: Bitola, ev: f64, h: Bitola, eh: f64| aco_lista::peca_malha::FaceDaParede {
+        vertical: v,
+        espacamento_vertical_cm: ev,
+        horizontal: h,
+        regra_horizontal: aco_lista::encosto::RegraDistribuicao::Espacamento(eh),
+        traspasse_horizontal_cm: t,
+        pe_cm: Some(27.0),
+    };
+    let mut esperado = aco_lista::peca_malha::PedidoMuro {
+        aco: aco_lista::Aco::CA60,
+        cobrimento_cm: 3.5,
+        comprimento_minimo_cm: 30.0,
+        emendas_alternadas: true,
+        face_mais: Some(parede(Bitola::D6_3, 11.0, Bitola::D8, 12.0)),
+        face_menos: Some(parede(Bitola::D10, 13.0, Bitola::D12_5, 14.0)),
+        sapata_superior: Some(face(
+            direcao(Bitola::D16, 16.0, t),
+            direcao(Bitola::D8, 17.0, t),
+            false,
+        )),
+        sapata_inferior: Some(face(
+            direcao(Bitola::D20, 18.0, t),
+            direcao(Bitola::D10, 19.0, t),
+            false,
+        )),
+    };
+    assert_eq!(
+        armar_peca::pedido_muro(&mapa_de_pares(&pares)),
+        Ok(esperado)
+    );
+    // Malha superior desligada: some do pedido, e os campos dela não são lidos.
+    pares.retain(|(k, _)| !k.starts_with("ss"));
+    pares.extend([("ss", opcao(1)), ("ss_t_esp", txt("abc"))]);
+    esperado.sapata_superior = None;
+    assert_eq!(
+        armar_peca::pedido_muro(&mapa_de_pares(&pares)),
+        Ok(esperado)
+    );
+}
+
+/// Padrões das três tabelas (id = padrão; escolha pelo índice, bitola pelo índice da lista) e o texto das opções.
+#[test]
+fn v9_tabelas_e_opcoes_das_tres_janelas() {
+    use crate::armar_peca::Controle;
+    let tabela = |tipo: TipoArmacao| {
+        armar_peca::campos_do(tipo)
+            .into_iter()
+            .map(|c| match c.controle {
+                Controle::Texto { padrao } => format!("{}={padrao}", c.id),
+                Controle::Escolha { opcoes, padrao } => {
+                    let textos = opcoes_texto(opcoes);
+                    format!(
+                        "{}={}",
+                        c.id,
+                        textos.get(padrao).cloned().unwrap_or_default()
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    assert_eq!(
+        tabela(TipoArmacao::Laje),
+        "aco=CA-50; cobrimento=3; angulo=0; inf=Sim; inf_bitola1=Ø10 mm; inf_esp1=15; inf_bitola2=Ø10 mm; inf_esp2=15; sup=Sim; sup_bitola1=Ø10 mm; sup_esp1=15; sup_bitola2=Ø10 mm; sup_esp2=15; dobra=Retas; traspasse=60"
+    );
+    assert_eq!(
+        tabela(TipoArmacao::Sapata),
+        "aco=CA-50; cobrimento=5; m_bitola1=Ø12,5 mm; m_esp1=15; m_bitola2=Ø12,5 mm; m_esp2=15; m_dobra=Retas; arranque=Não; p_largura=30; p_profundidade=30; p_cobrimento=3; p_bitola=Ø12,5 mm; p_n=2; p_inter=0; p_estribo_aco=CA-50; p_estribo_bitola=Ø6,3 mm; p_estribos=2; pe=30; espera=60"
+    );
+    assert_eq!(
+        tabela(TipoArmacao::Muro),
+        "aco=CA-50; cobrimento=4; esq=Sim; esq_v_bitola=Ø12,5 mm; esq_v_esp=15; esq_h_bitola=Ø10 mm; esq_h_esp=20; dir=Sim; dir_v_bitola=Ø12,5 mm; dir_v_esp=15; dir_h_bitola=Ø10 mm; dir_h_esp=20; pe=30; ss=Sim; ss_t_bitola=Ø12,5 mm; ss_t_esp=15; ss_l_bitola=Ø10 mm; ss_l_esp=20; si=Sim; si_t_bitola=Ø12,5 mm; si_t_esp=15; si_l_bitola=Ø10 mm; si_l_esp=20; traspasse=60"
+    );
+}
+
+/// Textos dos erros da biblioteca que se alcançam pela janela, nada gravado, e a concordância do muro.
+#[test]
+fn v10_textos_dos_erros_e_concordancia_do_muro() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut fina = laje_l1("L1");
+    if let ElementoBim::LajeMacica { espessura, .. } = &mut fina {
+        *espessura = 0.08;
+    }
+    let l1 = criar_elemento(&mut host, fina).expect("laje");
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let m1 =
+        criar_elemento(&mut host, muro_m1("M1", [0.0, 9.0, 0.0], [6.0, 9.0, 0.0])).expect("muro");
+    let sim = ("arranque", opcao(1));
+    let casos: Vec<Caso> = vec![
+        (
+            l1,
+            "TRS_ARMAR: a espessura da peça não comporta as camadas de barras com esse cobrimento: diminua bitolas ou cobrimento, ou arme uma face só",
+            vec![],
+        ),
+        (
+            s1,
+            "TRS_ARMAR: o pilar não cabe no topo da sapata",
+            vec![sim.clone(), ("p_largura", txt("100"))],
+        ),
+        (
+            s1,
+            "TRS_ARMAR: o pé do arranque ou da vertical sai da sapata: diminua o pé (pilar na borda da sapata não tem arranque padrão)",
+            vec![sim, ("pe", txt("90"))],
+        ),
+        (
+            s1,
+            "TRS_ARMAR: armadura de área: a espessura não comporta as duas camadas de barras",
+            vec![("cobrimento", txt("30"))],
+        ),
+    ];
+    for (handle, esperado, pares) in casos {
+        armar(&mut host, handle, &pares);
+        assert_eq!(host.erros.last().map(String::as_str), Some(esperado));
+        assert!(linhas_de_armacao(&host).is_empty());
+    }
+    armar(&mut host, m1, &[]);
+    armar(&mut host, m1, &[]);
+    let muros: Vec<&String> = host
+        .infos
+        .iter()
+        .filter(|m| m.starts_with("TRS_ARMAR: "))
+        .collect();
+    assert!(
+        muros[0].starts_with("TRS_ARMAR: muro M1 armado: 8 conjunto(s), 218 barra(s), "),
+        "{muros:?}"
+    );
+    assert!(muros[1].starts_with("TRS_ARMAR: muro M1 rearmado: "));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Revisão da Parte 6C2 (Opus), rodada 3: os achados I1, I2, m2 e m3. FALHAM antes da correção; passam com ela.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// I1: a sapata nova sem pilar não herda o arranque nem a seção do pilar da última sapata; os outros campos lembrados, sim.
+#[test]
+fn w1_sapata_nova_sem_pilar_nao_herda_o_arranque_da_ultima() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.20, 0.30), 0.0),
+    )
+    .expect("P1");
+    armar(&mut host, s1, &[("cobrimento", txt("7"))]);
+    let mut outra = sapata_s1("S2");
+    if let ElementoBim::SapataIsolada { centro_base, .. } = &mut outra {
+        centro_base[0] = 10.0;
+    }
+    let s2 = criar_elemento(&mut host, outra).expect("S2");
+    let campos = janela_de(&mut host, s2);
+    assert!(escolhido(&campos, "arranque", 0), "arranque sem pilar");
+    // O topo de S2 (0,60 × 0,60 m), não o pilar de S1 (20 × 30).
+    assert_eq!(campos.get("p_largura"), Some(&txt("60")));
+    assert_eq!(campos.get("p_profundidade"), Some(&txt("60")));
+    // Os outros campos lembrados de S1 continuam valendo.
+    assert_eq!(campos.get("cobrimento"), Some(&txt("7")));
+}
+
+/// I2: rearmar a sapata com arranque depois que o pilar saiu avisa (o arranque vai para o centro, sem giro), depois da
+/// mensagem final.
+#[test]
+fn w2_rearmar_sem_o_pilar_avisa() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.10, 0.05, 0.80], (0.20, 0.30), 0.5),
+    )
+    .expect("P1");
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    host.remove_entity(p1);
+    host.infos.clear();
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let linhas: Vec<&str> = host.infos.iter().map(String::as_str).collect();
+    assert_eq!(linhas.len(), 2, "{linhas:?}");
+    assert!(
+        linhas[0].starts_with("TRS_ARMAR: sapata S1 rearmada: "),
+        "{linhas:?}"
+    );
+    assert_eq!(
+        linhas[1],
+        "TRS_ARMAR: não há pilar sobre a sapata S1; o arranque ficou no centro dela, sem giro"
+    );
+}
+
+/// I2: rearmar com outra seção de pilar em cima avisa (a janela mostra a seção gravada, e o aviso diz as duas).
+#[test]
+fn w3_rearmar_com_o_pilar_de_outra_secao_avisa() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.40), 0.0),
+    )
+    .expect("P1");
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    host.remove_entity(p1);
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.50, 0.50), 0.0),
+    )
+    .expect("P1 maior");
+    host.infos.clear();
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        host.infos.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: a seção do arranque (30 × 40 cm) não é a do pilar P1 (50 × 50 cm); confira"
+        )
+    );
+}
+
+/// m2: pilar do tamanho do topo, com o centro a 1 ulp em x e a 0,05 mm em y, em UTM: cabe (sem recusa de «não cabe no
+/// topo») e o arranque sai centrado, sem aviso de seção.
+#[test]
+fn w4_pilar_do_tamanho_do_topo_em_utm_cabe() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let (x, y) = (456_789.123, 7_654_321.987);
+    let mut e = sapata_s1("S1");
+    let mut topo = (0.0, 0.0);
+    if let ElementoBim::SapataIsolada {
+        centro_base,
+        topo_x,
+        topo_y,
+        ..
+    } = &mut e
+    {
+        (centro_base[0], centro_base[1]) = (x, y);
+        topo = (*topo_x, *topo_y);
+    }
+    let s1 = criar_elemento(&mut host, e).expect("S1");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata(
+            "P1",
+            [f64::from_bits(x.to_bits() + 1), y + 0.00005, 0.80],
+            topo,
+            0.0,
+        ),
+    )
+    .expect("P1");
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        host.infos
+            .last()
+            .is_some_and(|m| m.starts_with("TRS_ARMAR: sapata S1 armada: ")),
+        "{:?}",
+        host.infos
+    );
+}
+
+/// m2: a medida do pilar que passa do topo por menos de 0,01 cm vale a do topo (60,005 cm para um topo de 60 cm cabe);
+/// passando por mais, recusa (60,02 cm).
+#[test]
+fn w4b_medida_do_pilar_que_passa_do_topo_por_pouco() {
+    let _t = trava();
+    for (digitada, aceita) in [("60,005", true), ("60,02", false)] {
+        let mut host = FakeHost::default();
+        let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+        criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.60, 0.60), 0.0),
+        )
+        .expect("P1");
+        armar(
+            &mut host,
+            s1,
+            &[("arranque", opcao(1)), ("p_largura", txt(digitada))],
+        );
+        assert_eq!(
+            host.erros.is_empty(),
+            aceita,
+            "{digitada}: {:?}",
+            host.erros
+        );
+    }
+}
+
+/// m3: a peça recriada com o mesmo id e outro tipo não herda os campos da armação antiga, e a janela abre como nova.
+#[test]
+fn w5_peca_recriada_com_outro_tipo_nao_herda_campos() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "X1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[("cobrimento", txt("2"))]);
+    host.remove_entity(v);
+    let s = criar_elemento(&mut host, sapata_s1("X1")).expect("sapata com o id da viga");
+    let campos = janela_de(&mut host, s);
+    assert_eq!(campos.get("cobrimento"), Some(&txt("5")));
+    // Ao gravar, a linha antiga (de viga) sai e fica uma só, da sapata.
+    armar(&mut host, s, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let lido = armar_dwg::ler(&host).expect("lido");
+    assert_eq!(lido.legiveis.len(), 1, "{:?}", linhas_de_armacao(&host));
+    assert_eq!(lido.legiveis[0].tipo, TipoArmacao::Sapata);
+    assert!(lido.ilegiveis.is_empty());
+}
+
+/// m4: muro com a base mais larga que a sapata recusa com a mensagem própria, antes da biblioteca; nada gravado.
+#[test]
+fn m4_muro_com_base_mais_larga_que_a_sapata_recusa() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut e = muro_m1("M1", [0.0, 9.0, 0.0], [6.0, 9.0, 0.0]);
+    if let ElementoBim::MuroArrimo {
+        espessura_base,
+        largura_sapata,
+        ..
+    } = &mut e
+    {
+        *espessura_base = 0.50;
+        *largura_sapata = 0.40;
+    }
+    let m1 = criar_elemento(&mut host, e).expect("muro");
+    armar(&mut host, m1, &[]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some("TRS_ARMAR: a base da parede é mais larga que a sapata do muro")
+    );
+    assert!(linhas_de_armacao(&host).is_empty());
+    assert_eq!(total_de_barras_no_desenho(&host), 0);
+}
+
+/// m4: laje de 10 cm com a dobra ligada: a falha da dobra ganha a dica das pontas retas ou bitola menor; com as pontas
+/// retas, a mesma laje não ganha a dica, e nada é gravado.
+#[test]
+fn m4_laje_fina_com_dobra_ganha_a_dica() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut fina = laje_l1("L1");
+    if let ElementoBim::LajeMacica { espessura, .. } = &mut fina {
+        *espessura = 0.10;
+    }
+    let l1 = criar_elemento(&mut host, fina).expect("laje");
+    armar(&mut host, l1, &[("dobra", opcao(1))]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: armadura de área: formato: trecho 0 do eixo negativo: a cota não comporta as dobras; com a laje fina, use pontas retas ou bitola menor"
+        )
+    );
+    assert!(linhas_de_armacao(&host).is_empty());
+    host.erros.clear();
+    armar(&mut host, l1, &[("dobra", opcao(0))]);
+    let retas = host.erros.last().cloned().unwrap_or_default();
+    assert!(!retas.contains("com a laje fina"), "{retas}");
+}
+
+/// m4: sapata com arranque cujas barras não cabem: a mensagem manda conferir a seção do pilar e o resto.
+#[test]
+fn m4_sapata_com_arranque_que_nao_cabe_diz_o_que_conferir() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.12, 0.12), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, s1, &[("arranque", opcao(1))]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some(
+            "TRS_ARMAR: as barras não cabem: confira a seção do pilar, o cobrimento, as bitolas, o pé, a espera e a altura da sapata"
+        )
+    );
+    assert!(linhas_de_armacao(&host).is_empty());
 }

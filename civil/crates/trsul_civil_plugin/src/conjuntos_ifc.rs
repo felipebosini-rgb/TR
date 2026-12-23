@@ -19,10 +19,11 @@ use crate::malha_dwg;
 
 /// Nome da peça de cada conjunto modelado do desenho (id do conjunto → nome), só dos não vazios. Lê os dados da
 /// janela das barras (`ARMADURA_CONJUNTOS_JANELA`), os das malhas (`ARMADURA_MALHAS`) e os das armações de peça
-/// (`ARMADURA_PECAS`): o nome de uma malha ou de uma armação de peça vale para todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível
-/// nos dois registros não é erro (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem
-/// peça); quem conta essas linhas é [`linhas_ilegiveis`]. Cabeçalho ilegível de um dos dois registros vale como registro
-/// sem nome nenhum (m3): não para a exportação, e o outro registro é lido normalmente.
+/// (`ARMADURA_PECAS`): o nome de uma malha ou de uma armação de peça vale para todos os conjuntos da faixa dela. Sem os
+/// campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível em qualquer dos três registros não é erro
+/// (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem peça); quem conta essas linhas é
+/// [`linhas_ilegiveis`]. Cabeçalho ilegível de um dos três registros vale como registro sem nome nenhum (m3): não para a
+/// exportação, e os outros registros são lidos normalmente.
 pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>, String> {
     let dados = conjunto_janela::ler_tolerante(host).map_or_else(|_| Vec::new(), |(d, _)| d);
     let malhas = malha_dwg::ler(host).unwrap_or_default();

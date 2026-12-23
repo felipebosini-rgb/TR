@@ -6,8 +6,8 @@
 //! Formato da linha: `A|id|origem|tipo|campos|primeiro-ultimo`.
 //! - `id`: número da armação no desenho (maior id + 1, contando as linhas ilegíveis cujo id se lê).
 //! - `origem`: `B:<id da peça BIM>` ou `I:<texto>`. Divide no PRIMEIRO `:` (o id pode ter `:`).
-//! - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Nesta parte só pilar e viga são armados pelo
-//!   comando; os outros são lidos e regravados.
+//! - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Pilar, viga, laje, sapata e muro são armados pelo
+//!   comando; a parede é só lida e regravada.
 //! - `campos`: os da janela, no formato de [`crate::conjunto_janela`] (separados por `;`); vazio = nenhum.
 //! - `primeiro-ultimo`: faixa dos ids dos conjuntos da armação.
 //!
@@ -28,20 +28,20 @@ const VERSAO_ESQUEMA: i16 = 1;
 /// Limite, em unidades UTF-16, de uma linha que vai ao XRecord: acima disso o desenho corta o texto sem avisar.
 const LIMITE_LINHA_UTF16: usize = 60_000;
 
-/// Tipo da peça armada. Só `Pilar` e `Viga` são armados nesta parte; os outros são lidos e regravados.
+/// Tipo da peça armada. Pilar, viga, laje, sapata e muro são armados (Partes 6C1 e 6C2); a parede é lida e regravada.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TipoArmacao {
     /// Pilar retangular.
     Pilar,
     /// Viga retangular.
     Viga,
-    /// Laje maciça (parte 6C2).
+    /// Laje maciça.
     Laje,
-    /// Sapata isolada (parte 6C2).
+    /// Sapata isolada.
     Sapata,
-    /// Muro de arrimo (parte 6C2).
+    /// Muro de arrimo.
     Muro,
-    /// Parede (só lida e regravada).
+    /// Parede (só lida e regravada; a parede do muro é armada pelo muro).
     Parede,
 }
 
