@@ -114,7 +114,9 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   posição deixa de ser «já lançada») passa pela mescla como arquivo completo: as posições do Revit que não estão no
   arquivo saem da lista, com o aviso de posições retiradas, e a posição do conjunto entra de novo, com o aviso «confira se
   o aço não entrou em dobro». Reeditar uma malha (que recria os conjuntos) também pode mudar 1 cm no comprimento do N; nesse
-  caso o arquivo exportado antes entra com o mesmo aviso de conferir o aço em dobro. Desfaça e reimporte um arquivo exportado com «Todas».
+  caso o arquivo exportado antes entra com o mesmo aviso de conferir o aço em dobro. O aviso só sai quando a barra continua
+  a mesma (aço, bitola e comprimento a até 1 cm): se a mudança foi de bitola, de aço ou de 2 cm ou mais no comprimento, a
+  posição entra sem aviso; confira o quadro. Desfaça e reimporte um arquivo exportado com «Todas».
 - Limite da regra: dois desenhos diferentes com o mesmo detalhe nas mesmas coordenadas (por exemplo, os dois desenhados
   na origem) têm N, barra, quantidade e caixa iguais. Importar no segundo o arquivo do primeiro pula a posição, com «Nada
   novo a importar» e o N: o aço do outro desenho não entra na lista.
