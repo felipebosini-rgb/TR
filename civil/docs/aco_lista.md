@@ -315,6 +315,117 @@ inclinado do arco conta até o teto, que cresce com a largura da peça. Em faixa
 erro). A barra só se afasta da borda; o cobrimento é mantido. O plugin recusa polilinha com arco, então
 só acontece com arco já explodido em muitos trechos.
 
+## Módulo `concreto` (contorno do concreto no corte)
+
+Espelha, função por função, o protótipo do diretor, versão 2 (`armadura-corte/concreto/prototipo/corte_concreto.py`,
+fora do repositório). Recebe peças dadas por faces planas e devolve, para cada peça cortada pelo plano, as
+polilinhas do contorno em `(u, v)`, em metros, e as pontas soltas. Só biblioteca: nada de CAD (o leitor do IFC
+que alimenta o corte é a seção seguinte). O
+arquivo dourado `tests/dados/concreto_dourado.txt` é cópia sem edição do protótipo v2 (428 cenas, tolerância de
+4,5e-7 m por coordenada). O teste `tests/concreto_giros.rs` gira a estrutura em planta, 900 vezes de 0,1°.
+
+Regras (comparam casas de uma grade de 1 µm; `q(x) = round_ties_even(x / 1 µm)`):
+
+- **C1 (plano).** Origem `O`, eixos `u` e `v`, vista `w = v × u`; `d = (p − O)·w`. Um vértice é NEGATIVO
+  se `q(d) <= 0`, senão positivo. Face no plano não é cortada; peça que só encosta no plano pela frente
+  (`d >= 0`) é cortada na face que encosta.
+- **C2 (seção de um sólido).** Para cada face, cada aresta que troca de lado dá um cruzamento calculado
+  SEMPRE do vértice negativo para o positivo, com `t = d[a] / (d[a] − d[b])` limitado a `[0, 1]` (0 se o
+  denominador for nulo). O ponto é projetado em `u` e `v` e encaixado na grade. Os cruzamentos da face
+  (todos os laços juntos) são ordenados por `(u, v)` se a extensão em `u` for maior ou igual à em `v`,
+  senão por `(v, u)`, e ligados aos pares. Número ímpar de cruzamentos: o último é descartado. Não há filtro
+  de tamanho de laço, como no protótipo (laço de 2 pontos gera cruzamentos repetidos). Sólido com
+  coordenada não finita é ignorado inteiro, sem pânico.
+- **C3 (contorno da peça).** Nós comuns: as pontas de todos os segmentos da peça e o cruzamento próprio de
+  cada par de segmentos. Solda: percorrendo os nós em ordem crescente, um nó a até 3 µm (distância
+  euclidiana, `<=`) de um nó já aceito passa a valer o primeiro nó aceito que está nessa distância (o
+  menor); senão vira nó aceito. Cada segmento, com as pontas trocadas pelos nós aceitos (se ficarem
+  iguais, o segmento não aparece no resultado), é cortado por todo nó aceito que não é ponta dele, está a
+  até 4 µm da reta dele (`<=`) e tem `0 < t < 1`. Um pedaço é borda se os dois lados dele, a 10 µm do
+  meio, diferem em «dentro». «Dentro» = está em algum sólido DA PEÇA e em nenhuma abertura DA PEÇA. Assim,
+  sólidos encostados não ganham linha no meio. Peça sem seção de sólido não aparece no resultado, mesmo
+  com abertura cortada.
+- **C4 (janela).** Liang-Barsky no retângulo `(u0, u1, v0, v1)` da janela, sem encaixe nos limites (podem
+  ser infinitos). Segmento paralelo a um limite e fora dele não aparece no resultado; `t0 >= t1` também
+  não. Sem janela, nada muda.
+- **C5 (polilinhas).** Vizinhos num mapa ordenado; emenda-se em nó de grau 2, andando sempre pelo primeiro
+  vizinho de aresta não usada. Vértice colinear em sequência: cada vértice é testado contra o último que
+  ficou e o próximo da lista (no laço fechado, o próximo do último é o primeiro). Se está a até 4 µm da reta
+  (`<=`) e entre os dois, ele é ignorado. Aberta: as duas pontas ficam. Laço fechado com menos de 3 vértices
+  não aparece no resultado. Fechada = mais de 3 pontos e primeiro igual ao último; começa no menor vértice,
+  e o 2º é o menor dos dois vizinhos dele. Aberta começa pela ponta menor. No fim, ordena por
+  `(pontos, fechada)`.
+- **Pontas soltas.** Para a seção de cada sólido e de cada abertura da peça, contam-se os pontos da grade em
+  que chega um número ímpar de segmentos; o valor da peça é a soma. É INDÍCIO de sólido aberto, não prova:
+  dá 0 quando as faces vizinhas dividem a aresta com as mesmas duas pontas (com coordenadas iguais); uma face
+  com vértice no meio da aresta da vizinha pode dar falso positivo (385 de 2.000 cortes em coordenadas de
+  1 µm, sem estragar o contorno). Sólido fechado costuma dar 0; caixa sem uma face dá 2.
+- **Detalhe mínimo da regra.** Até 3 µm os nós se juntam. Faces paralelas da MESMA peça a menos de 11 µm uma
+  da outra (vão ou película de 4 a 10 µm) podem fazer sumir uma face inteira, sem aviso. É limitação conhecida
+  (I1 da 2ª revisão, não corrigida nesta etapa); não ocorre no IFC do Revit medido.
+
+Resultado (`cortar_concreto(pecas, plano)`): uma entrada por peça que tem seção de sólido e pelo menos uma
+polilinha, na ordem de `pecas`, com `peca` (índice), `polilinhas` e `pontas_soltas`. Peça que não atende não
+aparece no resultado. O corte é sempre por peça, sem união de peças vizinhas.
+
+Constantes (no topo de `concreto.rs`): `QUANTUM = tol::QUANTUM_ORDEM_CORTE` (1 µm). As quatro em casas da
+grade ficam em `civil_base::tol` (com os mesmos valores): `SOLDA_CONCRETO_EM_QUANTA = 3.0` (solda de nós, 3 µm);
+`TOL_PONTO_CONCRETO_EM_QUANTA = 4.0` (ponto em cima de segmento, 4 µm); `EPS_LADO_CONCRETO_EM_QUANTA = 10.0`
+(amostra de cada lado, 10 µm); `DIST_COLINEAR_CONCRETO_EM_QUANTA = 4.0` (colinear, 4 µm). `FOLGA_BUSCA = 5`
+(folga, em casas, só da busca por faixa de `u`; não é tolerância) fica em `concreto.rs`.
+
+## Leitor do concreto do IFC (`ifc::concreto`, Parte C1b)
+
+Espelha, função por função, o protótipo do diretor (`armadura-corte/concreto/prototipo/concreto_ifc.py`, fora do
+repositório). O protótipo usa o IfcOpenShell só para ler o STEP; a geometria é feita no Rust, como nas barras.
+`ler_ifc_concreto(conteudo)` devolve `LeituraConcreto { pecas, avisos }`; as peças são a entrada de
+`cortar_concreto`. Reusa do `ifc.rs`, sem mudar nada nele, o analisador STEP, as contas de eixo, a unidade e a
+georreferência.
+
+- **O que lê.** Peças de concreto dos 26 tipos abaixo, em ordem crescente de id. Só a representação `Body`.
+  Aberturas: as de `IFCRELVOIDSELEMENT` cuja peça está nessa lista, em ordem de id. A abertura do todo (elemento
+  decomposto por `IFCRELAGGREGATES`) vale também para as partes, subindo por todos os níveis: é o caso da janela
+  ligada à parede de uma parede em camadas. Vale também quando o todo não é de um dos 26 tipos (por exemplo
+  `IFCCURTAINWALL`); e, se uma parte aparece em duas relações de decomposição (fora da norma), vale a de maior id.
+  - IFC2X3 e IFC4 (15): `IFCWALL`, `IFCWALLSTANDARDCASE`, `IFCCOLUMN`, `IFCBEAM`, `IFCSLAB`, `IFCFOOTING`,
+    `IFCPILE`, `IFCSTAIR`, `IFCSTAIRFLIGHT`, `IFCRAMP`, `IFCRAMPFLIGHT`, `IFCROOF`, `IFCPLATE`, `IFCMEMBER`,
+    `IFCBUILDINGELEMENTPROXY`.
+  - IFC4 (7): `IFCBEAMSTANDARDCASE`, `IFCCOLUMNSTANDARDCASE`, `IFCMEMBERSTANDARDCASE`,
+    `IFCPLATESTANDARDCASE`, `IFCSLABSTANDARDCASE`, `IFCSLABELEMENTEDCASE`, `IFCWALLELEMENTEDCASE`.
+  - IFC4X3 e partes de elemento (4): `IFCBUILDINGELEMENTPART`, `IFCBUILTELEMENT`, `IFCCAISSONFOUNDATION`,
+    `IFCDEEPFOUNDATION`.
+- **Itens.** `IFCEXTRUDEDAREASOLID`; `IFCFACETEDBREP` (laços da face: primeiro os `IFCFACEOUTERBOUND`, depois os
+  `IFCFACEBOUND`, cada grupo na ordem do arquivo); `IFCMAPPEDITEM` com `IFCCARTESIANTRANSFORMATIONOPERATOR3D`
+  (até 8 níveis de mapeado, o de topo contando, dentro de mapeado).
+- **Operador (regra da norma, `IfcBaseAxis`).** `Z` = Axis3 normalizado (padrão `(0,0,1)`); `X` = Axis1 (padrão
+  `(1,0,0)`, ou `(0,1,0)` se `Z` é paralelo a X) sem a componente em `Z`, normalizado; `Y0 = Z × X`; `Y = −Y0` se
+  Axis2 (padrão `(0,1,0)`) · `Y0 < −tol::ANGULO`, senão `Y = Y0`. Escala `s` (padrão 1) multiplica `X`, `Y` e `Z`;
+  origem = LocalOrigin. Sem Axis2, o Y fica do lado do Y do mundo, mesmo que espelhe; por isso um operador sem
+  Axis2 pode espelhar a peça, como na norma.
+- **Perfis.** `IFCRECTANGLEPROFILEDEF`; `IFCARBITRARYCLOSEDPROFILEDEF` e `IFCARBITRARYPROFILEDEFWITHVOIDS` só com
+  `IFCPOLYLINE` (último ponto igual ao primeiro, até 1e-9 em cada coordenada da unidade do arquivo, sai);
+  `IFCCIRCLEPROFILEDEF` como polígono de 64 lados, o 1º ponto em `(r, 0)`.
+- **Avisos (texto exato).** `#id TIPO: geometria não lida (motivo)`: a peça não entra.
+  `#id TIPO: abertura #id não lida (motivo)`: a peça entra sem essa abertura. `motivo` é o nome do tipo STEP
+  não lido (ex.: `IFCBOOLEANCLIPPINGRESULT`, `IFCCOMPOSITECURVE`) ou uma frase curta (`colocação ilegível`,
+  `entidade ilegível`, `coordenada não finita`, `item mapeado em ciclo ou fundo demais`). Peça sem sólido não
+  entra e não avisa; peça sem `Body` ou com representação `$` também não. Unidade ou georreferência que não se lê:
+  `Ok` com zero peças e um único aviso `concreto não lido: <motivo>`. Só arquivo sem entidades é erro
+  (`IfcSemEntidades`).
+- **Unidades.** Comprimento: `IFCSIUNIT` sem prefixo (metro), `CENTI` ou `MILLI`; outro prefixo ou unidade
+  convertida de comprimento dá `concreto não lido`. Ângulo: radiano ou grau. A georreferência (IFC4
+  `IFCMAPCONVERSION`, ou `ePSet_MapConversion` do site no IFC2X3) é aplicada depois da escala, como nas barras.
+- **Não lê.** Curvas no perfil que não sejam polilinha (`IFCCOMPOSITECURVE`, `IFCTRIMMEDCURVE`, ...); booleanas
+  (`IFCBOOLEANCLIPPINGRESULT`, `IFCBOOLEANRESULT`); superfícies; meio-espaço (`IFCHALFSPACESOLID`); itens fora da
+  lista acima. Não filtra por material.
+- **Limitações conhecidas.** Sólido sem volume (profundidade 0, raio 0, perfil com menos de 3 pontos) entra sem
+  aviso e não aparece no corte. Linha STEP ilegível some sem aviso, como nas barras.
+- **Testes.** Unitários em `src/ifc/concreto.rs`; integração em `tests/concreto_ifc.rs` (dourado do sintético,
+  cortes do sintético, e o IFC real só com `TR_GABARITO_SFQ_IFC`, que nunca é copiado para o repositório).
+
+A tolerância de ponto repetido do perfil (`civil_base::tol::PONTO_REPETIDO_PERFIL_IFC`, 1e-9 na unidade do
+arquivo IFC, e não em metros) fica em `civil_base::tol`, com as demais tolerâncias do concreto.
+
 ## Troca em grupo (`RegistroConjuntos::trocar_grupo`)
 
 `trocar_grupo(lista, antigos, novos)` tira os conjuntos `antigos` e insere todos os `novos` de uma

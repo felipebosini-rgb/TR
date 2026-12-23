@@ -6,10 +6,13 @@
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
 //! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
+//! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a); o leitor do
+//! concreto do IFC (`ifc::concreto`, Parte C1b) entrega as peças que esse corte recebe.
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
 pub mod chamadas;
+pub mod concreto;
 pub mod conjunto;
 pub mod corte;
 pub mod encosto;
@@ -27,6 +30,7 @@ pub use chamadas::{
     TipoDobra, agrupar_chamadas, formatar_etiqueta_detalhe, formatar_texto_chamada,
     gerar_detalhe_dobrado,
 };
+pub use ifc::concreto::{LeituraConcreto, ler_ifc_concreto};
 pub use ifc::ler_ifc_armaduras;
 
 /// Perda padrão de aço (10% = 0,10).

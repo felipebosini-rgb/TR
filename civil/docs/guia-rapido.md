@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 45 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -65,9 +65,16 @@ Os 45 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Regras de leitura: o tipo Vertical olha para a ESQUERDA de A→B; o tipo Planta olha para baixo. Ponto cortado
   é a barra que cruza o plano a 30° ou mais. Cada fileira de pontos vira uma chamada.
 - Texto de chamada movido à mão é preservado quando o corte é refeito.
+- O corte também desenha o contorno do concreto (camada `ARM_CORTE_CONCRETO`, uma ou mais linhas por peça, sem
+  hachura). Para escondê-lo, congele ou desligue essa camada. Peça aberta no plano sai com aviso.
+- Sem a lista de armaduras, mas com concreto no desenho, o corte sai só com o contorno do concreto.
+- Mover o corte com a camada do concreto desligada ou congelada não atrapalha o refazer: as barras mandam. Com a
+  camada travada, o refazer recusa e não muda nada.
 - Gancho para o fluxo do Revit (nomes do Revit a confirmar): «No Revit: vista de Corte + Identificar por
   categoria + Anotação de vários vergalhões. No TRSul: TRS_ARMADURA3D para ver as barras, TRS_ARMADURACORTE
   para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
+- No Revit era a vista de corte com o concreto; no TRSul o corte de armaduras desenha o contorno do concreto lido
+  do IFC (e das peças BIM do TRSul).
 
 ## Barra de armadura (`TRS_BARRA`)
 

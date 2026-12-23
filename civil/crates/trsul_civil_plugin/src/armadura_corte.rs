@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 use aco_lista::ListaDeFerros;
+use aco_lista::concreto::{ContornoConcreto, PecaConcreto, cortar_concreto};
 use aco_lista::corte::{
     ChamadaCorte, ConjuntoNoCorte, EstiloChamada, PlanoDeCorte, conjuntos_da_lista, cortar,
     gerar_chamadas, posicionar_chamadas,
@@ -64,6 +65,9 @@ pub(crate) struct DesenhoCorte {
     /// valor subtraído de cada ponto antes de somar `insercao`. Serve à Parte 2B-2 para converter
     /// do desenho de volta para `(u, v)` sem refazer a caixa.
     pub origem_caixa: [f64; 2],
+    /// Contorno do concreto cortado: uma entrada por polilinha, `(fechada, pontos)` já no desenho, na
+    /// ordem dos contornos e das polilinhas de cada contorno. Vazio sem concreto.
+    pub concreto: Vec<(bool, Vec<[f64; 2]>)>,
 }
 
 /// Uma chamada já no desenho.
@@ -198,6 +202,22 @@ pub(crate) fn desenhar_corte(
     escala: f64,
     nome: &str,
 ) -> DesenhoCorte {
+    desenhar_corte_com_concreto(elementos, chamadas, &[], insercao, escala, nome)
+}
+
+/// Como `desenhar_corte`, mais o contorno do concreto (`contornos`, de `cortar_concreto`), que sai no
+/// desenho com a mesma conta de translação das barras. A caixa sai só das barras e das chamadas: o
+/// concreto não entra nela, para que um corte antigo que ganha concreto não mude as barras de lugar.
+/// Única exceção: sem nenhuma barra nem chamada, a caixa é a do concreto (mínimo de u e de v dos seus
+/// pontos).
+pub(crate) fn desenhar_corte_com_concreto(
+    elementos: &[ConjuntoNoCorte],
+    chamadas: &[ChamadaCorte],
+    contornos: &[ContornoConcreto],
+    insercao: [f64; 2],
+    escala: f64,
+    nome: &str,
+) -> DesenhoCorte {
     let h = ALTURA_TEXTO_POR_ESCALA * escala;
     let raio_minimo = RAIO_MINIMO_POR_ESCALA * escala;
 
@@ -215,7 +235,13 @@ pub(crate) fn desenhar_corte(
     for ch in chamadas {
         caixa.inclui(ch.insercao);
     }
-    let [umin, vmin] = caixa.0.unwrap_or([0.0, 0.0]);
+    let mut caixa_concreto = Caixa::default();
+    for pl in contornos.iter().flat_map(|c| &c.polilinhas) {
+        for p in &pl.pontos {
+            caixa_concreto.inclui(*p);
+        }
+    }
+    let [umin, vmin] = caixa.0.or(caixa_concreto.0).unwrap_or([0.0, 0.0]);
     let [x0, y0] = insercao;
     let mover = |[u, v]: [f64; 2]| [x0 + (u - umin), y0 + (v - vmin)];
     let raio = |diametro_m: f64| (diametro_m / 2.0).max(raio_minimo);
@@ -231,6 +257,12 @@ pub(crate) fn desenhar_corte(
             linhas.push(linha.pontos.iter().map(|p| mover(*p)).collect());
         }
     }
+
+    let concreto = contornos
+        .iter()
+        .flat_map(|c| &c.polilinhas)
+        .map(|pl| (pl.fechada, pl.pontos.iter().map(|p| mover(*p)).collect()))
+        .collect();
 
     let chamadas_desenho = chamadas
         .iter()
@@ -252,15 +284,18 @@ pub(crate) fn desenhar_corte(
         titulo: ([x0, y0 - DESLOCAMENTO_TITULO * h], format!("CORTE {nome}")),
         altura_titulo: FATOR_TITULO * h,
         origem_caixa: [umin, vmin],
+        concreto,
     }
 }
 
-/// Camada do corte para cada tipo: `barras` (linhas), `pontos` (pontos e topos) e `chamadas`
-/// (textos, linhas de chamada, sequência e título). Tipo desconhecido vai para `ARM_CORTE_BARRAS`.
+/// Camada do corte para cada tipo: `barras` (linhas), `pontos` (pontos e topos), `chamadas`
+/// (textos, linhas de chamada, sequência e título) e `concreto` (contorno do concreto). Tipo
+/// desconhecido vai para `ARM_CORTE_BARRAS`.
 pub(crate) fn camada_corte(tipo: &str) -> &'static str {
     match tipo {
         "pontos" | "topos" => "ARM_CORTE_PONTOS",
         "chamadas" | "textos" | "titulo" => "ARM_CORTE_CHAMADAS",
+        "concreto" => "ARM_CORTE_CONCRETO",
         _ => "ARM_CORTE_BARRAS",
     }
 }
@@ -499,19 +534,36 @@ pub(crate) fn plano_de_corte(corte: &CorteGravado) -> Result<PlanoDeCorte, Strin
     }
 }
 
-/// Corte montado: o desenho, a largura do texto de cada chamada (por id) e se não sobrou barra.
+/// Corte montado: o desenho, a largura do texto de cada chamada (por id), se não sobrou barra, e o
+/// resumo do concreto (peças com contorno no corte e peças abertas).
 pub(crate) struct Montagem {
     pub desenho: DesenhoCorte,
     pub larguras: BTreeMap<String, f64>,
     /// Nenhum conjunto tem barra visível no corte.
     pub vazio: bool,
+    /// Peças de concreto com contorno no corte (contornos com pelo menos 1 polilinha).
+    pub pecas_cortadas: usize,
+    /// Nome de cada peça com `pontas_soltas > 0` (ou o id, se o nome é vazio).
+    pub pecas_abertas: Vec<String>,
 }
 
-/// Lista → conjuntos → corte → chamadas → desenho. Igual para desenhar e para refazer.
+/// Lista → conjuntos → corte → chamadas → desenho. Igual para desenhar e para refazer. Sem peças de
+/// concreto: é `montar_com_concreto` com `&[]`.
+#[cfg(test)]
 pub(crate) fn montar(corte: &CorteGravado, lista: &ListaDeFerros) -> Result<Montagem, String> {
+    montar_com_concreto(corte, lista, &[])
+}
+
+/// `montar` mais o contorno do concreto de `pecas` cortadas pelo plano do corte.
+pub(crate) fn montar_com_concreto(
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    pecas: &[PecaConcreto],
+) -> Result<Montagem, String> {
     let plano = plano_de_corte(corte)?;
     let conjuntos = conjuntos_da_lista(lista);
     let elementos = cortar(&conjuntos, &plano);
+    let contornos = cortar_concreto(pecas, &plano);
     let mut chamadas = gerar_chamadas(&elementos, corte.estilo);
     posicionar_chamadas(
         &mut chamadas,
@@ -523,17 +575,36 @@ pub(crate) fn montar(corte: &CorteGravado, lista: &ListaDeFerros) -> Result<Mont
         .iter()
         .map(|ch| (ch.id.clone(), ch.largura))
         .collect();
-    let desenho = desenhar_corte(
+    let desenho = desenhar_corte_com_concreto(
         &elementos,
         &chamadas,
+        &contornos,
         corte.insercao,
         corte.escala,
         &corte.nome,
     );
+    let pecas_cortadas = contornos
+        .iter()
+        .filter(|c| !c.polilinhas.is_empty())
+        .count();
+    let pecas_abertas = contornos
+        .iter()
+        .filter(|c| c.pontas_soltas > 0)
+        .filter_map(|c| pecas.get(c.peca))
+        .map(|p| {
+            if p.nome.is_empty() {
+                p.id.clone()
+            } else {
+                p.nome.clone()
+            }
+        })
+        .collect();
     Ok(Montagem {
         desenho,
         larguras,
         vazio: elementos.is_empty(),
+        pecas_cortadas,
+        pecas_abertas,
     })
 }
 
@@ -557,6 +628,17 @@ pub(crate) fn entidades_do_corte(
     larguras: &BTreeMap<String, f64>,
 ) -> Vec<EntityType> {
     let mut saida = Vec::new();
+    // O concreto vem primeiro: sem concreto, a saída é a de sempre.
+    let camada_concreto = camada_corte("concreto");
+    for (fechada, pontos) in &desenho.concreto {
+        let carimbo = pontos.first().map_or_else(
+            || carimbo_corte(nome),
+            |&origem| carimbo_concreto(nome, origem),
+        );
+        if let Some(e) = polilinha_com(camada_concreto, pontos, carimbo, *fechada) {
+            saida.push(e);
+        }
+    }
     let camada_pontos = camada_corte("pontos");
     for &(centro, raio) in &desenho.pontos {
         let hachura = EntityType::Hatch(Box::new(circulo_cheio(centro, raio)));
@@ -641,6 +723,16 @@ fn circulo_cheio([x, y]: [f64; 2], raio: f64) -> Hatch {
 
 /// Polilinha aberta pelos pontos; menos de dois pontos não vira nada.
 fn polilinha(camada: &str, pontos: &[[f64; 2]], carimbo: ExtendedDataRecord) -> Option<EntityType> {
+    polilinha_com(camada, pontos, carimbo, false)
+}
+
+/// Polilinha pelos pontos, fechada se `fechada`; menos de dois pontos não vira nada.
+fn polilinha_com(
+    camada: &str,
+    pontos: &[[f64; 2]],
+    carimbo: ExtendedDataRecord,
+    fechada: bool,
+) -> Option<EntityType> {
     if pontos.len() < 2 {
         return None;
     }
@@ -648,7 +740,7 @@ fn polilinha(camada: &str, pontos: &[[f64; 2]], carimbo: ExtendedDataRecord) -> 
     for &[x, y] in pontos {
         poli.add_point(Vector2::new(x, y));
     }
-    poli.is_closed = false;
+    poli.is_closed = fechada;
     Some(com_dados(EntityType::LwPolyline(poli), camada, carimbo))
 }
 
@@ -690,6 +782,21 @@ fn carimbo_geometria(nome: &str, orig: [f64; 2]) -> ExtendedDataRecord {
     r.add_value(XDataValue::String(format!("{x:.6}")));
     r.add_value(XDataValue::String(format!("{y:.6}")));
     r
+}
+
+/// Marca do contorno do concreto no carimbo de geometria (6º valor; os 5 primeiros são os das barras).
+const MARCA_CONCRETO: &str = "CONCRETO";
+
+/// XDATA do contorno do concreto: o de `carimbo_geometria` mais a marca `CONCRETO`.
+fn carimbo_concreto(nome: &str, orig: [f64; 2]) -> ExtendedDataRecord {
+    let mut r = carimbo_geometria(nome, orig);
+    r.add_value(XDataValue::String(MARCA_CONCRETO.into()));
+    r
+}
+
+/// `true` se o carimbo de geometria é o do contorno do concreto.
+pub(crate) fn e_carimbo_de_concreto(r: &ExtendedDataRecord) -> bool {
+    matches!(r.values.get(5), Some(XDataValue::String(m)) if m == MARCA_CONCRETO)
 }
 
 /// Posição atual de uma barra do corte: centro do 1º arco do 1º caminho (hachura), centro (círculo) ou
@@ -1787,5 +1894,295 @@ mod testes {
         let esperada = ponta_do_texto_movido(ancora, [0.5, 20.0], 0.0, 0.125);
         assert!(perto(linha.start.x, esperada[0]), "x {}", linha.start.x);
         assert!(perto(linha.start.y, esperada[1]));
+    }
+
+    /// Caixa de concreto de `lo` a `hi`, com 6 faces; `sem_face` tira uma face (0 a 5) para deixar a peça
+    /// aberta. A face 1 é a de cima (z máximo).
+    fn caixa(id: &str, lo: [f64; 3], hi: [f64; 3], sem_face: Option<usize>) -> PecaConcreto {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        let faces: [[[f64; 3]; 4]; 6] = [
+            [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+        ];
+        PecaConcreto {
+            id: id.into(),
+            tipo: "Pilar".into(),
+            nome: id.into(),
+            solidos: vec![
+                faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| Some(*i) != sem_face)
+                    .map(|(_, q)| vec![q.to_vec()])
+                    .collect(),
+            ],
+            aberturas: Vec::new(),
+        }
+    }
+
+    /// Peça padrão dos testes: caixa de (10; 20; 0) a (10,4; 20,6; 3), id e nome «P1».
+    fn p1() -> PecaConcreto {
+        caixa("P1", [10.0, 20.0, 0.0], [10.4, 20.6, 3.0], None)
+    }
+
+    /// Corte de planta z = 1,5 na janela A (9; 19), B (11; 21), inserção (100; 200), escala 50.
+    fn corte_planta_z15() -> CorteGravado {
+        CorteGravado {
+            nome: "K1".into(),
+            tipo: TipoCorte::Planta,
+            a: [9.0, 19.0, 1.5],
+            b: [11.0, 21.0, 1.5],
+            profundidade: 2.0,
+            z_planta: Some(1.5),
+            cota_min: None,
+            cota_max: None,
+            escala: 50.0,
+            estilo: EstiloChamada::Curta,
+            insercao: [100.0, 200.0],
+        }
+    }
+
+    /// Corte vertical A (9; 20,3) → B (11; 20,3), inserção (0; 0), escala 50, com as cotas dadas.
+    fn corte_vertical_y203(cotas: Option<[f64; 2]>) -> CorteGravado {
+        CorteGravado {
+            nome: "K2".into(),
+            tipo: TipoCorte::Vertical,
+            a: [9.0, 20.3, 0.0],
+            b: [11.0, 20.3, 0.0],
+            profundidade: 1.0,
+            z_planta: None,
+            cota_min: cotas.map(|c| c[0]),
+            cota_max: cotas.map(|c| c[1]),
+            escala: 50.0,
+            estilo: EstiloChamada::Curta,
+            insercao: [0.0, 0.0],
+        }
+    }
+
+    /// `true` se `conc` tem uma polilinha de 2 pontos entre `a` e `b` (em qualquer ordem).
+    fn tem_segmento(conc: &[(bool, Vec<[f64; 2]>)], a: [f64; 2], b: [f64; 2]) -> bool {
+        conc.iter().any(|(_, p)| {
+            p.len() == 2
+                && ((perto2(p[0], a) && perto2(p[1], b)) || (perto2(p[0], b) && perto2(p[1], a)))
+        })
+    }
+
+    #[test]
+    fn camada_do_concreto() {
+        assert_eq!(camada_corte("concreto"), "ARM_CORTE_CONCRETO");
+    }
+
+    #[test]
+    fn sem_concreto_igual_a_antes() {
+        let lista = lista_sintetica();
+        let corte = validar_campos(
+            &campos("A", true),
+            [10.5, 15.0, 0.0],
+            [10.5, 25.0, 0.0],
+            [0.0, 0.0],
+        )
+        .expect("válido");
+        let com = montar_com_concreto(&corte, &lista, &[]).expect("montagem");
+        let sem = montar(&corte, &lista).expect("montagem");
+        assert_eq!(com.desenho, sem.desenho);
+        assert!(com.desenho.concreto.is_empty());
+        assert_eq!(com.pecas_cortadas, 0);
+        assert!(com.pecas_abertas.is_empty());
+        assert_eq!(com.vazio, sem.vazio);
+        assert_eq!(com.larguras, sem.larguras);
+    }
+
+    #[test]
+    fn concreto_fora_da_caixa() {
+        let lista = lista_sintetica();
+        let corte = validar_campos(
+            &campos("A", true),
+            [10.5, 15.0, 0.0],
+            [10.5, 25.0, 0.0],
+            [0.0, 0.0],
+        )
+        .expect("válido");
+        let sem = montar(&corte, &lista).expect("sem concreto");
+        // Caixa que o plano x = 10,5 corta e que passa além das barras em y (de 14 a 26).
+        let pecas = [caixa("P2", [10.0, 14.0, 0.0], [11.0, 26.0, 3.0], None)];
+        let com = montar_com_concreto(&corte, &lista, &pecas).expect("com concreto");
+        assert!(!com.desenho.concreto.is_empty(), "o plano corta a caixa");
+        assert_eq!(com.desenho.pontos, sem.desenho.pontos);
+        assert_eq!(com.desenho.topos, sem.desenho.topos);
+        assert_eq!(com.desenho.linhas, sem.desenho.linhas);
+        assert_eq!(com.desenho.chamadas, sem.desenho.chamadas);
+        assert_eq!(com.desenho.titulo, sem.desenho.titulo);
+        assert!(perto2(com.desenho.origem_caixa, sem.desenho.origem_caixa));
+        // Cada ponto do concreto é o da biblioteca, menos a origem da caixa, mais a inserção.
+        let plano = plano_de_corte(&corte).expect("plano");
+        let origem = com.desenho.origem_caixa;
+        let [ix, iy] = corte.insercao;
+        let esperados: Vec<(bool, Vec<[f64; 2]>)> = cortar_concreto(&pecas, &plano)
+            .iter()
+            .flat_map(|c| &c.polilinhas)
+            .map(|pl| {
+                (
+                    pl.fechada,
+                    pl.pontos
+                        .iter()
+                        .map(|[u, v]| [u - origem[0] + ix, v - origem[1] + iy])
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(com.desenho.concreto.len(), esperados.len());
+        for ((f1, p1), (f2, p2)) in com.desenho.concreto.iter().zip(&esperados) {
+            assert_eq!(f1, f2);
+            assert_eq!(p1.len(), p2.len());
+            for (a, b) in p1.iter().zip(p2) {
+                assert!((a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn so_concreto_planta() {
+        let corte = corte_planta_z15();
+        let m = montar_com_concreto(&corte, &ListaDeFerros::default(), &[p1()]).expect("montagem");
+        assert_eq!(m.desenho.concreto.len(), 1);
+        let (fechada, pontos) = &m.desenho.concreto[0];
+        assert!(*fechada, "laço fechado");
+        assert_eq!(pontos.len(), 4);
+        for esperado in [
+            [100.0, 200.0],
+            [100.0, 200.6],
+            [100.4, 200.6],
+            [100.4, 200.0],
+        ] {
+            assert!(pontos.iter().any(|p| perto2(*p, esperado)), "{esperado:?}");
+        }
+        // Sem barra, a caixa é a do concreto: (10; 20).
+        assert!(perto2(m.desenho.origem_caixa, [10.0, 20.0]));
+        assert!(m.vazio);
+        assert_eq!(m.pecas_cortadas, 1);
+    }
+
+    #[test]
+    fn so_concreto_vertical() {
+        let corte = corte_vertical_y203(None);
+        let m = montar_com_concreto(&corte, &ListaDeFerros::default(), &[p1()]).expect("montagem");
+        assert_eq!(m.desenho.concreto.len(), 1);
+        let (fechada, pontos) = &m.desenho.concreto[0];
+        assert!(*fechada, "laço fechado");
+        assert_eq!(pontos.len(), 4);
+        for esperado in [[0.0, 0.0], [0.0, 3.0], [0.4, 3.0], [0.4, 0.0]] {
+            assert!(pontos.iter().any(|p| perto2(*p, esperado)), "{esperado:?}");
+        }
+        assert!(perto2(m.desenho.origem_caixa, [1.0, 0.0]));
+    }
+
+    #[test]
+    fn vertical_com_cotas_aberta() {
+        let corte = corte_vertical_y203(Some([1.0, 2.0]));
+        let m = montar_com_concreto(&corte, &ListaDeFerros::default(), &[p1()]).expect("montagem");
+        assert_eq!(m.desenho.concreto.len(), 2);
+        for (fechada, pontos) in &m.desenho.concreto {
+            assert!(!*fechada, "corte entre cotas não fecha");
+            assert_eq!(pontos.len(), 2);
+        }
+        assert!(tem_segmento(&m.desenho.concreto, [0.0, 0.0], [0.0, 1.0]));
+        assert!(tem_segmento(&m.desenho.concreto, [0.4, 0.0], [0.4, 1.0]));
+    }
+
+    #[test]
+    fn plano_fora() {
+        let mut corte = corte_planta_z15();
+        corte.z_planta = Some(5.0);
+        let m = montar_com_concreto(&corte, &ListaDeFerros::default(), &[p1()]).expect("montagem");
+        assert!(m.desenho.concreto.is_empty());
+        assert_eq!(m.pecas_cortadas, 0);
+    }
+
+    #[test]
+    fn peca_aberta_avisa() {
+        let corte = corte_vertical_y203(None);
+        // Sem a face de cima: o contorno tem pontas soltas e a peça sai como aberta.
+        let aberta = caixa("P1", [10.0, 20.0, 0.0], [10.4, 20.6, 3.0], Some(1));
+        let plano = plano_de_corte(&corte).expect("plano");
+        let contornos = cortar_concreto(std::slice::from_ref(&aberta), &plano);
+        let soltas: usize = contornos.iter().map(|c| c.pontas_soltas).sum();
+        assert_eq!(soltas, 2, "pontas soltas medidas");
+        let m = montar_com_concreto(
+            &corte,
+            &ListaDeFerros::default(),
+            std::slice::from_ref(&aberta),
+        )
+        .expect("montagem");
+        assert_eq!(m.pecas_abertas, vec!["P1".to_owned()]);
+        // Sem nome, a peça aberta sai pelo id.
+        let mut sem_nome = aberta;
+        sem_nome.id = "P9".into();
+        sem_nome.nome.clear();
+        let m =
+            montar_com_concreto(&corte, &ListaDeFerros::default(), &[sem_nome]).expect("montagem");
+        assert_eq!(m.pecas_abertas, vec!["P9".to_owned()]);
+    }
+
+    #[test]
+    fn entidades_do_concreto() {
+        let m = montar_com_concreto(&corte_planta_z15(), &ListaDeFerros::default(), &[p1()])
+            .expect("montagem");
+        let ents = entidades_do_corte("K1", &m.desenho, &BTreeMap::new(), &m.larguras);
+        let primeira = ents.first().expect("entidade");
+        let EntityType::LwPolyline(poli) = primeira else {
+            panic!("o concreto sai como polilinha")
+        };
+        assert_eq!(primeira.common().layer, "ARM_CORTE_CONCRETO");
+        assert!(poli.is_closed);
+        assert_eq!(poli.vertices.len(), 4);
+        let registros = primeira.common().extended_data.records();
+        let r = registros.first().expect("carimbo");
+        assert!(matches!(r.values.first(), Some(XDataValue::String(c)) if c == CLASSE_CORTE));
+        assert!(matches!(r.values.get(1), Some(XDataValue::Integer16(2))));
+        assert!(matches!(r.values.get(2), Some(XDataValue::String(n)) if n == "K1"));
+        assert!(matches!(r.values.get(3), Some(XDataValue::String(x)) if x == "100.000000"));
+        assert!(matches!(r.values.get(4), Some(XDataValue::String(y)) if y == "200.000000"));
+        let origem = origem_do_carimbo_geometria(r, "K1").expect("origem");
+        assert!(perto2(origem, [100.0, 200.0]));
+        let pos = posicao_da_barra(primeira).expect("posição");
+        assert!(perto2(pos, [100.0, 200.0]));
+    }
+
+    #[test]
+    fn entidades_aberta() {
+        let m = montar_com_concreto(
+            &corte_vertical_y203(Some([1.0, 2.0])),
+            &ListaDeFerros::default(),
+            &[p1()],
+        )
+        .expect("montagem");
+        let ents = entidades_do_corte("K2", &m.desenho, &BTreeMap::new(), &m.larguras);
+        let concreto: Vec<&EntityType> = ents
+            .iter()
+            .filter(|e| e.common().layer == "ARM_CORTE_CONCRETO")
+            .collect();
+        assert_eq!(concreto.len(), 2);
+        for e in concreto {
+            let EntityType::LwPolyline(p) = e else {
+                panic!("o concreto sai como polilinha")
+            };
+            assert!(!p.is_closed);
+        }
+    }
+
+    #[test]
+    fn concreto_com_um_ponto_nao_vira_nada() {
+        let mut d = desenhar_corte(&[], &[], [0.0, 0.0], 50.0, "A");
+        d.concreto.push((false, vec![[1.0, 1.0]]));
+        let ents = entidades_do_corte("A", &d, &BTreeMap::new(), &BTreeMap::new());
+        assert!(
+            ents.iter()
+                .all(|e| e.common().layer != "ARM_CORTE_CONCRETO")
+        );
     }
 }

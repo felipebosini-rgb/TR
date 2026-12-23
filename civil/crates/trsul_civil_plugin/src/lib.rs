@@ -7,6 +7,7 @@
 
 mod acesso;
 mod armadura_3d;
+mod armadura_concreto;
 mod armadura_corte;
 mod armadura_corte_comando;
 mod armaduras;
