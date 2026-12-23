@@ -106,14 +106,15 @@ Os 48 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Reimportar no mesmo desenho o IFC que ele mesmo exportou (`TRS_ARMADURAIFC`) não dobra o aço. A posição do arquivo só
   é tida como já lançada quando N, barra, comprimento (o do conjunto de menor id do N) e quantidade batem com os conjuntos lançados do mesmo N e os eixos
   também batem (a caixa envolvente dos eixos, com 1 mm de tolerância em cada um dos seis números). Se só os eixos
-  diferem, a posição entra e vai para o aviso «confira se o aço não entrou em dobro». A avulsa absorvida com a mesma
+  diferem, ou se o comprimento difere 1 cm (mesmo aço e bitola), a posição entra e vai para o aviso «confira se o aço não entrou em dobro». A avulsa absorvida com a mesma
   quantidade avisa «já está na lista; não importada de novo».
 - Se o arquivo não traz nenhuma posição nova (todas já lançadas), o comando diz «Nada novo a importar: as posições do
   arquivo já estão lançadas neste desenho.» e não grava nada: a lista do Revit, o quadro e o desenho ficam como estavam.
 - Resíduo aceito: um arquivo exportado com «Só as lançadas no TRSul» e reimportado depois de mover ou mudar um conjunto (a
   posição deixa de ser «já lançada») passa pela mescla como arquivo completo: as posições do Revit que não estão no
   arquivo saem da lista, com o aviso de posições retiradas, e a posição do conjunto entra de novo, com o aviso «confira se
-  o aço não entrou em dobro». Desfaça e reimporte um arquivo exportado com «Todas».
+  o aço não entrou em dobro». Reeditar uma malha (que recria os conjuntos) também pode mudar 1 cm no comprimento do N; nesse
+  caso o arquivo exportado antes entra com o mesmo aviso de conferir o aço em dobro. Desfaça e reimporte um arquivo exportado com «Todas».
 - Limite da regra: dois desenhos diferentes com o mesmo detalhe nas mesmas coordenadas (por exemplo, os dois desenhados
   na origem) têm N, barra, quantidade e caixa iguais. Importar no segundo o arquivo do primeiro pula a posição, com «Nada
   novo a importar» e o N: o aço do outro desenho não entra na lista.

@@ -589,15 +589,22 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
 /// então a mesma barra bate bem abaixo de 1 mm.
 const TOL_CAIXA_EIXOS_M: f64 = 1e-3;
 
-/// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade
-/// ou eixos em outro lugar).
+/// Diferença de comprimento, em cm inteiros, entre a posição do arquivo e o conjunto lançado de menor id do mesmo N
+/// que ainda é a mesma barra (m1, pendência do B1): com mesmo aço e mesma bitola, a posição entra e vai para as
+/// suspeitas (reeditar ou apagar um conjunto pode trocar o N em 1 cm). Diferença de 2 cm ou mais entra sem aviso;
+/// diferença 0 é a regra de sempre (ver [`sem_ja_lancadas`]).
+const TOL_COMPRIMENTO_SUSPEITA_CM: u32 = 1;
+
+/// Conferência de I1a: posições do arquivo já lançadas no desenho (puladas) e suspeitas (mesma barra, outra quantidade,
+/// outro comprimento ou eixos em outro lugar).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConferenciaLancados {
     /// Quantas posições do arquivo estão em `pos_ja_lancadas` (contagem da mensagem).
     pub(crate) ja_lancadas: usize,
     /// Números das posições do arquivo cujos conjuntos lançados batem em tudo (N, barra, quantidade e eixos): não entram de novo.
     pub(crate) pos_ja_lancadas: Vec<u32>,
-    /// Números das posições com a mesma barra lançada, mas com quantidade ou eixos diferentes: entram, e são avisadas.
+    /// Números das posições com a mesma barra lançada, mas com quantidade, comprimento (até [`TOL_COMPRIMENTO_SUSPEITA_CM`])
+    /// ou eixos diferentes: entram, e são avisadas.
     pub(crate) suspeitas: Vec<u32>,
 }
 
@@ -645,9 +652,10 @@ fn eixos_batem(p: &PosicaoLista, do_n: &[&ConjuntoModelado], passo_rad: f64) -> 
 /// Para cada posição `p`, juntam-se os conjuntos de mesmo N. Se existem, todos têm o aço e a bitola de `p`, e o
 /// comprimento unitário do de menor id do N (o que o quadro usa) é o de `p`, a posição é a mesma barra. Então ela sai
 /// (já lançada) só se, além disso, a soma das quantidades bate com `p.quantidade` e a caixa dos eixos bate com a dos
-/// lançados (ver [`eixos_batem`]). Com a mesma barra e outra soma ou outros eixos, entra e vai para as suspeitas. Sem
-/// conjunto de mesmo N, com barra diferente, ou com o comprimento do primeiro em erro, entra sem aviso. O comprimento
-/// não é comparado com os demais conjuntos do N (B1: o arredondamento ao cm é por conjunto).
+/// lançados (ver [`eixos_batem`]). Com a mesma barra e outra soma ou outros eixos, entra e vai para as suspeitas.
+/// Com mesmo aço e mesma bitola, mas comprimento a até [`TOL_COMPRIMENTO_SUSPEITA_CM`] do de menor id, entra e vai
+/// para as suspeitas (m1). Sem conjunto de mesmo N, com barra diferente, ou com diferença de comprimento maior, entra
+/// sem aviso. O comprimento não é comparado com os demais conjuntos do N (B1: o arredondamento ao cm é por conjunto).
 pub(crate) fn sem_ja_lancadas(
     lista: ListaDeFerros,
     lancados: &[ConjuntoModelado],
@@ -657,11 +665,23 @@ pub(crate) fn sem_ja_lancadas(
     let mut posicoes = Vec::with_capacity(lista.posicoes.len());
     for p in lista.posicoes {
         let do_n: Vec<&ConjuntoModelado> = lancados.iter().filter(|c| c.pos == p.pos).collect();
-        let mesma_barra = do_n.iter().min_by_key(|c| c.id).is_some_and(|primeiro| {
-            primeiro
-                .c_unt_cm()
-                .is_ok_and(|comprimento| comprimento == p.c_unt_cm)
-        }) && do_n.iter().all(|c| c.aco == p.aco && c.bitola == p.bitola);
+        let mesmo_aco = do_n.iter().all(|c| c.aco == p.aco);
+        let mesma_bitola = do_n.iter().all(|c| c.bitola == p.bitola);
+        // Sem conjunto de mesmo N não há diferença: `None` (entra sem aviso, como antes).
+        let diferenca_cm = do_n
+            .iter()
+            .min_by_key(|c| c.id)
+            .and_then(|primeiro| primeiro.c_unt_cm().ok())
+            .map(|comprimento| comprimento.abs_diff(p.c_unt_cm));
+        let mesma_barra = mesmo_aco && mesma_bitola && diferenca_cm == Some(0);
+        let quase_a_mesma_barra = mesmo_aco
+            && mesma_bitola
+            && diferenca_cm.is_some_and(|d| (1..=TOL_COMPRIMENTO_SUSPEITA_CM).contains(&d));
+        if quase_a_mesma_barra {
+            conferencia.suspeitas.push(p.pos);
+            posicoes.push(p);
+            continue;
+        }
         if !mesma_barra {
             posicoes.push(p);
             continue;
@@ -703,7 +723,7 @@ fn mensagens_de_lancados(conferencia: &ConferenciaLancados) -> Vec<String> {
     }
     if !conferencia.suspeitas.is_empty() {
         mensagens.push(format!(
-            "{} posição(ões) do arquivo têm a mesma barra de conjuntos lançados no desenho, com outra quantidade ou em outro lugar: confira se o aço não entrou em dobro ({}).",
+            "{} posição(ões) do arquivo têm a mesma barra de conjuntos lançados no desenho, com outra quantidade, outro comprimento ou em outro lugar: confira se o aço não entrou em dobro ({}).",
             conferencia.suspeitas.len(),
             lista_de_ns(&conferencia.suspeitas)
         ));

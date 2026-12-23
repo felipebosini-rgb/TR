@@ -1138,12 +1138,39 @@ mod testes {
         assert!(saida.posicoes.is_empty());
         assert_eq!(conf.pos_ja_lancadas, vec![1]);
         assert!(conf.suspeitas.is_empty());
-        // Com o comprimento 301 (o do conjunto de id 2), a posição não é a mesma barra: entra, sem suspeita.
+        // Com o comprimento 301 (o do conjunto de id 2, não o de menor id), a diferença para o de id 1 (302) é de 1 cm:
+        // entra e vai para as suspeitas (m1), e não é pulada.
         let mut outra = lista;
         outra.posicoes[0].c_unt_cm = 301;
         let (saida, conf) = crate::armaduras::sem_ja_lancadas(outra, &lancados);
         assert_eq!(saida.posicoes.len(), 1);
-        assert!(conf.suspeitas.is_empty() && conf.pos_ja_lancadas.is_empty());
+        assert!(conf.pos_ja_lancadas.is_empty());
+        assert_eq!(conf.suspeitas, vec![1]);
+    }
+
+    #[test]
+    fn m1_comprimento_a_1_cm_do_lancado_entra_e_vai_para_as_suspeitas() {
+        // (ordem dos lançamentos, comprimento do arquivo, bitola do arquivo, vai para as suspeitas?). Com ORDEM_A o
+        // conjunto de menor id mede 302; com ORDEM_B, 301.
+        let casos = [
+            (ORDEM_A, 301, Bitola::D12_5, true),
+            (ORDEM_B, 302, Bitola::D12_5, true),
+            (ORDEM_A, 300, Bitola::D12_5, false),
+            (ORDEM_A, 301, Bitola::D10, false),
+        ];
+        for (ordem, c_arquivo, bitola, suspeita) in casos {
+            let mut h = FakeHost::default();
+            retas_b1(&mut h, ordem, "15");
+            let lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+            let mut lista = conjunto_dwg::ler_lista_completa(&h, "sem lista").expect("lista");
+            lista.posicoes[0].c_unt_cm = c_arquivo;
+            lista.posicoes[0].bitola = bitola;
+            let (saida, conf) = crate::armaduras::sem_ja_lancadas(lista, &lancados);
+            let caso = format!("arquivo {c_arquivo} cm, {bitola:?}");
+            assert_eq!(saida.posicoes.len(), 1, "{caso}");
+            assert!(conf.pos_ja_lancadas.is_empty(), "{caso}");
+            assert_eq!(conf.suspeitas.len(), usize::from(suspeita), "{caso}");
+        }
     }
 
     #[test]
@@ -1345,6 +1372,54 @@ mod testes {
     }
 
     #[test]
+    fn m2_cada_conjunto_do_mesmo_n_sai_com_o_seu_espacamento() {
+        // Dois conjuntos do N1 com espaçamentos diferentes (15 e 20 cm): cada um leva o dele, não o do de menor id.
+        let mut h = FakeHost::default();
+        reta_no_contorno(&mut h, 650_000.0, 7_000_000.0, 3.115, "15");
+        reta_no_contorno(&mut h, 650_012.3, 7_000_000.0, 3.115, "20");
+        let mut lancados = conjunto_dwg::ler_registro(&h).expect("registro").conjuntos;
+        lancados.sort_by_key(|c| c.id);
+        let passos: Vec<f64> = lancados.iter().map(|c| c.distribuicao.passo_cm).collect();
+        assert_eq!(passos.len(), 2);
+        assert!(
+            (passos[0] - passos[1]).abs() > 1e-6,
+            "os dois espaçamentos têm de ser diferentes: {passos:?}"
+        );
+        let conjuntos = conjuntos_do_desenho(&h, true).expect("conjuntos");
+        assert_eq!(conjuntos.len(), 2);
+        for (c, esperado) in conjuntos.iter().zip(passos.iter()) {
+            let medido = c.barra.espacamento_cm.expect("espaçamento");
+            assert!(
+                (medido - esperado).abs() < 1e-9,
+                "{medido} em vez de {esperado}"
+            );
+        }
+    }
+
+    #[test]
+    fn m2_cabecalho_ilegivel_das_malhas_nao_derruba_os_nomes_da_janela() {
+        // Um conjunto de janela com peça «BL-1» e uma malha com peça «LAJE-1|» cujo cabeçalho está ilegível: a
+        // malha perde o nome (m3), mas o nome da janela continua.
+        let mut h = FakeHost::default();
+        lancar(&mut h, "BL-1");
+        let (c, a) = crate::malha::testes::laje_a1(&mut h);
+        let mut pares = crate::malha::testes::pares_a1();
+        pares.push((conjunto_janela::ID_NOME_PECA, texto("LAJE-1")));
+        let mut p = crate::malha::testes::pedido(&pares, c, vec![a]);
+        p.campos = conjunto_janela::campos_do_mapa(&crate::malha_plano::testes::mapa(&pares));
+        crate::malha::lancar(&mut h, &p).expect("lança");
+        estraga_cabecalho(&mut h, crate::malha_dwg::NOME_MALHAS, 0);
+        let nomes = nomes_de_peca(&h).expect("nomes");
+        assert!(nomes.values().any(|n| n == "BL-1"), "{nomes:?}");
+        assert!(!nomes.values().any(|n| n == "LAJE-1"), "{nomes:?}");
+        let conjuntos = conjuntos_do_desenho(&h, true).expect("conjuntos");
+        assert!(
+            conjuntos.iter().any(|c| c.barra.id_elemento_bim == "BL-1"),
+            "o nome da janela sumiu"
+        );
+    }
+
+    #[test]
     fn exportado_importa_de_volta_com_a_mesma_lista() {
         let pasta = PastaTemp::nova("ida-volta");
         let caminho = pasta.0.join("ida-volta.ifc");
@@ -1376,7 +1451,10 @@ mod testes {
                 assert_eq!(ea.len(), eb.len(), "pontos de eixo do N{}", a.pos);
                 for (pa, pb) in ea.iter().zip(eb.iter()) {
                     for k in 0..3 {
-                        // O IFC grava o eixo com 0,1 mm: a ida e volta fica dentro dessa precisão.
+                        // A lista da origem tem os eixos dos conjuntos com precisão cheia (calculados). A do destino
+                        // passa pelo XRecord ARMADURAS, que grava cada coordenada com 4 casas (`{:.4}`, 0,1 mm), e
+                        // arredonda até 0,05 mm. O IFC, com 9 casas (`real`, civil_bim/src/step.rs), não soma quase
+                        // nada. A tolerância de 1e-4 m cobre esse arredondamento do XRecord.
                         assert!((pa[k] - pb[k]).abs() < 1e-4, "eixo do N{}", a.pos);
                     }
                 }
