@@ -1,7 +1,7 @@
 # TRSul CAD — extensão civil
 
 Rascunho de 07/12/2026 para a pasta `civil/` do repositório. Só regras do projeto.
-Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repetidos aqui.
+Papéis, aprovação e contrato de tarefa seguem a FABLE (skill `fable-coding`) e não são repetidos aqui.
 
 ## Escopo
 - O CAD base já existe em Rust. Aqui só se desenvolve a extensão civil (Civil 3D
@@ -10,10 +10,14 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE v1.2 e não são repeti
   força, canal de desvio); atalhos iguais aos do Civil 3D.
 
 ## Quem programa
-- Toda programação, exceto a realmente crítica, é feita por um Sonnet em esforço alto e
-  revisada por um Opus em esforço alto.
-- Casos críticos: programados por um Opus em esforço médio e revisados por um Opus em
-  esforço alto.
+- O Fable dirige e escreve o plano. O Opus em esforço alto revisa todo plano, antes de ele
+  ir ao Felipe, e todo código.
+- Toda programação é feita pelo Haiku em esforço alto, a partir de briefing fechado (esforço
+  médio só para tela sem conta numérica crítica). Testes e documentação também são do Haiku
+  em esforço alto.
+- Nunca trocar o programador de modelo. Rodadas de correção da mesma tarefa: na 3ª, briefing
+  novo e consolidado; na 5ª, dividir a tarefa, sem zerar a contagem; na 8ª, parar e
+  perguntar ao Felipe.
 
 ## O que ler
 - `ARCHITECTURE.md` (curto) e o `docs/<crate>.md` da crate em que a tarefa mexe.
