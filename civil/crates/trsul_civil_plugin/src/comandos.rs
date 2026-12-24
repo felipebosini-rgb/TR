@@ -7,6 +7,7 @@ use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
+use crate::armar_varias;
 use crate::barra;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -521,6 +522,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armar::COMANDO_APAGAR_EXECUTAR) {
         armar::executar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar_varias::COMANDO_SELECIONAR) {
+        armar_varias::despachar_selecionar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar_varias::COMANDO_VARIAS) {
+        armar_varias::despachar_varias(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar_varias::COMANDO_VARIAS_EXECUTAR) {
+        armar_varias::executar_varias(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO) {
