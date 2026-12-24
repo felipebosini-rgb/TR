@@ -137,6 +137,16 @@ pub const COMPRIMENTO_CROQUI_CM: f64 = 0.2;
 /// Folga do meio centímetro das cotas do croqui, em centímetros: uma cota de x,5 cm (com a folga) sobe
 /// para o inteiro de cima (`aco_lista::croqui`).
 pub const MEIO_CM_CROQUI: f64 = 0.02;
+/// Tolerância de comprimento da folha de armação, em milímetros de papel (1 µm): caixas, cotas e
+/// pontos a menos disto são o mesmo, e a grade `q(x)` do arranjo tem este passo (`aco_lista::folha`).
+pub const FOLHA_MM: f64 = 0.001;
+/// Comprimento abaixo do qual um segmento da folha é degenerado, em milímetros de papel (1e-9); o
+/// mesmo limite vale para um lado do croqui de entrada, em centímetros (`aco_lista::folha`).
+pub const DEGENERADO_FOLHA_MM: f64 = 1e-9;
+/// Folga adimensional da contagem de trechos de um arco do croqui esquemático da folha: a conta
+/// `ceil(|giro| / 15° − folga)` absorve o erro de ponto flutuante em cima de um número inteiro
+/// (`aco_lista::folha::celula`).
+pub const PASSO_ARCO_FOLHA: f64 = 1e-6;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

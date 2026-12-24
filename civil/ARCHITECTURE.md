@@ -91,6 +91,9 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Ponto repetido do croqui | `PONTO_REPETIDO_CROQUI_CM` | 0,01 cm | ponto a até isto do anterior sai do eixo; passo da grade `q(x)` das cotas (`aco_lista::croqui`) |
 | Comprimento do croqui | `COMPRIMENTO_CROQUI_CM` | 0,2 cm | comprimento remontado pelas retas e arcos contra a polilinha; cresce 0,3% do comprimento dos arcos (`aco_lista::croqui`) |
 | Meio centímetro do croqui | `MEIO_CM_CROQUI` | 0,02 cm | folga do arredondamento das cotas: x,5 sobe para o inteiro de cima (`aco_lista::croqui`) |
+| Comprimento da folha | `FOLHA_MM` | 1e-3 mm (1 µm) | caixas, cotas e pontos iguais no arranjo da folha de armação; grade `q(x)` (`aco_lista::folha`) |
+| Segmento degenerado da folha | `DEGENERADO_FOLHA_MM` | 1e-9 (mm de papel; cm no croqui de entrada) | segmento ou lado nulo: não há direção; croqui recusado (`aco_lista::folha`) |
+| Passo de arco da folha | `PASSO_ARCO_FOLHA` | 1e-6 (adimensional) | contagem de trechos de arco do croqui esquemático, em cima de número inteiro (`aco_lista::folha::celula`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

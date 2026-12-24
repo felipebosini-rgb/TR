@@ -832,3 +832,38 @@ função. Números e tolerâncias em `civil_base::tol` (`PLANO_CROQUI_CM`, `PONT
   foi trocado na rodada 3 pelo `croqui_dourado.txt` de 181 casos do protótipo (o `prancha_dourado.txt` não mudou).
   Os testes de revisão do Opus estão em `tests/croqui_revisao.rs` e `tests/croqui_revisao2.rs` (croqui) e
   `tests/prancha_revisao.rs` (prancha, com o oráculo barra a barra).
+
+## Módulo `folha` (Parte 7B: arranjo da folha da prancha, A1 e A3)
+
+Espelho do protótipo (`armaduras-modelar/parte7/7b/prototipo/folha.py`, com `celula`), função por função. Tolerâncias
+em `civil_base::tol`: `FOLHA_MM` (0,001 mm), `DEGENERADO_FOLHA_MM` (1e-9 mm) e `PASSO_ARCO_FOLHA` (1e-6, passo do
+arco; terceira tolerância, acrescentada porque o `src` não aceita literal com expoente negativo).
+
+- `folha::arranjar_folhas(&PedidoFolha)`: cortes (com as escalas candidatas, `OpcaoEscala`) e tabelas em folhas
+  `FormatoFolha::A1` (área útil [25, 45, 831, 584]) ou `A3` ([25, 45, 410, 287]). Cada corte fica na maior escala
+  que cabe; ao juntar, a escala só reduz até 1:50 (`ESCALA_JUNTA`). Devolve `Vec<Folha>` ou `ErroFolha`, sem pânico.
+- Regras da revisão 2 (cada uma está no topo do arquivo que a tem):
+  - Cota não atravessa outro trecho da barra: o traço do lado até a cota não pode cruzar a barra (`cotar`, `cruza`).
+    No detalhe em escala, lado que só tem lugar atravessando (gancho do estribo) fica com ele; na célula, não.
+  - Escala: primeiro as escalas até 1:50 (na região estreita e depois na inteira); no empate de detalhes de fora, a 1ª.
+  - Corte sem todos os detalhes: vale a escala que deixa menos detalhes de fora (no empate, a maior).
+  - Bloco largo demais para a região estreita procura nas folhas já abertas antes de abrir folha nova.
+  - Título cortado com «…» para a legenda não ficar abaixo de 2 mm; «ESC. 1:…» nunca é cortado.
+  - OBS do quadro: «N barras sem prancha» antes do «ver prancha …».
+  - Colunas de tabela da esquerda para a direita, encostadas à margem direita; folha nova sem coluna é `TabelaNaoCabe`.
+  - Etiqueta da dobra com «(VAR.)» quando o comprimento foi ajustado.
+  - Motivo com mais de 4 linhas, ou «cotas …» com mais de 2, é cortado e vira aviso `N{pos}: texto cortado na tabela de dobra; …`.
+  - Croqui sem cota que não cabe nem assim sai com «sem desenho» e a lista de cotas; o croqui não é calculado duas vezes.
+- `ErroFolha`: `CorteInvalido`, `DetalheInvalido`, `OcupadoInvalido(i)` para entrada ruim; `NaoCabe { corte,
+  largura_mm, altura_mm }` quando um corte não cabe nem na menor escala; `TabelaNaoCabe { largura_mm, altura_mm }`
+  quando uma coluna não cabe nem em folha nova; `PerdaInvalida` na tabela de resumo.
+  `ocupado` aceita folha até 199 (`FOLHAS_MAX` = 200).
+- `folha::croqui_na_celula(croqui, w, h)`: desenho da barra numa célula `w × h` mm, com cotas quando couber; `None`
+  quando não há o que desenhar (sem lados, medida não finita ou não positiva, giros fora de conta, lado degenerado).
+- `folha::tabelas::tabelas_da_prancha`: quadro de ferros (quantidade da primeira posição), resumo (sempre validado,
+  mesmo sem aço próprio) e dobra (só com lista; barra sem desenho recebe «sem desenho» e o motivo).
+- Testes: `tests/folha_dourado.rs` (46 cenas) e `tests/celula_dourado.rs` (160 células), com os dourados do protótipo
+  copiados sem edição em `tests/dados/`; `tests/folha_regras.rs` (casos da tabela, entradas ruins e sorteio de 200
+  cenas); `tests/folha_revisao_r2.rs` (regras da revisão 2); `src/folha/testes.rs` (conferência no SFQ com
+  `TR_GABARITO_SFQ_IFC`, sem a variável o teste é pulado; testes unitários de texto, bloco, cota e aviso). O arquivo
+  do cliente nunca entra no repositório.
