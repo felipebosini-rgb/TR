@@ -14,6 +14,7 @@ mod armaduras;
 mod armar;
 mod armar_dwg;
 mod armar_peca;
+mod armar_varias;
 mod barra;
 mod barra_contorno;
 mod barragem;

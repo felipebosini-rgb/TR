@@ -56,6 +56,8 @@ pub(crate) struct FakeHost {
     pub(crate) falha_remocao: bool,
     /// `solid_operation` falha com erro simulado.
     pub(crate) falha_solido: bool,
+    /// `set_selection` falha (a seleção da base não muda; ex.: a janela de seleção recusa).
+    pub(crate) falha_selecao: bool,
     /// Operações de sólido recebidas por `solid_operation`, na ordem.
     pub(crate) operacoes_solidos: Vec<SolidOperation>,
     /// `add_entity` devolve nulo para qualquer entidade (o desenho recusa tudo).
@@ -456,6 +458,9 @@ impl HostApi for FakeHost {
         self.sequencia
             .push(format!("set_selection:{}", handles.len()));
         self.selecoes_pedidas.push(handles.to_vec());
+        if self.falha_selecao {
+            return Err("seleção recusada pelo desenho".to_owned());
+        }
         if handles
             .iter()
             .any(|h| self.doc.entities().all(|e| e.common().handle != *h))

@@ -359,18 +359,27 @@ pub(crate) fn atualizar(
     registro: &RegistroConjuntos,
     novo: Option<DadosPeca>,
 ) -> Result<(), String> {
+    atualizar_varias(host, registro, novo.into_iter().collect())
+}
+
+/// Como [`atualizar`], para várias armações novas de uma vez: sai toda linha legível cujo `id` é o de alguma nova, e
+/// as novas entram no fim, na ordem dada. Todas as linhas novas são conferidas antes de qualquer gravação.
+pub(crate) fn atualizar_varias(
+    host: &mut dyn HostApi,
+    registro: &RegistroConjuntos,
+    novas: Vec<DadosPeca>,
+) -> Result<(), String> {
     let lido = ler(host)?;
-    let id_novo = novo.as_ref().map(|p| p.id);
     let mut linhas: Vec<String> = Vec::new();
     for peca in lido
         .legiveis
         .iter()
-        .filter(|p| Some(p.id) != id_novo)
+        .filter(|p| !novas.iter().any(|n| n.id == p.id))
         .filter(|p| tem_conjunto(p, registro))
     {
         linhas.push(peca.escreve());
     }
-    if let Some(peca) = &novo {
+    for peca in &novas {
         linhas.push(peca.para_linha()?);
     }
     linhas.extend(lido.ilegiveis.iter().cloned());

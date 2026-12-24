@@ -22,9 +22,9 @@ use crate::conjuntos_ifc::nomes_de_peca;
 use crate::teste_host::FakeHost;
 
 /// `PENDENTE`, `RESPOSTA` e `APAGAR` são estado global: os testes que os usam rodam um de cada vez.
-static TRAVA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static TRAVA: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn trava() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn trava() -> std::sync::MutexGuard<'static, ()> {
     TRAVA
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

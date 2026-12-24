@@ -93,6 +93,8 @@ Uso (diretório atual = ``civil/``)::
 
     python3 -I scripts/plugin_armaduras.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so> [--tempo 60]
 
+Com ``--casos A28,A40`` roda só esses casos (padrão: todos).
+
 - A20 a A27 (Parte 5B, IFC de saída por conjunto): malha sem peça BIM (A20), grupo IFCELEMENTASSEMBLY pelo nome
   «BL-1» (A21), laje L1 com a malha dentro e vínculo pela posição (A22), edição da malha sem mudança e com o nome
   «L1» (A23), importação do IFC da A22 (A24), a opção «Só as lançadas no TRSul» contra «Todas» (A25), a
@@ -101,6 +103,7 @@ Uso (diretório atual = ``civil/``)::
   desses casos, e o .ifc da A30, vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
   IfcOpenShell).
 - A28 a A32 (Parte 6E2, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32).
+- A40 a A43 (Parte 6C3 r3, ``TRS_ARMAR`` em várias peças): três pilares pela pré-seleção, uma janela «armar 3 pilares», 75 barras, 25 por pilar na caixa dele, seleção vazia no fim, undo e reabrir (A40); sem pré-seleção, com Enter durante o clique, duas ações de seleção, estribo 12 e cancel (A41); um pilar de 0,50 m que não cabe, com a seleção de P3, a porta da frente e a mistura de pilar com sapata (A42); duas sapatas com arranque «Sim», o aviso B, o p_n do clique e a seleção de todos os handles do desenho com o tempo (A43).
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -412,7 +415,8 @@ def limpa_comando(base: Base) -> None:
     e cancela o comando. Não levanta ``Falha``: quem roda os casos conta só as falhas dos casos."""
     if janela_aberta(base):
         manda_acao(base, "cancel")
-    req: dict = {"op": "cancel"}
+    # Sem o client_id de quem abriu, a base recusa o cancel («already active») e o caso seguinte não começa.
+    req: dict = {"op": "cancel", "client_id": CLIENTE}
     doc = doc_id(base)
     if doc is not None:
         req["document_id"] = doc
@@ -3680,6 +3684,444 @@ def valida_ifc_5b(sfq: str | None) -> bool:
     return proc.returncode == 0
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# A40 a A43 (Parte 6C3 r3): TRS_ARMAR em várias peças no CAD real.
+# ---------------------------------------------------------------------------------------------------------------------
+TITULO_3_PILARES = "TRSul: armar 3 pilares"
+PONTO_P2_A40 = [2.0, 0.2, 1.5]  # sobre a face B+ do pilar P2 (x = 2)
+TRECHO_PROMPT_SELECAO = "selecione as peças do mesmo tipo"
+TOL_XY_A43_M = 1e-4  # folga das posições (x, y) das barras comparadas entre duas sapatas e o pilar
+# Haste do arranque «encostada» na barra do pilar, um Ø para dentro da seção nas fileiras em B (aco_lista.md, regras
+# dos arranques). Ø12,5 = a bitola longitudinal padrão do pilar: 1,25 cm.
+DESLOCAMENTO_HASTE_A43_M = 0.0125
+
+
+def norm_handle(handle) -> str:
+    """Handle como texto para comparar: maiúsculas, sem «0x» nem zeros à esquerda (a seleção do ``state`` é hexadecimal)."""
+    texto = str(handle).strip().upper()
+    if texto.startswith("0X"):
+        texto = texto[2:]
+    return texto.lstrip("0") or "0"
+
+
+def selecao_do_state(base: Base) -> list[str]:
+    """Handles da seleção atual, pelo campo ``selection`` do ``state``; sem o campo, falha (não há como conferir)."""
+    estado = base.pede("state (seleção)", {"op": "state"}, envelope=True) or {}
+    if not isinstance(estado.get("selection"), list):
+        raise Falha("o state não traz a seleção (campo «selection»)")
+    return [norm_handle(h) for h in estado["selection"]]
+
+
+def campos_pilar(id_pilar: str, x: float, z: float = 0.0, altura: float = ALTURA_PILAR_A28) -> list[str]:
+    """Campos do pilar padrão (0,30 × 0,40 m) com a base em (x; 0; z)."""
+    return [f"id={id_pilar}", f"x={x:g}", "y=0", f"z={z:g}", "largura=0.30", "profundidade=0.40", f"altura={altura:g}"]
+
+
+def caixa_pilar_encolhida(x: float) -> list[tuple[float, float]]:
+    """Caixa do pilar padrão com a base em (x; 0; 0), encolhida de 3 cm (o cobrimento do pilar)."""
+    return encolhe([(x - 0.15, x + 0.15), (-0.20, 0.20), (0.0, ALTURA_PILAR_A28)], 0.03)
+
+
+def barras_na_caixa(barras: list[dict], caixa: list[tuple[float, float]]) -> list[dict]:
+    return [b for b in barras if all(dentro_da_caixa(p, caixa, TOL_CAIXA_A28_M) for p in vertices_de(b))]
+
+
+def exige_linha(linhas: list[str], trecho: str, rotulo: str) -> str:
+    """A linha nova que traz o trecho; sem ela, falha com as linhas novas."""
+    for linha in linhas:
+        if trecho in linha:
+            return linha
+    raise Falha(f"{rotulo}: nenhuma linha traz «{trecho}»; linhas novas: {linhas[-6:]}")
+
+
+def armar_pre_selecao(base: Base, titulo: str, rotulo: str, campos: tuple[str, ...] = ()) -> list[str]:
+    """``TRS_ARMAR`` com as peças já selecionadas (sem clique): espera a janela «titulo», manda os campos e o submit.
+    Devolve as linhas novas do history depois da gravação."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"{rotulo}: a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    espera_texto(base, antes, ("armados", "armadas", "nada mudou", "mistura tipos"), PRAZO_PADRAO)
+    time.sleep(0.3)
+    fecha_janela_se_aberta(base)
+    return novas(antes, historico(base))
+
+
+def abre_janela_por_clique(base: Base, handle: str, ponto: list[float], titulo: str, rotulo: str,
+                           inspeciona: Callable[[], None] | None = None) -> None:
+    """``TRS_ARMAR`` pelo clique, sem seleção: espera a janela «titulo», roda ``inspeciona`` com ela aberta e cancela."""
+    limpa_selecao(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique na peça ({rotulo})", kind="entity", handle=handle, point=ponto)
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"{rotulo}: a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    if inspeciona is not None:
+        inspeciona()
+    acao(base, "cancel")
+    fecha_janela_se_aberta(base)
+
+
+def todos_os_handles(base: Base) -> list[str]:
+    """Handle de todas as entidades do desenho (barras, sólidos e o que mais houver)."""
+    resposta = base.pede("query (todas as entidades)", {"op": "query", "detail": "summary", "limit": 10000}) or {}
+    lista = procura_chave(resposta, "entities")
+    if not isinstance(lista, list):
+        raise Falha(f"o query de todas as entidades não trouxe lista: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [str(e.get("handle")) for e in lista if isinstance(e, dict) and e.get("handle") is not None]
+
+
+def z_max(barra: dict) -> float:
+    return max(v[2] for v in vertices_de(barra))
+
+
+def z_faixa(barra: dict) -> float:
+    return z_max(barra) - min(v[2] for v in vertices_de(barra))
+
+
+def xy_da_barra(barra: dict) -> tuple[float, float]:
+    """(x, y) do vértice mais alto da barra: a ponta de cima é a que se compara entre o pilar e o arranque."""
+    topo = max(vertices_de(barra), key=lambda v: v[2])
+    return (topo[0], topo[1])
+
+
+def x_medio(barra: dict) -> float:
+    vs = vertices_de(barra)
+    return sum(v[0] for v in vs) / len(vs)
+
+
+def mesmos_xy(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> bool:
+    if len(a) != len(b):
+        return False
+    return all(abs(p[0] - q[0]) <= TOL_XY_A43_M and abs(p[1] - q[1]) <= TOL_XY_A43_M
+               for p, q in zip(sorted(a), sorted(b)))
+
+
+def entrada_recusada(base: Base, rotulo: str, trecho: str, **campos) -> str:
+    """Um ``input`` que o comando recusa: o texto do erro sai na resposta (``error``) ou no history. Devolve o texto que
+    traz ``trecho``; sem ele, falha."""
+    antes = historico(base)
+    req: dict = {"op": "input", **campos, "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(rotulo, req, envelope=True)
+    erro = str(resposta.get("error", "")) if resposta.get("ok") is not True else ""
+    if trecho in erro:
+        return erro
+    return espera_texto(base, antes, (trecho,), PRAZO_PADRAO)
+
+
+def a40(base: Base, tmp: Path, ctx: dict) -> str:
+    """A40 (Parte 6C3 r3, várias peças pela pré-seleção): P1, P2 e P3 (x = 0, 2, 4), padrões, os três sólidos
+    selecionados antes. ``TRS_ARMAR`` abre «TRSul: armar 3 pilares» sem clique; submit dá «3 pilares armados: 9
+    conjunto(s), 75 barra(s), N1 a N2»; cada pilar tem 25 barras na caixa de 3 cm dele; a seleção sai vazia. Um undo
+    tira as 75; refazer, salvar e reabrir a cópia dá 75; TRS_ARMAR no clique de P2 abre «rearmar pilar P2»."""
+    novo(base)
+    pilares = [("P1", 0.0), ("P2", 2.0), ("P3", 4.0)]
+    for id_p, x in pilares:
+        cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, campos_pilar(id_p, x), id_p)
+    handles = [handle_da_peca(base, id_p) for id_p, _ in pilares]
+    seleciona(base, handles)
+    linhas = armar_pre_selecao(base, TITULO_3_PILARES, "A40")
+    exige_linha(linhas, "TRS_ARMAR: 3 pilares armados: 9 conjunto(s), 75 barra(s), N1 a N2", "A40 armar")
+    sel = selecao_do_state(base)
+    if sel:
+        raise Falha(f"A40: a seleção não ficou vazia depois do armar: {sel}")
+    barras = conjunto_no_desenho(base)
+    if len(barras) != 75 or len(conjuntos_de(barras)) != 9:
+        raise Falha(f"A40: {len(barras)} barras em {len(conjuntos_de(barras))} conjuntos (esperadas 75 em 9)")
+    por_pilar = {id_p: len(barras_na_caixa(barras, caixa_pilar_encolhida(x))) for id_p, x in pilares}
+    if any(n != 25 for n in por_pilar.values()) or sum(por_pilar.values()) != 75:
+        raise Falha(f"A40: barras na caixa de cada pilar {por_pilar} (esperadas 25 cada, 75 no total)")
+
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if conjunto_no_desenho(base):
+        raise Falha(f"A40: um undo deixou {len(conjunto_no_desenho(base))} barras (esperado 0)")
+    if [handle_da_peca(base, id_p) for id_p, _ in pilares] != handles:
+        raise Falha("A40: os sólidos dos pilares mudaram com o undo")
+
+    seleciona(base, handles)
+    linhas2 = armar_pre_selecao(base, TITULO_3_PILARES, "A40 refazer")
+    exige_linha(linhas2, "TRS_ARMAR: 3 pilares armados: 9 conjunto(s), 75 barra(s), N1 a N2", "A40 refazer")
+    dwg = tmp / "a40-tres-pilares.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    time.sleep(1.0)
+    reaberto = len(conjunto_no_desenho(base))
+    if reaberto != 75:
+        raise Falha(f"A40: reaberto com {reaberto} barras (esperadas 75)")
+    h_p2 = handle_da_peca(base, "P2")
+    abre_janela_por_clique(base, h_p2, PONTO_P2_A40, "TRSul: rearmar pilar P2", "A40 clique em P2")
+    return (f"«3 pilares armados: 9 conjunto(s), 75 barra(s), N1 a N2»; barras na caixa de cada pilar {por_pilar}; "
+            f"seleção vazia («{sel}» pelo state); undo tira as 75; refazer, salvar e reabrir: 75; clique em P2 abre "
+            f"«rearmar pilar P2» (cancelada)")
+
+
+def a41(base: Base, tmp: Path, ctx: dict) -> str:
+    """A41 (Parte 6C3 r3, sem pré-seleção): os três pilares já armados (75 barras). TRS_ARMAR sem nada selecionado,
+    Enter durante o clique (abre a seleção), duas ações de seleção (P1 + P2; P3 + uma barra), Enter: abre a janela
+    dos 3; estribo_esp 12 e submit: «já tinham armação, que foi trocada», 90 barras (30 por pilar, na caixa dele) e
+    nenhum handle antigo. Depois, uma nova janela pela seleção com estribo_esp 20 e cancel não muda nada."""
+    novo(base)
+    pilares = [("P1", 0.0), ("P2", 2.0), ("P3", 4.0)]
+    for id_p, x in pilares:
+        cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, campos_pilar(id_p, x), id_p)
+    handles = [handle_da_peca(base, id_p) for id_p, _ in pilares]
+    seleciona(base, handles)
+    armar_pre_selecao(base, TITULO_3_PILARES, "A41 armação inicial")
+    antigos = {str(b.get("handle")) for b in conjunto_no_desenho(base)}
+    if len(antigos) != 75:
+        raise Falha(f"A41: a armação inicial deixou {len(antigos)} barras (esperadas 75)")
+    limpa_selecao(base)
+
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, "Enter durante o clique (A41)", kind="enter")
+    time.sleep(0.5)
+    estado = base.pede("state (depois do Enter)", {"op": "state"}, envelope=True) or {}
+    if TRECHO_PROMPT_SELECAO not in json.dumps(estado, ensure_ascii=False):
+        raise Falha("A41: o Enter durante o clique não abriu a seleção das peças do mesmo tipo")
+    barra_qualquer = conjunto_no_desenho(base)[0]
+    entrada_comando(base, "seleção P1 + P2 (A41)", kind="selection", handles=[handles[0], handles[1]])
+    entrada_comando(base, "seleção P3 + uma barra (A41)", kind="selection",
+                    handles=[handles[2], str(barra_qualquer.get("handle"))])
+    entrada_comando(base, "Enter fecha a seleção (A41)", kind="enter")
+    if not espera_titulo(base, TITULO_3_PILARES, PRAZO_JANELA):
+        raise Falha(f"A41: a janela «{TITULO_3_PILARES}» não abriu depois do Enter em {PRAZO_JANELA:g} s")
+    acao(base, "estribo_esp=12")
+    acao(base, "submit")
+    espera_texto(base, antes, ("pilares armados",), PRAZO_PADRAO)
+    time.sleep(0.3)
+    fecha_janela_se_aberta(base)
+    linhas = novas(antes, historico(base))
+    final = exige_linha(linhas, "pilares armados", "A41 armar")
+    exige_texto(final, "TRS_ARMAR: 3 pilares armados (3 já tinham armação, que foi trocada): 9 conjunto(s), 90 barra(s)",
+                "A41 armar")
+    barras = conjunto_no_desenho(base)
+    if len(barras) != 90:
+        raise Falha(f"A41: {len(barras)} barras depois do rearme (esperadas 90 = 30 por pilar)")
+    if {str(b.get("handle")) for b in barras} & antigos:
+        raise Falha("A41: sobrou barra da armação anterior (handle antigo)")
+    por_pilar = {id_p: len(barras_na_caixa(barras, caixa_pilar_encolhida(x))) for id_p, x in pilares}
+    if any(n != 30 for n in por_pilar.values()):
+        raise Falha(f"A41: barras na caixa de cada pilar {por_pilar} (esperadas 30 cada)")
+
+    # Cancel: uma nova janela pela seleção, com outro valor, cancelada: nada muda.
+    barras_antes_cancel = {str(b.get("handle")) for b in barras}
+    revisao_antes = estado_documento(base)["revision"]
+    seleciona(base, handles)
+    antes_cancel = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    if not espera_titulo(base, TITULO_3_PILARES, PRAZO_JANELA):
+        raise Falha(f"A41: a janela «{TITULO_3_PILARES}» não abriu na 2ª vez")
+    acao(base, "estribo_esp=20")
+    acao(base, "cancel")
+    fecha_janela_se_aberta(base)
+    time.sleep(0.5)
+    if {str(b.get("handle")) for b in conjunto_no_desenho(base)} != barras_antes_cancel:
+        raise Falha("A41: o cancel mexeu nas barras")
+    if estado_documento(base)["revision"] != revisao_antes:
+        raise Falha("A41: o cancel mudou a revisão do desenho")
+    if any("armad" in linha for linha in novas(antes_cancel, historico(base))):
+        raise Falha("A41: o cancel escreveu linha de armação no history")
+    limpa_selecao(base)
+    return (f"Enter durante o clique abriu a seleção; seleção em duas ações (P1+P2; P3 + barra); Enter abriu «{TITULO_3_PILARES}»; "
+            f"estribo_esp 12: «{final}»; 90 barras, 30 por pilar, nenhum handle antigo; cancel com estribo_esp 20: "
+            f"mesmas barras, revisão {revisao_antes} sem mudança")
+
+
+def a42(base: Base, tmp: Path, ctx: dict) -> str:
+    """A42 (Parte 6C3 r3, peça que não cabe e mistura): P1 e P2 padrão e P3 de altura 0,50, todos selecionados.
+    Armam 2 (6 conjuntos, 50 barras); linha «1 não armada (P3): …»; P3 fica selecionado. TRS_ARMAR logo depois, sem
+    selecionar nada, abre a janela de P3 sozinho ou recusa citando P3, sem pedir clique. Seleção de pilar + sapata:
+    «mistura tipos», nada muda."""
+    novo(base)
+    for id_p, x, altura in (("P1", 0.0, ALTURA_PILAR_A28), ("P2", 2.0, ALTURA_PILAR_A28), ("P3", 4.0, 0.5)):
+        cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, campos_pilar(id_p, x, altura=altura), id_p)
+    cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA,
+                  ["id=S1", "x=10", "y=0", "z=0", "largura_x=1.8", "largura_y=1.8", "altura_base=0.3",
+                   "altura_pescoco=0.4", "topo_x=0.5", "topo_y=0.5"], "S1")
+    h1, h2, h3 = handle_da_peca(base, "P1"), handle_da_peca(base, "P2"), handle_da_peca(base, "P3")
+    h_s1 = handle_da_peca(base, "S1")
+    seleciona(base, [h1, h2, h3])
+    linhas = armar_pre_selecao(base, TITULO_3_PILARES, "A42")
+    exige_linha(linhas, "TRS_ARMAR: 2 pilares armados: 6 conjunto(s), 50 barra(s), N1 a N2", "A42 armar")
+    fora = exige_linha(linhas, "1 não armada (P3): ", "A42 não armada")
+    sel = selecao_do_state(base)
+    if sel != [norm_handle(h3)]:
+        raise Falha(f"A42: depois do armar, a seleção devia ser só P3 e é {sel}")
+    barras_p1_p2 = {str(b.get("handle")) for b in conjunto_no_desenho(base)}
+    if len(barras_p1_p2) != 50:
+        raise Falha(f"A42: {len(barras_p1_p2)} barras depois do armar (esperadas 50)")
+
+    # Porta da frente: sem selecionar nada, TRS_ARMAR logo depois. Janela de P3, ou recusa citando P3, sem clique.
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    fim = time.monotonic() + PRAZO_JANELA
+    forma = ""
+    while True:
+        if titulo_da_janela(base) == "TRSul: armar pilar P3":
+            forma = "janela de P3 sozinho"
+            break
+        recusa = [t for t in novas(antes, historico(base)) if "P3" in t]
+        if recusa:
+            forma = f"recusa: «{recusa[-1][:160]}»"
+            break
+        if time.monotonic() >= fim:
+            raise Falha("A42: TRS_ARMAR logo depois não abriu a janela de P3 nem recusou citando P3")
+        time.sleep(0.25)
+    prompt = json.dumps(base.pede("state (A42 sem clique)", {"op": "state"}, envelope=True), ensure_ascii=False)
+    if "clique na peça" in prompt:
+        raise Falha("A42: o TRS_ARMAR pediu clique em vez de abrir a janela de P3 ou recusar")
+    if forma == "janela de P3 sozinho":
+        # A pré-seleção de uma peça só sai ao abrir a janela (fechada a janela, a base já limpa a seleção por conta dela).
+        sel = selecao_do_state(base)
+        if sel:
+            raise Falha(f"A42: a pré-seleção de P3 não saiu ao abrir a janela dele: {sel}")
+        acao(base, "cancel")
+    fecha_janela_se_aberta(base)
+    time.sleep(0.5)
+
+    # Pilar + sapata: erro «mistura tipos», nada muda.
+    seleciona(base, [h1, h_s1])
+    antes_mistura = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    msg = espera_texto(base, antes_mistura, ("mistura tipos",), PRAZO_PADRAO)
+    exige_texto(msg, "a seleção mistura tipos (1 pilar, 1 sapata)", "A42 mistura")
+    fecha_janela_se_aberta(base)
+    if {str(b.get("handle")) for b in conjunto_no_desenho(base)} != barras_p1_p2:
+        raise Falha("A42: a mistura de tipos mexeu nas barras")
+    limpa_selecao(base)
+    return (f"«2 pilares armados: 6 conjunto(s), 50 barra(s)»; «{fora}»; P3 selecionado depois do armar; "
+            f"TRS_ARMAR logo depois: {forma}, sem clique; pilar + sapata: «{msg}», 50 barras iguais")
+
+
+def a43(base: Base, tmp: Path, ctx: dict) -> str:
+    """A43 (Parte 6C3 r3, sapatas com arranque): S1 com P1 em cima (armado, long_n 3), S2 com P2 em cima (não armado).
+    As duas selecionadas; TRS_ARMAR abre «armar 2 sapatas» com arranque «Sim»; p_n 4 digitado; submit. S1 tem os
+    arranques (6 longitudinais) encostados nas barras de P1, um Ø (1,25 cm) para dentro, e topo em 1,30; S2 tem 8 longitudinais (as digitadas);
+    o aviso B cita só S2. Clique em S1 mostra p_n = 3. Depois mede a seleção pelos handles de todo o desenho."""
+    novo(base)
+    for id_s, x in (("S1", 0.0), ("S2", 10.0)):
+        cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA,
+                      [f"id={id_s}", f"x={x:g}", "y=0", "z=0", "largura_x=1.8", "largura_y=1.8", "altura_base=0.3",
+                       "altura_pescoco=0.4", "topo_x=0.5", "topo_y=0.5"], id_s)
+    for id_p, x in (("P1", 0.0), ("P2", 10.0)):
+        cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, campos_pilar(id_p, x, z=0.7), id_p)
+    h_p1 = handle_da_peca(base, "P1")
+    final_p1, _ = arma_peca(base, h_p1, [0.0, 0.2, 2.0], "TRSul: armar pilar P1", ["long_n=3"])
+    exige_texto(final_p1, "pilar P1 armado: 3 conjunto(s), 27 barra(s)", "A43 pilar")
+    barras_p1 = conjunto_no_desenho(base)
+    ids_p1 = set(conjuntos_de(barras_p1))
+    longs_p1 = [b for b in barras_p1 if z_faixa(b) > 1.0]
+    if len(longs_p1) != 6:
+        raise Falha(f"A43: P1 com {len(longs_p1)} longitudinais (esperadas 6)")
+    xy_p1 = [xy_da_barra(b) for b in longs_p1]
+
+    h_s1, h_s2 = handle_da_peca(base, "S1"), handle_da_peca(base, "S2")
+    seleciona(base, [h_s1, h_s2])
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    if not espera_titulo(base, "TRSul: armar 2 sapatas", PRAZO_JANELA):
+        raise Falha(f"A43: a janela «armar 2 sapatas» não abriu em {PRAZO_JANELA:g} s")
+    confere_campo_na_janela(base, "arranque", "Sim", "A43")
+    acao(base, "p_n=4")
+    acao(base, "submit")
+    espera_texto(base, antes, ("sapatas armadas",), PRAZO_PADRAO)
+    time.sleep(0.3)
+    fecha_janela_se_aberta(base)
+    linhas = novas(antes, historico(base))
+    aviso_b = exige_linha(linhas, "pilar em cima ainda sem armação, arranque com as barras digitadas (confira): S2",
+                          "A43 aviso B")
+    if any("sem pilar retangular" in linha for linha in linhas):
+        raise Falha("A43: saiu o aviso A (sem pilar), que não cabe aqui")
+    if any("há pilar em cima e a sapata está sem arranque" in linha for linha in linhas):
+        raise Falha("A43: saiu o aviso C, que não cabe aqui (as duas sapatas são novas)")
+
+    grupos = conjuntos_de(conjunto_no_desenho(base))
+    novas_ids = set(grupos) - ids_p1
+    novas_b = [b for k in novas_ids for b in grupos[k]]
+    s1 = [b for b in novas_b if x_medio(b) < 5.0]
+    s2 = [b for b in novas_b if x_medio(b) >= 5.0]
+    arr1 = [b for b in s1 if z_max(b) > 0.75]
+    longs1 = [b for b in arr1 if z_faixa(b) > 0.3]
+    topo1 = max(z_max(b) for b in arr1)
+    if abs(topo1 - 1.30) > TOL_CAIXA_A28_M:
+        raise Falha(f"A43: topo do arranque de S1 em {topo1:.6f} (esperado 1,30)")
+    # Mesma x; em y, a haste fica um Ø (1,25 cm) para dentro da barra do pilar, do mesmo lado (encostada, sem sobrepor).
+    esperadas_s1 = [(x, math.copysign(abs(y) - DESLOCAMENTO_HASTE_A43_M, y)) for x, y in xy_p1]
+    if len(longs1) != len(longs_p1) or not mesmos_xy([xy_da_barra(b) for b in longs1], esperadas_s1):
+        raise Falha(f"A43: arranque de S1 ({len(longs1)} longitudinais) não está nas posições das barras de P1: "
+                    f"S1 (x, y) {sorted((round(x, 5), round(y, 5)) for x, y in (xy_da_barra(b) for b in longs1))} "
+                    f"esperado (P1 com y recuado de um Ø) {sorted((round(x, 5), round(y, 5)) for x, y in esperadas_s1)} "
+                    f"P1 (x, y) {sorted((round(x, 5), round(y, 5)) for x, y in xy_p1)}")
+    arr2 = [b for b in s2 if z_max(b) > 0.75]
+    longs2 = [b for b in arr2 if z_faixa(b) > 0.3]
+    if len(longs2) != 8:
+        raise Falha(f"A43: arranque de S2 com {len(longs2)} longitudinais (p_n 4 digitado: esperadas 8)")
+    # A seção é a de P2 (0,30 × 0,40), e não a do topo da sapata (0,50 × 0,50) que a janela mostra.
+    fora2 = [xy_da_barra(b) for b in longs2 if abs(xy_da_barra(b)[0] - 10.0) > 0.12 or abs(xy_da_barra(b)[1]) > 0.17]
+    if fora2:
+        raise Falha(f"A43: arranque de S2 fora da seção de P2: {fora2}")
+
+    # Clique em S1: p_n = 3 (as barras do pilar dela). S2: p_n = 4 (as digitadas).
+    def p_n_de_s1() -> None:
+        confere_campo_na_janela(base, "p_n", "3", "A43 S1")
+        confere_campo_na_janela(base, "arranque", "Sim", "A43 S1")
+
+    abre_janela_por_clique(base, h_s1, [0.0, 0.0, 0.15], "TRSul: rearmar sapata S1", "A43 clique em S1",
+                           inspeciona=p_n_de_s1)
+    abre_janela_por_clique(base, h_s2, [10.0, 0.0, 0.15], "TRSul: rearmar sapata S2", "A43 clique em S2",
+                           inspeciona=lambda: confere_campo_na_janela(base, "p_n", "4", "A43 S2"))
+
+    # Aviso C: as duas já armadas; a janela abre com o «Sim» guardado, e «Não» deixa as duas sem arranque.
+    seleciona(base, [h_s1, h_s2])
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    if not espera_titulo(base, "TRSul: armar 2 sapatas", PRAZO_JANELA):
+        raise Falha("A43: a janela «armar 2 sapatas» não abriu na 2ª vez")
+    confere_campo_na_janela(base, "arranque", "Sim", "A43 2ª vez")
+    acao(base, "arranque=Não")
+    acao(base, "submit")
+    espera_texto(base, antes, ("sapatas armadas",), PRAZO_PADRAO)
+    time.sleep(0.3)
+    aviso_c = exige_linha(novas(antes, historico(base)), "há pilar em cima e a sapata está sem arranque: S1, S2", "A43 aviso C")
+
+    # Seleção por todos os handles do desenho (barras e sólidos): o tempo do select e o da seleção pelo comando.
+    todos = todos_os_handles(base)
+    inicio = time.monotonic()
+    seleciona(base, todos)
+    tempo_select = time.monotonic() - inicio
+    sel = selecao_do_state(base)
+    if len(sel) != len(todos):
+        raise Falha(f"A43: o select de {len(todos)} handles deixou {len(sel)} na seleção")
+    limpa_selecao(base)
+    barras_antes = {str(b.get("handle")) for b in conjunto_no_desenho(base)}
+    antes_todos = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, "Enter (A43, todo o desenho)", kind="enter")
+    inicio = time.monotonic()
+    entrada_comando(base, "todos os handles (A43)", kind="selection", handles=todos)
+    msg = entrada_recusada(base, "Enter fecha a seleção total (A43)", "mistura tipos", kind="enter")
+    tempo_enter = time.monotonic() - inicio
+    exige_texto(msg, "a seleção mistura tipos (2 pilares, 2 sapatas)", "A43 todos")
+    fecha_janela_se_aberta(base)
+    if {str(b.get("handle")) for b in conjunto_no_desenho(base)} != barras_antes:
+        raise Falha("A43: a seleção de todo o desenho mexeu nas barras")
+    limpa_selecao(base)
+    return (f"janela «armar 2 sapatas» com arranque «Sim»; «{aviso_b}»; S1: {len(longs1)} longitudinais encostadas nas de P1 (um Ø para dentro), "
+            f"topo {topo1:.4f} m; S2: {len(longs2)} longitudinais (p_n 4); clique em S1: p_n 3 e arranque Sim; S2: p_n 4; «{aviso_c}»; "
+            f"select de {len(todos)} handles: {tempo_select * 1000:.1f} ms; Enter + {len(todos)} handles: «{msg}» em "
+            f"{tempo_enter * 1000:.1f} ms, nada mudou")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -3759,11 +4201,20 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A32", "recusas: clique numa linha dá erro e nada muda; pilar circular dá «Pilar Circular ainda não tem armação padrão» "
             "sem janela; TRS_CONJUNTOEDITAR numa barra de armação manda usar TRS_ARMAR; salvar, reabrir e undo sem nada "
             "feito mantém as 25 barras", a32),
+    ("A40", "três pilares pela pré-seleção: janela «armar 3 pilares» sem clique, 75 barras (25 na caixa de cada), seleção "
+            "vazia; undo tira as 75; refazer, salvar e reabrir: 75; clique em P2 abre «rearmar pilar P2»", a40),
+    ("A41", "sem pré-seleção: Enter durante o clique, duas ações de seleção e Enter abrem a janela dos 3; estribo 12 troca "
+            "as 75 por 90 (sem handle antigo); cancel de nova janela não muda nada", a41),
+    ("A42", "P1, P2 e P3 de 0,50 m: 2 armados e «1 não armada (P3)», P3 selecionado; TRS_ARMAR logo depois abre a janela "
+            "de P3 ou recusa citando P3, sem clique; pilar + sapata: «mistura tipos», nada muda", a42),
+    ("A43", "duas sapatas com arranque «Sim» (S1 sobre P1 armado, S2 sobre P2 sem armação): arranques de S1 nas posições "
+            "de P1 (um Ø para dentro) e topo 1,30, S2 com as digitadas, aviso B cita só S2; clique em S1 mostra p_n 3; seleção de todos os "
+            "handles medida", a43),
 ]
 
 
 def rodar(bin_base: Path, lib: Path, tempo: float, guardar_ifc: Path | None = None,
-          validar_ifc: bool = False) -> int:
+          validar_ifc: bool = False, casos: frozenset[str] | None = None) -> int:
     global GUARDAR_IFC
     GUARDAR_IFC = guardar_ifc
     falhas = 0
@@ -3776,6 +4227,8 @@ def rodar(bin_base: Path, lib: Path, tempo: float, guardar_ifc: Path | None = No
         try:
             base = Base(bin_base, lib, tmp, stderr_path, tempo)
             for codigo, descricao, caso in CASOS:
+                if casos is not None and codigo not in casos:
+                    continue
                 limpa_comando(base)
                 try:
                     detalhe = caso(base, tmp, ctx)
@@ -3815,13 +4268,22 @@ def main(argv: list[str]) -> int:
                         help="pasta onde copiar os .ifc dos casos A20 a A27 e da A30 (para o validador à mão)")
     parser.add_argument("--validar-ifc", action="store_true",
                         help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27 e da A30 (importa o IfcOpenShell)")
+    parser.add_argument("--casos", default=None,
+                        help="códigos dos casos a rodar, separados por vírgula (ex.: A28,A40); padrão: todos")
     args = parser.parse_args(argv[1:])
     bin_base, lib = Path(args.bin), Path(args.lib)
+    casos = None
+    if args.casos:
+        casos = frozenset(c.strip().upper() for c in args.casos.split(",") if c.strip())
+        conhecidos = {codigo for codigo, _, _ in CASOS}
+        if not casos or casos - conhecidos:
+            print(f"ERRO: casos desconhecidos: {sorted(casos - conhecidos)}", file=sys.stderr)
+            return 1
     for caminho in (bin_base, lib, EIXOS_IFC, PLUGIN_TOML):
         if not caminho.is_file():
             print(f"ERRO: não encontrado: {caminho}", file=sys.stderr)
             return 1
-    return rodar(bin_base, lib, args.tempo, args.guardar_ifc, args.validar_ifc)
+    return rodar(bin_base, lib, args.tempo, args.guardar_ifc, args.validar_ifc, casos)
 
 
 if __name__ == "__main__":

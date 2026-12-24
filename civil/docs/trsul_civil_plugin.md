@@ -436,9 +436,10 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
-## Armar peça (`TRS_ARMAR`, `TRS_ARMARAPAGAR`, Partes 6C1 e 6C2)
+## Armar peça (`TRS_ARMAR`, `TRS_ARMARAPAGAR`, Partes 6C1, 6C2 e 6C3)
 - `TRS_ARMAR`: clique numa peça BIM do TRSul (pilar, viga retangular, laje, sapata ou muro). Clique numa barra de uma armação
-  vale como clique na peça dela (a armação se acha pelo id do conjunto). Abre a janela «TRSul: armar pilar P1» (ou «rearmar»,
+  vale como clique na peça dela (a armação se acha pelo id do conjunto). Com peças já selecionadas não há clique: `TRS_ARMAR`
+  vai direto para a janela delas (uma ou várias; ver «Várias peças»). Abre a janela «TRSul: armar pilar P1» (ou «rearmar»,
   se a peça já tem armação de peça do próprio tipo), com os padrões: (a) os campos da armação que a própria peça já tem, se
   ela é do tipo atual da peça; (b) senão, os da última armação do mesmo tipo; (c) senão, a tabela padrão desta parte. Enter executa: a armação sai da biblioteca
   `aco_lista::peca::armar_prisma`, troca os conjuntos da peça no registro (`trocar_grupo`), grava a linha da peça e
@@ -604,6 +605,57 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   com traspasse 0, a barra tem 14,94 m; com traspasse 60 cm, a divisão sai em barras de 12 m).
 - Peça prismática curta (pilar e viga): o limite de 50 cm livres usa a folga `tol::HV` (1e-6 cm), e não a de
   arredondamento de corte, para que uma viga de 50 cm exatos em UTM seja aceita.
+
+### Várias peças (`TRS_ARMAR`, Parte 6C3)
+- Como selecionar: com peças já selecionadas, `TRS_ARMAR` vai direto para elas. Sem seleção, `TRS_ARMAR` pede a peça; o
+  Enter (em vez de clicar) abre a seleção (`TRS_ARMAR_SELECIONAR`): selecione as peças do mesmo tipo (ou barras das
+  armações delas) e tecle Enter. Enter sem nada selecionado dá `TRS_ARMAR: nada selecionado`.
+- Uma peça só: com ela pré-selecionada não há clique, e abre direto a janela «TRSul: armar pilar P1», como a de várias. Sem
+  pré-seleção, segue o caminho de sempre (clique, janela, gravação). Pelo Enter, uma peça só também abre direto. Depois de
+  armar uma peça pré-selecionada, a seleção sai, e o próximo `TRS_ARMAR` pede o clique de novo (não reabre a mesma peça);
+  pelo Enter, a seleção não é tocada.
+- Sólido manda sobre barra: se a seleção tem algum sólido BIM, só os sólidos contam e as barras pegas junto são ignoradas
+  em silêncio. Sem sólido, cada barra de armação vale como a peça dela. Ids repetidos contam uma vez; outros objetos
+  são ignorados.
+- Seleção sem peça de concreto do TRSul: com `TRS_ARMAR` pré-selecionado, avisa e segue para o clique; no Enter da
+  seleção, dá erro. Só peças do IFC dão erro (`TRS_ARMAR: esta armação é de uma peça do IFC; ainda não dá para rearmá-la
+  aqui`).
+- Tipos misturados: nada muda e não abre janela. Ex.: `TRS_ARMAR: a seleção mistura tipos (3 pilares, 2 sapatas);
+  selecione peças de um tipo só`.
+- Quem não serve vai para a lista de «não armadas», com o motivo, sem parar as outras: não está no projeto BIM; id
+  inválido; tipo sem armação padrão (pilar circular, viga T, bueiro); armação guardada ilegível, que sai numa linha só, sem o
+  id: «a armação guardada não se lê; apague as barras com TRS_CONJUNTOAPAGAR e arme de novo»; peça do IFC.
+- Janela única, «TRSul: armar 8 pilares» (ou «armar 1 pilar»). Tem os campos de `TRS_ARMAR` do tipo e, no alto, «Peças:
+  P1, P2, P3.» (até 12 nomes; depois «P1, …, P12 e mais N»), «2 já têm armação, que será trocada: P1, P3.» e «Ficam de
+  fora: X1, X2.». Padrões: (a) a armação do mesmo tipo entre as selecionadas com o maior `ultimo`; (b) senão, a última
+  do tipo no desenho; (c) senão, a tabela.
+- Sapata: a janela põe o arranque «Sim» se alguma sapata tem pilar em cima, e a seção do arranque é a menor do topo entre
+  elas. Na gravação, cada sapata com arranque «Sim» usa a seção do pilar em cima dela e, se esse pilar tem armação, as
+  barras dele. Sem pilar: os campos digitados, com aviso (`sem pilar retangular com a base no topo, o arranque ficou no
+  centro, sem giro: S2`). Pilar sem armação: a seção dele e as barras digitadas, com aviso (`pilar em cima ainda sem
+  armação, arranque com as barras digitadas (confira): S3`). Sapata já armada como sapata, com arranque «Não» e um pilar em
+  cima, fica sem arranque, com aviso (`há pilar em cima e a sapata está sem arranque: S1`): é a mesma regra do aviso de uma
+  peça só (`avisos_do_arranque`).
+- Sapata com mais de um pilar em cima: ao abrir, aviso «TRS_ARMAR: há mais de um pilar em cima; o arranque padrão serve a um
+  pilar só: S1, S2». Com arranque «Sim», a conta recusa e essas sapatas ficam de fora (arme com arranque «Não» ou deixe um
+  pilar só); com «Não», armam sem arranque.
+- Sapatas já todas armadas como sapata (a seleção inteira): a janela abre com os campos guardados da armação de maior `ultimo`
+  (arranque e seção inclusos), como no clique, e não recalcula pelos pilares. Se alguma ainda não tem armação de sapata, vale a
+  regra de cima.
+- Gravação tudo ou nada, num só grupo de desfazer «TRSul: armar várias peças», com uma só troca do registro (`trocar_grupo`):
+  os números N antigos ficam livres e são reaproveitados, e os ids de linha seguem os da armação anterior (ou são novos).
+  Peça que não cabe na receita fica de fora e a armação que ela tinha continua como está. Se nenhuma cabe, sai um erro
+  com a lista de fora e «; nada mudou», sem grupo de desfazer.
+- Mensagens, nesta ordem: o resumo (`TRS_ARMAR: 7 pilares armados: 21 conjunto(s), 175 barra(s), N1 a N3`, com «(2 já
+  tinham armação, que foi trocada)» quando há rearme); as barras de cópias a mais, se houver; uma linha por motivo das
+  não armadas, com todos os nomes (`TRS_ARMAR: 2 não armadas (P5, P7): <motivo>`); se algo ficou de fora e há sólido
+  para selecionar, `TRS_ARMAR: as não armadas ficaram selecionadas; rode TRS_ARMAR para armá-las com outros valores`; se
+  nenhuma delas entrou na conta (só motivo fixo: circular, fora do projeto, mudou de tipo ou armação ilegível, que outros valores não resolvem), sai só
+  `TRS_ARMAR: as não armadas ficaram selecionadas`; e os avisos das sapatas. Com todas armadas, a seleção sai (vazia).
+- Limites: o pedido da seleção e o da janela valem 10 s, como os outros comandos de pedido (depois disso, a mensagem manda
+  rodar `TRS_ARMAR` de novo). Os passos internos são `TRS_ARMAR_SELECIONAR`, `TRS_ARMAR_VARIAS` e
+  `TRS_ARMAR_VARIAS_EXECUTAR`: não entram na lista de digitação nem na faixa. Desfaça (undo) uma vez para voltar tudo
+  de uma armação em várias peças.
 
 ## Concreto guardado no desenho (`ARMADURA_CONCRETO`, Parte C2a)
 - `armadura_concreto.rs` guarda no desenho as peças de concreto do IFC, no XRecord `ARMADURA_CONCRETO` do
