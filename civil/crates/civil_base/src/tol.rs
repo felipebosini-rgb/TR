@@ -125,6 +125,18 @@ pub const EMPATE_FORMA: f64 = 1e-6;
 /// (`aco_lista::forma::entalhar`), em metros (10 µm, 1ª tentativa). O entalhe sai de 10 a 40 µm maior que
 /// a abertura: quatro tentativas, com 1×, 2×, 3× e 4× esta constante.
 pub const ALARGA_ABERTURA_FORMA: f64 = 1e-5;
+/// Planicidade e reta do croqui de barra, em centímetros: ponto a mais deste desvio da reta ou do
+/// plano é barra não plana ou curva (`aco_lista::croqui`).
+pub const PLANO_CROQUI_CM: f64 = 0.05;
+/// Ponto repetido do eixo da barra, em centímetros: ponto a até isto do anterior sai, e a grade
+/// `q(x)` do croqui tem este passo (`aco_lista::croqui`).
+pub const PONTO_REPETIDO_CROQUI_CM: f64 = 0.01;
+/// Confere o comprimento do croqui com a polilinha, em centímetros: a diferença admitida é esta mais
+/// 0,3% do comprimento dos arcos (`aco_lista::croqui`).
+pub const COMPRIMENTO_CROQUI_CM: f64 = 0.2;
+/// Folga do meio centímetro das cotas do croqui, em centímetros: uma cota de x,5 cm (com a folga) sobe
+/// para o inteiro de cima (`aco_lista::croqui`).
+pub const MEIO_CM_CROQUI: f64 = 0.02;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

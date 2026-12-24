@@ -785,3 +785,50 @@ a 6D2.
   gerador determinístico e folgas medidas contra o sólido de entrada; `tests/forma_revisao.rs`,
   `tests/forma_revisao_vermelhos.rs`, `tests/forma_revisao_r2.rs`, `tests/forma_revisao_r2_vermelhos.rs` e
   `tests/forma_revisao_r3.rs` (testes das revisões do Opus); unidade em `forma.rs`.
+
+## Módulo `croqui` e módulo `prancha` (Parte 7A: croqui da barra e aço por prancha)
+
+Espelho do protótipo do diretor (`armaduras-modelar/parte7/7a/prototipo/croqui.py` e `prancha.py`), função por
+função. Números e tolerâncias em `civil_base::tol` (`PLANO_CROQUI_CM`, `PONTO_REPETIDO_CROQUI_CM`,
+`COMPRIMENTO_CROQUI_CM`, `MEIO_CM_CROQUI`); os ângulos e fatores do protótipo são `const` privadas no topo de
+`croqui.rs`.
+
+- `croqui::croqui_do_eixo(eixo, diametro_cm)`: eixo em metros, croqui em cm (pontos, lados com cota externa,
+  normal, gancho, repetida, giros e raios). Erros em `SemCroqui`: `EixoInvalido`, `Curva`, `NaoPlana` (com as
+  cotas), `ForaDoCorte` e `SemMedidas`.
+- `croqui::croqui_no_corte(eixo, diametro_cm, plano)`: o mesmo croqui nas coordenadas `(u, v)` de um
+  `PlanoDeCorte`; a barra precisa ser PARALELA ao plano, a qualquer distância (a folga de 0,05 cm vale na normal);
+  se não, `ForaDoCorte`.
+- `croqui::croqui_do_conjunto_no_corte(lista, indice, plano)`: para um conjunto da lista. `indice` é o de
+  `conjuntos_da_lista(lista)`, o mesmo de `ConjuntoNoCorte::indice`. Usa o Ø do modelo (`bitola_modelo`, ou a
+  adotada) e a 1ª barra utilizável do conjunto. Use esta função, e não `croqui_no_corte` com o eixo e o Ø do
+  `ConjuntoNoCorte`: o Ø dele é o adotado (`VAR.`), e o eixo é o do modelo. Índice fora da lista ou conjunto sem
+  barra utilizável: `EixoInvalido`.
+- Regras novas do croqui (rodadas 2 e 3): arco é uma sequência de cordas de mesmo comprimento (até 1,75 Ø) com
+  giro de até 13° entre elas (10° do passo mais o ruído das 4 casas); corda sozinha de até 1 Ø vale como corda,
+  menos na ponta ou encostada num arco.
+- Regra do gancho (decisão do diretor, rodada 3). Lado de ponta depois de canto de mais de 112,5° é gancho se:
+  (a) a ponta reta tem até o maior entre 10 Ø e 10 cm, com 0,1 cm de folga, e, na barra de dois lados, é a menor
+  das duas pontas; OU (b) a barra é estribo fechado, com qualquer comprimento de ponta. Fora disso, é lado cotado.
+  Estribo fechado: quatro lados seguidos, três cantos de 90° para o mesmo lado e lados opostos iguais (pelo reto ou
+  pela cota: com um gancho só, só a cota bate). Barra não plana só tem a parte (a).
+- Mais de meia volta (giro acima de 181°) sem trecho reto esconderia um lado: `Curva`. Meia volta de 180° entre
+  dois lados cotados abre a base como lado de `2r + Ø`, entre dois cantos de 90°. Barra reta que volta sobre si
+  é `Curva`. Barras do mesmo N são o mesmo desenho se as cotas (até 1,02 cm) e os giros (até 2°) batem, na ordem
+  ou invertidos.
+- `croqui::croqui_da_posicao(posicao)`: com eixos, o croqui do 1º conjunto com barra utilizável; avisa uma vez se
+  outros conjuntos do mesmo N têm forma ou cotas diferentes (cotas até 1 cm, na mesma ordem ou invertida). O aviso
+  é `N{pos}: há barras com forma ou cotas diferentes no mesmo N; o croqui é o do 1º conjunto` (texto trocado na
+  rodada 3). Sem eixo, pela receita do formato (`TipoDobra`). Avisos de comprimento (ajuste do modelo e soma
+  diferente da lista).
+- `prancha::distribuir_aco(lista, pedidos)`: dono de cada conjunto = 1º pedido que o mostra e conta; sobra; linhas
+  de cada prancha (com `ver` e `barras_sem_prancha`); lista de aço por prancha, com a posição dividida só com os
+  conjuntos do dono. Avisos (a), (b) e (c) como no módulo.
+- Diferença entre o texto do briefing e o protótipo, resolvida pelo protótipo: `ver` de posição sem barra
+  (`sem_barra`) recebe o dono dela quando ele não é a prancha que a mostra.
+- Testes: `tests/croqui_dourado.rs` e `tests/prancha_dourado.rs` com os dourados copiados sem edição do protótipo
+  (181 casos de croqui, 157 cenas de prancha); `tests/prancha_sfq.rs` só com
+  `TR_GABARITO_SFQ_IFC`; casos da tabela da Parte 7A nos módulos `croqui.rs` e `prancha.rs`. O dourado do croqui
+  foi trocado na rodada 3 pelo `croqui_dourado.txt` de 181 casos do protótipo (o `prancha_dourado.txt` não mudou).
+  Os testes de revisão do Opus estão em `tests/croqui_revisao.rs` e `tests/croqui_revisao2.rs` (croqui) e
+  `tests/prancha_revisao.rs` (prancha, com o oráculo barra a barra).

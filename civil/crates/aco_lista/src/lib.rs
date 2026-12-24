@@ -10,6 +10,8 @@
 //! `peca_malha`: armação padrão de laje, sapata com arranques, parede e muro (Parte 6B).
 //! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a); o leitor do
 //! concreto do IFC (`ifc::concreto`, Parte C1b) entrega as peças que esse corte recebe.
+//! `croqui`: desenho padronizado da barra dobrada a partir do eixo 3D, com cotas externas (Parte 7A).
+//! `prancha`: aço de cada prancha, por conjunto de barras e sobra fora das pranchas (Parte 7A).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
@@ -17,12 +19,14 @@ pub mod chamadas;
 pub mod concreto;
 pub mod conjunto;
 pub mod corte;
+pub mod croqui;
 pub mod encosto;
 pub mod forma;
 mod ifc;
 pub mod malha;
 pub mod peca;
 pub mod peca_malha;
+pub mod prancha;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};

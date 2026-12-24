@@ -159,7 +159,7 @@ pub fn conjuntos_da_lista(lista: &ListaDeFerros) -> Vec<ConjuntoBarras> {
 }
 
 /// Separa os eixos de uma posição em conjuntos pelos tamanhos; sem soma exata, um conjunto só.
-fn dividir_eixos(eixos: &[Vec<Ponto3>], conjuntos: &[u32]) -> Vec<Vec<Vec<Ponto3>>> {
+pub(crate) fn dividir_eixos(eixos: &[Vec<Ponto3>], conjuntos: &[u32]) -> Vec<Vec<Vec<Ponto3>>> {
     let soma: u64 = conjuntos.iter().map(|&n| u64::from(n)).sum();
     let confere = usize::try_from(soma).ok() == Some(eixos.len());
     if conjuntos.is_empty() || !confere {

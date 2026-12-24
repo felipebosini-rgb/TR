@@ -87,6 +87,10 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Área da face da forma do concreto | `AREA_FACE_FORMA` | 1e-9 m² | face e tampa sem área na forma do IFC (`aco_lista::forma`) |
 | Empate e folga da proposta da forma | `EMPATE_FORMA` | 1e-6 (adimensional) | regras de proposta (pilar, viga, parede, laje) e medidas que empatam na forma do IFC (`aco_lista::forma`); substitui `EMPATE_FRACAO` nessa forma |
 | Alargamento do entalhe da forma | `ALARGA_ABERTURA_FORMA` | 1e-5 m | abertura convexa que toca a borda da peça é alargada disto (1ª tentativa; depois 2×, 3× e 4×) para achar o entalhe, que sai de 10 a 40 µm maior que a abertura (`aco_lista::forma::entalhar`) |
+| Planicidade do croqui | `PLANO_CROQUI_CM` | 0,05 cm | barra reta e plana do croqui de armadura; ponto mais longe disto do plano é barra não plana (`aco_lista::croqui`) |
+| Ponto repetido do croqui | `PONTO_REPETIDO_CROQUI_CM` | 0,01 cm | ponto a até isto do anterior sai do eixo; passo da grade `q(x)` das cotas (`aco_lista::croqui`) |
+| Comprimento do croqui | `COMPRIMENTO_CROQUI_CM` | 0,2 cm | comprimento remontado pelas retas e arcos contra a polilinha; cresce 0,3% do comprimento dos arcos (`aco_lista::croqui`) |
+| Meio centímetro do croqui | `MEIO_CM_CROQUI` | 0,02 cm | folga do arredondamento das cotas: x,5 sobe para o inteiro de cima (`aco_lista::croqui`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
