@@ -670,3 +670,118 @@ eixos) sai em metros no 3D, pela pose.
   `peca_malha_revisao.rs` ou com os testes de `peca_malha.rs`, exceto os equivalentes (X10, X39 e X43 da revisão).
 - Mudança em `peca.rs`: só a extração de `receita_do_estribo` (`pub(crate)`), usada pela 6A e pela 6B, sem mudança
   de comportamento.
+
+## Forma do concreto (Parte 6D1)
+
+Biblioteca `aco_lista::forma`. Reconhece se um sólido de faces planas (`SolidoConcreto`, como o leitor do IFC
+entrega) é prisma reto, propõe a receita (pilar, viga, parede, laje) e entrega medidas e pose prontas para
+`peca::armar_prisma`, `peca_malha::armar_parede` e `peca_malha::armar_laje`. É tradução, função a função, do
+protótipo do diretor (`prototipo/forma.py`, versão 3, 24/12/2026), que é a especificação. O plugin que usa isto é
+a 6D2.
+
+- `reconhecer(solido) -> Result<Forma, NaoReconhecido>`: `Forma::Caixa` (tampa retangular, sem furos) ou
+  `Forma::Prisma` (contorno qualquer, com furos). Testa as direções das faces na ordem em que aparecem; a direção
+  que falha em qualquer ponto (inclusive tampas diferentes ou tampa degenerada) dá a vez à seguinte, e a 1ª que
+  passa vence. Se nenhuma passa, vale o motivo da 1ª direção testada. As tampas são comparadas já sem vértice
+  colinear (um vértice colinear a mais numa tampa não recusa). O sentido das faces e dos laços não entra.
+  Motivos (o `Display` traz os textos do protótipo): sólido vazio, coordenada não finita, face sem área, face
+  inclinada, sólido sem espessura, vértice fora das duas tampas, tampa em mais de uma face, menos de três faces
+  laterais, não é prisma reto, tampa degenerada, tampas diferentes.
+- Proposta, `propor(&Forma) -> Option<ReceitaProposta>`. Na caixa, `dv` é a medida do eixo mais vertical, `dh1` a
+  do horizontal mais comprido e `dh2` a do outro. Toda comparação `a ≥ b` é `a ≥ b·(1 − 1e-6)` (folga
+  `EMPATE_FORMA`: a peça na fronteira cai sempre do mesmo lado). Regras, na ordem (a 1ª que vale decide):
+
+  | # | Forma | Condição | Receita |
+  |---|---|---|---|
+  | 1 | caixa | `dv ≥ 3·dh1`, ou `dv ≥ 2·dh1` com `dh1 < 5·dh2` (seção alongada: 30 × 100 com 2,80 m) | pilar |
+  | 2 | caixa | `dh2 ≥ 3·dv` | laje |
+  | 3 | caixa | `dh1 ≥ 3·max(dv, dh2)` e `dv ≤ 5·dh2` (razão 5 exata é viga) | viga |
+  | 4 | caixa | nenhuma acima: `dh2 ≥ dv` → laje; senão parede | laje ou parede |
+  | 5 | prisma que não é caixa | menor lado da caixa do contorno ≥ comprimento | laje |
+  | 6 | prisma que não é caixa | demais | nenhuma (`None`) |
+
+  Casos da fronteira: sapata 2,0 × 1,5 × 0,6 é laje; viga 14 × 70 é viga; pilar 30 × 100 × 280 é pilar; sapata
+  corrida estreita (0,6 × 0,3 × 10) é proposta como viga (regra 3).
+- Receitas. `Caixa::como_pilar` e `como_viga` devolvem `(Prisma, PoseDoPrisma)`; `Caixa::como_parede` devolve
+  `(Parede, PoseDaPeca)`; as estruturas das receitas estão em cm e a pose em metros. `Caixa::como_placa(eixo)`
+  escolhe a espessura (`None` ou índice fora de `0..=2` = menor medida) e `Forma::como_placa()` dá a placa.
+  `PrismaReto::laje()` devolve `(Laje, PlanoMalha)` em cm, com `fundo_segue_uxv: true`.
+- Aberturas. `PrismaReto::com_aberturas(&[SolidoConcreto])` devolve `Result<PrismaReto, AberturaRecusada>`; o erro
+  traz o índice da abertura na lista (a partir de 0) e o motivo (`Display`: «abertura N: motivo», N a partir de 1).
+  Em três passos:
+  1. as aberturas que tocam a placa (teste grosso pela nuvem de vértices) são projetadas no plano dela, na ordem da
+     lista; as que não tocam são ignoradas, sem erro (em peça de vários sólidos, o vão é de outro sólido);
+  2. ENTALHES primeiro: a lista pendente é percorrida em passadas sucessivas enquanto alguma abertura tocar o
+     contorno (o entalhe de uma pode fazer a vizinha tocar). A que só encosta na borda por FORA (vão do vizinho
+     rente à borda) é descartada, e o contorno sai igual; a que está fora sem tocar é descartada; a que cobre a
+     peça é erro. Cada entalhe é feito sobre o contorno que já tem os entalhes anteriores, e depois dele os furos
+     que a placa já tinha são conferidos contra o contorno novo;
+  3. FUROS depois, na ordem da lista: abertura inteira dentro do contorno vira furo, conferida contra os furos já
+     existentes. Furo igual a um que a placa já tem (a menos de 2 µm, `mesmo_poligono`) é ignorado: a janela
+     repetida, ou a janela já furada no sólido e a mesma na lista, vira um furo só. Porta repetida também é
+     ignorada, e a peça sai como com uma porta só.
+  - Abertura que toca ou cruza a borda vira ENTALHE (`entalhar`): a abertura convexa é alargada de
+    `ALARGA_ABERTURA_FORMA` (10 µm) e tem de cruzar o contorno em exatamente 2 pontos; o contorno novo é o trecho
+    do contorno fora da abertura mais o trecho da abertura alargada que fica dentro da peça. Por isso o entalhe
+    sai de 10 a 40 µm maior que a abertura. Porta rente ao pé da parede vira entalhe de 8 vértices; duas portas de
+    mesma verga, em x de 1 a 2 e de 2 a 3 numa parede 6 × 3, viram um entalhe só de 10 vértices, com área 13,8 m².
+  - Se o cruzamento cai em posição degenerada (em cima de um vértice ou sobre um lado paralelo), `entalhar` repete
+    com 2, 3 e 4 vezes `ALARGA_ABERTURA_FORMA`: quatro tentativas no total (1×, 2×, 3× e 4×). Só depois da quarta
+    recusa como «na borda».
+  - `entalhar` recusa como «na borda» se a entrada tem número não finito, se o contorno ou a abertura tem menos de
+    3 pontos, se a abertura não é convexa, ou se, nas quatro tentativas, um vértice da peça ou da abertura alargada
+    cai em cima do outro contorno.
+- Tolerâncias (`civil_base::tol`): `PLANO_FORMA` = 1e-6 m (vértice no plano da tampa, pontos iguais, colinear);
+  `ANGULO_FORMA` = 1e-6 (seno ou cosseno; também a folga do sinal do eixo); `AREA_FACE_FORMA` = 1e-9 m²;
+  `COMPRIMENTO` = 1e-4 m (espessura mínima: sólido com menos disso em alguma direção do plano, ou com o comprimento
+  do prisma abaixo disso, sai «sólido sem espessura»; tampa cuja maior aresta no plano fica abaixo disso sai
+  «tampa degenerada»); `EMPATE_FORMA` = 1e-6 (folga relativa das regras e de medidas que empatam);
+  `ALARGA_ABERTURA_FORMA` = 1e-5 m (alargamento da abertura para achar o entalhe: a 1ª tentativa; as outras são 2×,
+  3× e 4× esta).
+- Motivos de abertura (`AberturaNaoServe`): abertura que não é prisma reto; abertura inclinada em relação à peça;
+  abertura com furo; abertura que não atravessa a peça; abertura na borda da peça (entrada não finita, menos de 3
+  pontos, não convexa, ou cruzamento degenerado nas quatro tentativas); abertura que cobre a peça; abertura que
+  parte a peça (cruza a borda em mais de 2 pontos, inclusive quando sobraria um polígono só); abertura que toca
+  outro furo.
+- Limites:
+  - não confere se o sólido é fechado: sem uma face lateral ainda é reconhecido;
+  - a tampa tem de ser UMA face: tampa triangulada não é reconhecida por aquele eixo;
+  - prisma comprido que não é caixa (seção qualquer extrudada ao longo do comprimento) não tem receita (`None`);
+    pilar redondo, chanfrado ou em L também não tem receita, salvo quando o comprimento não passa do menor lado
+    (laje);
+  - parede com recorte no contorno (porta rente ao pé) é proposta como laje: é uma placa em pé, não uma parede;
+  - abertura que não atravessa a espessura da peça é erro (`NaoAtravessa`), e quem chama decide; abertura na borda
+    (porta rente ao pé) não é erro: vira entalhe;
+  - vão no vazio de uma peça em L, dentro da caixa do contorno e sem atravessar a espessura, ainda é recusado
+    («não atravessa»); o que atravessa a espessura e não toca a peça é ignorado;
+  - duas janelas encostadas uma na outra, que não tocam a borda, continuam recusadas (`TocaOutroFuro`);
+  - seção fora do esquadro por mais de 1e-6 (cosseno de canto) sai como prisma, sem receita de caixa (uma
+    coordenada arredondada a 1 µm pode passar desse limite, e então não há receita);
+  - eixo a 45° exatos: é empate entre vertical e horizontal. A escolha de `u` usa `|w_z| < COS45` estrito, e
+    medidas que empatam (com a folga `EMPATE_FORMA`) ficam com o 1º eixo na ordem de aparição;
+  - mureta baixa e comprida, 6 m × 1,2 m de altura × 0,3 m de espessura, é proposta como viga (regra 3); a mureta
+    6 × 0,3 × 0,3 também é viga;
+  - tira fina (17 µm, por exemplo): só é recusada na armação quando a tira é a peça inteira; tira ao lado de furo
+    ou de porta arma normalmente, sem barra nela;
+  - a classe do IFC não entra na proposta (só a forma e as proporções).
+- Limites conhecidos (um por linha; o usuário troca a receita na janela, Parte 6D2):
+  - a) três ou mais vãos encostados: a ordem da lista pode decidir entre aceitar e `ParteAPeca` (exemplo da revisão:
+    porta A, bandeira só sobre a porta B, porta B); a recusa é sempre visível, nunca sai contorno errado;
+  - b) vão redondo (ou polígono) com vértice que anda sobre a borda ao alargar, como o círculo de centro na borda ou
+    no canto da peça: `NaBorda`;
+  - c) janela dentro de outra janela: `TocaOutroFuro`; duas janelas que já vêm fundidas num furo só no sólido, com as
+    duas na lista: `TocaOutroFuro`;
+  - d) janela inteira dentro do vão de uma porta: some sem aviso (a peça final é a mesma);
+  - e) faixa de menos de 1 µm entre o vão e a borda vira entalhe; acima disso vira furo com uma tira;
+  - f) `propor` (com a medida mais vertical para cima, que é a pose que a proposta escolhe): bloco um pouco mais alto
+    que largo (0,6 × 0,6 × 0,7) sai parede; viga chata de 3:1 ou mais (seção 80 × 25) sai laje; viga com vão menor
+    que 3 alturas (1,5 m, seção 20 × 60) sai parede.
+- Diferença do protótipo, só onde ele levanta exceção: face sem laço de fora vira `FaceSemArea` (o protótipo quebra
+  com `IndexError`); aresta de comprimento zero na escolha do eixo `u` é pulada (o protótipo quebra com divisão
+  por zero).
+- Testes: `tests/forma_dourado.rs` com `tests/dados/forma_dourado.txt` (cópia sem edição do protótipo v3; 288
+  casos: 32 `NAO`, 24 `ABERTURA_NAO`, 62 `COM_ABERTURAS`); `tests/forma_armar.rs`, oráculo de ponta a ponta (A1 a A7:
+  pilar, viga, parede, laje, laje com abertura, parede com porta e parede com duas portas de mesma verga), com
+  gerador determinístico e folgas medidas contra o sólido de entrada; `tests/forma_revisao.rs`,
+  `tests/forma_revisao_vermelhos.rs`, `tests/forma_revisao_r2.rs`, `tests/forma_revisao_r2_vermelhos.rs` e
+  `tests/forma_revisao_r3.rs` (testes das revisões do Opus); unidade em `forma.rs`.
