@@ -6,6 +6,7 @@ use crate::acesso;
 use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
+use crate::armar;
 use crate::barra;
 use crate::barragem;
 use crate::barragem_secoes;
@@ -91,6 +92,8 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     malha::COMANDO,
     malha_editar::COMANDO_EDITAR,
     malha_editar::COMANDO_APAGAR,
+    armar::COMANDO,
+    armar::COMANDO_APAGAR,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
 ];
@@ -498,6 +501,26 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(malha_editar::COMANDO_APAGAR_EXECUTAR) {
         malha_editar::executar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar::COMANDO) {
+        armar::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar::COMANDO_JANELA) {
+        armar::despachar_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar::COMANDO_EXECUTAR) {
+        armar::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar::COMANDO_APAGAR) {
+        armar::despachar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar::COMANDO_APAGAR_EXECUTAR) {
+        armar::executar_apagar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO) {

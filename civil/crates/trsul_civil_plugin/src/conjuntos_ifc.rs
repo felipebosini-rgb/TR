@@ -12,16 +12,18 @@ use aco_lista::{Aco, PosicaoLista};
 use civil_bim::{AcoTipoBim, BarraBim, ConjuntoIfc};
 use ocs_plugin_api::host::HostApi;
 
+use crate::armar_dwg;
 use crate::conjunto_dwg;
 use crate::conjunto_janela;
 use crate::malha_dwg;
 
 /// Nome da peça de cada conjunto modelado do desenho (id do conjunto → nome), só dos não vazios. Lê os dados da
-/// janela das barras (`ARMADURA_CONJUNTOS_JANELA`) e os das malhas (`ARMADURA_MALHAS`): o nome de uma malha vale para
-/// todos os conjuntos da faixa dela. Sem os campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível
-/// nos dois registros não é erro (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem
-/// peça); quem conta essas linhas é [`linhas_ilegiveis`]. Cabeçalho ilegível de um dos dois registros vale como registro
-/// sem nome nenhum (m3): não para a exportação, e o outro registro é lido normalmente.
+/// janela das barras (`ARMADURA_CONJUNTOS_JANELA`), os das malhas (`ARMADURA_MALHAS`) e os das armações de peça
+/// (`ARMADURA_PECAS`): o nome de uma malha ou de uma armação de peça vale para todos os conjuntos da faixa dela. Sem os
+/// campos (desenho antigo), o mapa fica vazio e não há erro. Linha ilegível em qualquer dos três registros não é erro
+/// (I5): o nome dela não entra no mapa, e os conjuntos dela saem pela posição (ou sem peça); quem conta essas linhas é
+/// [`linhas_ilegiveis`]. Cabeçalho ilegível de um dos três registros vale como registro sem nome nenhum (m3): não para a
+/// exportação, e os outros registros são lidos normalmente.
 pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>, String> {
     let dados = conjunto_janela::ler_tolerante(host).map_or_else(|_| Vec::new(), |(d, _)| d);
     let malhas = malha_dwg::ler(host).unwrap_or_default();
@@ -48,14 +50,25 @@ pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>,
             }
         }
     }
+    // Armação de peça (TRS_ARMAR): todo conjunto na faixa dela leva o nome da peça, que é o id BIM ou o texto do IFC
+    // do Revit (o mesmo que o campo «Peça de concreto no IFC» daria). Cabeçalho ilegível não para a exportação.
+    let armacoes = armar_dwg::ler(host).unwrap_or_default();
+    if !armacoes.legiveis.is_empty() {
+        let registro = conjunto_dwg::ler_registro(host)?;
+        for p in &armacoes.legiveis {
+            for c in registro.conjuntos.iter().filter(|c| p.contem(c.id)) {
+                nomes.insert(c.id, p.origem.texto().to_owned());
+            }
+        }
+    }
     Ok(nomes)
 }
 
-/// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`) e de malhas (`ARMADURA_MALHAS`) não se leem. Cabeçalho
-/// ilegível conta como uma linha em cada registro (a mesma conta de [`crate::barra::ilegiveis_do_desenho`]). A exportação
-/// segue com elas (I5) e a mensagem final conta esse número.
+/// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`), de malhas (`ARMADURA_MALHAS`) e de armações de peça
+/// (`ARMADURA_PECAS`) não se leem. Cabeçalho ilegível conta como uma linha em cada registro (a mesma conta de
+/// [`crate::barra::ilegiveis_do_desenho`]). A exportação segue com elas (I5) e a mensagem final conta esse número.
 pub(crate) fn linhas_ilegiveis(host: &dyn HostApi) -> usize {
-    crate::barra::ilegiveis_do_desenho(host)
+    crate::barra::ilegiveis_do_desenho(host) + crate::armar_dwg::ilegiveis(host)
 }
 
 /// Os conjuntos de armadura do desenho para o IFC, na ordem de N; no mesmo N, primeiro os modelados (por id) e depois

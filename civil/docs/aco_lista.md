@@ -469,3 +469,204 @@ ordem de `novos`.
 - Os psets de cada barra são lidos na ordem do id STEP, então o resultado não depende da ordem do mapa de
   entidades. Quantidade: `Pset_TRSulArmadura.Quantidade` quando existe, senão a contagem dos itens.
 - Arquivo sem `Pset_TRSulArmadura` (ex.: Revit) renumera as posições como antes, sem aviso.
+
+## Módulo `peca` (Parte 6A: armação padrão de pilar e viga)
+
+Biblioteca pura: `aco_lista::peca`, função `armar_prisma(prisma, pedido, pose)`. Tradução de
+`prototipo/prisma.py` (Diretor, 23/12/2026, versão 2), função a função (`estribos`, `longitudinais`,
+`armar_prisma`), na mesma ordem das comparações. Tudo em cm no referencial local; a pose leva ao 3D, em metros.
+O plugin (parte seguinte) usa as duas fileiras e a pele para as quatro faces do pilar.
+
+- Referencial local destro `(A, B, L)`, `L = A × B`: `L` é o comprimento (de 0 a `comprimento_cm`), `A` a largura
+  (de −a/2 a +a/2) e `B` a altura da seção (de −b/2 a +b/2). A origem é o centro da seção na face `L = 0`. A pose
+  traz a origem em metros e os eixos unitários `a` (A) e `b` (B), perpendiculares; `L = a × b`, também unitário.
+  Pilar: `L` = +Z. Viga: `L` vai do início ao fim, `A = Z × L`, `B = L × A` (sobe).
+- Saída, na ordem: estribos (início, meio, fim; só os que existem), inferior (face `B−`), superior (`B+`), pele `A−`
+  e pele `A+`. Cada conjunto tem a origem já na 1ª barra, com `inicio_cm = 0`.
+- Estribos: fechado `(a − 2c) × (b − 2c)`, gancho de 135° com ponta `ponta_gancho_cm` (estribo). O primeiro
+  estribo fica a `c + dt/2` da face `L = 0`, e o último a `c + dt/2` da face `L = comprimento`.
+  - Zona adensada do início (e do fim, idem): comprimento medido a partir do EIXO do 1º estribo da zona (a
+    `c + Øt/2` da face), não da face, com passo `≤ espaçamento da zona`, pontas incluídas. Zona com comprimento
+    zero não existe. No P2 (zona de 50 cm), a zona vai até 53,4 cm da face.
+  - Meio: pontos internos de `(x0 + z_ini, x1 − z_fim)` com passo `≤ espaçamento`. As pontas do meio são das
+    zonas, ou do próprio meio quando a zona vizinha não existe.
+  - Junção: com as duas zonas, sobra do meio menor que `Øt` conta como junção (não cabe estribo ali). Sai sem
+    conjunto do meio, e a zona do fim perde o 1º estribo, que já é o da zona do início (V3: 6 + 5 = 11 estribos,
+    último em 103,315 cm; V4, sobra de 0,37 cm: 6 + 5 = 11, último em 103,685 cm, maior vão 10,37 cm).
+  - Estribos vizinhos (de qualquer conjunto de estribo) com eixos a menos de `Øt` um do outro: `NaoCabe`.
+    Dentro de cada conjunto basta o passo; entre conjuntos vizinhos, o último de um com o 1º do seguinte.
+- Recuos das fileiras em U (regra nova, para as pernas e as curvas não atravessarem outra fileira nem a pele).
+  `r(Ø)` é o raio do eixo da dobra da barra (`raio_eixo_cm`, uso barra):
+  - inferior em U: a superior (reta ou em U) recua `Ø_inf + r(Ø_inf)`;
+  - superior em U e inferior reta: a inferior recua `Ø_sup + r(Ø_sup)`;
+  - pele: recua o maior `recuo da fileira em U + Ø + r(Ø)` entre as fileiras em U (0 se nenhuma é em U);
+  - as duas em U: a perna da superior é recusada se passar de `b − 2(c + Øt) − Ø_inf`.
+  «Recuar» é a ponta da barra ficar a `c + recuo` das faces `L = 0` e `L = comprimento`: a origem anda `recuo`
+  em `+L` e a cota do corpo perde `2·recuo`. Corpo negativo (`comprimento − 2c − 2·recuo < 0`) é `NaoCabe`.
+  Exemplo V1 (20×50×500, c 3, Øt 6,3; inferior 3Ø16 perna 30; superior 2Ø10 perna 30; pele 2Ø8): a superior começa
+  em `L = 9,9` (corpo 481,2) e a pele em `L = 13,4` (corpo 473,2); a inferior fica em `L = 3,8`.
+- Longitudinais: fileira reta (sem perna) de `comprimento − 2c − 2·recuo + espera` ao longo de L, com a origem em
+  `L = c + recuo`. Fileira com perna: U de duas pernas para dentro da seção (cota externa `perna`) e corpo de
+  `comprimento − 2c − 2·recuo`; com perna, não há espera. A perna é recusada (`PernaMaiorQueASecao`) se passar de
+  `b − 2c − 2Øt` (a ponta não pode passar do lado oposto do estribo). `n = 1` fica no meio da largura. A barra de
+  canto não acompanha a curva do estribo.
+- Pele: `n` barras retas por lado (`A−`, `A+`), entre a fileira de baixo e a de cima, em partes iguais; o eixo a
+  `c + dt + d_pele/2` da face lateral; origem em `L = c + recuo da pele`. Só com as duas fileiras.
+- Espera: prolonga a ponta reta além de `L = comprimento`. Espera com alguma perna é `ValorInvalido`. A espera não
+  tem teto.
+- Recusas, na ordem: validação dos números (`ValorInvalido`; pose com `a` e `b` unitários, perpendiculares e
+  `a × b` unitário, tudo a menos de `tol::HV`); fileiras que se sobrepõem (`NaoCabe`); estribo que não cabe nas
+  dobras ou nos ganchos (`EstriboPequeno`); `D < 0` (`NaoCabe`); zonas maiores que `D` (`ZonasMaioresQueAPeca`);
+  conjunto de estribo com mais de `MAX_BARRAS_CONJUNTO` barras (`MuitasBarras`, dentro dos estribos, antes da
+  conferência de passo); estribos vizinhos mais juntos que `Øt` (`NaoCabe`); com as duas fileiras em U, a perna
+  da superior (`PernaMaiorQueASecao`); depois cada fileira (inferior, superior) e a pele (`NaoCabe`, ou
+  `PernaMaiorQueASecao` na perna); por último, conjunto com mais de `MAX_BARRAS_CONJUNTO` barras (`MuitasBarras`).
+  `Formato` vem do motor de formatos (pino da norma, receita).
+- Folgas: as comparações de `1e-9` do protótipo usam `tol::FOLGA_ARREDONDAMENTO_CORTE` (mesmo valor); as de
+  `1e-6` da caixa do estribo usam `tol::HV`.
+- Limites (a biblioteca não resolve, o plugin ou a norma tratam):
+  - o gancho do estribo cai sempre no mesmo canto e pode ATRAVESSAR barra interna, pele e a curva ou a perna da
+    barra em U, também em seção comum, em até cerca de 1,7 cm com barra grossa;
+  - a barra de canto não acompanha a curva do estribo;
+  - barra maior que 12 m não é dividida aqui (a lista de ferros avisa);
+  - espera sem teto;
+  - com as duas zonas e sobra de `Øt` ou mais sem estribo interno, os dois estribos da sobra ficam tão perto
+    quanto a sobra;
+  - zona única que deixa sobra menor que `Øt` é recusada (`NaoCabe`); com as duas zonas a mesma sobra vira junção.
+    Quem chama deve limitar a zona a `D − Øt` ou usar `D` inteiro;
+  - não há comprimento mínimo de corpo reto: em peça muito curta o recuo pode deixar barra de milímetros, e corpo
+    curto demais para as dobras sai como `Formato(...)`. Quem chama (o plugin) deve recusar peça curta antes;
+  - tamanho do recuo: `Ø + r(Ø)` = 4Ø até Ø16 (raio 3Ø) e 5,5Ø de Ø20 em diante (CA-50); o da pele soma os das duas fileiras
+    em U; os estribos dentro do recuo ficam sem a barra de canto da fileira recuada;
+  - pele só existe com as duas fileiras;
+  - não há conferência de espaçamento mínimo entre barras pela norma (só a de caber lado a lado); a relação com
+    os valores da NBR 6118 não é conferida;
+  - cobrimento de cada barra é conferido nos testes, não na função;
+  - o teste de choque do repositório cobre só longitudinais e pele, em CA-50, pose identidade e até 60 cm das
+    pontas; não cobre estribos.
+- Testes: `tests/peca_dourado.rs` com `tests/dados/prisma_dourado.txt` (360 casos: 300 aceitos, 60 recusados,
+  1 381 conjuntos; o tipo do erro e aço, uso, `inicio_cm` e cobrimento de cada conjunto são conferidos);
+  `tests/peca_revisao.rs` (testes sugeridos pela revisão da Parte 6A); em `peca.rs`, os casos P1, P2, V1 a V7,
+  R1 a R4 e o teste de choque (V1, V6, V7 e três peças a mais: a folga entre o eixo de uma barra em U e o de
+  outra fileira ou da pele, junto das pontas, é ao menos a soma dos raios − 0,02 cm).
+
+## Módulo `peca_malha` (Parte 6B: laje, sapata, parede e muro)
+
+Biblioteca pura: `aco_lista::peca_malha`, funções `armar_laje`, `armar_sapata`, `armar_parede` e `armar_muro`.
+Tradução de `prototipo/pecas_b.py` (Diretor, 23/12/2026), função a função, na mesma
+ordem (a ordem decide qual recusa sai). As barras de malha vêm de `malha::armar` (Parte 4); a dobra e o estribo
+do arranque, de `peca` (Parte 6A, `receita_do_estribo`). Contas em cm no referencial local; a saída (origens e
+eixos) sai em metros no 3D, pela pose.
+
+- Pose: `PoseDaPeca { origem_m, e1, e2 }`. `e1` e `e2` são unitários (a menos de `tol::HV`) e perpendiculares;
+  `e3 = e1 × e2`. Um ponto local `(p1, p2, p3)` em cm vai a `origem_m + 0,01·(p1·e1 + p2·e2 + p3·e3)`. Pose
+  fora disso é `ValorInvalido`.
+- Referencial local por peça:
+  - laje: no plano do contorno, em cm; o contorno e as aberturas são polígonos nesse plano;
+  - sapata: origem no centro da face de baixo do bloco, X e Y no plano da sapata, Z para cima. O pilar fica
+    centrado em `(centro_x, centro_y)`, com o eixo A girado `angulo_rad` em relação a X;
+  - parede e muro: `L` ao longo da parede (de 0 a `comprimento_cm`), `T` transversal (as faces `T+` e `T−` são
+    as duas faces da parede) e `Z` para cima. Parede trapezoidal simétrica: espessura `espessura_base_cm` na
+    base e `espessura_topo_cm` no topo.
+  - muro: a parede fica sobre a sapata, com a pose subida de `espessura_sapata_cm`; a sapata é uma laje de
+    `comprimento × largura_sapata_cm` no plano do seu topo.
+- Saída de cada peça: conjuntos (`ConjuntoArmado`, com papel, direção e o `NovoConjunto`) e resumos
+  (`ResumoArmado`, um por direção de malha). Cada conjunto tem a origem já na primeira barra, com `inicio_cm = 0`.
+  A ordem é a do protótipo:
+  - laje: face do contorno (direção 1, depois 2), depois a face oposta;
+  - sapata: malha inferior, arranques inferiores, superiores, pele `A−`, pele `A+`, estribos do arranque;
+  - parede: face `T+` (vertical, horizontais), depois `T−`;
+  - muro: parede (`T+`, `T−`), sapata superior, sapata inferior.
+- Regras:
+  - Laje: cada face tem a direção 1, a direção 2 (opcional), dobras nas bordas e nas aberturas, e a perna das
+    dobras (`None` = até o cobrimento da outra face). A espessura tem de comportar as camadas das duas faces com
+    seus cobrimentos; a perna digitada é conferida contra a espessura e o cobrimento da outra face.
+  - Sapata: a malha inferior exige as duas direções e não aceita traspasse. A dobra na borda é aceita: a margem
+    do pé cresce para `c + max(Ø_i + r_i)` (é o caso S1). A dobra na abertura é ignorada, porque a sapata não tem
+    abertura. O pilar tem de caber no topo da sapata (`topo_x_cm`, `topo_y_cm`), não no bloco. Regras dos
+    arranques (as do protótipo):
+    - o pé fica sobre a malha, com o eixo em `z = c + d1 + d2 + Ø/2`, virado para fora da seção do pilar;
+    - a haste vertical fica encostada na barra do pilar, deslocada um Ø para dentro da seção (nas fileiras, em
+      B; na pele, em A), e sobe até `espera` acima do topo da sapata;
+    - a dobra inteira fica dentro do bloco: `z + Ø/2 ≤ hb − c` e `z + r(Ø) ≤ hb`;
+    - um arranque por barra longitudinal do pilar, com a mesma bitola; um conjunto por fileira e por lado de
+      pele; a pele exige as duas fileiras;
+    - estribos do arranque (`estribos` dentro da sapata, com `aco_estribo` e o cobrimento do pilar): em partes
+      iguais entre `z_a = c + d1 + d2 + Ømax + r(Ømax) + Øt/2` e `z_b = hb + hp − c − Øt/2`; um só fica no meio.
+      A receita é a de `peca::receita_do_estribo`.
+  - Parede: a face tem a vertical (pela face, com pé se a face tiver `pe_cm`) e as horizontais por dentro, por
+    uma chamada de `malha::armar` numa direção. Regras (as do protótipo):
+    - vertical: acompanha a face inclinada; topo a `c` do coroamento e base a `c` da base; a 1ª e a última a
+      `c + Øv/2` das pontas, com passo até `espacamento_vertical_cm`. Com pé, em L, virado para fora da face, com
+      o eixo abaixo da base (cota dada por quem chama) e a ponta não passando de `|T| = pe_tmax`; a dobra inteira
+      fica abaixo da base, e o eixo da curva fica a pelo menos `c + Øv/2` do canto que a face faz com a base
+      (`folga_canto`);
+    - horizontal: no plano da face, com cobrimento `c + Øv`; a 1ª e a última ficam a `c + Øv` da base e do
+      coroamento, na vertical (eixo em `c + Øv + Øh/2`); emenda por traspasse acima de 12 m quando há traspasse digitado. A espessura passada à
+      malha é `et + Øv`, só para a conferência dela;
+    - espessura: `min(et, eb)·cos(alfa) ≥ 2c + Σ(Øv + Øh)` das faces armadas, com o cobrimento entrando duas
+      vezes. A seção mais fina manda, também quando o topo é mais grosso que a base. Vertical com mais de
+      10 000 barras é `MuitasBarras`.
+  - Muro: a sapata é uma laje de `comprimento × largura_sapata_cm` no plano do topo, com a direção 1 transversal
+    (T), e a parede fica centrada sobre ela. Regras (as do protótipo):
+    - o topo mais grosso que a base é `ValorInvalido` (as hastes se cruzariam dentro da sapata); base mais larga
+      que a sapata também é `ValorInvalido`;
+    - o pé de cada face da parede é apoiado sobre a malha inferior: eixo em `z = c + soma(Ø da malha inferior) +
+      Øv/2`, e tem de ficar abaixo da malha superior, `z + Øv/2 ≤ es − c − soma(Ø da malha superior)`; senão,
+      `NaoCabe`. A ponta do pé não passa de `ls/2 − c`;
+    - face da parede sem `pe_cm` é `ValorInvalido` (aqui toda face armada tem pé);
+    - a malha da sapata do muro não admite dobra (`ValorInvalido`). O traspasse em cada direção é aceito, como na laje, e é o que divide a barra acima de 12 m.
+    - a sapata do muro é armada com `placa`, com `fundo_segue_uxv: false` e `angulo_rad` de 90°.
+- Recusas (`ErroPecaMalha`), na ordem do protótipo. Validação antes de tudo: todo número finito, pose válida,
+  perna e traspasse dados positivos, espaçamento vertical finito e positivo, `n ≥ 1` no pilar.
+  - `ValorInvalido`: número não finito, pose inválida, pedido sem face, sem as duas direções da sapata, traspasse
+    ou perna não positivos, traspasse na malha inferior da sapata isolada, dobra na malha da sapata do muro,
+    topo mais grosso que a base ou base mais larga que a sapata no muro; no muro, face da parede sem pé;
+  - `Malha(ValorInvalido)`: plano (`u`, `v`) inválido na laje (não unitário ou não perpendicular), porque o plano
+    é conferido pela malha;
+  - `EspessuraInsuficiente`: espessura não comporta as camadas (na parede, a seção mais fina);
+  - `PernaNaoCabe`: a perna digitada não cabe com o cobrimento da outra face;
+  - `Malha(erro)`: qualquer erro de `malha::armar`;
+  - `PilarForaDoTopo`: pilar não cabe no topo da sapata;
+  - `PeForaDaSapata`: pé de arranque ou de vertical sai da sapata;
+  - `EstriboPequeno`: estribo do arranque pequeno demais para as dobras ou os ganchos;
+  - `Formato(erro)`: dobra que o motor de formatos não comporta;
+  - `MuitasBarras`: conjunto com mais de 10 000 barras;
+  - `NaoCabe`: as barras, dobras, verticais ou horizontais não cabem na peça ou no cobrimento.
+- Folgas: `1e-9` do protótipo = `tol::FOLGA_ARREDONDAMENTO_CORTE`; `1e-4` da malha = `tol::COMPRIMENTO`
+  (`TOL_MALHA`), usada na espessura da laje, da parede e do muro e na perna digitada, como no protótipo; `1e-6`
+  da caixa do estribo = `tol::HV`. Não há constante nova em `tol.rs`.
+- Limites aceitos (a biblioteca não os resolve; o plugin ou a norma tratam):
+  - (a) o gancho do estribo do arranque atravessa a haste de canto, a fileira superior e a pele, até cerca de
+    1,9 cm com Ø32 (a fileira superior, até cerca de 1,7 cm; a pele A+, até cerca de 1,1 cm); o gancho dos
+    estribos do próprio pilar faz o mesmo com a haste na espera. Só o gancho atravessa, nunca os ramos;
+  - (b) a haste vertical do muro atravessa a malha superior da sapata, sem conferência de choque;
+  - (c) as pernas das duas faces da laje ocupam o mesmo lugar (o limite da Parte 4);
+  - (d) pilar com fileira em U na base conflita com o arranque (o plugin trata);
+  - (e) nenhuma barra fora da malha com traspasse é dividida acima de 12 m (vertical, arranque, malha da sapata
+    isolada, horizontal sem traspasse); na laje e na sapata do muro, sem traspasse digitado, a barra sai inteira acima de 12 m;
+  - (f) dentro da projeção do pilar vale o cobrimento do pilar;
+  - (g) o estribo do arranque pode atravessar a perna da malha (dobra na borda) com o pilar junto à borda, até
+    cerca de 1,3 cm;
+  - (h) o pé do arranque só é conferido na ponta; com o pilar girado junto à borda, a raiz pode ficar até cerca
+    de 0,4 cm abaixo do cobrimento;
+  - (i) a biblioteca não confere espaçamento mínimo entre barras (quem chama escolhe o espaçamento);
+  - (j) a conferência haste × haste é quadrática no número de barras do pilar (10 000 barras por fileira levam
+    segundos);
+  - (k) pilar de divisa (barras na face encostada na borda da sapata) é, na prática, sempre recusado com `PeForaDaSapata`,
+    porque o pé vai para fora;
+  - (l) com `PeDaParede` dado por fora do muro e face com mais de cerca de 36° de inclinação, a regra do canto
+    não vê a face inclinada (o cobrimento pode cair cerca de 1 cm); em `armar_muro` não ocorre.
+- Testes: `tests/peca_malha_dourado.rs` com `tests/dados/pecas_b_dourado.txt` (cópia sem edição do protótipo,
+  449 casos: 79 laje, 170 sapata, 80 parede, 120 muro; 340 aceitos, 109 recusados; 4 013 linhas `C|` e 935 `R|`).
+  Os totais são afirmados no teste. `tests/peca_malha_revisao.rs`: os testes sugeridos pela revisão da Parte 6B,
+  que matam os mutantes que a entrega deixava vivos, mais o de plano inválido na laje e o de espaçamento vertical
+  infinito no muro. Em `peca_malha.rs`, os casos L1, L2, S1, S2, S3, W1, W2, M1, M2, as 16 recusas R1 a R16, as
+  variantes de erro, as regras de validação, a pose girada (uma peça de cada tipo, com origem e os eixos x e y de
+  todo conjunto) e os casos de regressão dos mutantes (espessura da parede, limite de barras e pé da vertical sem
+  cobrimento junto da base).
+- Mutação: R04 (conferência `zb < za − FOLGA` do estribo do arranque) é equivalente: a primeira cláusula já a
+  contém, pois `(n − 1)·dt ≥ 0`. Dos mutantes que a revisão deixou vivos, morrem todos, com
+  `peca_malha_revisao.rs` ou com os testes de `peca_malha.rs`, exceto os equivalentes (X10, X39 e X43 da revisão).
+- Mudança em `peca.rs`: só a extração de `receita_do_estribo` (`pub(crate)`), usada pela 6A e pela 6B, sem mudança
+  de comportamento.

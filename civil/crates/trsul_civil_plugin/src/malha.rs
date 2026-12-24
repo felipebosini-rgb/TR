@@ -725,25 +725,32 @@ fn trocar(
     if criadas != total {
         let ficaram = apagar_novos(host, &novos);
         let motivo = barra::com_ficaram(barra::mensagem_recusa(total, criadas), ficaram);
-        return Err(format!("{comando}: {motivo}; {HINT_UNDO}"));
+        return Err(format!(
+            "{comando}: {motivo}; {}",
+            dica(saiu > 0 || ficaram > 0)
+        ));
     }
     if let Err(motivo) = conjunto_dwg::gravar_registro(host, registro) {
         let ficaram = apagar_novos(host, &novos);
         return Err(format!(
-            "{comando}: {}; {HINT_UNDO}",
-            barra::com_ficaram(motivo, ficaram)
+            "{comando}: {}; {}",
+            barra::com_ficaram(motivo, ficaram),
+            dica(saiu > 0 || ficaram > 0)
         ));
     }
     if let Err(motivo) = malha_dwg::atualizar(host, registro, Some(dados)) {
         let ficaram = apagar_novos(host, &novos);
         let volta = conjunto_dwg::gravar_registro(host, antes);
+        // O registro só muda de fato se o retorno dele também falhou (senão volta ao de antes).
+        let de_fato = saiu > 0 || ficaram > 0 || volta.is_err();
         let extra = match volta {
             Ok(()) => String::new(),
             Err(m) => format!("; o registro não voltou ({m})"),
         };
         return Err(format!(
-            "{comando}: {}{extra}; {HINT_UNDO}",
-            barra::com_ficaram(motivo, ficaram)
+            "{comando}: {}{extra}; {}",
+            barra::com_ficaram(motivo, ficaram),
+            dica(de_fato)
         ));
     }
     Ok(saiu)
@@ -754,6 +761,11 @@ fn apagar_novos(host: &mut dyn HostApi, ids: &[u32]) -> usize {
     ids.iter()
         .map(|id| barra::apagar_do_conjunto(host, *id))
         .sum()
+}
+
+/// Fim da mensagem de uma falha: a dica de desfazer só quando algo mudou no desenho de fato; senão, «nada mudou».
+pub(crate) fn dica(de_fato: bool) -> &'static str {
+    if de_fato { HINT_UNDO } else { "nada mudou" }
 }
 
 /// Lançamento: a conta, a gravação e as mensagens (a final e os avisos).
