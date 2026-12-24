@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use aco_lista::conjunto::NovoConjunto;
 use aco_lista::encosto::RegraDistribuicao;
-use aco_lista::malha::{DirecaoMalha, PlanoMalha};
+use aco_lista::malha::{DirecaoMalha, ErroMalha, PlanoMalha};
 use aco_lista::peca::{
     ConjuntoDaPeca, ErroPeca, FileiraLongitudinal, PedidoEstribos, PedidoPele, PedidoPrisma,
     PoseDoPrisma, Prisma, ZonaDeEstribo, armar_prisma,
@@ -740,50 +740,128 @@ pub(crate) fn pilar_sobre<'a>(elementos: &'a [ElementoBim], sapata: &ElementoBim
     }
 }
 
-/// Aviso depois de gravar uma sapata com arranque, quando o arranque não casa com o pilar de cima: sem pilar sobre a
-/// sapata (o arranque fica no centro, sem giro), ou com um pilar de outra seção que a digitada (as hastes ficam fora das
-/// barras dele). Com mais de um pilar não há aviso: a execução já recusou. A folga é `tol::COMPRIMENTO` em cm × 100.
-pub(crate) fn aviso_do_arranque(
+/// Campos do pilar (à esquerda, na janela dele) copiados para o arranque da sapata (à direita, na janela dela).
+pub(crate) const CAMPOS_DO_PILAR_NO_ARRANQUE: [(&str, &str); 6] = [
+    ("cobrimento", "p_cobrimento"),
+    ("long_bitola", "p_bitola"),
+    ("long_n", "p_n"),
+    ("inter_n", "p_inter"),
+    ("estribo_aco", "p_estribo_aco"),
+    ("estribo_bitola", "p_estribo_bitola"),
+];
+
+/// Número digitado num campo de texto: vírgula ou ponto, espaços aparados; `None` se não é um número finito.
+fn numero_digitado(texto: &str) -> Option<f64> {
+    texto
+        .trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+/// Um campo do arranque e o correspondente do pilar são o mesmo valor: índice por igualdade; texto como números com
+/// folga `tol::HV` (então «3» e «3,0» são iguais), ou, se algum não é número, pelo texto aparado. Campo ausente num
+/// dos lados, ou variantes diferentes, difere.
+fn mesmo_campo(do_pilar: Option<&CampoJanela>, do_arranque: Option<&CampoJanela>) -> bool {
+    match (do_pilar, do_arranque) {
+        (Some(CampoJanela::Indice(a)), Some(CampoJanela::Indice(b))) => a == b,
+        (Some(CampoJanela::Texto(a)), Some(CampoJanela::Texto(b))) => {
+            match (numero_digitado(a), numero_digitado(b)) {
+                (Some(x), Some(y)) => (x - y).abs() <= tol::HV,
+                _ => a.trim() == b.trim(),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Avisos depois de gravar uma sapata, quando o arranque não casa com o pilar de cima. Com arranque «Sim»: sem pilar
+/// retangular com a base no topo da sapata (o arranque fica no centro, sem giro); ou um pilar de outra seção que a
+/// digitada (as hastes ficam fora das barras dele); e, se o pilar está armado como pilar (`do_pilar`), um dos seis
+/// campos de `CAMPOS_DO_PILAR_NO_ARRANQUE` que difere das barras dele. Com arranque «Não»: só se a sapata já estava
+/// armada (`rearmou`) e há um pilar em cima, que fica sem arranque. Mais de um pilar, ou peça que não é sapata, não tem
+/// aviso (a execução já recusou, ou não há arranque). A folga da seção é `tol::COMPRIMENTO` em cm × 100.
+pub(crate) fn avisos_do_arranque(
     elementos: &[ElementoBim],
     sapata: &ElementoBim,
     campos: &[(String, CampoJanela)],
-) -> Option<String> {
-    let campo = |id: &str| campos.iter().find(|(k, _)| k == id).map(|(_, v)| v);
-    if campo("arranque") != Some(&CampoJanela::Indice(1)) {
-        return None;
+    rearmou: bool,
+    do_pilar: Option<&[(String, CampoJanela)]>,
+) -> Vec<String> {
+    if !matches!(sapata, ElementoBim::SapataIsolada { .. }) {
+        return Vec::new();
     }
-    let digitado = |id: &str| match campo(id) {
-        Some(CampoJanela::Texto(t)) => t.trim().replace(',', ".").parse::<f64>().ok(),
-        _ => None,
-    };
-    match pilar_sobre(elementos, sapata) {
-        Sobre::Nenhum => Some(format!(
-            "{COMANDO}: não há pilar sobre a sapata {}; o arranque ficou no centro dela, sem giro",
-            sapata.id()
-        )),
+    let campo = |id: &str| campos.iter().find(|(k, _)| k == id).map(|(_, v)| v);
+    let id_sapata = sapata.id();
+    let sobre = pilar_sobre(elementos, sapata);
+    if campo("arranque") == Some(&CampoJanela::Indice(0)) {
+        return match sobre {
+            Sobre::Um(ElementoBim::PilarRetangular { id, .. }) if rearmou => vec![format!(
+                "{COMANDO}: há o pilar {id} sobre a sapata {id_sapata}, e ela está sem arranque"
+            )],
+            _ => Vec::new(),
+        };
+    }
+    if campo("arranque") != Some(&CampoJanela::Indice(1)) {
+        return Vec::new();
+    }
+    match sobre {
+        Sobre::Nenhum => vec![format!(
+            "{COMANDO}: não há pilar retangular com a base no topo da sapata {id_sapata}; o arranque ficou no centro dela, sem giro"
+        )],
         Sobre::Um(ElementoBim::PilarRetangular {
             id,
             largura,
             profundidade,
             ..
         }) => {
+            let mut avisos = Vec::new();
             let folga_cm = tol::COMPRIMENTO * CM_POR_M;
             let igual = |digitado: Option<f64>, metros: f64| {
                 digitado.is_some_and(|cm| (cm - metros * CM_POR_M).abs() <= folga_cm)
             };
+            let digitado = |id: &str| match campo(id) {
+                Some(CampoJanela::Texto(t)) => numero_digitado(t),
+                _ => None,
+            };
             let (dig_largura, dig_profundidade) =
                 (digitado("p_largura"), digitado("p_profundidade"));
-            (!igual(dig_largura, *largura) || !igual(dig_profundidade, *profundidade)).then(|| {
-                format!(
+            if !igual(dig_largura, *largura) || !igual(dig_profundidade, *profundidade) {
+                avisos.push(format!(
                     "{COMANDO}: a seção do arranque ({} × {} cm) não é a do pilar {id} ({} × {} cm); confira",
                     dig_largura.map(cota_texto).unwrap_or_default(),
                     dig_profundidade.map(cota_texto).unwrap_or_default(),
                     cota_texto(*largura * CM_POR_M),
                     cota_texto(*profundidade * CM_POR_M)
-                )
-            })
+                ));
+            }
+            if let Some(do_pilar) = do_pilar {
+                let barras_diferem = CAMPOS_DO_PILAR_NO_ARRANQUE.iter().any(|(de, para)| {
+                    let no_pilar = do_pilar.iter().find(|(k, _)| k == de).map(|(_, v)| v);
+                    !mesmo_campo(no_pilar, campo(para))
+                });
+                if barras_diferem {
+                    avisos.push(format!(
+                        "{COMANDO}: as barras do arranque não são as do pilar {id}; confira"
+                    ));
+                }
+            }
+            avisos
         }
-        _ => None,
+        _ => Vec::new(),
+    }
+}
+
+/// Centro do pilar, num eixo da sapata, encostado para dentro quando a face dele passa da borda do topo por menos de
+/// 0,01 cm (ruído das cotas em UTM). `semi_cm` é a meia medida do pilar (girado) nesse eixo.
+fn centro_no_topo(centro_cm: f64, semi_cm: f64, topo_cm: f64) -> f64 {
+    let limite = topo_cm / 2.0 - semi_cm;
+    let passa = centro_cm.abs() - limite;
+    if passa > 0.0 && passa < tol::COMPRIMENTO * CM_POR_M {
+        limite.max(0.0).copysign(centro_cm)
+    } else {
+        centro_cm
     }
 }
 
@@ -950,9 +1028,16 @@ fn arranque_de(
             ));
         }
     };
+    // Com o pilar mais perto de 90° que de 0°, a largura dele corre ao longo de Y.
+    let (sen, cos) = (angulo_rad.sin().abs(), angulo_rad.cos().abs());
+    let (topo_a, topo_b) = if sen > cos {
+        (topo_cm.1, topo_cm.0)
+    } else {
+        topo_cm
+    };
     let largura_cm = no_topo(
         positivo_de(mapa, "p_largura", "Pilar: largura da seção (cm)", COMANDO)?,
-        topo_cm.0,
+        topo_a,
     );
     let altura_cm = no_topo(
         positivo_de(
@@ -961,8 +1046,12 @@ fn arranque_de(
             "Pilar: profundidade da seção (cm)",
             COMANDO,
         )?,
-        topo_cm.1,
+        topo_b,
     );
+    let semi_x = (largura_cm * cos + altura_cm * sen) / 2.0;
+    let semi_y = (largura_cm * sen + altura_cm * cos) / 2.0;
+    let centro_x_cm = centro_no_topo(centro_x_cm, semi_x, topo_cm.0);
+    let centro_y_cm = centro_no_topo(centro_y_cm, semi_y, topo_cm.1);
     let cobrimento_cm = positivo_de(mapa, "p_cobrimento", "Pilar: cobrimento (cm)", COMANDO)?;
     let bitola = bitola_de(mapa, "p_bitola", Bitola::D12_5);
     let n = inteiro_de(mapa, "p_n", ROTULO_P_N, 2)?;
@@ -1167,10 +1256,14 @@ fn traduz_malha(erro: ErroPecaMalha) -> String {
     format!("{COMANDO}: {texto}")
 }
 
-/// Erro da malha da laje: com a dobra ligada, a falha da malha ou da dobra ganha a dica de pontas retas ou bitola menor
+/// Erro da malha da laje: com a dobra ligada, a falha da dobra ganha a dica de pontas retas ou bitola menor
 /// (a laje fina é a causa comum).
 fn traduz_malha_laje(erro: ErroPecaMalha, dobra: bool) -> String {
-    let dica = dobra && matches!(erro, ErroPecaMalha::Malha(_) | ErroPecaMalha::Formato(_));
+    let dica = dobra
+        && matches!(
+            erro,
+            ErroPecaMalha::Malha(ErroMalha::Formato(_)) | ErroPecaMalha::Formato(_)
+        );
     let texto = traduz_malha(erro);
     if dica {
         format!("{texto}; com a laje fina, use pontas retas ou bitola menor")
@@ -1505,6 +1598,26 @@ mod testes {
     use super::*;
     use aco_lista::peca::PapelNaPeca;
     use civil_bim::MaterialConcreto;
+
+    /// z12: a dica da laje fina só sai com a dobra ligada, também nas falhas de formato (que só a dobra produz).
+    #[test]
+    fn z12_dica_da_laje_so_com_a_dobra_mesmo_em_falha_de_formato() {
+        let formato = || aco_lista::formato::ErroFormato::TrechoCurto { indice: 1 };
+        for erro in [
+            ErroPecaMalha::Formato(formato()),
+            ErroPecaMalha::Malha(ErroMalha::Formato(formato())),
+        ] {
+            let sem = traduz_malha_laje(erro, false);
+            let com = traduz_malha_laje(erro, true);
+            assert!(!sem.contains("com a laje fina"), "{sem}");
+            assert!(
+                com.ends_with("com a laje fina, use pontas retas ou bitola menor"),
+                "{com}"
+            );
+        }
+        let outra = ErroPecaMalha::Malha(ErroMalha::Formato(formato()));
+        assert!(!traduz_malha_laje(outra, true).contains("contorno"));
+    }
 
     /// Vetores de 3 cotas iguais até 1e-9 (a pose sai de cos/sen, então não é comparação exata).
     fn vetor_perto(medido: [f64; 3], esperado: [f64; 3]) -> bool {

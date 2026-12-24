@@ -47,6 +47,9 @@ pub(crate) struct FakeHost {
     pub(crate) falha_create: bool,
     /// `update_xrecord` falha para o XRecord deste nome (ex.: a janela numa edição).
     pub(crate) falha_update: Option<String>,
+    /// `update_xrecord` falha para este nome a partir da n-ésima atualização dele (0 é a primeira, que já falha se n é 0):
+    /// a 1ª passa e a 2ª falha, para o registro que grava e não volta.
+    pub(crate) falha_update_a_partir_de: Option<(String, usize)>,
     /// `write_record` devolve `false` (o carimbo não grava).
     pub(crate) falha_carimbo: bool,
     /// `remove_entity` devolve `false` (como numa camada travada).
@@ -392,9 +395,20 @@ impl HostApi for FakeHost {
         name: &str,
         entries: Vec<XRecordEntry>,
     ) -> Result<Handle, String> {
+        let antes = self
+            .eventos
+            .iter()
+            .filter(|e| e.strip_prefix("update_xrecord:") == Some(name))
+            .count();
         self.eventos.push(format!("update_xrecord:{name}"));
         if self.falha_update.as_deref() == Some(name) {
             return Err("falha simulada ao atualizar o XRecord".to_owned());
+        }
+        if let Some((nome, n)) = &self.falha_update_a_partir_de
+            && nome == name
+            && antes >= *n
+        {
+            return Err("falha simulada ao atualizar o XRecord (depois da 1ª)".to_owned());
         }
         self.xrecords.insert(name.to_owned(), entries);
         Ok(Handle::NULL)

@@ -820,3 +820,171 @@ fn dobra_so_na_abertura_avisa_e_lancamento_diz_nada_foi_criado() {
     let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c, vec![sumiu])).expect_err("abertura");
     assert!(erro.ends_with("; nada foi criado"), "{erro}");
 }
+
+/// z6: a dica de desfazer da malha sai só quando algo mudou no desenho de fato (barra que ficou, ou registro que não
+/// voltou). Sem isso, a mensagem termina em «nada mudou».
+#[test]
+fn z6_dica_de_desfazer_da_malha_so_com_mudanca_de_fato() {
+    let mut h = FakeHost::default();
+    let (c, a) = laje_a1(&mut h);
+    h.recusa_entidades = true;
+    let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c, vec![a])).expect_err("recusa");
+    assert!(
+        erro.contains("recusou") && erro.ends_with("nada mudou") && !erro.contains("desfaça"),
+        "{erro}"
+    );
+    let mut h = FakeHost::default();
+    let (c, a) = laje_a1(&mut h);
+    h.falha_create = true;
+    let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c, vec![a])).expect_err("falha");
+    assert!(
+        erro.ends_with("nada mudou") && !erro.contains("desfaça"),
+        "{erro}"
+    );
+    for nome in [NOME_CONJUNTOS, NOME_MALHAS] {
+        let (mut h, _, _) = a1();
+        let c2 = poligono(
+            &mut h,
+            &[(10.0, 0.0), (16.0, 0.0), (16.0, 4.0), (10.0, 4.0)],
+            12.5,
+        );
+        h.falha_update = Some(nome.to_owned());
+        let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c2, vec![])).expect_err("falha");
+        assert!(
+            erro.ends_with("nada mudou") && !erro.contains("desfaça"),
+            "{nome}: {erro}"
+        );
+    }
+    let (mut h, _, _) = a1();
+    let c2 = poligono(
+        &mut h,
+        &[(10.0, 0.0), (16.0, 0.0), (16.0, 4.0), (10.0, 4.0)],
+        12.5,
+    );
+    h.recusa_a_partir_de = Some(h.pedidas + 2);
+    h.falha_remocao = true;
+    let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c2, vec![])).expect_err("barra que fica");
+    assert!(erro.ends_with(malha::HINT_UNDO), "{erro}");
+    let (mut h, _, _) = a1();
+    let c2 = poligono(
+        &mut h,
+        &[(10.0, 0.0), (16.0, 0.0), (16.0, 4.0), (10.0, 4.0)],
+        12.5,
+    );
+    h.eventos.clear();
+    h.falha_update = Some(NOME_MALHAS.to_owned());
+    h.falha_update_a_partir_de = Some((NOME_CONJUNTOS.to_owned(), 1));
+    let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c2, vec![])).expect_err("volta");
+    assert!(
+        erro.contains("o registro não voltou") && erro.ends_with(malha::HINT_UNDO),
+        "{erro}"
+    );
+}
+
+/// z7: apagar a malha sem barra no desenho, com o XRecord de conjuntos falhando, diz «nada mudou» e não suja o desenho.
+/// Com a camada toda travada, também.
+#[test]
+fn z7_apagar_malha_sem_barra_no_desenho_ou_camada_travada_nao_suja() {
+    let (mut h, _, _) = a1();
+    let ids: Vec<u32> = ler_registro(&h)
+        .expect("registro")
+        .conjuntos
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let barras = crate::conjunto_dwg::handles_dos_conjuntos(&h, &ids);
+    for barra in barras {
+        h.doc.remove_entity(barra);
+    }
+    h.falha_update = Some(NOME_CONJUNTOS.to_owned());
+    h.sujo = false;
+    let erro = apagar_malhas(&mut h, &[1].into_iter().collect()).expect_err("falha");
+    assert!(
+        erro.ends_with("nada mudou") && !erro.contains("desfaça"),
+        "{erro}"
+    );
+    assert!(!h.sujo);
+    let (mut h, _, _) = a1();
+    h.falha_remocao = true;
+    h.sujo = false;
+    let erro = apagar_malhas(&mut h, &[1].into_iter().collect()).expect_err("travada");
+    assert!(
+        erro.contains("nada mudou") && !erro.contains("desfaça"),
+        "{erro}"
+    );
+    assert!(!h.sujo);
+}
+
+/// z9: apagar a malha sem barra no desenho, com o registro gravado e a linha que não grava: pede desfazer e suja o
+/// desenho (o registro mudou).
+#[test]
+fn z9_apagar_com_registro_gravado_e_linha_que_falha_pede_desfazer() {
+    let (mut h, _, _) = a1();
+    let ids: Vec<u32> = ler_registro(&h)
+        .expect("registro")
+        .conjuntos
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let barras = crate::conjunto_dwg::handles_dos_conjuntos(&h, &ids);
+    for barra in barras {
+        h.doc.remove_entity(barra);
+    }
+    h.falha_update = Some(NOME_MALHAS.to_owned());
+    h.sujo = false;
+    let erro = apagar_malhas(&mut h, &[1].into_iter().collect()).expect_err("falha");
+    assert!(erro.ends_with(malha::HINT_UNDO), "{erro}");
+    assert!(h.sujo);
+}
+
+// Revisão da Parte 6E (Opus): ramos da dica de desfazer e do `set_dirty` da malha (u1 a u3).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Na edição as barras antigas já saíram: a base que recusa as novas pede desfazer e o desenho fica sujo, mesmo sem
+/// nenhuma barra criada.
+#[test]
+fn u1_edicao_com_as_barras_novas_recusadas_pede_desfazer_e_suja() {
+    let (mut h, _, _) = a1();
+    let e = edicao(&h, &pares_a1(), vec![]);
+    h.recusa_entidades = true;
+    h.sujo = false;
+    let erro = editar(&mut h, &e).expect_err("recusa");
+    assert!(
+        erro.contains("recusou") && erro.ends_with(malha::HINT_UNDO),
+        "{erro}"
+    );
+    assert_eq!(no_desenho(&h), 0);
+    assert!(h.sujo, "as barras antigas saíram");
+}
+
+/// Registro ou linha que falham, com barras novas que não saem: elas ficaram, e a mensagem pede desfazer.
+#[test]
+fn u2_xrecord_que_falha_com_barras_novas_que_ficam_pede_desfazer() {
+    for nome in [NOME_CONJUNTOS, NOME_MALHAS] {
+        let (mut h, _, _) = a1();
+        let c2 = poligono(
+            &mut h,
+            &[(10.0, 0.0), (16.0, 0.0), (16.0, 4.0), (10.0, 4.0)],
+            12.5,
+        );
+        h.falha_update = Some(nome.to_owned());
+        h.falha_remocao = true;
+        let erro = malha::lancar(&mut h, &pedido(&pares_a1(), c2, vec![])).expect_err("falha");
+        assert!(
+            erro.contains("ficaram no desenho") && erro.ends_with(malha::HINT_UNDO),
+            "{nome}: {erro}"
+        );
+    }
+}
+
+/// Apagar com as barras no desenho e o registro que não grava: as barras saíram, então pede desfazer e suja.
+#[test]
+fn u3_apagar_malha_com_barras_e_registro_que_falha_pede_desfazer_e_suja() {
+    let (mut h, _, _) = a1();
+    h.falha_update = Some(NOME_CONJUNTOS.to_owned());
+    h.sujo = false;
+    let erro = apagar_malhas(&mut h, &[1].into_iter().collect()).expect_err("falha");
+    assert!(erro.ends_with(malha::HINT_UNDO), "{erro}");
+    assert_eq!(no_desenho(&h), 0);
+    assert!(h.sujo);
+}

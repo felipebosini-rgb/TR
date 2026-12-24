@@ -142,6 +142,25 @@ Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - «Apagar malha» (`TRS_MALHAAPAGAR`): selecione barras da malha; a malha inteira sai (barras, conjuntos e a linha).
   `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` continuam trabalhando por conjunto.
 
+## Armar peça (`TRS_ARMAR`)
+
+- O que arma: pilar e viga retangulares, laje maciça, sapata isolada (com arranque do pilar sobre ela) e muro de arrimo.
+  Pilar circular, viga T e bueiro ainda não têm armação padrão (a mensagem diz isso e nada muda).
+- Botão «Armar peça» (grupo Armaduras). Clique na peça (ou numa barra da armação dela); abre a janela com os padrões
+  (os da própria armação, se a peça já está armada; senão, os da última armação do mesmo tipo). Enter executa.
+- A linha de resultado diz quantos conjuntos e barras saíram, e as faixas de N. Um undo desfaz a armação inteira.
+- Rearmar: a mesma janela, com o título «rearmar»; a armação antiga sai e a nova entra no lugar.
+- Sapata armada pela 1ª vez com um pilar em cima: a janela vem com arranque «Sim» e as medidas do pilar (e as barras dele,
+  se ele está armado; aparece o aviso). A espera do arranque é medida do topo da sapata. Rearmar a sapata não mexe no pilar.
+- Rearmar a sapata não puxa o pilar de novo: valem os campos guardados, e um aviso diz se a seção ou as barras do arranque
+  não são as do pilar, ou se há pilar e ela está sem arranque. Para puxar, apague a armação da sapata e arme de novo.
+- «Apagar armação» (`TRS_ARMARAPAGAR`): com seleção, apaga direto a armação de cada peça selecionada (ou a de cada barra);
+  sem seleção, pede as peças e as barras. O sólido da peça não é apagado.
+- Limites: peça movida com MOVE não é vista (a armação fica no lugar dos parâmetros); cópia de peça BIM no desenho faz
+  `TRS_ARMAR` recusar todas as peças até a cópia sair; pilar ou viga com menos de 50 cm livres é recusado; a armação padrão não é
+  dimensionamento: o engenheiro confere as barras, o cobrimento e as bitolas.
+- Cada `TRS_ARMAR` trata uma peça: o clique escolhe uma peça (ou uma barra dela) por comando.
+
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 
 O arquivo `civil/crates/trsul_civil_plugin/trsul.pgp` (entregue junto do plugin) mapeia os nomes usuais do Civil 3D para os comandos `TRS_`:

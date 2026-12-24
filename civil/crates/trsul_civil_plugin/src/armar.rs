@@ -15,7 +15,7 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armar_dwg::{self, DadosPeca, OrigemPeca, TipoArmacao};
-use crate::armar_peca::{self, Controle, Opcoes, PONTAS_TEXTO, Sobre};
+use crate::armar_peca::{self, CAMPOS_DO_PILAR_NO_ARRANQUE, Controle, Opcoes, PONTAS_TEXTO, Sobre};
 use crate::barra::{self, campo_texto, cota_texto, escolha};
 use crate::bim;
 use crate::conjunto_dwg;
@@ -63,16 +63,6 @@ fn ajuda_de(tipo: TipoArmacao) -> &'static str {
         TipoArmacao::Parede => "",
     }
 }
-
-/// Campos do pilar (à esquerda, na janela dele) copiados para o arranque da sapata (à direita, na janela dela).
-const CAMPOS_DO_PILAR_NO_ARRANQUE: [(&str, &str); 6] = [
-    ("cobrimento", "p_cobrimento"),
-    ("long_bitola", "p_bitola"),
-    ("long_n", "p_n"),
-    ("inter_n", "p_inter"),
-    ("estribo_aco", "p_estribo_aco"),
-    ("estribo_bitola", "p_estribo_bitola"),
-];
 
 /// Entre o clique e a janela: a peça clicada, com a hora do clique.
 static PENDENTE: Mutex<Option<(Instant, Handle)>> = Mutex::new(None);
@@ -296,15 +286,10 @@ fn padroes_da_sapata(
                     "p_profundidade",
                     CampoJanela::Texto(cota_texto(profundidade * 100.0)),
                 );
-                let armada =
-                    armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(id.clone()))
-                        .filter(|a| a.tipo == TipoArmacao::Pilar)
-                        .cloned();
-                match armada {
-                    Some(armada) => {
+                match campos_da_armacao_do_pilar(lido, registro, id) {
+                    Some(campos_do_pilar) => {
                         for (de, para) in CAMPOS_DO_PILAR_NO_ARRANQUE {
-                            let valor = armada
-                                .campos
+                            let valor = campos_do_pilar
                                 .iter()
                                 .find(|(chave, _)| chave == de)
                                 .map(|(_, campo)| campo.clone());
@@ -324,6 +309,34 @@ fn padroes_da_sapata(
         }
     }
     (padroes, avisos)
+}
+
+/// Campos da armação de tipo Pilar do pilar `id`, lidos do desenho; `None` se ele não está armado como pilar.
+fn campos_da_armacao_do_pilar(
+    lido: &armar_dwg::Lido,
+    registro: &RegistroConjuntos,
+    id: &str,
+) -> Option<Vec<(String, CampoJanela)>> {
+    armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(id.to_owned()))
+        .filter(|a| a.tipo == TipoArmacao::Pilar)
+        .map(|a| a.campos.clone())
+}
+
+/// Campos da armação do pilar que está sobre a sapata, lidos do desenho depois da gravação. `None` se não há um pilar
+/// retangular só, se ele não está armado como pilar, ou se o desenho não se lê (sai então sem aviso de barras).
+fn campos_do_pilar_de_cima(
+    host: &dyn HostApi,
+    projeto: &[ElementoBim],
+    sapata: &ElementoBim,
+) -> Option<Vec<(String, CampoJanela)>> {
+    let Sobre::Um(ElementoBim::PilarRetangular { id, .. }) =
+        armar_peca::pilar_sobre(projeto, sapata)
+    else {
+        return None;
+    };
+    let lido = armar_dwg::ler(host).ok()?;
+    let registro = conjunto_dwg::ler_registro(host).ok()?;
+    campos_da_armacao_do_pilar(&lido, &registro, id)
 }
 
 /// Passo `TRS_ARMAR_JANELA` (interno): consome o clique e abre a janela do tipo da peça.
@@ -479,19 +492,26 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
     let origem = OrigemPeca::Bim(resposta.id.clone());
     let gravado = gravar(host, &origem, tipo, &resposta.campos, &conjuntos)?;
     let mut linhas = mensagens(&resposta.id, tipo, &gravado, conjuntos.len());
-    // Depois da mensagem final: a sapata com arranque que não acha o pilar dela (ou tem outra seção) avisa.
-    if let Some(aviso) = armar_peca::aviso_do_arranque(&projeto, &elemento, &resposta.campos) {
-        linhas.push(aviso);
-    }
+    // Depois da mensagem final: a sapata cujo arranque não casa com o pilar de cima avisa. O pilar é lido agora, com o
+    // desenho já gravado; se a leitura falha, sai sem o aviso de barras.
+    let do_pilar = campos_do_pilar_de_cima(host, &projeto, &elemento);
+    linhas.extend(armar_peca::avisos_do_arranque(
+        &projeto,
+        &elemento,
+        &resposta.campos,
+        gravado.rearmou,
+        do_pilar.as_deref(),
+    ));
     Ok(linhas)
 }
 
-/// Resultado da gravação: o registro depois da troca, `(id, N)` de cada conjunto novo, se havia armação antes, e as
-/// barras de cópias que saíram junto.
+/// Resultado da gravação: o registro depois da troca, `(id, N)` de cada conjunto novo, se havia armação do mesmo tipo
+/// antes, a armação de outro tipo que saiu (tipo e barras dela que saíram do desenho), e as barras de cópias que saíram junto.
 struct Gravado {
     registro: RegistroConjuntos,
     ids: Vec<(u32, u32)>,
     rearmou: bool,
+    saiu_outra: Option<(TipoArmacao, u32)>,
     copiadas: u32,
 }
 
@@ -572,7 +592,10 @@ fn gravar(
     Ok(Gravado {
         registro,
         ids,
-        rearmou: anterior.is_some(),
+        rearmou: anterior.as_ref().is_some_and(|a| a.tipo == tipo),
+        saiu_outra: anterior
+            .filter(|a| a.tipo != tipo)
+            .map(|a| (a.tipo, saiu.min(previstas))),
         copiadas: saiu.saturating_sub(previstas),
     })
 }
@@ -627,7 +650,7 @@ fn trocar(
         let motivo = barra::com_ficaram(barra::mensagem_recusa(total, criadas), ficaram);
         return Err(format!(
             "{COMANDO}: {motivo}; {}",
-            dica(saiu > 0 || ficaram > 0)
+            malha::dica(saiu > 0 || ficaram > 0)
         ));
     }
     if let Err(motivo) = conjunto_dwg::gravar_registro(host, registro) {
@@ -635,7 +658,7 @@ fn trocar(
         return Err(format!(
             "{COMANDO}: {}; {}",
             barra::com_ficaram(motivo, ficaram),
-            dica(saiu > 0 || ficaram > 0)
+            malha::dica(saiu > 0 || ficaram > 0)
         ));
     }
     if let Err(motivo) = armar_dwg::atualizar(host, registro, Some(dados)) {
@@ -650,15 +673,10 @@ fn trocar(
         return Err(format!(
             "{COMANDO}: {}{extra}; {}",
             barra::com_ficaram(motivo, ficaram),
-            dica(de_fato)
+            malha::dica(de_fato)
         ));
     }
     Ok(saiu)
-}
-
-/// Fim da mensagem de uma falha: a dica de desfazer só quando algo mudou no desenho de fato; senão, «nada mudou».
-fn dica(de_fato: bool) -> &'static str {
-    if de_fato { HINT_UNDO } else { "nada mudou" }
 }
 
 /// Aviso das barras de cópias da peça que saíram junto com a armação (além das que o registro previa).
@@ -689,6 +707,12 @@ fn mensagens(id: &str, tipo: TipoArmacao, gravado: &Gravado, conjuntos: usize) -
         tipo.texto(),
         malha_plano::faixas(&posicoes)
     )];
+    if let Some((antigo, quantas)) = gravado.saiu_outra {
+        linhas.push(format!(
+            "{COMANDO}: saiu a armação antiga de {} {id}: {quantas} barra(s)",
+            antigo.texto()
+        ));
+    }
     if gravado.copiadas > 0 {
         linhas.push(aviso_de_copias(gravado.copiadas));
     }
@@ -853,7 +877,7 @@ fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String,
             })
             .map_err(|motivo| {
                 let de_fato = remocao.saiu > 0 || registro_gravado;
-                format!("{COMANDO_APAGAR}: {motivo}; {}", dica(de_fato))
+                format!("{COMANDO_APAGAR}: {motivo}; {}", malha::dica(de_fato))
             })
     };
     host.end_undo_group();
@@ -880,5 +904,4 @@ fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String,
 }
 
 #[cfg(test)]
-#[path = "armar_testes.rs"]
 mod testes;

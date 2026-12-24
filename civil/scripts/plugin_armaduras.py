@@ -98,8 +98,9 @@ Uso (diretório atual = ``civil/``)::
   «L1» (A23), importação do IFC da A22 (A24), a opção «Só as lançadas no TRSul» contra «Todas» (A25), a
   reimportação do próprio IFC no mesmo desenho, com laje, barra, avulsa e malha, sem dobrar o aço (A26), e a
   reimportação do «Só as lançadas» de um desenho com a lista sintética do A1 (A27: nada novo, quadro igual). Os .ifc
-  desses casos vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
+  desses casos, e o .ifc da A30, vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
   IfcOpenShell).
+- A28 a A32 (Parte 6E2, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32).
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -382,13 +383,18 @@ def abre(base: Base, dwg: Path) -> float:
     return decorrido
 
 
-def acao(base: Base, valor: str) -> None:
-    """Manda uma ação ``plugin_dialog`` com o cliente ``ci``."""
+def manda_acao(base: Base, valor: str) -> dict:
+    """Manda uma ação ``plugin_dialog`` com o cliente ``ci`` e devolve a resposta, sem julgá-la."""
     req: dict = {"op": "action", "name": "plugin_dialog", "value": valor, "client_id": CLIENTE}
     doc = doc_id(base)
     if doc is not None:
         req["document_id"] = doc
-    resposta = base.pede(f"action {valor}", req, envelope=True)
+    return base.pede(f"action {valor}", req, envelope=True)
+
+
+def acao(base: Base, valor: str) -> None:
+    """Manda uma ação ``plugin_dialog`` com o cliente ``ci``; a base tem de aceitar."""
+    resposta = manda_acao(base, valor)
     if resposta.get("ok") is not True:
         raise Falha(f"a janela não aceitou «{valor}»: {json.dumps(resposta, ensure_ascii=False)[:300]}")
 
@@ -402,6 +408,10 @@ def abre_comando(base: Base, comando: str) -> None:
 
 
 def limpa_comando(base: Base) -> None:
+    """Antes de cada caso: fecha a janela que um caso que falhou deixou aberta (o ``cancel`` do comando não a fecha)
+    e cancela o comando. Não levanta ``Falha``: quem roda os casos conta só as falhas dos casos."""
+    if janela_aberta(base):
+        manda_acao(base, "cancel")
     req: dict = {"op": "cancel"}
     doc = doc_id(base)
     if doc is not None:
@@ -2829,7 +2839,7 @@ CAMPOS_LAJE_A22 = ["id=L1", "x=0", "y=0", "largura_x=6", "largura_y=4", "cota_to
 NOME_BARRA_A21 = "BL-1"
 RESUMO_EXPORTACAO_5B = re.compile(
     r"(\d+) conjunto\(s\) de armadura: (\d+) pelo nome, (\d+) pela posição, (\d+) em grupo, (\d+) sem peça")
-IFCS_5B: list[Path] = []  # cada .ifc gravado pelos casos A20 a A27 (validador e --guardar-ifc)
+IFCS_5B: list[Path] = []  # cada .ifc gravado pelos casos A20 a A27 e pela A30 (validador e --guardar-ifc)
 GUARDAR_IFC: Path | None = None  # pasta de --guardar-ifc: cada .ifc é copiado ao ser gravado
 
 
@@ -3152,8 +3162,512 @@ def a27(base: Base, tmp: Path, ctx: dict) -> str:
             f"({len(antes)} textos na mesma posição)")
 
 
+# ───────── A28 a A32 (Parte 6E2): TRS_ARMAR no CAD real (pilar, viga, laje, sapata com arranque, muro; recusas) ─────────
+COMANDO_ARMAR = "TRS_ARMAR"
+COMANDO_ARMAR_APAGAR = "TRS_ARMARAPAGAR"
+COMANDO_VIGA = "TRS_VIGA"
+COMANDO_SAPATA = "TRS_SAPATA"
+COMANDO_MURO = "TRS_MURO"
+TITULO_VIGA = "TRSul BIM: Viga 3D"
+TITULO_SAPATA = "TRSul BIM: Sapata Isolada 3D"
+TITULO_MURO = "TRSul BIM: Muro de Arrimo 3D"
+TRECHOS_ARMAR = ("armado:", "armada:", "rearmado:", "rearmada:", "ainda não tem", "não se lê", "o objeto clicado",
+                 "nada mudou", "venceu", "é interno", "recusou", "não cabe", "não tem armação", "sem barras")
+TOL_VERTICE_M = 1e-6  # mesmos vértices depois de rearmar, reabrir ou desfazer
+TOL_CAIXA_A28_M = 1e-4  # folga da caixa do pilar (briefing 6E2)
+TOL_CAIXA_A30_M = 2e-4  # folga das peças da A30 (a malha pode entrar 0,1 mm no cobrimento)
+ALTURA_PILAR_A28 = 3.0  # pilar padrão P1: 0,30 × 0,40 × 3,00 m, base (0; 0; 0) no centro da face inferior
+
+
+def handle_da_peca(base: Base, classe: str) -> str:
+    """Handle do sólido (ou da malha) da peça BIM, pelo carimbo TRSBIM (o id da peça é o 1º valor do XDATA)."""
+    # O sólido de caixa é «3DSolid» na automação; os de forma livre (laje, sapata, muro) são «PolyfaceMesh».
+    achadas = [e for tipo in ("3DSolid", "PolyfaceMesh") for e in entidades_do_tipo(base, tipo)
+               if classe_xdata(e) == classe]
+    if len(achadas) != 1:
+        raise Falha(f"{len(achadas)} sólido(s) com o carimbo da peça {classe} (esperado 1)")
+    return str(achadas[0].get("handle"))
+
+
+def conjuntos_de(barras: list[dict]) -> dict[str, list[dict]]:
+    """Barras agrupadas pelo id do conjunto (o 3º valor do XDATA CONJUNTO)."""
+    grupos: dict[str, list[dict]] = collections.defaultdict(list)
+    for barra in barras:
+        for valores in acha_listas(barra, "values"):
+            if valores and valores[0] == {"String": CLASSE_CONJUNTO} and len(valores) >= 3:
+                grupos[str(valores[2].get("String"))].append(barra)
+                break
+    return dict(grupos)
+
+
+def pontos_de(barras: list[dict]) -> list[list[float]]:
+    return [v for barra in barras for v in vertices_de(barra)]
+
+
+def mesmos_pontos(a: list[list[float]], b: list[list[float]], tol: float = TOL_VERTICE_M) -> bool:
+    if len(a) != len(b):
+        return False
+    return all(all(abs(p - q) <= tol for p, q in zip(u, v)) for u, v in zip(sorted(a), sorted(b)))
+
+
+def dentro_da_caixa(ponto: list[float], caixa: list[tuple[float, float]], folga: float) -> bool:
+    return all(lo - folga <= c <= hi + folga for c, (lo, hi) in zip(ponto, caixa))
+
+
+def encolhe(caixa: list[tuple[float, float]], cobrimento_m: float) -> list[tuple[float, float]]:
+    return [(lo + cobrimento_m, hi - cobrimento_m) for lo, hi in caixa]
+
+
+def seleciona(base: Base, handles: list[str]) -> None:
+    req: dict = {"op": "select", "handles": handles}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    sucesso(base.pede("select (peça ou barra)", req, envelope=True), "select")
+
+
+def limpa_selecao(base: Base) -> None:
+    req: dict = {"op": "select", "clear": True}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    sucesso(base.pede("select (limpar)", req, envelope=True), "select")
+
+
+def valor_mostrado(no: dict) -> str | None:
+    """O valor que a janela mostra para o campo: a opção escolhida (``options[default_index]``) num Choice, ou o texto
+    (``default``) num Text. Não olha a lista de opções inteira (que tem as duas, «Sim» e «Não»)."""
+    if "options" in no and "default_index" in no:
+        opcoes = no["options"]
+        indice = no["default_index"]
+        return str(opcoes[indice]) if isinstance(opcoes, list) and isinstance(indice, int) and 0 <= indice < len(opcoes) else None
+    if "default" in no:
+        return str(no["default"])
+    return None
+
+
+def no_do_campo(obj, campo: str):
+    """Primeiro nó (dict) da árvore que se identifica pelo campo (``id``, ``name`` ou ``key``)."""
+    if isinstance(obj, dict):
+        if any(obj.get(k) == campo for k in ("id", "name", "key")):
+            return obj
+        for v in obj.values():
+            achado = no_do_campo(v, campo)
+            if achado is not None:
+                return achado
+    elif isinstance(obj, list):
+        for v in obj:
+            achado = no_do_campo(v, campo)
+            if achado is not None:
+                return achado
+    return None
+
+
+def confere_campo_na_janela(base: Base, campo: str, esperado: str, rotulo: str) -> None:
+    """O state da janela aberta mostra o campo com o valor guardado (``esperado``)."""
+    estado = base.pede("state (campo da janela)", {"op": "state"}, envelope=True) or {}
+    dialogo = procura_chave(estado, "plugin_dialog")
+    no = no_do_campo(dialogo, campo)
+    mostrado = valor_mostrado(no) if no is not None else None
+    if mostrado != esperado:
+        raise Falha(f"{rotulo}: a janela mostra {campo} = {mostrado!r} (esperado {esperado!r}; "
+                    f"state: {json.dumps(no, ensure_ascii=False)[:300] if no else 'sem o campo'})")
+
+
+def arma_peca(base: Base, handle: str, ponto: list[float], titulo: str, campos: list[str],
+              inspeciona: Callable[[], None] | None = None) -> tuple[str, list[str]]:
+    """``TRS_ARMAR`` pelo clique (handle e ponto) na peça ou numa barra dela; espera a janela «titulo», manda os
+    campos dados e o submit. ``inspeciona`` roda com a janela aberta, antes do submit. Devolve a mensagem final e as
+    linhas novas do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique na peça ({titulo})", kind="entity", handle=handle, point=ponto)
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    if inspeciona is not None:
+        inspeciona()
+    acao(base, "submit")
+    final = espera_texto(base, antes, TRECHOS_ARMAR, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return final, novas(antes, historico(base))
+
+
+def cria_elemento(base: Base, comando: str, titulo: str, campos: list[str], id_peca: str) -> None:
+    """Peça BIM pelo comando (TRS_VIGA, TRS_SAPATA, TRS_MURO, TRS_PILAR) com os campos dados."""
+    antes = historico(base)
+    abre_comando(base, comando)
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    criada = espera_texto(base, antes, (f"`{id_peca}`", "TRS_BIM: ", f"{comando}: "), PRAZO_JANELA * 4)
+    if "criado" not in criada and "substituído" not in criada:
+        raise Falha(f"{comando} não criou {id_peca}: {criada[:300]}")
+    fecha_janela_se_aberta(base)
+
+
+def ids_com_nome(base: Base) -> set[str]:
+    return set(conjuntos_de(conjunto_no_desenho(base)))
+
+
+def exige_texto(texto: str, trecho: str, rotulo: str) -> None:
+    if trecho not in texto:
+        raise Falha(f"{rotulo}: a mensagem não traz «{trecho}»: «{texto[:300]}»")
+
+
+CAMPOS_PILAR_A28 = ["id=P1", "x=0", "y=0", "z=0", "largura=0.30", "profundidade=0.40", "altura=3"]
+PONTO_PILAR_A28 = [0.0, 0.2, 1.5]  # sobre a face B+ do pilar (y = profundidade / 2)
+
+
+def a28(base: Base, tmp: Path, ctx: dict) -> str:
+    """A28 (Parte 6E2, pilar): P1 padrão (0,30 × 0,40 × 3,00, base na origem), TRS_ARMAR pelo clique: 3 conjuntos e
+    25 barras (21 estribos + 2 + 2 longitudinais). Conta à mão: estribos com d = 300 − 2·3 − 0,63 = 293,37 cm e passo
+    ≤ 15 cm: ⌈293,37/15⌉ = 20 vãos, 21 estribos; longitudinais: long_n = 2 em cada uma das duas faces B. Todo vértice
+    dentro da caixa encolhida de 3 cm (x ±0,12; y ±0,17; z 0,03 a 2,97); topo das longitudinais em 2,97 (espera 0).
+    Rearmar numa barra com long_n 3 e espera 40: 21 + 3 + 3 = 27 barras, topo em 3,40 (espera 40 = 3,00 + 0,40), sem
+    handle antigo. Um undo volta à 1ª armação (mesmos vértices). TRS_ARMARAPAGAR com o pilar selecionado: 0 barras,
+    o sólido fica; undo traz tudo."""
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_pilar = handle_da_peca(base, "P1")
+    final, _ = arma_peca(base, h_pilar, PONTO_PILAR_A28, "TRSul: armar pilar P1", [])
+    exige_texto(final, "TRS_ARMAR: pilar P1 armado: 3 conjunto(s), 25 barra(s), ", "A28 armar")
+    barras = conjunto_no_desenho(base)
+    grupos = conjuntos_de(barras)
+    if len(grupos) != 3 or sorted(len(v) for v in grupos.values()) != [2, 2, 21]:
+        raise Falha(f"conjuntos {sorted(len(v) for v in grupos.values())} (esperados [2, 2, 21])")
+    caixa = encolhe([(-0.15, 0.15), (-0.20, 0.20), (0.0, ALTURA_PILAR_A28)], 0.03)
+    fora = [p for p in pontos_de(barras) if not dentro_da_caixa(p, caixa, TOL_CAIXA_A28_M)]
+    if fora:
+        raise Falha(f"{len(fora)} vértice(s) fora da caixa encolhida de 3 cm, ex.: {fora[0]}")
+    longs = [b for b in barras if max(v[2] for v in vertices_de(b)) - min(v[2] for v in vertices_de(b)) > 1.0]
+    topo = max(v[2] for b in longs for v in vertices_de(b))
+    if len(longs) != 4 or abs(topo - 2.97) > TOL_CAIXA_A28_M:
+        raise Falha(f"longitudinais {len(longs)} (esperadas 4) com topo {topo:.6f} (esperado 2,97)")
+    antigos = {str(b.get("handle")) for b in barras}
+    pontos_1a = pontos_de(barras)
+
+    # Rearmar clicando numa barra: long_n 3 e espera 40 (cm acima do topo).
+    barra_clicada = barras[0]
+    final2, _ = arma_peca(base, str(barra_clicada["handle"]), vertices_de(barra_clicada)[0],
+                          "TRSul: rearmar pilar P1", ["long_n=3", "espera=40"])
+    exige_texto(final2, "pilar P1 rearmado: 3 conjunto(s), 27 barra(s)", "A28 rearmar")
+    barras2 = conjunto_no_desenho(base)
+    if len(barras2) != 27:
+        raise Falha(f"rearmado com {len(barras2)} barras (esperadas 27)")
+    if antigos & {str(b.get("handle")) for b in barras2}:
+        raise Falha("sobrou handle da 1ª armação depois de rearmar")
+    longs2 = [b for b in barras2 if max(v[2] for v in vertices_de(b)) - min(v[2] for v in vertices_de(b)) > 1.0]
+    topo2 = max(v[2] for b in longs2 for v in vertices_de(b))
+    if abs(topo2 - 3.40) > TOL_CAIXA_A28_M:
+        raise Falha(f"topo das longitudinais do rearmado em {topo2:.6f} (esperado 3,40 = 0,40 acima do topo)")
+
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    barras3 = conjunto_no_desenho(base)
+    if len(barras3) != 25 or not mesmos_pontos(pontos_de(barras3), pontos_1a):
+        raise Falha(f"o undo não voltou à 1ª armação ({len(barras3)} barras)")
+
+    # Apagar com o pilar selecionado: 0 barras, o sólido fica; um undo traz tudo.
+    seleciona(base, [h_pilar])
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR_APAGAR)
+    msg = espera_texto(base, antes, ("armação(ões) apagada(s)", "nada mudou", "não tem"), PRAZO_PADRAO)
+    limpa_selecao(base)
+    fecha_janela_se_aberta(base)
+    exige_texto(msg, "1 armação(ões) apagada(s), 3 conjunto(s), 25 barra(s)", "A28 apagar")
+    if conjunto_no_desenho(base):
+        raise Falha(f"ainda há {len(conjunto_no_desenho(base))} barras depois de apagar a armação")
+    if handle_da_peca(base, "P1") != h_pilar:
+        raise Falha("o sólido do pilar mudou ou sumiu ao apagar a armação")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    barras4 = conjunto_no_desenho(base)
+    if len(barras4) != 25 or not mesmos_pontos(pontos_de(barras4), pontos_1a):
+        raise Falha(f"o undo do apagar não trouxe a armação ({len(barras4)} barras)")
+    return (f"3 conjuntos [2, 2, 21] = 25 barras, todas dentro da caixa de 3 cm (folga 1e-4 m), topo das longitudinais "
+            f"2,97; rearmado com long_n 3 e espera 40: 27 barras, topo 3,40, sem handle antigo; undo volta às 25 "
+            f"com os mesmos vértices; apagar com o pilar selecionado: «{msg}»; undo traz as 25")
+
+
+def a29(base: Base, tmp: Path, ctx: dict) -> str:
+    """A29 (Parte 6E2, salvar e reabrir): P1 com long_n 3 e estribo_esp 12. Conta: 12 cm, d = 293,37 cm, ⌈293,37/12⌉ =
+    25 vãos, 26 estribos; 26 + 3 + 3 = 32 barras. Salva, abre a cópia; TRS_ARMAR no pilar: a janela é «rearmar»,
+    o state mostra 3 e 12, e enviar sem mudar dá os mesmos vértices (1e-6) e as 32 barras."""
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h = handle_da_peca(base, "P1")
+    final, _ = arma_peca(base, h, PONTO_PILAR_A28, "TRSul: armar pilar P1", ["long_n=3", "estribo_esp=12"])
+    exige_texto(final, "pilar P1 armado: 3 conjunto(s), 32 barra(s)", "A29 armar")
+    pontos_antes = pontos_de(conjunto_no_desenho(base))
+    dwg = tmp / "a29-pilar.dwg"
+    salva(base, dwg)
+    copia = copia_para_reabrir(dwg)
+    abre(base, copia)
+    time.sleep(1.0)
+    if len(conjunto_no_desenho(base)) != 32:
+        raise Falha(f"reaberto com {len(conjunto_no_desenho(base))} barras (esperadas 32)")
+    h2 = handle_da_peca(base, "P1")
+    final2, _ = arma_peca(base, h2, PONTO_PILAR_A28, "TRSul: rearmar pilar P1", [],
+                          inspeciona=lambda: (confere_campo_na_janela(base, "long_n", "3", "A29"),
+                                              confere_campo_na_janela(base, "estribo_esp", "12", "A29")))
+    exige_texto(final2, "pilar P1 rearmado: 3 conjunto(s), 32 barra(s)", "A29 rearmar")
+    pontos_depois = pontos_de(conjunto_no_desenho(base))
+    if len(pontos_depois) != len(pontos_antes) or not mesmos_pontos(pontos_antes, pontos_depois):
+        raise Falha("os vértices mudaram depois de reabrir e enviar a janela sem mudança")
+    return (f"salvo e reaberto com 32 barras; janela «rearmar» com long_n 3 e estribo_esp 12 no state; enviada sem "
+            f"mudança: {len(pontos_depois)} vértices iguais (1e-6), 32 barras")
+
+
+def quantidades_do_quadro(base: Base) -> tuple[int, list[int]]:
+    """TRS_LISTAFERROS: (linhas N do quadro, quantidades da coluna QUANT., uma por linha). O quadro agrupa os conjuntos de
+    mesma forma, bitola e comprimento; a coluna QUANT. é a de x do cabeçalho, na altura de cada linha N."""
+    quadro = quadro_com_posicoes(base)
+    cabecalho = [x for x, _, t in quadro if t == "QUANT."]
+    if len(cabecalho) != 1:
+        raise Falha(f"quadro sem a coluna QUANT. (achados {len(cabecalho)})")
+    x_q = cabecalho[0]
+    linhas = [y for _, y, t in quadro if re.fullmatch(r"N\d+", t)]
+    quantidades = []
+    for y in linhas:
+        vals = [t for x, yy, t in quadro if abs(x - x_q) <= 0.05 and abs(yy - y) <= 0.05 and t.isdigit()]
+        if len(vals) != 1:
+            raise Falha(f"linha do quadro na altura {y} sem uma quantidade (achados {vals})")
+        quantidades.append(int(vals[0]))
+    return len(linhas), quantidades
+
+
+def a30(base: Base, tmp: Path, ctx: dict) -> str:
+    """A30 (Parte 6E2, viga, laje e muro): V1 (5 m, 0,20 × 0,50, eixo em y = 10, z = 3), L1 (6 × 4 × 1 m, origem
+    (20; 0), topo 13) e M1 (muro de 10 m em y = 20, sapata 2 m × 0,40, altura 3,50). Armadas com os padrões; cada
+    barra dentro da caixa da peça encolhida do cobrimento padrão (3, 3 e 4 cm; folga 2e-4 m). Conta da viga: estribos
+    com d = 500 − 6 − 0,63 = 493,37 cm e passo 15: ⌈493,37/15⌉ = 33 vãos, 34 estribos; inferior 3, superior 2: 39 barras
+    em 3 conjuntos. TRS_LISTAFERROS soma as barras do desenho; IFC: todos pelo nome, nenhum sem peça."""
+    novo(base)
+    cria_elemento(base, COMANDO_VIGA, TITULO_VIGA,
+                  ["id=V1", "x1=0", "y1=10", "z1=3", "x2=5", "y2=10", "z2=3", "largura=0.2", "altura=0.5"], "V1")
+    cria_laje(base, ["id=L1", "x=20", "y=0", "largura_x=6", "largura_y=4", "cota_topo=13", "espessura=1"])
+    cria_elemento(base, COMANDO_MURO, TITULO_MURO,
+                  ["id=M1", "x1=0", "y1=20", "z1=0", "x2=10", "y2=20", "z2=0", "espessura_base=0.45",
+                   "espessura_topo=0.25", "altura=3.5", "largura_sapata=2", "espessura_sapata=0.4"], "M1")
+    # (classe, rótulo na mensagem, ponto de clique, caixa da peça, cobrimento em m)
+    pecas = [
+        ("V1", "viga V1 armada:", [2.5, 10.0, 3.0], [(0.0, 5.0), (9.9, 10.1), (2.75, 3.25)], 0.03),
+        ("L1", "laje L1 armada:", [23.0, 2.0, 12.5], [(20.0, 26.0), (0.0, 4.0), (12.0, 13.0)], 0.03),
+        ("M1", "muro M1 armado:", [5.0, 20.0, 1.0], [(0.0, 10.0), (19.0, 21.0), (0.0, 3.9)], 0.04),
+    ]
+    titulos = {"V1": "TRSul: armar viga V1", "L1": "TRSul: armar laje L1", "M1": "TRSul: armar muro M1"}
+    conta = {}
+    for classe, rotulo, ponto, caixa, cobr in pecas:
+        h = handle_da_peca(base, classe)
+        antes_ids = ids_com_nome(base)
+        final, _ = arma_peca(base, h, ponto, titulos[classe], [])
+        exige_texto(final, rotulo, f"A30 {classe}")
+        novos = {k: v for k, v in conjuntos_de(conjunto_no_desenho(base)).items() if k not in antes_ids}
+        barras = [b for v in novos.values() for b in v]
+        fora = [p for p in pontos_de(barras) if not dentro_da_caixa(p, encolhe(caixa, cobr), TOL_CAIXA_A30_M)]
+        if fora:
+            raise Falha(f"{classe}: {len(fora)} vértice(s) fora da caixa encolhida do cobrimento, ex.: {fora[0]}")
+        # A mensagem diz o que está no desenho: tantos conjuntos (ids distintos) e tantas barras.
+        exige_texto(final, f"{rotulo} {len(novos)} conjunto(s), {len(barras)} barra(s), ", f"A30 {classe}")
+        conta[classe] = (len(novos), len(barras))
+        if classe == "M1":
+            por_conjunto = sorted(len(v) for v in novos.values())
+            topo_muro = max(v[2] for v in pontos_de(barras))
+    if conta["V1"] != (3, 39):
+        raise Falha(f"viga com {conta['V1']} (conjuntos, barras); esperado (3, 39)")
+    # Laje 6 × 4 m, Ø10 c/15 nas duas direções e nas duas faces, cobrimento 3 cm: direção 1 (barras em X, passo em Y
+    # sobre 4 − 2·0,03 − 0,01 = 3,93 m) → ⌈393/15⌉ = 27 vãos, 28 barras; direção 2 (barras em Y, passo em X sobre
+    # 6 − 0,07 = 5,93 m, lado 593 cm) → ⌈593/15⌉ = 40 vãos, 41 barras. Por face 28 + 41 = 69; duas faces: 138 em 4 conjuntos.
+    if conta["L1"] != (4, 138):
+        raise Falha(f"laje com {conta['L1']} (conjuntos, barras); esperado (4, 138) pela conta à mão")
+    # Muro de 10 m, cobrimento 4. Verticais por face (Ø12,5 c/15): 1000 − 8 − 1,25 = 990,75 → 67 vãos, 68. Transversais da
+    # sapata, por malha: 68. Longitudinais da sapata (Ø10 c/20, largura de 2 m): 200 − 8 − 1 = 191 → 10 vãos, 11.
+    # Horizontais por face (Ø10 c/20): `armar_parede` usa cobrimento c + Øv nas QUATRO bordas da face, então a 1ª e a última
+    # ficam a 4 + 1,25 + 0,5 = 5,75 cm da base e do coroamento: 350 − 11,5 = 338,5 na vertical (338,6 na face) → 17 vãos, 18.
+    # Total: 4 × 68 + 2 × 18 + 2 × 11 = 330 em 8 conjuntos. As verticais param a 4 cm do coroamento (3,90 − 0,04 = 3,86).
+    if por_conjunto != [11, 11, 18, 18, 68, 68, 68, 68]:
+        raise Falha(f"muro com conjuntos de {por_conjunto} barras; esperado [11, 11, 18, 18, 68, 68, 68, 68] pela conta à mão")
+    if abs(topo_muro - 3.86) > 3e-4:
+        raise Falha(f"topo das verticais do muro em {topo_muro:.6f} (esperado 3,86)")
+    total = len(conjuntos_de(conjunto_no_desenho(base)))
+    # Quadro: 15 conjuntos em 9 linhas (N1 a N9), a forma repetida numa linha só. A coluna QUANT. tem de somar as barras
+    # do desenho e trazer as quantidades contadas à mão: viga 34 (estribos), 3 e 2; laje 56 (direção 1, duas faces) e 82
+    # (direção 2, duas faces).
+    n_linhas, quantidades = quantidades_do_quadro(base)
+    barras_desenho = len(conjunto_no_desenho(base))
+    if sum(quantidades) != barras_desenho:
+        raise Falha(f"quadro soma {sum(quantidades)} barras (no desenho: {barras_desenho})")
+    for esperada in (34, 3, 2, 56, 82):
+        if esperada not in quantidades:
+            raise Falha(f"quadro sem a quantidade {esperada} (contada à mão); quantidades {quantidades}")
+    ifc = tmp / "a30-pecas.ifc"
+    _, final_ifc, _ = exporta_ifc_msg(base, ifc)
+    t_total, pelo_nome, _, _, sem_peca = resumo_vinculo(final_ifc)
+    if sem_peca != 0 or pelo_nome != t_total or t_total != total:
+        raise Falha(f"IFC: {pelo_nome} pelo nome, {sem_peca} sem peça, de {t_total} (esperado {total} pelo nome)")
+    return (f"V1 {conta['V1'][0]} conjuntos e {conta['V1'][1]} barras (34 + 3 + 2), L1 {conta['L1'][0]} conjuntos "
+            f"({conta['L1'][1]} barras), M1 {conta['M1'][0]} conjuntos ({conta['M1'][1]} barras); todas dentro das caixas "
+            f"encolhidas; quadro com {n_linhas} linhas (N1 a N{n_linhas}) somando {sum(quantidades)} barras; IFC: "
+            f"{pelo_nome} pelo nome, 0 sem peça")
+
+
+def barras_das_ids(barras: list[dict], ids: set[str]) -> list[dict]:
+    grupos = conjuntos_de(barras)
+    return [b for k in sorted(ids) for b in grupos.get(k, [])]
+
+
+def a31(base: Base, tmp: Path, ctx: dict) -> str:
+    """A31 (Parte 6E2, sapata com arranque): S1 com base na origem (topo em z = 0,70: 0 + 0,30 + 0,40) e P1 sobre ela
+    (base em z = 0,70, 0,30 × 0,40 × 3,00), P1 armado com long_n 3: 21 + 3 + 3 = 27 barras. TRS_ARMAR na sapata: a
+    janela vem com arranque «Sim» e p_n 3 (state), e sai o aviso «arranque preenchido com as barras do pilar»; enviar;
+    há barras acima do topo até 0,60 m (espera 60): z máximo 1,30 (±1e-4). Rearmar P1 não muda a sapata; rearmar a sapata
+    não muda P1 e não puxa o pilar de novo; TRS_ARMARAPAGAR na sapata deixa as 27 do pilar. As barras de cada peça são
+    achadas pelo id dos conjuntos (o rearmar troca os handles)."""
+    novo(base)
+    cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA,
+                  ["id=S1", "x=0", "y=0", "z=0", "largura_x=1.8", "largura_y=1.8", "altura_base=0.3",
+                   "altura_pescoco=0.4", "topo_x=0.5", "topo_y=0.5"], "S1")
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR,
+                  ["id=P1", "x=0", "y=0", "z=0.7", "largura=0.30", "profundidade=0.40", "altura=3"], "P1")
+    h_p = handle_da_peca(base, "P1")
+    final_p, _ = arma_peca(base, h_p, [0.0, 0.2, 2.0], "TRSul: armar pilar P1", ["long_n=3"])
+    exige_texto(final_p, "pilar P1 armado: 3 conjunto(s), 27 barra(s)", "A31 pilar")
+    ids_p = set(conjuntos_de(conjunto_no_desenho(base)))
+
+    h_s = handle_da_peca(base, "S1")
+
+    def le_janela() -> None:
+        confere_campo_na_janela(base, "arranque", "Sim", "A31")
+        confere_campo_na_janela(base, "p_n", "3", "A31")
+
+    final_s, linhas = arma_peca(base, h_s, [0.9, 0.0, 0.15], "TRSul: armar sapata S1", [], inspeciona=le_janela)
+    if not any("arranque preenchido com as barras do pilar P1" in linha for linha in linhas):
+        raise Falha(f"sem o aviso «arranque preenchido com as barras do pilar P1»: {linhas[-4:]}")
+    exige_texto(final_s, "sapata S1 armada:", "A31 sapata")
+    todas = conjunto_no_desenho(base)
+    ids_s = set(conjuntos_de(todas)) - ids_p
+    barras_s = barras_das_ids(todas, ids_s)
+    topo_arranque = max(v[2] for b in barras_s for v in vertices_de(b))
+    if abs(topo_arranque - 1.30) > TOL_CAIXA_A28_M:
+        raise Falha(f"topo do arranque em {topo_arranque:.6f} (esperado 1,30 = topo 0,70 + espera 0,60)")
+    if len(todas) - len(barras_s) != 27:
+        raise Falha(f"o pilar ficou com {len(todas) - len(barras_s)} barras depois de armar a sapata (esperadas 27)")
+    n_sapata = len(barras_s)
+    # Conta à mão: malha inferior 13 + 13 (Ø12,5 c/15 sobre 180 − 2·5 − 1,25 = 168,75 cm → ⌈168,75/15⌉ = 12 vãos, 13
+    # barras por direção) = 26; arranque: 3 + 3 longitudinais (p_n 3) e 2 estribos (p_estribos 2) = 8. Total 34 em 5 conjuntos.
+    if n_sapata != 34 or len(conjuntos_de(barras_s)) != 5:
+        raise Falha(f"sapata com {n_sapata} barras em {len(conjuntos_de(barras_s))} conjuntos (conta à mão: 34 em 5)")
+
+    # Rearmar o pilar (mesmos campos): a sapata fica como está (mesmos conjuntos, mesma contagem).
+    barra_p = barras_das_ids(todas, ids_p)[0]
+    final_rp, _ = arma_peca(base, str(barra_p["handle"]), vertices_de(barra_p)[0], "TRSul: rearmar pilar P1",
+                            ["long_n=3"])
+    exige_texto(final_rp, "pilar P1 rearmado: 3 conjunto(s), 27 barra(s)", "A31 rearmar pilar")
+    todas2 = conjunto_no_desenho(base)
+    ids_p2 = set(conjuntos_de(todas2)) - ids_s
+    if set(conjuntos_de(barras_das_ids(todas2, ids_s))) != ids_s or len(barras_das_ids(todas2, ids_s)) != n_sapata:
+        raise Falha("rearmar o pilar mexeu nos conjuntos da sapata")
+    if len(todas2) - n_sapata != 27:
+        raise Falha(f"pilar com {len(todas2) - n_sapata} barras depois de rearmar (esperadas 27)")
+
+    # Rearmar a sapata: não puxa o pilar de novo (sem aviso) e o pilar fica com as 27 dele.
+    barra_s = barras_das_ids(todas2, ids_s)[0]
+    final_rs, linhas_rs = arma_peca(base, str(barra_s["handle"]), vertices_de(barra_s)[0],
+                                    "TRSul: rearmar sapata S1", [])
+    exige_texto(final_rs, "sapata S1 rearmada:", "A31 rearmar sapata")
+    if any("arranque preenchido" in linha for linha in linhas_rs):
+        raise Falha("a sapata já armada puxou o pilar de novo (aviso «arranque preenchido»)")
+    todas3 = conjunto_no_desenho(base)
+    ids_s3 = set(conjuntos_de(todas3)) - ids_p2
+    if len(barras_das_ids(todas3, ids_s3)) != n_sapata or len(todas3) - n_sapata != 27:
+        raise Falha("rearmar a sapata mexeu nas 27 barras do pilar")
+
+    # TRS_ARMARAPAGAR na sapata: deixa as 27 do pilar.
+    seleciona(base, [handle_da_peca(base, "S1")])
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR_APAGAR)
+    msg = espera_texto(base, antes, ("armação(ões) apagada(s)", "nada mudou", "não tem"), PRAZO_PADRAO)
+    limpa_selecao(base)
+    fecha_janela_se_aberta(base)
+    restam = conjunto_no_desenho(base)
+    if len(restam) != 27 or set(conjuntos_de(restam)) != ids_p2:
+        raise Falha(f"apagar a sapata deixou {len(restam)} barras (esperadas as 27 do pilar)")
+    return (f"sapata com arranque: janela «Sim» e p_n 3, aviso «arranque preenchido», {n_sapata} barras da sapata, "
+            f"topo do arranque 1,30 m; rearmar pilar e sapata não muda a outra (27 do pilar); «{msg}»; restam as 27")
+
+
+def clique_recusado(base: Base, rotulo: str, comando: str, handle: str, ponto: list[float], trecho: str) -> str:
+    """Um comando interativo recebe um clique que ele recusa: o texto do erro sai na resposta do ``input`` (``error``)
+    ou no history. Devolve o texto que traz ``trecho``; nenhuma janela pode ficar aberta."""
+    antes = historico(base)
+    abre_comando(base, comando)
+    time.sleep(0.5)
+    req: dict = {"op": "input", "kind": "entity", "handle": handle, "point": ponto, "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"clique recusado ({rotulo})", req, envelope=True)
+    time.sleep(0.5)
+    erro = str(resposta.get("error", "")) if resposta.get("ok") is not True else ""
+    if trecho not in erro:
+        erro = espera_texto(base, antes, (trecho,), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return erro
+
+
+def a32(base: Base, tmp: Path, ctx: dict) -> str:
+    """A32 (Parte 6E2, recusas): clique numa linha (LwPolyline) dá erro em português e nada muda; um pilar circular
+    (TRS_PILAR com «secao=Circular») dá «Pilar Circular ainda não tem armação padrão», sem janela; TRS_CONJUNTOEDITAR
+    numa barra de armação manda usar TRS_ARMAR; salvar, reabrir e um undo sem nada feito não apaga barra."""
+    novo(base)
+    contorno = cria_polilinha(base, [(20.0, 20.0), (21.0, 20.0), (21.0, 21.0), (20.0, 21.0)], 0.0)
+
+    def contagem() -> tuple[int, ...]:
+        return tuple(len(entidades_do_tipo(base, tipo)) for tipo in ("LwPolyline", "3DSolid", "Polyline3D"))
+
+    antes_c = contagem()
+    erro_linha = clique_recusado(base, "linha", COMANDO_ARMAR, contorno, [20.0, 20.5, 0.0],
+                                 "o objeto clicado não é uma peça BIM do TRSul")
+    if contagem() != antes_c:
+        raise Falha("clicar numa linha mudou o desenho")
+
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR,
+                  ["id=C1", "secao=Circular", "x=30", "y=0", "z=0", "largura=0.4", "altura=3"], "C1")
+    h_c = handle_da_peca(base, "C1")
+    erro_circ = clique_recusado(base, "pilar circular", COMANDO_ARMAR, h_c, [30.2, 0.0, 1.5],
+                                "ainda não tem armação padrão")
+    exige_texto(erro_circ, "Pilar Circular ainda não tem armação padrão", "A32 circular")
+    if contagem() != (antes_c[0], antes_c[1] + 1, antes_c[2]):
+        raise Falha("o pilar circular mudou o desenho além do próprio sólido")
+
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_p = handle_da_peca(base, "P1")
+    arma_peca(base, h_p, PONTO_PILAR_A28, "TRSul: armar pilar P1", [])
+    barra = conjunto_no_desenho(base)[0]
+    erro_editar = clique_recusado(base, "editar barra de armação", COMANDO_EDITAR, str(barra["handle"]),
+                                  vertices_de(barra)[0], "use TRS_ARMAR na peça")
+
+    antes_salvo = len(conjunto_no_desenho(base))
+    dwg = tmp / "a32-pilar.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    time.sleep(1.0)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    depois_salvo = len(conjunto_no_desenho(base))
+    if depois_salvo != antes_salvo or depois_salvo != 25:
+        raise Falha(f"reaberto e undo: {depois_salvo} barras (eram {antes_salvo}, esperadas 25)")
+    return (f"linha: «{erro_linha[:110]}», nada muda; circular: «{erro_circ[:110]}», sem janela; editar barra: "
+            f"«{erro_editar[:110]}»; salvo, reaberto e undo sem nada feito: 25 barras antes e depois")
+
+
 def valida_ifc_5b(sfq: str | None) -> bool:
-    """Roda ``scripts/validar_ifc.py`` nos .ifc dos casos A20 a A27 se o Python do roteiro importa o IfcOpenShell;
+    """Roda ``scripts/validar_ifc.py`` nos .ifc dos casos A20 a A27 e da A30 se o Python do roteiro importa o IfcOpenShell;
     senão escreve «validador não rodado» (não é erro). Devolve False só se o validador acusar erro."""
     pronto = subprocess.run([sys.executable, "-I", "-c", "import ifcopenshell"],
                             capture_output=True, check=False).returncode == 0
@@ -3231,6 +3745,20 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "e peso)", a26),
     ("A27", "desenho com a lista sintética do A1 e um TRS_BARRA no contorno: «Só as lançadas no TRSul» (1 barra), "
             "reimportar o próprio arquivo: «Nada novo a importar» e o quadro igual", a27),
+    ("A28", "pilar P1 padrão: TRS_ARMAR pelo clique: 3 conjuntos (21 + 2 + 2), 25 barras dentro da caixa de 3 cm, topo das "
+            "longitudinais em 2,97; rearmar numa barra com long_n 3 e espera 40: 27 barras, topo 3,40, sem handle antigo; undo "
+            "volta às 25; TRS_ARMARAPAGAR com o pilar selecionado: 0 barras, o sólido fica; undo traz tudo", a28),
+    ("A29", "pilar com long_n 3 e estribo_esp 12 (32 barras), salvar, reabrir a cópia; TRS_ARMAR no pilar: janela «rearmar» "
+            "com long_n 3 e estribo_esp 12 no state; enviada sem mudança: mesmos vértices e 32 barras", a29),
+    ("A30", "viga V1, laje L1 e muro M1 armados com os padrões: barras dentro da caixa de cada peça encolhida do cobrimento "
+            "(3, 3 e 4 cm); V1 com 3 conjuntos e 39 barras (34 + 3 + 2); TRS_LISTAFERROS com a coluna QUANT. somando as barras; IFC com todos "
+            "pelo nome e nenhum sem peça", a30),
+    ("A31", "sapata S1 com pilar P1 sobre ela (armado com long_n 3): TRS_ARMAR na sapata com arranque «Sim», p_n 3 e o "
+            "aviso «arranque preenchido»; barras até 1,30 m (topo 0,70 + 0,60); rearmar uma peça não muda a outra; "
+            "TRS_ARMARAPAGAR na sapata deixa as 27 do pilar", a31),
+    ("A32", "recusas: clique numa linha dá erro e nada muda; pilar circular dá «Pilar Circular ainda não tem armação padrão» "
+            "sem janela; TRS_CONJUNTOEDITAR numa barra de armação manda usar TRS_ARMAR; salvar, reabrir e undo sem nada "
+            "feito mantém as 25 barras", a32),
 ]
 
 
@@ -3251,6 +3779,7 @@ def rodar(bin_base: Path, lib: Path, tempo: float, guardar_ifc: Path | None = No
                 limpa_comando(base)
                 try:
                     detalhe = caso(base, tmp, ctx)
+                    fecha_janela_se_aberta(base)  # caso «ok» não deixa janela: a limpeza a fecharia calada
                     print(f"{codigo} ok: {descricao}. Evidência: {censura(detalhe, sfq)}")
                 except Pulado as motivo:
                     print(f"{codigo} pulado: {descricao}. Motivo: {motivo}")
@@ -3283,9 +3812,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tempo", type=float, default=PRAZO_PADRAO,
                         help="prazo por resposta da base, em segundos (padrão 60)")
     parser.add_argument("--guardar-ifc", type=Path, default=None,
-                        help="pasta onde copiar os .ifc dos casos A20 a A27 (para o validador à mão)")
+                        help="pasta onde copiar os .ifc dos casos A20 a A27 e da A30 (para o validador à mão)")
     parser.add_argument("--validar-ifc", action="store_true",
-                        help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27 (importa o IfcOpenShell)")
+                        help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27 e da A30 (importa o IfcOpenShell)")
     args = parser.parse_args(argv[1:])
     bin_base, lib = Path(args.bin), Path(args.lib)
     for caminho in (bin_base, lib, EIXOS_IFC, PLUGIN_TOML):

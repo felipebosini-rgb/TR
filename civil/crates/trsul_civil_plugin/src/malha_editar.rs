@@ -444,6 +444,7 @@ pub(crate) fn apagar_malhas(host: &mut dyn HostApi, ids: &BTreeSet<u32>) -> Resu
 
     host.begin_undo_group(ROTULO_APAGAR);
     let remocao = conjunto_dwg::apagar_entidades(host, &handles);
+    let mut registro_gravado = false;
     let resultado = if remocao.recusou > 0 {
         Err(format!(
             "{COMANDO_APAGAR}: o desenho recusou apagar {} barra(s) (camada travada?); nada mudou no registro{}",
@@ -462,11 +463,18 @@ pub(crate) fn apagar_malhas(host: &mut dyn HostApi, ids: &BTreeSet<u32>) -> Resu
             registro.remover(*id);
         }
         conjunto_dwg::gravar_registro(host, &registro)
-            .and_then(|()| malha_dwg::atualizar(host, &registro, None))
-            .map_err(|motivo| format!("{COMANDO_APAGAR}: {motivo}; {HINT_UNDO}"))
+            .and_then(|()| {
+                registro_gravado = true;
+                malha_dwg::atualizar(host, &registro, None)
+            })
+            .map_err(|motivo| {
+                let de_fato = remocao.saiu > 0 || registro_gravado;
+                format!("{COMANDO_APAGAR}: {motivo}; {}", malha::dica(de_fato))
+            })
     };
     host.end_undo_group();
-    if remocao.saiu > 0 || !lista.is_empty() {
+    // Só suja o desenho se algo saiu dele ou se o registro foi gravado (como o molde).
+    if remocao.saiu > 0 || registro_gravado {
         host.set_dirty();
     }
     let copiadas = remocao.saiu.saturating_sub(previstas);

@@ -429,6 +429,10 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   «TRSul: apagar malha». Mensagem: `TRS_MALHAAPAGAR: 1 malha(s) apagada(s), 16 conjunto(s), 148 barra(s)`; apagar pela
   cópia de uma malha tira as barras da cópia também, e a mensagem acrescenta `; saíram também <k> objeto(s) além do previsto (cópia da malha?)`. Seleção sem
   barra de malha dá erro e nada muda.
+- Falha na gravação ou no apagar da malha: a mensagem termina com «desfaça (undo) para voltar ao estado anterior» só
+  quando algo mudou de fato (barra antiga que saiu, barra nova que ficou, ou registro que não voltou); senão, termina com
+  «nada mudou», como na armação de peça. No apagar, o desenho só fica sujo se algo saiu dele ou se o registro foi gravado;
+  no lançar e no editar, também quando barras foram criadas e retiradas em seguida (a mensagem diz «nada mudou»).
 - `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
@@ -454,6 +458,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Os cinco primeiros são armados pelo comando; a parede é
     lida e regravada. Armação guardada de outro tipo, com o mesmo id da peça, não é padrão nem «rearmar»: a peça abre como
     nova (padrões do tipo atual), e ao gravar a linha antiga sai e a nova fica com o mesmo `id` de linha e o tipo novo.
+    A mensagem diz «armada» (não «rearmada») e acrescenta `TRS_ARMAR: saiu a armação antiga de viga X1: 39 barra(s)`.
   - `campos`: os da janela, no mesmo formato de `ARMADURA_CONJUNTOS_JANELA`, separados por `;`.
   - `primeiro-ultimo`: faixa contígua dos ids dos conjuntos da armação (`ultimo < primeiro` é linha ilegível).
   - Linha ilegível e entrada que não é texto são preservadas como estão na gravação. Cabeçalho ilegível conta 1 em
@@ -501,6 +506,12 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     linha sem conjunto nenhum vale como peça não armada.
   - No IFC, todo conjunto da armação leva o nome da peça (o id BIM, ou o texto da peça do IFC do Revit), o que é o que
     o campo «Peça de concreto no IFC» faria.
+- Roteiro no CAD (`scripts/plugin_armaduras.py`, casos A28 a A32, Parte 6E2): pilar P1 armado e rearmado, com a caixa de
+  3 cm, o topo, o undo e `TRS_ARMARAPAGAR` (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1,
+  laje L1 e muro M1 com a caixa do cobrimento, `TRS_LISTAFERROS` e o IFC pelo nome (A30); sapata S1 com arranque do
+  pilar P1, com a janela, o aviso e as duas peças independentes (A31); recusas: clique numa linha, pilar circular,
+  `TRS_CONJUNTOEDITAR` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32). Rodar à mão:
+  `python3 -I scripts/plugin_armaduras.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so>`.
 
 ### Laje, sapata e muro (`TRS_ARMAR`, Parte 6C2)
 As três peças usam a biblioteca `aco_lista::peca_malha` (`armar_laje`, `armar_sapata`, `armar_muro`), sem mudança nela.
@@ -514,7 +525,8 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   (malha em cada face, Sim); `inf_bitola1`/`inf_esp1` e `inf_bitola2`/`inf_esp2`, e as mesmas com `sup_` (Ø10 e 15 cm);
   `dobra` (Retas, ou «Dobradas a 90° para dentro»); `traspasse` (60 cm; 0 = não emendar). Face desligada não valida os
   campos dela; as duas desligadas dão `TRS_ARMAR: ligue ao menos uma face da laje`. Emendas alternadas. Com `dobra`
-  ligada, a falha de malha ou de formato ganha a dica «; com a laje fina, use pontas retas ou bitola menor».
+  ligada, só a falha da dobra (formato) ganha a dica «; com a laje fina, use pontas retas ou bitola menor» (traspasse
+  grande demais ou contorno que se cruza não ganham).
   Contorno de laje com dois vértices a menos de 0,1 mm é recusado com «o contorno cruza ou encosta em si mesmo», embora o
   BIM o aceite; hoje `TRS_LAJE` só cria retângulos, então é raro.
 - Sapata (`SapataIsolada`): origem no centro da base. A direção 1 da malha corre ao longo de X e a 2 ao longo de Y
@@ -537,14 +549,24 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     serve a um pilar só».
   - Na execução, o centro do arranque é o da base do pilar em relação ao centro da sapata (cm), e o ângulo é o do pilar.
     Um desvio de centro menor que `tol::COMPRIMENTO` (0,1 mm, em UTM) vale zero, e uma medida do pilar que passa do topo
-    por menos de 0,01 cm vale a do topo (ruído de arredondamento da janela). Com arranque «Sim» e mais de um pilar sobre a
+    por menos de 0,01 cm vale a do topo (ruído de arredondamento da janela). O centro do pilar que passa da borda do topo por menos de 0,01 cm é
+    encostado para dentro (ruído de até 4e-8 cm em UTM); com o pilar mais perto de 90° que de 0°, a largura dele é
+    comparada com o topo do outro eixo. Com arranque «Sim» e mais de um pilar sobre a
     sapata, a conta recusa: «TRS_ARMAR: há mais de um pilar sobre a sapata; arme com arranque = Não ou deixe um pilar só».
     Sem pilar, o centro é a origem e o ângulo é zero.
-  - Avisos depois de gravar uma sapata com `arranque = Sim` (uma linha a mais, depois da mensagem final; a armação sai do
-    mesmo jeito): sem pilar sobre a sapata na hora da execução, «TRS_ARMAR: não há pilar sobre a sapata S1; o arranque ficou
-    no centro dela, sem giro»; com um pilar de outra seção que a digitada (`p_largura`/`p_profundidade`, comparadas em cm
-    com 0,01 cm de folga), «TRS_ARMAR: a seção do arranque (30 × 40 cm) não é a do pilar P1 (50 × 50 cm); confira». Ao
-    rearmar, a sapata já armada não puxa o pilar de novo: valem os campos guardados.
+  - Avisos depois de gravar uma sapata (uma linha a mais por aviso, depois da mensagem final; a armação sai do mesmo
+    jeito). Com `arranque = Sim`: sem pilar retangular com a base no topo da sapata na hora da execução, «TRS_ARMAR: não
+    há pilar retangular com a base no topo da sapata S1; o arranque ficou no centro dela, sem giro»; com um pilar de outra
+    seção que a digitada (`p_largura`/`p_profundidade`, comparadas em cm com 0,01 cm de folga), «TRS_ARMAR: a seção do
+    arranque (30 × 40 cm) não é a do pilar P1 (50 × 50 cm); confira»; e, se o pilar está armado como pilar, um dos seis
+    campos do arranque (`p_cobrimento`, `p_bitola`, `p_n`, `p_inter`, `p_estribo_aco`, `p_estribo_bitola`) que não é o do
+    pilar: «TRS_ARMAR: as barras do arranque não são as do pilar P1; confira». Seção antes de barras. Índice compara por
+    igualdade; texto que é número compara como número (vírgula ou ponto, folga `tol::HV`: «3» e «3,0» são iguais); texto
+    que não é número compara pelo texto aparado; campo ausente num dos lados difere. Com `arranque = Não`, só se a sapata
+    já estava armada (rearmar) e há um pilar em cima: «TRS_ARMAR: há o pilar P1 sobre a sapata S1, e ela está sem
+    arranque». A 1ª armação com «Não» não avisa. Mais de um pilar, e peça que não é sapata, não têm aviso. Ao rearmar, a
+    sapata já armada não puxa o pilar de novo: valem os campos guardados, e a diferença para as barras do pilar aparece
+    no aviso de barras.
   - O aço das barras do arranque é o da sapata (`aco`), não o do pilar: pilar em CA-60 dá arranque em CA-50, se a sapata é
     CA-50. Só os campos listados acima vêm do pilar.
   - Campos do pilar com arranque «Não» não são validados.
@@ -575,7 +597,8 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   estribo; mais de 10 000 barras num conjunto; barras que não cabem na peça (na sapata com arranque, a mensagem manda
   conferir a seção do pilar, o cobrimento, as bitolas, o pé, a espera e a altura da sapata); armadura de área; dobra
   impossível. A malha pode entrar até 0,1 mm (1e-4 m) no cobrimento: é o arredondamento da biblioteca, documentado em
-  `aco_lista.md`; o critério de 1e-6 m vale para as verticais e os arranques, não para as barras de malha.
+  `aco_lista.md`; o critério de 1e-6 m vale para as verticais e os arranques (com o pilar girado junto à borda vale o item (h) de
+  `aco_lista.md`), não para as barras de malha.
 - Limites herdados da biblioteca: laje BIM sem aberturas; pilar de divisa (sem espaço para o arranque) não tem arranque
   padrão; a haste do muro atravessa a malha superior; barra fora da malha não é dividida acima de 12 m (na laje de 15 m
   com traspasse 0, a barra tem 14,94 m; com traspasse 60 cm, a divisão sai em barras de 12 m).

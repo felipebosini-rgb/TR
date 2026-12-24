@@ -3597,7 +3597,7 @@ fn w2_rearmar_sem_o_pilar_avisa() {
     );
     assert_eq!(
         linhas[1],
-        "TRS_ARMAR: não há pilar sobre a sapata S1; o arranque ficou no centro dela, sem giro"
+        "TRS_ARMAR: não há pilar retangular com a base no topo da sapata S1; o arranque ficou no centro dela, sem giro"
     );
 }
 
@@ -3763,10 +3763,6 @@ fn m4_laje_fina_com_dobra_ganha_a_dica() {
         )
     );
     assert!(linhas_de_armacao(&host).is_empty());
-    host.erros.clear();
-    armar(&mut host, l1, &[("dobra", opcao(0))]);
-    let retas = host.erros.last().cloned().unwrap_or_default();
-    assert!(!retas.contains("com a laje fina"), "{retas}");
 }
 
 /// m4: sapata com arranque cujas barras não cabem: a mensagem manda conferir a seção do pilar e o resto.
@@ -3788,4 +3784,828 @@ fn m4_sapata_com_arranque_que_nao_cabe_diz_o_que_conferir() {
         )
     );
     assert!(linhas_de_armacao(&host).is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parte 6E1 (revisão Opus 6C2 r2): anexos x1 a x5 e y1 a y3, colados sem alterar.
+// ---------------------------------------------------------------------------------------------------------------------
+fn s1_com_pilar(topo: (f64, f64), secao: (f64, f64), desvio: [f64; 2]) -> (FakeHost, Handle) {
+    let mut host = FakeHost::default();
+    let mut s = sapata_s1("S1");
+    if let ElementoBim::SapataIsolada { topo_x, topo_y, .. } = &mut s {
+        (*topo_x, *topo_y) = topo;
+    }
+    let s1 = criar_elemento(&mut host, s).expect("S1");
+    let base = [desvio[0], desvio[1], 0.80];
+    criar_elemento(&mut host, pilar_sobre_sapata("P1", base, secao, 0.0)).expect("P1");
+    (host, s1)
+}
+
+/// Mesmo id e outro tipo: o título é o de peça nova («armar»), e não «rearmar».
+#[test]
+fn x1_titulo_de_peca_recriada_com_outro_tipo() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "X1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[]);
+    host.remove_entity(v);
+    for (elemento, titulo) in [
+        (sapata_s1("X1"), "TRSul: armar sapata X1"),
+        (laje_l1("X1"), "TRSul: armar laje X1"),
+    ] {
+        let peca = criar_elemento(&mut host, elemento).expect("peça");
+        guardar_alvo(Instant::now(), peca);
+        despachar_janela(&mut host);
+        let janela = host.janela_aberta.take().expect("janela");
+        assert_eq!(
+            janela.modal_dialog().map(|d| d.title),
+            Some(titulo.to_owned())
+        );
+        host.remove_entity(peca);
+    }
+}
+
+/// O aviso do arranque: cada medida conta, 0,1 cm já avisa, 0,01 cm não, e com o arranque «Não» não há aviso.
+#[test]
+fn x2_aviso_do_arranque_por_medida_e_so_com_arranque() {
+    let _t = trava();
+    for (pares, avisos) in [
+        (vec![], 0),
+        (vec![("p_largura", txt("30,1"))], 1),
+        (vec![("p_profundidade", txt("39,9"))], 1),
+        (vec![("p_profundidade", txt("40,005"))], 0),
+        (vec![("arranque", opcao(0)), ("p_largura", txt("20"))], 0),
+    ] {
+        let (mut host, s1) = s1_com_pilar((0.60, 0.60), (0.30, 0.40), [0.0; 2]);
+        armar(&mut host, s1, &pares);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let quantos = host
+            .infos
+            .iter()
+            .filter(|m| m.contains("a seção do arranque"))
+            .count();
+        assert_eq!(quantos, avisos, "{pares:?}: {:?}", host.infos);
+    }
+    // Sem pilar e sem arranque (o padrão): nenhum aviso.
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    armar(&mut host, s1, &[]);
+    assert!(!host.infos.iter().any(|m| m.contains("não há pilar")));
+}
+
+/// A folga de 0,01 cm vale nas duas medidas, cada uma com o topo do seu lado (topo de 60 × 50 cm).
+#[test]
+fn x3_folga_do_topo_em_cada_medida() {
+    let _t = trava();
+    for (campo, digitada, aceita) in [
+        ("p_largura", "60,005", true),
+        ("p_largura", "60,02", false),
+        ("p_profundidade", "50,005", true),
+        ("p_profundidade", "50,02", false),
+    ] {
+        let (mut host, s1) = s1_com_pilar((0.60, 0.50), (0.60, 0.50), [0.0; 2]);
+        armar(&mut host, s1, &[(campo, txt(digitada))]);
+        assert_eq!(
+            host.erros.is_empty(),
+            aceita,
+            "{campo} {digitada}: {:?}",
+            host.erros
+        );
+    }
+}
+
+/// Só o ruído de menos de 0,1 mm vira centro: o pilar deslocado 2 mm leva as hastes junto.
+#[test]
+fn x4_pilar_deslocado_2_mm_leva_o_arranque() {
+    let _t = trava();
+    let (mut host, s1) = s1_com_pilar((0.60, 0.60), (0.30, 0.30), [0.002, -0.002]);
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let acima: Vec<[f64; 3]> = pontos_dos(&ler_registro(&host).expect("registro"), |_| true)
+        .into_iter()
+        .filter(|p| p[2] > 0.81)
+        .collect();
+    for (eixo, desvio) in [(0, 0.002), (1, -0.002)] {
+        let menor = acima.iter().map(|p| p[eixo]).fold(f64::INFINITY, f64::min);
+        let maior = acima.iter().map(|p| p[eixo]).fold(f64::MIN, f64::max);
+        assert!(
+            ((menor + maior) / 2.0 - desvio).abs() < 1e-9,
+            "{menor} {maior}"
+        );
+    }
+}
+
+/// A dica da laje só sai com a dobra ligada, e a parede da largura exata da sapata do muro não é «mais larga».
+#[test]
+fn x5_dica_so_com_dobra_e_base_igual_a_sapata() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut comprida = laje_l1("L1");
+    if let ElementoBim::LajeMacica { contorno_xy, .. } = &mut comprida {
+        *contorno_xy = vec![[0.0, 0.0], [15.0, 0.0], [15.0, 4.0], [0.0, 4.0]];
+    }
+    let l1 = criar_elemento(&mut host, comprida).expect("laje");
+    armar(&mut host, l1, &[("traspasse", txt("1300"))]);
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some("TRS_ARMAR: armadura de área: traspasse grande demais para barras de 12 m")
+    );
+    let mut e = muro_m1("M1", [0.0, 9.0, 0.0], [6.0, 9.0, 0.0]);
+    if let ElementoBim::MuroArrimo { largura_sapata, .. } = &mut e {
+        *largura_sapata = 0.40;
+    }
+    let m1 = criar_elemento(&mut host, e).expect("muro");
+    armar(&mut host, m1, &[]);
+    assert!(
+        host.erros
+            .last()
+            .is_some_and(|m| m.contains("sai da sapata") && !m.contains("mais larga")),
+        "{:?}",
+        host.erros
+    );
+}
+
+#[test]
+fn y1_pilar_rente_a_borda_em_utm_e_girado_cabem() {
+    let _t = trava();
+    let reto = std::f64::consts::FRAC_PI_2;
+    for (topo, secao, desvio, giro, largura) in [
+        ((0.70, 0.70), (0.40, 0.40), [0.15, 0.0], 0.0, "40"),
+        ((0.70, 0.70), (0.40, 0.40), [0.0, -0.15], 0.0, "40"),
+        ((0.40, 0.60), (0.60, 0.40), [0.0, 0.0], reto, "60,005"),
+    ] {
+        let mut host = FakeHost::default();
+        let (x, y) = (456_789.123, 7_654_321.987);
+        let mut s = sapata_s1("S1");
+        if let ElementoBim::SapataIsolada {
+            centro_base,
+            topo_x,
+            topo_y,
+            ..
+        } = &mut s
+        {
+            (centro_base[0], centro_base[1]) = (x, y);
+            (*topo_x, *topo_y) = topo;
+        }
+        let s1 = criar_elemento(&mut host, s).expect("S1");
+        let base = [x + desvio[0], y + desvio[1], 0.80];
+        criar_elemento(&mut host, pilar_sobre_sapata("P1", base, secao, giro)).expect("P1");
+        armar(&mut host, s1, &[("p_largura", txt(largura))]);
+        assert!(host.erros.is_empty(), "{desvio:?}: {:?}", host.erros);
+    }
+}
+
+/// m2: a armação antiga era de outro tipo: a mensagem diz «armada», como o título, e conta o que saiu.
+#[test]
+fn y2_troca_de_tipo_diz_armada_e_o_que_saiu() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "X1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[]);
+    let da_viga = total_de_barras_no_desenho(&host);
+    host.remove_entity(v);
+    let s = criar_elemento(&mut host, sapata_s1("X1")).expect("sapata");
+    host.infos.clear();
+    armar(&mut host, s, &[]);
+    assert!(
+        host.infos[0].starts_with("TRS_ARMAR: sapata X1 armada: "),
+        "{:?}",
+        host.infos
+    );
+    assert_eq!(
+        host.infos.get(1),
+        Some(&format!(
+            "TRS_ARMAR: saiu a armação antiga de viga X1: {da_viga} barra(s)"
+        ))
+    );
+    armar(&mut host, s, &[]);
+    assert!(
+        host.infos
+            .last()
+            .is_some_and(|m| m.starts_with("TRS_ARMAR: sapata X1 rearmada: "))
+    );
+}
+
+/// m3: a dica da laje fina não sai num erro que não é da dobra (traspasse grande demais).
+#[test]
+fn y3_dica_da_laje_so_no_erro_da_dobra() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut comprida = laje_l1("L1");
+    if let ElementoBim::LajeMacica { contorno_xy, .. } = &mut comprida {
+        *contorno_xy = vec![[0.0, 0.0], [15.0, 0.0], [15.0, 4.0], [0.0, 4.0]];
+    }
+    let l1 = criar_elemento(&mut host, comprida).expect("laje");
+    armar(
+        &mut host,
+        l1,
+        &[("dobra", opcao(1)), ("traspasse", txt("1300"))],
+    );
+    assert_eq!(
+        host.erros.last().map(String::as_str),
+        Some("TRS_ARMAR: armadura de área: traspasse grande demais para barras de 12 m")
+    );
+}
+
+/// Mensagens da gravação, sem os avisos da janela (que saem ao abri-la, antes da resposta).
+fn da_gravacao(host: &FakeHost) -> Vec<String> {
+    host.infos
+        .iter()
+        .filter(|m| !m.contains("arranque preenchido") && !m.contains("arranque com as medidas"))
+        .cloned()
+        .collect()
+}
+
+/// Pilar P1 40 × 40 armado com `do_pilar`, e a sapata S1 armada depois com `da_sapata` por cima dos padrões (que copiam
+/// as barras do pilar). Devolve as mensagens da gravação da S1.
+fn sapata_sobre_pilar_armado(
+    do_pilar: &[(&str, DialogValue)],
+    da_sapata: &[(&str, DialogValue)],
+) -> Vec<String> {
+    let mut host = FakeHost::default();
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    armar(&mut host, p1, do_pilar);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    host.infos.clear();
+    armar(&mut host, s1, da_sapata);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    da_gravacao(&host)
+}
+
+/// z1: o pilar foi rearmado com outras barras depois da sapata. Rearmar a sapata avisa, depois da mensagem, e ela fica
+/// com as barras de antes (o mesmo número de barras).
+#[test]
+fn z1_pilar_rearmado_com_outras_barras_avisa_a_sapata_rearmada() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    armar(&mut host, p1, &[("long_n", txt("2"))]);
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    host.infos.clear();
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let barras_da_primeira = da_gravacao(&host).iter().find_map(|m| {
+        m.split(", ")
+            .find(|p| p.ends_with("barra(s)"))
+            .map(str::to_owned)
+    });
+    assert!(barras_da_primeira.is_some(), "{:?}", host.infos);
+    armar(&mut host, p1, &[("long_n", txt("4"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let total = total_de_barras_no_desenho(&host);
+    host.infos.clear();
+    armar(&mut host, s1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = da_gravacao(&host);
+    assert_eq!(saida.len(), 2, "{saida:?}");
+    assert!(
+        saida[0].starts_with("TRS_ARMAR: sapata S1 rearmada: "),
+        "{saida:?}"
+    );
+    assert_eq!(
+        saida[1],
+        "TRS_ARMAR: as barras do arranque não são as do pilar P1; confira"
+    );
+    let barras_da_rearmada = saida[0]
+        .split(", ")
+        .find(|p| p.ends_with("barra(s)"))
+        .map(str::to_owned);
+    assert_eq!(barras_da_rearmada, barras_da_primeira);
+    // A sapata rearmada tem as barras que tinha: o total do desenho não muda.
+    assert_eq!(total_de_barras_no_desenho(&host), total);
+}
+
+/// z2: para cada um dos seis campos, um só diferente avisa das barras. Todos iguais, ou «3» × «3,0», não avisam.
+#[test]
+fn z2_cada_campo_do_arranque_que_difere_avisa_e_os_iguais_nao() {
+    let _t = trava();
+    let casos: [(&str, &str, DialogValue, DialogValue); 6] = [
+        ("cobrimento", "p_cobrimento", txt("3"), txt("4")),
+        ("long_bitola", "p_bitola", opcao(0), opcao(1)),
+        ("long_n", "p_n", txt("2"), txt("3")),
+        ("inter_n", "p_inter", txt("0"), txt("1")),
+        ("estribo_aco", "p_estribo_aco", opcao(0), opcao(1)),
+        ("estribo_bitola", "p_estribo_bitola", opcao(0), opcao(1)),
+    ];
+    for (campo_pilar, campo_sapata, do_pilar, da_sapata) in casos {
+        let saida =
+            sapata_sobre_pilar_armado(&[(campo_pilar, do_pilar)], &[(campo_sapata, da_sapata)]);
+        let barras = saida
+            .iter()
+            .filter(|m| m.contains("as barras do arranque"))
+            .count();
+        assert_eq!(barras, 1, "{campo_sapata}: {saida:?}");
+    }
+    let iguais = sapata_sobre_pilar_armado(&[], &[]);
+    assert!(
+        !iguais.iter().any(|m| m.contains("as barras do arranque")),
+        "{iguais:?}"
+    );
+    let virgula =
+        sapata_sobre_pilar_armado(&[("cobrimento", txt("3,0"))], &[("p_cobrimento", txt("3"))]);
+    assert!(
+        !virgula.iter().any(|m| m.contains("as barras do arranque")),
+        "{virgula:?}"
+    );
+}
+
+/// z3: seção e barras diferentes dão dois avisos, a seção primeiro.
+#[test]
+fn z3_secao_e_barras_diferentes_dao_dois_avisos_com_a_secao_primeiro() {
+    let _t = trava();
+    let saida =
+        sapata_sobre_pilar_armado(&[], &[("p_largura", txt("30")), ("p_cobrimento", txt("4"))]);
+    assert_eq!(saida.len(), 3, "{saida:?}");
+    assert!(
+        saida[1].starts_with("TRS_ARMAR: a seção do arranque (30 × 40 cm)"),
+        "{saida:?}"
+    );
+    assert_eq!(
+        saida[2],
+        "TRS_ARMAR: as barras do arranque não são as do pilar P1; confira"
+    );
+}
+
+/// z4: a sapata armada sem pilar (com «Não») ganha o pilar; rearmá-la com «Não» avisa. Na 1ª armação, com pilar e
+/// «Não» forçado, com dois pilares, e na laje, nada.
+#[test]
+fn z4_sem_arranque_com_pilar_em_cima_avisa_so_na_rearmada() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    armar(&mut host, s1, &[]);
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    host.infos.clear();
+    armar(&mut host, s1, &[("arranque", opcao(0))]);
+    assert_eq!(
+        host.infos.last().map(String::as_str),
+        Some("TRS_ARMAR: há o pilar P1 sobre a sapata S1, e ela está sem arranque")
+    );
+    // Nenhuma mensagem além da de armação e dos avisos da janela (que saem ao abri-la).
+    let sem_aviso = |host: &FakeHost| {
+        host.infos.iter().all(|m| {
+            m.starts_with("TRS_ARMAR: sapata S1 ")
+                || m.contains("arranque preenchido")
+                || m.contains("arranque com as medidas")
+                || m.contains("há mais de um pilar")
+        })
+    };
+    let mut primeira = FakeHost::default();
+    criar_elemento(
+        &mut primeira,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    let s1 = criar_elemento(&mut primeira, sapata_s1("S1")).expect("S1");
+    primeira.infos.clear();
+    armar(&mut primeira, s1, &[("arranque", opcao(0))]);
+    assert!(sem_aviso(&primeira), "{:?}", primeira.infos);
+    let mut dois = FakeHost::default();
+    let s1 = criar_elemento(&mut dois, sapata_s1("S1")).expect("S1");
+    armar(&mut dois, s1, &[]);
+    for id in ["P1", "P2"] {
+        criar_elemento(
+            &mut dois,
+            pilar_sobre_sapata(id, [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+        )
+        .expect("pilar");
+    }
+    dois.infos.clear();
+    armar(&mut dois, s1, &[("arranque", opcao(0))]);
+    assert!(sem_aviso(&dois), "{:?}", dois.infos);
+    let mut laje = FakeHost::default();
+    let l1 = criar_elemento(&mut laje, laje_l1("L1")).expect("laje");
+    armar(&mut laje, l1, &[]);
+    laje.infos.clear();
+    armar(&mut laje, l1, &[]);
+    assert!(
+        !laje.infos.iter().any(|m| m.contains("sem arranque")),
+        "{:?}",
+        laje.infos
+    );
+}
+
+/// z5: pilar que não está armado, ou cuja armação é de outro tipo, não gera aviso de barras.
+#[test]
+fn z5_pilar_nao_armado_ou_armado_de_outro_tipo_nao_avisa_barras() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    armar(&mut host, s1, &[("p_cobrimento", txt("4"))]);
+    let saida = da_gravacao(&host);
+    assert!(
+        !saida.iter().any(|m| m.contains("as barras do arranque")),
+        "{saida:?}"
+    );
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "P1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[]);
+    host.remove_entity(v);
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    armar(&mut host, s1, &[("p_cobrimento", txt("4"))]);
+    let saida = da_gravacao(&host);
+    assert!(
+        !saida.iter().any(|m| m.contains("as barras do arranque")),
+        "{saida:?}"
+    );
+}
+
+/// Campos de uma janela, como vão para a resposta (chave e valor).
+type Campos = Vec<(String, CampoJanela)>;
+
+/// Campos do arranque e do pilar iguais (os seis pares), para testar `avisos_do_arranque` direto.
+fn campos_iguais_ao_pilar() -> (Campos, Campos) {
+    let texto = |t: &str| CampoJanela::Texto(t.to_owned());
+    let do_pilar = vec![
+        ("cobrimento".to_owned(), texto("3")),
+        ("long_bitola".to_owned(), CampoJanela::Indice(2)),
+        ("long_n".to_owned(), texto("2")),
+        ("inter_n".to_owned(), texto("0")),
+        ("estribo_aco".to_owned(), CampoJanela::Indice(0)),
+        ("estribo_bitola".to_owned(), CampoJanela::Indice(1)),
+    ];
+    let arranque = vec![
+        ("arranque".to_owned(), CampoJanela::Indice(1)),
+        ("p_largura".to_owned(), texto("40")),
+        ("p_profundidade".to_owned(), texto("40")),
+        ("p_cobrimento".to_owned(), texto("3")),
+        ("p_bitola".to_owned(), CampoJanela::Indice(2)),
+        ("p_n".to_owned(), texto("2")),
+        ("p_inter".to_owned(), texto("0")),
+        ("p_estribo_aco".to_owned(), CampoJanela::Indice(0)),
+        ("p_estribo_bitola".to_owned(), CampoJanela::Indice(1)),
+    ];
+    (do_pilar, arranque)
+}
+
+/// Troca o valor de uma chave dos campos.
+fn com_campo(
+    campos: &[(String, CampoJanela)],
+    chave: &str,
+    valor: Option<CampoJanela>,
+) -> Vec<(String, CampoJanela)> {
+    campos
+        .iter()
+        .filter_map(|(k, v)| match valor.as_ref() {
+            Some(novo) if k == chave => Some((k.clone(), novo.clone())),
+            None if k == chave => None,
+            _ => Some((k.clone(), v.clone())),
+        })
+        .collect()
+}
+
+/// Avisos de `avisos_do_arranque` para a S1 (topo 60 × 60) com o pilar P1 40 × 40 em cima, rearmada ou não.
+fn avisos_direto(
+    do_pilar: &[(String, CampoJanela)],
+    arranque: &[(String, CampoJanela)],
+    rearmou: bool,
+) -> Vec<String> {
+    let elementos = vec![
+        sapata_s1("S1"),
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    ];
+    armar_peca::avisos_do_arranque(&elementos, &elementos[0], arranque, rearmou, Some(do_pilar))
+}
+
+/// z8: o aviso de barras compara texto que não é número pelo texto aparado, número com folga `tol::HV` (1e-6), e campo
+/// ausente num dos lados difere.
+#[test]
+fn z8_comparacao_do_arranque_texto_folga_e_campo_ausente() {
+    let texto = |t: &str| CampoJanela::Texto(t.to_owned());
+    let (pilar, arranque) = campos_iguais_ao_pilar();
+    assert!(avisos_direto(&pilar, &arranque, false).is_empty());
+    let casos = [
+        (texto("abc"), texto("abc "), false),
+        (texto("abc"), texto("abd"), true),
+        (texto("3"), texto("3,0000001"), false),
+        (texto("3"), texto("3,00001"), true),
+        (texto("3"), CampoJanela::Indice(3), true),
+        (texto("inf"), texto("inf"), false),
+    ];
+    for (do_pilar_valor, arranque_valor, aviso) in casos {
+        let do_pilar_caso = com_campo(&pilar, "cobrimento", Some(do_pilar_valor.clone()));
+        let arranque_caso = com_campo(&arranque, "p_cobrimento", Some(arranque_valor.clone()));
+        let avisos = avisos_direto(&do_pilar_caso, &arranque_caso, false);
+        assert_eq!(
+            avisos.iter().any(|m| m.contains("as barras do arranque")),
+            aviso,
+            "{do_pilar_valor:?} × {arranque_valor:?}: {avisos:?}"
+        );
+    }
+    let sem_campo = com_campo(&arranque, "p_cobrimento", None);
+    assert!(
+        avisos_direto(&pilar, &sem_campo, false)
+            .iter()
+            .any(|m| m.contains("as barras do arranque")),
+        "campo ausente no arranque"
+    );
+    let pilar_sem = com_campo(&pilar, "cobrimento", None);
+    assert!(
+        avisos_direto(&pilar_sem, &arranque, false)
+            .iter()
+            .any(|m| m.contains("as barras do arranque")),
+        "campo ausente no pilar"
+    );
+}
+
+/// z10: o pilar que passa da borda do topo por menos de 0,01 cm é encostado para dentro, nos dois eixos e nos dois
+/// sentidos, com o topo girado e com o pilar não quadrado (a meia medida em X sai da largura e da profundidade). Passando
+/// 0,02 cm, recusa.
+#[test]
+fn z10_pilar_que_passa_da_borda_por_menos_de_0_01_cm_e_encostado() {
+    let _t = trava();
+    for (topo, secao, desvio, esperado) in [
+        ((0.70, 0.40), (0.40, 0.40), [0.15005, 0.0], [0.15, 0.0]),
+        ((0.70, 0.40), (0.40, 0.40), [-0.15005, 0.0], [-0.15, 0.0]),
+        ((0.40, 0.70), (0.40, 0.40), [0.0, 0.15005], [0.0, 0.15]),
+        ((0.40, 0.70), (0.40, 0.40), [0.0, -0.15005], [0.0, -0.15]),
+        ((0.70, 0.70), (0.30, 0.50), [0.20005, 0.0], [0.20, 0.0]),
+    ] {
+        let (mut host, s1) = s1_com_pilar(topo, secao, desvio);
+        armar(&mut host, s1, &[]);
+        assert!(
+            host.erros.is_empty(),
+            "{topo:?} {desvio:?}: {:?}",
+            host.erros
+        );
+        let acima: Vec<[f64; 3]> = pontos_dos(&ler_registro(&host).expect("registro"), |_| true)
+            .into_iter()
+            .filter(|p| p[2] > 0.81)
+            .collect();
+        for eixo in 0..2 {
+            let menor = acima.iter().map(|p| p[eixo]).fold(f64::INFINITY, f64::min);
+            let maior = acima.iter().map(|p| p[eixo]).fold(f64::MIN, f64::max);
+            assert!(
+                ((menor + maior) / 2.0 - esperado[eixo]).abs() < 1e-6,
+                "{topo:?} {desvio:?} eixo {eixo}: {menor} {maior}"
+            );
+        }
+    }
+    let (mut host, s1) = s1_com_pilar((0.70, 0.40), (0.40, 0.40), [0.1502, 0.0]);
+    armar(&mut host, s1, &[]);
+    assert!(
+        host.erros
+            .last()
+            .is_some_and(|m| m.contains("não cabe no topo")),
+        "{:?}",
+        host.erros
+    );
+}
+
+/// z13: a linha da armação que falha depois de as barras antigas terem saído do desenho, e de as novas terem sido
+/// apagadas, sem barra que fique e com o registro voltando: a mensagem termina em «nada mudou», sem pedir desfazer.
+#[test]
+fn z13_linha_que_falha_sem_barra_que_fique_diz_nada_mudou() {
+    let _t = trava();
+    let (mut host, p1) = com_p1_armado();
+    for id in [1, 2, 3] {
+        for barra in barras_do_conjunto(&host, id) {
+            host.doc.remove_entity(barra);
+        }
+    }
+    host.falha_update = Some(NOME_PECAS.to_owned());
+    armar(&mut host, p1, &[]);
+    let erro = host.erros.last().cloned().unwrap_or_default();
+    assert!(
+        erro.contains("falha simulada")
+            && erro.ends_with("nada mudou")
+            && !erro.contains("desfaça"),
+        "{erro}"
+    );
+}
+
+/// z14: com mais de um pilar e arranque «Sim», `avisos_do_arranque` não avisa. A conta já recusa essa armação antes
+/// (esta é a regra do contrato, para o caso de a recusa mudar).
+#[test]
+fn z14_mais_de_um_pilar_com_sim_nao_avisa() {
+    let (pilar, arranque) = campos_iguais_ao_pilar();
+    let elementos = vec![
+        sapata_s1("S1"),
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+        pilar_sobre_sapata("P2", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    ];
+    let avisos =
+        armar_peca::avisos_do_arranque(&elementos, &elementos[0], &arranque, false, Some(&pilar));
+    assert!(avisos.is_empty(), "{avisos:?}");
+}
+
+// Revisão da Parte 6E (Opus): ramos da dica de desfazer, da troca de tipo e do pilar girado (u4 a u11).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Rearmar com as barras novas todas recusadas: as antigas saíram, pede desfazer e suja.
+#[test]
+fn u4_rearmar_com_as_barras_novas_recusadas_pede_desfazer() {
+    let _t = trava();
+    let (mut host, p1) = com_p1_armado();
+    host.recusa_entidades = true;
+    armar(&mut host, p1, &[]);
+    let erro = host.erros.last().cloned().unwrap_or_default();
+    assert!(
+        erro.contains("recusou") && erro.ends_with(malha::HINT_UNDO),
+        "{erro}"
+    );
+    assert_eq!(total_de_barras_no_desenho(&host), 0);
+    assert!(host.sujo);
+}
+
+/// 1ª armação recusada no meio, com as criadas que não saem: ficaram barras, pede desfazer.
+#[test]
+fn u5_armacao_recusada_no_meio_com_barras_que_ficam_pede_desfazer() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar_pilar(&mut host, "P1");
+    host.recusa_a_partir_de = Some(host.pedidas + 6);
+    host.falha_remocao = true;
+    armar(&mut host, p1, &[]);
+    let erro = host.erros.last().cloned().unwrap_or_default();
+    assert!(
+        erro.contains("5 barra(s) ficaram") && erro.ends_with(malha::HINT_UNDO),
+        "{erro}"
+    );
+}
+
+/// 2ª peça do desenho, com a linha da armação falhando: pede desfazer se as barras novas ficam, ou se o registro não volta.
+#[test]
+fn u6_linha_que_falha_com_barra_que_fica_ou_registro_que_nao_volta() {
+    let _t = trava();
+    for registro_nao_volta in [false, true] {
+        let (mut host, _) = com_p1_armado();
+        let v1 = criar_viga(&mut host, "V1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+        host.eventos.clear();
+        host.falha_update = Some(NOME_PECAS.to_owned());
+        host.falha_remocao = !registro_nao_volta;
+        if registro_nao_volta {
+            host.falha_update_a_partir_de = Some((conjunto_dwg::NOME_CONJUNTOS.to_owned(), 1));
+        }
+        armar(&mut host, v1, &[]);
+        let erro = host.erros.last().cloned().unwrap_or_default();
+        let trecho = if registro_nao_volta {
+            "o registro não voltou"
+        } else {
+            "ficaram no desenho"
+        };
+        assert!(
+            erro.contains(trecho) && erro.ends_with(malha::HINT_UNDO),
+            "{erro}"
+        );
+    }
+}
+
+/// Troca de tipo com uma barra copiada: a linha da armação antiga, e depois a das cópias.
+#[test]
+fn u7_troca_de_tipo_com_barra_copiada_avisa_das_duas_coisas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "X1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[]);
+    let barra = barras_do_conjunto(&host, 1)[0];
+    let mut copia = host.document().get_entity(barra).cloned().expect("barra");
+    copia.common_mut().handle = Handle::NULL;
+    host.add_entity(copia);
+    host.remove_entity(v);
+    let s = criar_elemento(&mut host, sapata_s1("X1")).expect("sapata");
+    host.infos.clear();
+    armar(&mut host, s, &[]);
+    assert_eq!(
+        host.infos.get(1..).map(<[String]>::to_vec),
+        Some(vec![
+            "TRS_ARMAR: saiu a armação antiga de viga X1: 39 barra(s)".to_owned(),
+            aviso_de_copias(1),
+        ])
+    );
+}
+
+/// O pilar de cima cuja armação não se lê não dá aviso de barras (nem falso, nem erro).
+#[test]
+fn u8_armacao_do_pilar_ilegivel_nao_da_aviso_de_barras() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let elementos = vec![
+        sapata_s1("S1"),
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    ];
+    host.xrecords.insert(
+        NOME_PECAS.to_owned(),
+        vec![XRecordEntry::string(1, "sem cabeçalho".to_owned())],
+    );
+    assert!(
+        armar_dwg::ler(&host).is_err()
+            || armar_dwg::ler(&host).is_ok_and(|l| l.legiveis.is_empty())
+    );
+    assert!(campos_do_pilar_de_cima(&host, &elementos, &elementos[0]).is_none());
+}
+
+/// Pilar girado rente à borda, 0,005 cm para fora, em UTM: a meia extensão é a da caixa girada, com o seno e o cosseno em
+/// módulo. O arranque fica encostado para dentro.
+#[test]
+fn u9_pilar_girado_rente_a_borda_em_utm_cabe() {
+    let _t = trava();
+    let (x, y) = (650_123.456, 7_000_987.654);
+    let (a, b) = (0.30, 0.50);
+    for graus in [30.0_f64, -30.0, 90.0, -90.0, 120.0, 150.0, 180.0, -150.0] {
+        for (sx, sy) in [
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+        ] {
+            let giro = graus.to_radians();
+            let (sen, cos) = (giro.sin().abs(), giro.cos().abs());
+            let (mx, my) = ((a * cos + b * sen) / 2.0, (a * sen + b * cos) / 2.0);
+            let mut host = FakeHost::default();
+            let mut s = sapata_s1("S1");
+            if let ElementoBim::SapataIsolada {
+                centro_base,
+                topo_x,
+                topo_y,
+                largura_x,
+                largura_y,
+                ..
+            } = &mut s
+            {
+                (centro_base[0], centro_base[1]) = (x, y);
+                (*topo_x, *topo_y) = (0.80, 0.70);
+                (*largura_x, *largura_y) = (3.0, 3.0);
+            }
+            let s1 = criar_elemento(&mut host, s).expect("S1");
+            let fora = 0.00005;
+            let base = [
+                x + sx * (0.40 - mx + fora),
+                y + sy * (0.35 - my + fora),
+                0.80,
+            ];
+            criar_elemento(&mut host, pilar_sobre_sapata("P1", base, (a, b), giro)).expect("P1");
+            armar(&mut host, s1, &[]);
+            assert!(
+                host.erros.is_empty(),
+                "{graus}° ({sx}; {sy}): {:?}",
+                host.erros
+            );
+            assert!(
+                !host
+                    .infos
+                    .iter()
+                    .any(|m| m.contains("confira") && !m.contains("ainda não tem")),
+                "{:?}",
+                host.infos
+            );
+        }
+    }
+}
+
+/// Sem o campo «arranque» nos campos dados, não há aviso nenhum.
+#[test]
+fn u10_sem_o_campo_arranque_nao_ha_aviso() {
+    let (pilar, arranque) = campos_iguais_ao_pilar();
+    let sem = com_campo(&com_campo(&arranque, "p_n", None), "arranque", None);
+    assert!(avisos_direto(&pilar, &sem, true).is_empty());
+}
+
+/// A linha da troca de tipo conta o que saiu do desenho, e não o que o registro previa (as barras da viga tinham sido
+/// apagadas à mão).
+#[test]
+fn u11_troca_de_tipo_conta_so_as_barras_que_sairam() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "X1", [0.0, 9.0, 3.0], [5.0, 9.0, 3.0]);
+    armar(&mut host, v, &[]);
+    for barra in barras_do_conjunto(&host, 1) {
+        host.doc.remove_entity(barra);
+    }
+    let restam = total_de_barras_no_desenho(&host);
+    host.remove_entity(v);
+    let s = criar_elemento(&mut host, sapata_s1("X1")).expect("sapata");
+    host.infos.clear();
+    armar(&mut host, s, &[]);
+    assert!(restam < 39);
+    assert_eq!(
+        host.infos.get(1),
+        Some(&format!(
+            "TRS_ARMAR: saiu a armação antiga de viga X1: {restam} barra(s)"
+        ))
+    );
 }
