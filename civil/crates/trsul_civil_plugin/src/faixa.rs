@@ -20,6 +20,7 @@ use crate::bim;
 use crate::bim_prancha;
 use crate::cava;
 use crate::cava_volumes;
+use crate::concreto_3d;
 use crate::conjunto_apagar;
 use crate::conjunto_editar;
 use crate::conjunto_sincronizar;
@@ -375,6 +376,13 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/armadura_3d.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_CONCRETO_3D",
+                rotulo: "Concreto 3D",
+                comando: concreto_3d::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_3d.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_ARMADURA_CORTE",
                 rotulo: "Corte",
                 comando: armadura_corte_comando::COMANDO,
@@ -551,8 +559,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 16]);
-        assert_eq!(contagens.iter().sum::<usize>(), 50);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 17]);
+        assert_eq!(contagens.iter().sum::<usize>(), 51);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -656,6 +664,7 @@ mod tests {
                     ("Lista de Ferros", armaduras::COMANDO_LISTA),
                     ("Detalhes", armaduras::COMANDO_CHAMADAS),
                     ("Barras 3D", armadura_3d::COMANDO),
+                    ("Concreto 3D", concreto_3d::COMANDO),
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
                     ("Barra", barra::COMANDO),

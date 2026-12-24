@@ -12,9 +12,13 @@ use aco_lista::{Aco, PosicaoLista};
 use civil_bim::{AcoTipoBim, BarraBim, ConjuntoIfc};
 use ocs_plugin_api::host::HostApi;
 
-use crate::armar_dwg;
+use crate::armar;
+use crate::armar_dwg::{self, DadosPeca};
+use crate::armar_ifc;
+use crate::armar_revit::CHAVE_NOME;
 use crate::conjunto_dwg;
 use crate::conjunto_janela;
+use crate::conjunto_janela::CampoJanela;
 use crate::malha_dwg;
 
 /// Nome da peça de cada conjunto modelado do desenho (id do conjunto → nome), só dos não vazios. Lê os dados da
@@ -55,13 +59,70 @@ pub(crate) fn nomes_de_peca(host: &dyn HostApi) -> Result<BTreeMap<u32, String>,
     let armacoes = armar_dwg::ler(host).unwrap_or_default();
     if !armacoes.legiveis.is_empty() {
         let registro = conjunto_dwg::ler_registro(host)?;
+        let do_revit: Vec<(&DadosPeca, &str)> = armacoes
+            .legiveis
+            .iter()
+            .filter(|p| registro.conjuntos.iter().any(|c| p.contem(c.id)))
+            .filter_map(|p| nome_do_revit_guardado(p).map(|nome| (p, nome)))
+            .collect();
+        let ids_bim: Vec<String> = if do_revit.is_empty() {
+            Vec::new()
+        } else {
+            armar::elementos_do_projeto(host).map_or_else(
+                |_| Vec::new(),
+                |elementos| elementos.iter().map(|e| minusculo(e.id())).collect(),
+            )
+        };
         for p in &armacoes.legiveis {
+            // Peça do Revit: o nome dela (`_nome`) se houver e não for vazio; senão, o texto da origem, como antes.
+            let nome = match nome_do_revit_guardado(p) {
+                Some(nome) if nome_ambiguo(p, nome, &do_revit, &ids_bim) => {
+                    format!("{nome} ({})", p.origem.texto())
+                }
+                Some(nome) => nome.to_owned(),
+                None => p.origem.texto().to_owned(),
+            };
             for c in registro.conjuntos.iter().filter(|c| p.contem(c.id)) {
-                nomes.insert(c.id, p.origem.texto().to_owned());
+                nomes.insert(c.id, nome.clone());
             }
         }
     }
     Ok(nomes)
+}
+
+/// Nome do Revit guardado na armação de peça do IFC (`_nome`), se há e não é vazio.
+fn nome_do_revit_guardado(p: &DadosPeca) -> Option<&str> {
+    p.campos.iter().find_map(|(chave, campo)| match campo {
+        CampoJanela::Texto(t) if chave == CHAVE_NOME && !t.is_empty() => Some(t.as_str()),
+        _ => None,
+    })
+}
+
+/// Nome aparado e em minúsculas, como a exportação compara o nome digitado com o id das peças BIM.
+fn minusculo(nome: &str) -> String {
+    nome.trim().to_lowercase()
+}
+
+/// `true` se o nome do Revit não diz sozinho qual é a peça: outra armação do Revit tem o mesmo nome (peça diferente: o
+/// mesmo `k` com outro número do IFC), ou uma peça BIM do desenho tem esse id. Sem separar, as duas sairiam num grupo só,
+/// ou as barras do Revit entrariam no peso de aço da peça BIM.
+fn nome_ambiguo(
+    p: &DadosPeca,
+    nome: &str,
+    do_revit: &[(&DadosPeca, &str)],
+    ids_bim: &[String],
+) -> bool {
+    let nome = minusculo(nome);
+    if ids_bim.contains(&nome) {
+        return true;
+    }
+    let minha = armar_ifc::ler_origem_ifc(p.origem.texto());
+    do_revit.iter().any(|(outra, o_nome)| {
+        let dela = armar_ifc::ler_origem_ifc(outra.origem.texto());
+        let mesma_parte =
+            matches!((&minha, &dela), (Some((a, i)), Some((b, j))) if i == j && a != b);
+        outra.id != p.id && minusculo(o_nome) == nome && mesma_parte
+    })
 }
 
 /// Quantas linhas de dados de janela (`ARMADURA_CONJUNTOS_JANELA`), de malhas (`ARMADURA_MALHAS`) e de armações de peça

@@ -162,6 +162,53 @@ Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 - Várias peças do mesmo tipo de uma vez: selecione as peças antes do comando, ou tecle Enter em vez de clicar e selecione-as.
   Uma janela só vale para todas; as que não couberem ficam como estavam, com o motivo, e continuam selecionadas.
 
+## Peça do Revit (`TRS_CONCRETO3D` e `TRS_ARMAR`)
+
+Serve para armar no CAD uma peça de concreto que foi modelada no Revit e exportada em IFC.
+
+**Armar pela primeira vez**
+
+1. Rode `TRS_ARMADURAIFC` (botão «Armadura IFC») e escolha o arquivo IFC do Revit. Leia os avisos da importação: um vão que
+   não foi lido não aparece no desenho, e a armação passa por cima dele.
+2. Digite `TRS_CONCRETO3D`. O CAD desenha as arestas de todas as peças; as dos vãos ficam em outra camada.
+3. Rode `TRS_ARMAR` (botão «Armar peça») e clique numa aresta da peça. Abre a janela «armar pilar «nome da peça»».
+4. Confira, no alto da janela, o nome e as medidas. Se duas peças se encostam, o clique pega uma delas, e é ali que você vê
+   qual. Se não é a que você queria, cancele e clique em outra aresta.
+5. Confira a receita. O programa propõe pilar, viga, parede, laje ou placa pela forma da peça. Para trocar, mude o campo
+   «Receita» e confirme: abre a janela da outra receita, e nada é desenhado ainda.
+6. Confira o cobrimento, as bitolas e os espaçamentos, e confirme. As barras aparecem, e a linha de resultado diz quantas
+   são. Um undo desfaz tudo.
+
+A armação proposta é um ponto de partida, não um dimensionamento: quem define as barras é o engenheiro.
+
+**Mudar ou apagar**
+
+- Mudar: rode `TRS_ARMAR` e clique na mesma peça, ou numa barra dela. O título diz «rearmar». Ao confirmar, a armação antiga
+  sai e a nova entra no lugar.
+- Apagar: rode `TRS_ARMARAPAGAR` e selecione arestas ou barras das peças. As arestas do concreto ficam.
+- Peça do Revit é armada uma por vez.
+
+**Quando o projeto do Revit muda**
+
+1. Importe o IFC novo com `TRS_ARMADURAIFC` e rode `TRS_CONCRETO3D` de novo. As arestas antigas não servem mais, e o comando
+   avisa se você clicar numa delas.
+2. Clique com `TRS_ARMAR` nas peças que mudaram. As barras não mudam sozinhas: a armação antiga só sai quando você confirma
+   a janela. O programa acha a armação da peça mesmo que o Revit tenha trocado os números, e avisa se a peça ou os vãos mudaram.
+3. Se a janela avisar «há no desenho uma armação sem peça no IFC», pare e olhe. Se for a armação antiga desta peça (por
+   exemplo, a peça mudou de lugar), cancele, apague-a com `TRS_ARMARAPAGAR` numa barra dela e arme de novo. Sem isso, o aço
+   sai em dobro.
+4. Peça que saiu do projeto: a armação dela continua no desenho. Apague-a com `TRS_ARMARAPAGAR` numa barra.
+
+**O que não é aceito**
+
+| Mensagem | O que fazer |
+|---|---|
+| «não é prisma reto» | A peça tem forma que as receitas não atendem. Use `TRS_BARRA` ou `TRS_MALHA`. |
+| «abertura que não atravessa a peça» | O vão é um rebaixo ou nicho. Use `TRS_BARRA` ou `TRS_MALHA`. |
+| «peça pequena demais para esta receita» | Toda barra sairia com menos de 30 cm. Troque a receita ou use `TRS_BARRA`. |
+| «trecho(s) menor(es) que 30 cm não armado(s)» | A peça foi armada, mas faltam essas barras curtas. Se precisar delas, use `TRS_BARRA`. |
+| «a peça desta barra já tem outra armação» | A barra clicada sobrou de antes. Apague-a com `TRS_ARMARAPAGAR`. |
+
 ## 3. Atalhos do Civil 3D (`trsul.pgp`)
 
 O arquivo `civil/crates/trsul_civil_plugin/trsul.pgp` (entregue junto do plugin) mapeia os nomes usuais do Civil 3D para os comandos `TRS_`:

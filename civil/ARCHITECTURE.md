@@ -82,6 +82,11 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Relativa de área | `RELATIVA_AREA` | 1e-4 (adimensional) | conferência de área do volume entre superfícies: soma dos pedaços recortados ≤ área · (1 + 1e-4) + `AREA`, senão `AreaInconsistente` (`tol::area_cabe`) |
 | Relativa entre métodos | `RELATIVA_METODOS` | 5e-3 (adimensional) | aviso de volume entre superfícies (descontado) divergente da semissoma, igual a 0,5% do total de D5 (`tol::dentro_relativa_metodos`); com semissoma nula, avisa só acima de `RELATIVA_METODOS·(corte_total + aterro)` da semissoma |
 | Empate de fração | `EMPATE_FRACAO` | 1e-9 (adimensional) | peça de um conjunto de barras (`civil_bim::vinculo`): frações a até isto empatam; vence a de menor volume |
+| Plano da forma do concreto | `PLANO_FORMA` | 1e-6 m | vértice no plano da tampa, pontos iguais e colineares na forma do IFC (`aco_lista::forma`) |
+| Ângulo da forma do concreto | `ANGULO_FORMA` | 1e-6 (seno ou cosseno) | paralelo e perpendicular entre faces e eixos da forma do IFC (`aco_lista::forma`) |
+| Área da face da forma do concreto | `AREA_FACE_FORMA` | 1e-9 m² | face e tampa sem área na forma do IFC (`aco_lista::forma`) |
+| Empate e folga da proposta da forma | `EMPATE_FORMA` | 1e-6 (adimensional) | regras de proposta (pilar, viga, parede, laje) e medidas que empatam na forma do IFC (`aco_lista::forma`); substitui `EMPATE_FRACAO` nessa forma |
+| Alargamento do entalhe da forma | `ALARGA_ABERTURA_FORMA` | 1e-5 m | abertura convexa que toca a borda da peça é alargada disto (1ª tentativa; depois 2×, 3× e 4×) para achar o entalhe, que sai de 10 a 40 µm maior que a abertura (`aco_lista::forma::entalhar`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

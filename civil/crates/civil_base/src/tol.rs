@@ -109,6 +109,22 @@ pub const PONTO_REPETIDO_PERFIL_IFC: f64 = 1e-9;
 /// frações a até isto contam como iguais, e então vence a peça de menor volume
 /// (`civil_bim::vinculo`).
 pub const EMPATE_FRACAO: f64 = 1e-9;
+/// Tolerância de plano da forma do concreto (`aco_lista::forma`), em metros: vértice no plano de uma
+/// tampa, ponto igual a outro e ponto de laço que se confunde com o vizinho (1 µm).
+pub const PLANO_FORMA: f64 = 1e-6;
+/// Tolerância angular da forma do concreto (`aco_lista::forma`), adimensional: seno (paralelo) ou
+/// cosseno (perpendicular) abaixo disto contam como a direção pedida.
+pub const ANGULO_FORMA: f64 = 1e-6;
+/// Área mínima, em metros quadrados, de uma face ou tampa da forma do concreto (`aco_lista::forma`).
+pub const AREA_FACE_FORMA: f64 = 1e-9;
+/// Empate relativo entre medidas e folga das regras de proposta da forma do concreto
+/// (`aco_lista::forma`), adimensional: medidas a até isto (1 ppm) contam como iguais, e a fronteira de
+/// uma regra cai sempre do mesmo lado. Substitui `EMPATE_FRACAO` nessa forma.
+pub const EMPATE_FORMA: f64 = 1e-6;
+/// Quanto a abertura convexa da forma do concreto é alargada para achar o entalhe na borda da peça
+/// (`aco_lista::forma::entalhar`), em metros (10 µm, 1ª tentativa). O entalhe sai de 10 a 40 µm maior que
+/// a abertura: quatro tentativas, com 1×, 2×, 3× e 4× esta constante.
+pub const ALARGA_ABERTURA_FORMA: f64 = 1e-5;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -305,6 +321,15 @@ mod testes {
         );
         assert_eq!(PONTO_REPETIDO_PERFIL_IFC.to_bits(), 1e-9_f64.to_bits());
         assert_eq!(EMPATE_FRACAO.to_bits(), 1e-9_f64.to_bits());
+    }
+
+    #[test]
+    fn constantes_da_forma_do_concreto() {
+        assert_eq!(PLANO_FORMA.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(ANGULO_FORMA.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(AREA_FACE_FORMA.to_bits(), 1e-9_f64.to_bits());
+        assert_eq!(EMPATE_FORMA.to_bits(), 1e-6_f64.to_bits());
+        assert_eq!(ALARGA_ABERTURA_FORMA.to_bits(), 1e-5_f64.to_bits());
     }
 
     #[test]

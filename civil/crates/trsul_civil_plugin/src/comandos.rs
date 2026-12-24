@@ -7,6 +7,7 @@ use crate::armadura_3d;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
+use crate::armar_revit;
 use crate::armar_varias;
 use crate::barra;
 use crate::barragem;
@@ -19,6 +20,7 @@ use crate::cava;
 use crate::cava_janela;
 use crate::cava_secao;
 use crate::cava_volumes;
+use crate::concreto_3d;
 use crate::conjunto_apagar;
 use crate::conjunto_editar;
 use crate::conjunto_sincronizar;
@@ -86,6 +88,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
     armadura_3d::COMANDO,
+    concreto_3d::COMANDO,
     barra::COMANDO,
     conjunto_apagar::COMANDO,
     conjunto_editar::COMANDO,
@@ -416,6 +419,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         armadura_3d::executar(host);
         return true;
     }
+    if cmd.eq_ignore_ascii_case(concreto_3d::COMANDO) {
+        concreto_3d::despachar(host);
+        return true;
+    }
     if cmd.eq_ignore_ascii_case(barra::COMANDO) {
         barra::despachar(host);
         return true;
@@ -522,6 +529,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armar::COMANDO_APAGAR_EXECUTAR) {
         armar::executar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar_revit::COMANDO_RECEITA) {
+        armar_revit::abrir_receita(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armar_revit::COMANDO_EXECUTAR) {
+        armar_revit::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(armar_varias::COMANDO_SELECIONAR) {

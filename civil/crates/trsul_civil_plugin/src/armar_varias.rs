@@ -15,6 +15,7 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 use crate::armar;
 use crate::armar_dwg::{self, DadosPeca, Lido, OrigemPeca, TipoArmacao};
 use crate::armar_peca::{self, Sobre};
+use crate::armar_revit::{self, DoRevit};
 use crate::barra::cota_texto;
 use crate::bim;
 use crate::conjunto_dwg;
@@ -41,11 +42,11 @@ const PROMPT_SELECAO: &str =
 const TEXTO_NADA_SELECIONADO: &str = "TRS_ARMAR: nada selecionado";
 /// Erro quando a seleção do comando não tem peça de concreto do TRSul.
 const TEXTO_SEM_PECA_BIM: &str = "TRS_ARMAR: a seleção não tem peça de concreto do TRSul";
-/// Erro quando só há peças do IFC (o texto de `peca_do_clique`).
-const TEXTO_IFC: &str =
-    "TRS_ARMAR: esta armação é de uma peça do IFC; ainda não dá para rearmá-la aqui";
-/// Motivo de peça do IFC na lista das que ficaram de fora.
-const MOTIVO_IFC: &str = "é peça do IFC; ainda não dá para rearmá-la aqui";
+/// Motivo de peça do Revit na lista das que ficaram de fora (uma por vez: ela não vai junto com as BIM).
+const MOTIVO_IFC: &str = "é peça do Revit; arme uma por vez";
+/// Erro quando a seleção tem mais de um sólido do Revit e nenhuma peça BIM.
+const TEXTO_UMA_POR_VEZ: &str =
+    "TRS_ARMAR: peça do Revit é armada uma por vez; selecione ou clique uma só";
 /// Motivo de peça que não está no projeto BIM.
 const MOTIVO_SEM_PROJETO: &str = "não está no projeto BIM";
 /// Motivo de peça que mudou de tipo entre a janela e a gravação.
@@ -122,10 +123,10 @@ struct Servida {
     aviso: Option<AvisoSapata>,
 }
 
-/// Peças da seleção: o id BIM de cada uma (com o handle que a trouxe) e o texto das peças do IFC.
+/// Peças da seleção: o id BIM de cada uma (com o handle que a trouxe) e as peças do Revit (sólidos da seleção).
 struct Separada {
     bim: Vec<(String, Handle)>,
-    ifc: Vec<String>,
+    revit: DoRevit,
 }
 
 /// Texto do motivo sem o prefixo do comando (a lista de «não armadas» põe o prefixo só no início da linha).
@@ -193,10 +194,13 @@ fn tem_armacao(lido: &Lido, registro: &RegistroConjuntos, id: &str) -> bool {
     armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(id.to_owned())).is_some()
 }
 
-/// `true` se a peça de fora já tinha armação. A do IFC (reconhecida pelo motivo) só entra na lista por causa da armação
-/// dela; as outras são BIM, e uma armação do IFC com o mesmo texto não conta.
+/// `true` se a peça de fora já tinha armação. A do Revit é a origem `I:` (o texto dela); as outras são BIM.
 fn tinha_armacao(lido: &Lido, registro: &RegistroConjuntos, id: &str, motivo: &str) -> bool {
-    motivo == MOTIVO_IFC || tem_armacao(lido, registro, id)
+    if motivo == MOTIVO_IFC {
+        armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Ifc(id.to_owned())).is_some()
+    } else {
+        tem_armacao(lido, registro, id)
+    }
 }
 
 /// Linhas «não armadas», uma por motivo, na ordem da 1ª aparição, com todos os nomes. Quem já tinha armação sai no fim
@@ -288,9 +292,9 @@ fn mensagem_mistura(candidatas: &[Candidata]) -> String {
     )
 }
 
-/// Separa a seleção. Se há sólido BIM, só os sólidos contam (as barras pegas junto somem em silêncio). Sem sólido, cada
-/// barra de armação vale como a peça dela, lendo as armações e o registro UMA vez. Ids repetidos contam uma vez; outros
-/// objetos são ignorados.
+/// Separa a seleção. Se há sólido BIM, só os sólidos contam (as barras e as arestas pegas junto somem em silêncio). Sem
+/// sólido, cada barra de armação BIM vale como a peça dela, lendo as armações e o registro UMA vez; as do Revit (barras
+/// `I:` e arestas do concreto) vão para `revit`. Ids repetidos contam uma vez; outros objetos são ignorados.
 fn separar(host: &dyn HostApi, selecao: &[Handle]) -> Result<Separada, String> {
     // O desenho entra na memória do plugin antes do laço: sem isso cada carimbo é um pedido à base.
     let desenho = host.document();
@@ -305,10 +309,12 @@ fn separar(host: &dyn HostApi, selecao: &[Handle]) -> Result<Separada, String> {
     if !bim.is_empty() {
         return Ok(Separada {
             bim,
-            ifc: Vec::new(),
+            revit: DoRevit {
+                itens: Vec::new(),
+                pecas: Vec::new(),
+            },
         });
     }
-    let mut ifc: Vec<String> = Vec::new();
     let mut lidos: Option<(Lido, RegistroConjuntos)> = None;
     for handle in selecao {
         let Some(cid) = desenho
@@ -330,28 +336,28 @@ fn separar(host: &dyn HostApi, selecao: &[Handle]) -> Result<Separada, String> {
             .legiveis
             .iter()
             .find(|p| p.contem(cid) && registro.conjuntos.iter().any(|c| c.id == cid));
-        match achada.map(|p| &p.origem) {
-            Some(OrigemPeca::Bim(id)) if !bim.iter().any(|(achado, _)| achado == id) => {
-                bim.push((id.clone(), *handle));
-            }
-            Some(OrigemPeca::Ifc(texto)) if !ifc.contains(texto) => ifc.push(texto.clone()),
-            _ => {}
+        if let Some(OrigemPeca::Bim(id)) = achada.map(|p| &p.origem)
+            && !bim.iter().any(|(achado, _)| achado == id)
+        {
+            bim.push((id.clone(), *handle));
         }
     }
-    Ok(Separada { bim, ifc })
+    let revit = armar_revit::da_selecao(host, selecao).map_err(|m| format!("{COMANDO}: {m}"))?;
+    Ok(Separada { bim, revit })
 }
 
 /// Abre as peças da seleção: uma só vai pelo caminho de hoje (o clique e a janela dela); duas ou mais, pela janela de
-/// várias. Sem peça de concreto, pede o clique (pré-seleção) ou dá erro (Enter). Quem não serve vai para a lista de fora.
+/// várias. Sem peça BIM, as do Revit: um sólido só abre a janela dele, mais de um é recusado. Sem peça de concreto,
+/// pede o clique (pré-seleção) ou dá erro (Enter). Quem não serve vai para a lista de fora.
 pub(crate) fn abrir(host: &mut dyn HostApi, selecao: &[Handle], vinda: Vinda) -> Seguimento {
-    let Separada { bim, ifc } = match separar(host, selecao) {
+    let Separada { bim, revit } = match separar(host, selecao) {
         Ok(separada) => separada,
         Err(motivo) => {
             host.push_error(&motivo);
             return Seguimento::Fim;
         }
     };
-    if bim.is_empty() && ifc.is_empty() {
+    if bim.is_empty() && revit.itens.is_empty() {
         return match vinda {
             Vinda::PreSelecao => {
                 host.push_info(
@@ -366,10 +372,9 @@ pub(crate) fn abrir(host: &mut dyn HostApi, selecao: &[Handle], vinda: Vinda) ->
         };
     }
     if bim.is_empty() {
-        host.push_error(TEXTO_IFC);
-        return Seguimento::Fim;
+        return abrir_do_revit(host, revit, vinda);
     }
-    if let (Some((_, handle)), true) = (bim.first(), bim.len() == 1 && ifc.is_empty()) {
+    if let (Some((_, handle)), true) = (bim.first(), bim.len() == 1 && revit.itens.is_empty()) {
         // Pré-seleção: a seleção sai, para o próximo TRS_ARMAR pedir o clique de novo e não reabrir esta peça.
         if vinda == Vinda::PreSelecao {
             let _ = host.set_selection(&[]);
@@ -378,12 +383,34 @@ pub(crate) fn abrir(host: &mut dyn HostApi, selecao: &[Handle], vinda: Vinda) ->
         armar::despachar_janela(host);
         return Seguimento::Fim;
     }
-    abrir_varias(host, &bim, &ifc);
+    let textos: Vec<String> = revit.itens.iter().map(|item| item.texto.clone()).collect();
+    abrir_varias(host, &bim, &textos);
     Seguimento::Fim
 }
 
-/// Duas ou mais peças (ou uma com peça do IFC junto): classifica na ordem do projeto, confere o tipo e abre a janela.
-/// Nada é gravado aqui.
+/// Só peças do Revit na seleção: um sólido abre a janela dele (na pré-seleção, a seleção sai antes); mais de um é
+/// recusado. Sólido que não se acha no concreto sai com o motivo.
+fn abrir_do_revit(host: &mut dyn HostApi, revit: DoRevit, vinda: Vinda) -> Seguimento {
+    let DoRevit { itens, pecas } = revit;
+    if itens.len() > 1 {
+        host.push_error(TEXTO_UMA_POR_VEZ);
+        return Seguimento::Fim;
+    }
+    let Some(item) = itens.into_iter().next() else {
+        return Seguimento::Fim;
+    };
+    if vinda == Vinda::PreSelecao {
+        let _ = host.set_selection(&[]);
+    }
+    match item.solido {
+        Ok((i, k)) => armar_revit::abrir_solido(host, &pecas, i, k),
+        Err(motivo) => host.push_error(&format!("{COMANDO}: {motivo}")),
+    }
+    Seguimento::Fim
+}
+
+/// Duas ou mais peças (ou uma com peça do Revit junto): classifica na ordem do projeto, confere o tipo e abre a janela.
+/// Nada é gravado aqui. `ifc` são os textos das peças do Revit, que ficam de fora.
 fn abrir_varias(host: &mut dyn HostApi, bim: &[(String, Handle)], ifc: &[String]) {
     let projeto = match armar::elementos_do_projeto(host) {
         Ok(projeto) => projeto,
@@ -483,9 +510,12 @@ fn padroes_de_varias(
                 .filter(|a| a.tipo == tipo)
         })
         .max_by_key(|a| a.ultimo);
-    let mut padroes = match armada.or_else(|| armar_dwg::ultima_do_tipo(lido, registro, tipo)) {
-        Some(peca) => peca.campos.clone(),
-        None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
+    let mut padroes = match armada {
+        Some(peca) => armar_revit::sem_chaves_do_revit(&peca.campos),
+        None => match armar_dwg::ultima_do_tipo(lido, registro, tipo) {
+            Some(peca) => armar_revit::padroes_para_outra_peca(peca, false),
+            None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
+        },
     };
     // Todas já armadas como sapata: valem os campos guardados, como no clique (a sapata armada não puxa o pilar de novo).
     let todas_armadas = candidatas.iter().all(|c| {

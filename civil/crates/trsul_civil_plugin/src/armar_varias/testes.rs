@@ -1547,7 +1547,11 @@ fn r1_pecas_do_ifc_na_selecao() {
     limpar(&mut host);
     host.janela_aberta = None;
     abrir_pela_selecao(&mut host, &do_ifc);
-    assert_eq!(host.erros, vec![TEXTO_IFC.to_owned()]);
+    // Só barras de um sólido do Revit (sem o concreto no desenho): erro (d), com o prefixo do comando.
+    assert_eq!(
+        host.erros,
+        vec!["TRS_ARMAR: a peça desta armação não está no concreto do desenho (IFC reimportado?); apague a armação com TRS_ARMARAPAGAR e arme a peça de novo".to_owned()]
+    );
     assert!(host.janela_aberta.is_none());
 
     limpar(&mut host);
@@ -1566,7 +1570,7 @@ fn r1_pecas_do_ifc_na_selecao() {
     assert_eq!(
         host.infos.get(1).map(String::as_str),
         Some(
-            "TRS_ARMAR: 1 não armada (Rev:1): é peça do IFC; ainda não dá para rearmá-la aqui (Rev:1 continua com a armação anterior)"
+            "TRS_ARMAR: 1 não armada (Rev:1): é peça do Revit; arme uma por vez (Rev:1 continua com a armação anterior)"
         ),
         "{:?}",
         host.infos

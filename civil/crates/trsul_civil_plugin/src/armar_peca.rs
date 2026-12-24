@@ -17,7 +17,7 @@ use aco_lista::peca::{
 };
 use aco_lista::peca_malha::{
     self, BarrasDoPilar, ErroPecaMalha, FaceDaParede, Laje, MalhaDeFace, Muro, Parede, PedidoLaje,
-    PedidoMuro, PedidoSapata, PilarSobreASapata, PoseDaPeca, Sapata,
+    PedidoMuro, PedidoParede, PedidoSapata, PilarSobreASapata, PoseDaPeca, Sapata,
 };
 use aco_lista::{Aco, Bitola};
 use civil_base::{Ponto2, tol};
@@ -37,7 +37,7 @@ const LIVRE_MINIMO_CM: f64 = 50.0;
 const CM_POR_M: f64 = 100.0;
 /// Comprimento mínimo de barra da laje, da parede e do muro, em cm: o padrão de «Não armar trecho menor que» do
 /// `TRS_MALHA` (o texto «30» de `malha.rs`, sem constante lá). Está aqui porque `malha*.rs` não muda nesta parte.
-const MINIMO_TRECHO_CM: f64 = 30.0;
+pub(crate) const MINIMO_TRECHO_CM: f64 = 30.0;
 /// Rótulo do número de barras por face da sapata (o pilar sobre ela).
 const ROTULO_P_N: &str =
     "Pilar: barras em cada face perpendicular à profundidade (inclui os cantos)";
@@ -224,40 +224,103 @@ fn bitola(id: &'static str, rotulo: &str, padrao: Bitola) -> Campo {
     Campo::escolha(id, rotulo, Opcoes::Bitola, indice_bitola(padrao))
 }
 
+/// Rótulos de uma placa armada (laje BIM, ou placa do IFC em pé ou deitada): os de cada face e do ângulo.
+/// `face_*` é o rótulo do campo «Malha …»; `lado_*` é o nome que entra nos rótulos das direções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RotulosPlaca {
+    /// Rótulo do campo da face negativa (ex.: «Malha na face inferior»).
+    pub face_inf: String,
+    /// Rótulo do campo da face positiva (ex.: «Malha na face superior»).
+    pub face_sup: String,
+    /// Nome da face negativa nos rótulos das direções (ex.: «Inferior» ou «Lado −X»).
+    pub lado_inf: String,
+    /// Nome da face positiva nos rótulos das direções (ex.: «Superior» ou «Lado +X»).
+    pub lado_sup: String,
+    /// Rótulo do ângulo da direção 1.
+    pub angulo: String,
+    /// Texto da recusa quando nenhuma face está ligada (sem o prefixo do comando).
+    pub ligue: String,
+}
+
+impl RotulosPlaca {
+    /// Rótulos da laje deitada (BIM e placa do IFC com eixo vertical): os de sempre.
+    pub(crate) fn laje() -> Self {
+        Self {
+            face_inf: "Malha na face inferior".to_owned(),
+            face_sup: "Malha na face superior".to_owned(),
+            lado_inf: "Inferior".to_owned(),
+            lado_sup: "Superior".to_owned(),
+            angulo: ROTULO_ANGULO_LAJE.to_owned(),
+            ligue: "ligue ao menos uma face da laje".to_owned(),
+        }
+    }
+
+    /// Rótulos da placa em pé (IFC): as faces são os lados `neg` (−) e `pos` (+) do eixo horizontal.
+    pub(crate) fn em_pe(neg: &str, pos: &str) -> Self {
+        Self {
+            face_inf: format!("Malha no {}", neg.replacen("Lado ", "lado ", 1)),
+            face_sup: format!("Malha no {}", pos.replacen("Lado ", "lado ", 1)),
+            lado_inf: neg.to_owned(),
+            lado_sup: pos.to_owned(),
+            angulo: "Ângulo da direção 1 em relação à horizontal (graus)".to_owned(),
+            ligue: "ligue ao menos uma face da placa".to_owned(),
+        }
+    }
+}
+
 /// Campos da laje, na ordem da tabela da Parte 6C2. A direção 1 corre ao longo de X com ângulo 0 (medido).
 pub(crate) fn campos_da_laje() -> Vec<Campo> {
+    campos_da_placa(&RotulosPlaca::laje())
+}
+
+/// Campos de uma placa armada (malha em uma ou duas faces, ângulo da direção 1, pontas e traspasse), na ordem da
+/// laje. Com `RotulosPlaca::laje()` são os da laje BIM, ids e padrões iguais aos de antes.
+pub(crate) fn campos_da_placa(r: &RotulosPlaca) -> Vec<Campo> {
+    let (li, ls) = (r.lado_inf.as_str(), r.lado_sup.as_str());
     vec![
         Campo::escolha("aco", "Aço das barras", Opcoes::Aco, INDICE_ACO_CA50),
         Campo::texto("cobrimento", "Cobrimento (cm)", "3"),
-        Campo::texto(
-            "angulo",
-            "Ângulo da direção 1 em relação ao eixo X (graus)",
-            "0",
+        Campo::texto("angulo", &r.angulo, "0"),
+        Campo::escolha("inf", &r.face_inf, Opcoes::SimNao, 0),
+        bitola(
+            "inf_bitola1",
+            &format!("{li}, direção 1: bitola"),
+            Bitola::D10,
         ),
-        Campo::escolha("inf", "Malha na face inferior", Opcoes::SimNao, 0),
-        bitola("inf_bitola1", "Inferior, direção 1: bitola", Bitola::D10),
         Campo::texto(
             "inf_esp1",
-            "Inferior, direção 1: espaçamento máximo (cm)",
+            &format!("{li}, direção 1: espaçamento máximo (cm)"),
             "15",
         ),
-        bitola("inf_bitola2", "Inferior, direção 2: bitola", Bitola::D10),
+        bitola(
+            "inf_bitola2",
+            &format!("{li}, direção 2: bitola"),
+            Bitola::D10,
+        ),
         Campo::texto(
             "inf_esp2",
-            "Inferior, direção 2: espaçamento máximo (cm)",
+            &format!("{li}, direção 2: espaçamento máximo (cm)"),
             "15",
         ),
-        Campo::escolha("sup", "Malha na face superior", Opcoes::SimNao, 0),
-        bitola("sup_bitola1", "Superior, direção 1: bitola", Bitola::D10),
+        Campo::escolha("sup", &r.face_sup, Opcoes::SimNao, 0),
+        bitola(
+            "sup_bitola1",
+            &format!("{ls}, direção 1: bitola"),
+            Bitola::D10,
+        ),
         Campo::texto(
             "sup_esp1",
-            "Superior, direção 1: espaçamento máximo (cm)",
+            &format!("{ls}, direção 1: espaçamento máximo (cm)"),
             "15",
         ),
-        bitola("sup_bitola2", "Superior, direção 2: bitola", Bitola::D10),
+        bitola(
+            "sup_bitola2",
+            &format!("{ls}, direção 2: bitola"),
+            Bitola::D10,
+        ),
         Campo::texto(
             "sup_esp2",
-            "Superior, direção 2: espaçamento máximo (cm)",
+            &format!("{ls}, direção 2: espaçamento máximo (cm)"),
             "15",
         ),
         Campo::escolha("dobra", "Pontas nas bordas", Opcoes::DobraLaje, 0),
@@ -939,29 +1002,47 @@ fn malha_da_face_laje(
     })
 }
 
-/// Pedido da laje a partir do mapa da janela. Face desligada não tem campos lidos; as duas desligadas são erro.
+/// Pedido da laje BIM a partir do mapa da janela. Face desligada não tem campos lidos; as duas desligadas são erro.
 pub(crate) fn pedido_laje(mapa: &HashMap<String, DialogValue>) -> Result<PedidoLaje, String> {
+    pedido_placa(mapa, &RotulosPlaca::laje())
+}
+
+/// Pedido de uma placa a partir do mapa da janela, com os rótulos dados (laje BIM ou placa do IFC). A face
+/// negativa é `inf` e a positiva é `sup`; quem chama troca as faces se o lado da peça pedir. O ângulo sai como
+/// digitado, em radianos (quem chama corrige a referência, se for o caso).
+pub(crate) fn pedido_placa(
+    mapa: &HashMap<String, DialogValue>,
+    r: &RotulosPlaca,
+) -> Result<PedidoLaje, String> {
     let inf = escolha_de(mapa, "inf", &[true, false], true);
     let sup = escolha_de(mapa, "sup", &[true, false], true);
     if !inf && !sup {
-        return Err(format!("{COMANDO}: ligue ao menos uma face da laje"));
+        return Err(format!("{COMANDO}: {}", r.ligue));
     }
     let aco = aco_de(mapa, "aco");
     let cobrimento_cm = positivo_de(mapa, "cobrimento", "Cobrimento (cm)", COMANDO)?;
-    let angulo_graus = numero_de(mapa, "angulo", ROTULO_ANGULO_LAJE, COMANDO)?
-        .ok_or_else(|| format!("{COMANDO}: {ROTULO_ANGULO_LAJE}: número inválido"))?;
+    let angulo_graus = numero_de(mapa, "angulo", &r.angulo, COMANDO)?
+        .ok_or_else(|| format!("{COMANDO}: {}: número inválido", r.angulo))?;
     let traspasse = traspasse_de(mapa)?;
     let dobra = escolha_de(mapa, "dobra", &[false, true], false);
     let face_do_contorno = if inf {
         Some(malha_da_face_laje(
-            mapa, "inf", "Inferior", dobra, traspasse,
+            mapa,
+            "inf",
+            &r.lado_inf,
+            dobra,
+            traspasse,
         )?)
     } else {
         None
     };
     let face_oposta = if sup {
         Some(malha_da_face_laje(
-            mapa, "sup", "Superior", dobra, traspasse,
+            mapa,
+            "sup",
+            &r.lado_sup,
+            dobra,
+            traspasse,
         )?)
     } else {
         None
@@ -1105,13 +1186,14 @@ fn pedido_sapata(
     })
 }
 
-/// Face da parede (`prefixo` = `esq` ou `dir`): a vertical (com o pé) e as horizontais por dentro.
+/// Face da parede (`prefixo` = `esq`, `dir`, `mais` ou `menos`): a vertical (com o pé, se `pe_cm` for dado) e as
+/// horizontais por dentro. Sem pé, a vertical é reta (parede do IFC).
 fn face_de_parede(
     mapa: &HashMap<String, DialogValue>,
     prefixo: &str,
     lado: &str,
     traspasse: Option<f64>,
-    pe_cm: f64,
+    pe_cm: Option<f64>,
 ) -> Result<FaceDaParede, String> {
     let vertical = bitola_de(mapa, &format!("{prefixo}_v_bitola"), Bitola::D12_5);
     let espacamento_vertical_cm = positivo_de(
@@ -1133,7 +1215,7 @@ fn face_de_parede(
         horizontal,
         regra_horizontal: RegraDistribuicao::Espacamento(espacamento_h),
         traspasse_horizontal_cm: traspasse,
-        pe_cm: Some(pe_cm),
+        pe_cm,
     })
 }
 
@@ -1185,12 +1267,24 @@ pub(crate) fn pedido_muro(mapa: &HashMap<String, DialogValue>) -> Result<PedidoM
         COMANDO,
     )?;
     let face_mais = if esq {
-        Some(face_de_parede(mapa, "esq", "Esquerda", traspasse, pe_cm)?)
+        Some(face_de_parede(
+            mapa,
+            "esq",
+            "Esquerda",
+            traspasse,
+            Some(pe_cm),
+        )?)
     } else {
         None
     };
     let face_menos = if dir {
-        Some(face_de_parede(mapa, "dir", "Direita", traspasse, pe_cm)?)
+        Some(face_de_parede(
+            mapa,
+            "dir",
+            "Direita",
+            traspasse,
+            Some(pe_cm),
+        )?)
     } else {
         None
     };
@@ -1226,6 +1320,103 @@ pub(crate) fn pedido_muro(mapa: &HashMap<String, DialogValue>) -> Result<PedidoM
     })
 }
 
+/// Rótulos dos dois lados de uma parede do IFC: `mais` é o lado positivo do eixo horizontal (ex.: «Lado +X») e
+/// `menos` o negativo (ex.: «Lado −X»). Os ids dos campos são sempre `mais` e `menos`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RotulosParede {
+    /// Nome do lado positivo (ex.: «Lado +X»).
+    pub mais: String,
+    /// Nome do lado negativo (ex.: «Lado −X»).
+    pub menos: String,
+}
+
+/// Campos da parede do IFC (Parte 6D2a): aço, cobrimento, uma face por lado (verticais e horizontais, com bitola e
+/// espaçamento) e o traspasse. A parede não tem pé. Os padrões são os do plano: verticais Ø10 a cada 15 cm,
+/// horizontais Ø10 a cada 20 cm, cobrimento 3 cm, traspasse 60 cm.
+pub(crate) fn campos_da_parede(r: &RotulosParede) -> Vec<Campo> {
+    let (m, n) = (r.mais.as_str(), r.menos.as_str());
+    vec![
+        Campo::escolha("aco", "Aço das barras", Opcoes::Aco, INDICE_ACO_CA50),
+        Campo::texto("cobrimento", "Cobrimento (cm)", "3"),
+        Campo::escolha("mais", &format!("{m} da parede"), Opcoes::SimNao, 0),
+        bitola(
+            "mais_v_bitola",
+            &format!("{m}, verticais: bitola"),
+            Bitola::D10,
+        ),
+        Campo::texto(
+            "mais_v_esp",
+            &format!("{m}, verticais: espaçamento máximo (cm)"),
+            "15",
+        ),
+        bitola(
+            "mais_h_bitola",
+            &format!("{m}, horizontais: bitola"),
+            Bitola::D10,
+        ),
+        Campo::texto(
+            "mais_h_esp",
+            &format!("{m}, horizontais: espaçamento máximo (cm)"),
+            "20",
+        ),
+        Campo::escolha("menos", &format!("{n} da parede"), Opcoes::SimNao, 0),
+        bitola(
+            "menos_v_bitola",
+            &format!("{n}, verticais: bitola"),
+            Bitola::D10,
+        ),
+        Campo::texto(
+            "menos_v_esp",
+            &format!("{n}, verticais: espaçamento máximo (cm)"),
+            "15",
+        ),
+        bitola(
+            "menos_h_bitola",
+            &format!("{n}, horizontais: bitola"),
+            Bitola::D10,
+        ),
+        Campo::texto(
+            "menos_h_esp",
+            &format!("{n}, horizontais: espaçamento máximo (cm)"),
+            "20",
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+    ]
+}
+
+/// Pedido da parede do IFC a partir do mapa da janela (sem pé). As duas faces desligadas são erro.
+pub(crate) fn pedido_parede(
+    mapa: &HashMap<String, DialogValue>,
+    r: &RotulosParede,
+) -> Result<PedidoParede, String> {
+    let mais = escolha_de(mapa, "mais", &[true, false], true);
+    let menos = escolha_de(mapa, "menos", &[true, false], true);
+    if !mais && !menos {
+        return Err(format!("{COMANDO}: ligue ao menos uma face da parede"));
+    }
+    let aco = aco_de(mapa, "aco");
+    let cobrimento_cm = positivo_de(mapa, "cobrimento", "Cobrimento (cm)", COMANDO)?;
+    let traspasse = traspasse_de(mapa)?;
+    let face_mais = if mais {
+        Some(face_de_parede(mapa, "mais", &r.mais, traspasse, None)?)
+    } else {
+        None
+    };
+    let face_menos = if menos {
+        Some(face_de_parede(mapa, "menos", &r.menos, traspasse, None)?)
+    } else {
+        None
+    };
+    Ok(PedidoParede {
+        aco,
+        cobrimento_cm,
+        comprimento_minimo_cm: MINIMO_TRECHO_CM,
+        emendas_alternadas: true,
+        face_mais,
+        face_menos,
+    })
+}
+
 /// Só os `NovoConjunto` de um resultado da biblioteca de malha, na ordem dela.
 fn novos(conjuntos: Vec<peca_malha::ConjuntoArmado>) -> Vec<NovoConjunto> {
     conjuntos.into_iter().map(|c| c.novo).collect()
@@ -1240,7 +1431,7 @@ fn sem_armacao(elemento: &ElementoBim) -> String {
 }
 
 /// Erro da biblioteca de malha (laje, sapata, muro), em português, com o prefixo do comando.
-fn traduz_malha(erro: ErroPecaMalha) -> String {
+pub(crate) fn traduz_malha(erro: ErroPecaMalha) -> String {
     let texto = match erro {
         ErroPecaMalha::ValorInvalido => "valor inválido na janela ou na peça".to_owned(),
         ErroPecaMalha::EspessuraInsuficiente => "a espessura da peça não comporta as camadas de barras com esse cobrimento: diminua bitolas ou cobrimento, ou arme uma face só".to_owned(),
@@ -1258,7 +1449,7 @@ fn traduz_malha(erro: ErroPecaMalha) -> String {
 
 /// Erro da malha da laje: com a dobra ligada, a falha da dobra ganha a dica de pontas retas ou bitola menor
 /// (a laje fina é a causa comum).
-fn traduz_malha_laje(erro: ErroPecaMalha, dobra: bool) -> String {
+pub(crate) fn traduz_malha_laje(erro: ErroPecaMalha, dobra: bool) -> String {
     let dica = dobra
         && matches!(
             erro,
@@ -1582,6 +1773,16 @@ pub(crate) fn conta(
             ));
         }
     };
+    conta_do_prisma(&prisma, &pose, &pedido)
+}
+
+/// Miolo da armação de pilar e viga, igual para a peça BIM ([`conta`]) e para a peça do IFC (`armar_ifc`): recusa a
+/// peça curta demais e chama `armar_prisma`, com a tradução do erro. Nada é gravado aqui.
+pub(crate) fn conta_do_prisma(
+    prisma: &Prisma,
+    pose: &PoseDoPrisma,
+    pedido: &PedidoPrisma,
+) -> Result<Vec<ConjuntoDaPeca>, String> {
     // A folga evita recusar a peça que tem exatos 50 cm livres. O comprimento sai da diferença de duas pontas, e em UTM
     // esse ruído chega a 4e-8 cm, então a folga é `tol::HV` (1e-6 cm), e não a de arredondamento de corte (1e-9 cm).
     if prisma.comprimento_cm < 2.0 * pedido.cobrimento_cm + LIVRE_MINIMO_CM - tol::HV {
@@ -1590,7 +1791,7 @@ pub(crate) fn conta(
             LIVRE_MINIMO_CM
         ));
     }
-    armar_prisma(&prisma, &pedido, &pose).map_err(traduz)
+    armar_prisma(prisma, pedido, pose).map_err(traduz)
 }
 
 #[cfg(test)]
@@ -1598,6 +1799,85 @@ mod testes {
     use super::*;
     use aco_lista::peca::PapelNaPeca;
     use civil_bim::MaterialConcreto;
+
+    /// Regressão da laje BIM (6D2a): ids, rótulos, controles e padrões de `campos_da_laje`, escritos por extenso
+    /// ANTES de a função virar `campos_da_placa`. Mudar qualquer um destes sem querer quebra janelas já gravadas.
+    #[test]
+    fn laje_bim_campos_iguais_aos_de_antes() {
+        let bitola = |id: &'static str, rotulo: &str| Campo {
+            id,
+            rotulo: rotulo.to_owned(),
+            controle: Controle::Escolha {
+                opcoes: Opcoes::Bitola,
+                padrao: indice_bitola(Bitola::D10),
+            },
+        };
+        let texto = |id: &'static str, rotulo: &str, padrao: &'static str| Campo {
+            id,
+            rotulo: rotulo.to_owned(),
+            controle: Controle::Texto { padrao },
+        };
+        let simnao = |id: &'static str, rotulo: &str| Campo {
+            id,
+            rotulo: rotulo.to_owned(),
+            controle: Controle::Escolha {
+                opcoes: Opcoes::SimNao,
+                padrao: 0,
+            },
+        };
+        let esperado = vec![
+            Campo {
+                id: "aco",
+                rotulo: "Aço das barras".to_owned(),
+                controle: Controle::Escolha {
+                    opcoes: Opcoes::Aco,
+                    padrao: INDICE_ACO_CA50,
+                },
+            },
+            texto("cobrimento", "Cobrimento (cm)", "3"),
+            texto(
+                "angulo",
+                "Ângulo da direção 1 em relação ao eixo X (graus)",
+                "0",
+            ),
+            simnao("inf", "Malha na face inferior"),
+            bitola("inf_bitola1", "Inferior, direção 1: bitola"),
+            texto(
+                "inf_esp1",
+                "Inferior, direção 1: espaçamento máximo (cm)",
+                "15",
+            ),
+            bitola("inf_bitola2", "Inferior, direção 2: bitola"),
+            texto(
+                "inf_esp2",
+                "Inferior, direção 2: espaçamento máximo (cm)",
+                "15",
+            ),
+            simnao("sup", "Malha na face superior"),
+            bitola("sup_bitola1", "Superior, direção 1: bitola"),
+            texto(
+                "sup_esp1",
+                "Superior, direção 1: espaçamento máximo (cm)",
+                "15",
+            ),
+            bitola("sup_bitola2", "Superior, direção 2: bitola"),
+            texto(
+                "sup_esp2",
+                "Superior, direção 2: espaçamento máximo (cm)",
+                "15",
+            ),
+            Campo {
+                id: "dobra",
+                rotulo: "Pontas nas bordas".to_owned(),
+                controle: Controle::Escolha {
+                    opcoes: Opcoes::DobraLaje,
+                    padrao: 0,
+                },
+            },
+            texto("traspasse", ROTULO_TRASPASSE, "60"),
+        ];
+        assert_eq!(campos_da_laje(), esperado);
+    }
 
     /// z12: a dica da laje fina só sai com a dobra ligada, também nas falhas de formato (que só a dobra produz).
     #[test]

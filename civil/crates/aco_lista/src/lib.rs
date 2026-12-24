@@ -18,6 +18,7 @@ pub mod concreto;
 pub mod conjunto;
 pub mod corte;
 pub mod encosto;
+pub mod forma;
 mod ifc;
 pub mod malha;
 pub mod peca;
