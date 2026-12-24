@@ -30,6 +30,7 @@ use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
 use crate::malha;
 use crate::malha_editar;
+use crate::prancha_comando;
 
 /// Definição estática de um botão na faixa.
 struct BotaoDef {
@@ -397,6 +398,27 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/armadura_corte_refazer.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA",
+                rotulo: "Prancha",
+                comando: prancha_comando::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA_REFAZER",
+                rotulo: "Refazer prancha",
+                comando: prancha_comando::COMANDO_REFAZER,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha_refazer.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA_APAGAR",
+                rotulo: "Apagar prancha",
+                comando: prancha_comando::COMANDO_APAGAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha_apagar.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_BARRA",
                 rotulo: "Barra",
                 comando: barra::COMANDO,
@@ -559,8 +581,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 17]);
-        assert_eq!(contagens.iter().sum::<usize>(), 51);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 20]);
+        assert_eq!(contagens.iter().sum::<usize>(), 54);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -667,6 +689,9 @@ mod tests {
                     ("Concreto 3D", concreto_3d::COMANDO),
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
+                    ("Prancha", prancha_comando::COMANDO),
+                    ("Refazer prancha", prancha_comando::COMANDO_REFAZER),
+                    ("Apagar prancha", prancha_comando::COMANDO_APAGAR),
                     ("Barra", barra::COMANDO),
                     ("Apagar conjunto", conjunto_apagar::COMANDO),
                     ("Editar conjunto", conjunto_editar::COMANDO),

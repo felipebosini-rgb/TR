@@ -443,7 +443,7 @@ pub(crate) fn nome_valido(nome: &str) -> Result<String, String> {
 const NOME_RESERVADO: &str = "Todos";
 
 /// Texto em minúsculas e sem acento, para comparar nomes.
-fn sem_acento_minusculo(texto: &str) -> String {
+pub(crate) fn sem_acento_minusculo(texto: &str) -> String {
     texto
         .chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {

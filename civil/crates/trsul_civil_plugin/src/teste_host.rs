@@ -3,16 +3,18 @@
 //! para a ordem (desfazer, XRecord, comandos) e as mensagens. Falhas são ligadas por campos.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 
 use ocs_plugin_api::dialog::{DialogValue, PanelDef};
 use ocs_plugin_api::host::document::classes::civil::create::add_tin_surface_from_triangles;
-use ocs_plugin_api::host::document::types::Vector3;
+use ocs_plugin_api::host::document::objects::ObjectType;
+use ocs_plugin_api::host::document::types::{Color, Vector3};
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
-    ExtendedDataRecord, Handle, HostApi, InteractiveCommand, LayerConfig, SolidOperation,
-    TableOperation, XRecord, XRecordEntry,
+    ExtendedDataRecord, Handle, HostApi, HostSettingValue, InteractiveCommand, LayerConfig,
+    SolidOperation, TableOperation, XRecord, XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -120,6 +122,27 @@ pub(crate) struct FakeHost {
     pub(crate) duplica_superficie: bool,
     /// Cota mínima (z) dos pontos do LandXML que `importa_superficie` leu, por nome da superfície.
     pub(crate) zmin_xml: BTreeMap<String, f64>,
+    /// `LayoutCreate` e `LayoutSetPage` falham para este nome (a base recusa a folha).
+    pub(crate) falha_layout: Option<String>,
+    /// `LayerModify` falha para esta camada (a base recusa a cor).
+    pub(crate) falha_cor_camada: Option<String>,
+    /// Estilos de texto pedidos a `TextStyleCreate`, na ordem.
+    pub(crate) estilos_criados: Vec<String>,
+    /// Página de cada `LayoutSetPage` que deu certo: nome e papel em mm, na ordem.
+    pub(crate) paginas: Vec<(String, [f64; 2])>,
+    /// Cor de cada camada no instante do `-PUBLISH` (a última publicação).
+    pub(crate) cores_na_publicacao: Vec<(String, ocs_plugin_api::host::document::types::Color)>,
+    /// `LayerModify` que devolve a cor de antes (não é a cor 7 de plotagem) falha para estas camadas.
+    pub(crate) falha_cor_volta: Vec<String>,
+    /// Quantas vezes `document()` foi lido (a base copia o desenho a cada leitura).
+    pub(crate) leituras_documento: Cell<usize>,
+    /// Aba ativa (`CTAB`): `None` é o Model; senão, o nome da folha. Entidade sem dono nenhum entra nela, como
+    /// na base.
+    pub(crate) aba_ativa: Option<String>,
+    /// Cada `LayoutSetCurrent` pedido, na ordem (o nome pedido). Fica fora de `sequencia`.
+    pub(crate) trocas_de_aba: Vec<String>,
+    /// `LayoutSetCurrent` para este nome é recusado (ex.: `Model`, ou a folha de antes).
+    pub(crate) recusa_troca_para: Option<String>,
 }
 
 /// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
@@ -134,6 +157,14 @@ fn desescapar_xml(texto: &str) -> String {
 }
 
 impl FakeHost {
+    /// Bloco do layout `nome` (sem diferença de maiúscula), se existe.
+    fn bloco_de_layout(&self, nome: &str) -> Option<Handle> {
+        self.doc.objects.values().find_map(|o| match o {
+            ObjectType::Layout(l) if l.name.eq_ignore_ascii_case(nome) => Some(l.block_record),
+            _ => None,
+        })
+    }
+
     /// Caso `importa_superficie` ou `duplica_superficie`: lê o nome da superfície no LandXML da
     /// linha `LANDXMLIMPORT "<caminho>"` e cria a TIN plana no desenho.
     fn importa_superficies_do_landxml(&mut self, line: &str) -> Result<(), String> {
@@ -191,6 +222,8 @@ impl HostApi for FakeHost {
     }
 
     fn document(&self) -> &Document {
+        self.leituras_documento
+            .set(self.leituras_documento.get() + 1);
         &self.doc
     }
 
@@ -205,6 +238,14 @@ impl HostApi for FakeHost {
             || self.recusa_a_partir_de.is_some_and(|n| self.pedidas >= n)
         {
             return Handle::NULL;
+        }
+        let mut entity = entity;
+        // Como a base: sem dono, a entidade vai para a aba ativa (o Model, se não há folha ativa).
+        if entity.common().owner_handle.is_null()
+            && let Some(folha) = self.aba_ativa.clone()
+            && let Some(bloco) = self.bloco_de_layout(&folha)
+        {
+            entity.common_mut().owner_handle = bloco;
         }
         // Como a base: o XDATA que vem no `common` da entidade vale como carimbo dela.
         let registros: Vec<ExtendedDataRecord> = entity.common().extended_data.records().to_vec();
@@ -267,6 +308,12 @@ impl HostApi for FakeHost {
     }
 
     fn bump_geometry(&mut self) {}
+
+    fn system_variable(&self, name: &str) -> Option<HostSettingValue> {
+        (name == "CTAB").then(|| {
+            HostSettingValue::Text(self.aba_ativa.clone().unwrap_or_else(|| "Model".to_owned()))
+        })
+    }
 
     fn read_record(&self, handle: Handle, app_name: &str) -> Option<&ExtendedDataRecord> {
         self.carimbos.get(&(handle, app_name.to_owned()))
@@ -417,10 +464,44 @@ impl HostApi for FakeHost {
     }
 
     fn table_operation(&mut self, operation: TableOperation) -> Result<Handle, String> {
-        use ocs_plugin_api::host::document::objects::ObjectType;
         match operation {
             TableOperation::LayoutCreate { name } => {
+                if self.falha_layout.as_deref() == Some(name.as_str()) {
+                    return Err(format!("layout {name} recusado pelo desenho"));
+                }
                 self.doc.add_layout(&name).map_err(|e| e.to_string())
+            }
+            TableOperation::LayoutSetPage {
+                name, paper_size, ..
+            } => {
+                if self.falha_layout.as_deref() == Some(name.as_str()) {
+                    return Err(format!("página de {name} recusada pelo desenho"));
+                }
+                self.paginas.push((name, paper_size.unwrap_or([0.0, 0.0])));
+                Ok(Handle::NULL)
+            }
+            TableOperation::LayerModify { config } => {
+                if self.falha_cor_camada.as_deref() == Some(config.name.as_str()) {
+                    return Err(format!("camada {} recusou a mudança", config.name));
+                }
+                let cor_de_volta = config.color != Some(Color::Index(7));
+                if cor_de_volta && self.falha_cor_volta.contains(&config.name) {
+                    return Err(format!("camada {} recusou a volta da cor", config.name));
+                }
+                match self.doc.layers.get_mut(&config.name) {
+                    Some(camada) => {
+                        if let Some(cor) = config.color {
+                            camada.color = cor;
+                        }
+                        self.eventos.push(format!("layer_modify:{}", config.name));
+                        Ok(Handle::NULL)
+                    }
+                    None => Err(format!("camada {} não existe", config.name)),
+                }
+            }
+            TableOperation::TextStyleCreate { config } => {
+                self.estilos_criados.push(config.name);
+                Ok(Handle::NULL)
             }
             TableOperation::LayoutDelete { name } => {
                 let alvo = self.doc.objects.iter().find_map(|(h, obj)| match obj {
@@ -445,8 +526,27 @@ impl HostApi for FakeHost {
                     Err(format!("layout {name} não existe"))
                 }
             }
-            TableOperation::LayoutSetPage { .. } | TableOperation::LayoutSetTabOrder { .. } => {
-                Ok(Handle::NULL)
+            TableOperation::LayoutSetTabOrder { .. } => Ok(Handle::NULL),
+            TableOperation::LayoutSetCurrent { name } => {
+                self.trocas_de_aba.push(name.clone());
+                if self
+                    .recusa_troca_para
+                    .as_deref()
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&name))
+                {
+                    return Err(format!("não foi para a aba {name} (recusado)"));
+                }
+                if name.eq_ignore_ascii_case("Model") {
+                    self.aba_ativa = None;
+                    return Ok(Handle::NULL);
+                }
+                match self.bloco_de_layout(&name) {
+                    Some(bloco) => {
+                        self.aba_ativa = Some(name);
+                        Ok(bloco)
+                    }
+                    None => Err(format!("layout {name} não existe")),
+                }
             }
             _ => Err("operação de tabela não suportada no FakeHost".to_owned()),
         }
@@ -494,6 +594,14 @@ impl HostApi for FakeHost {
             CommandRequest::Run { line } if line.starts_with("LANDXMLIMPORT") => Some(line.clone()),
             _ => None,
         };
+        if matches!(&request, CommandRequest::Run { line } if line.starts_with("-PUBLISH")) {
+            self.cores_na_publicacao = self
+                .doc
+                .layers
+                .iter()
+                .map(|l| (l.name.clone(), l.color))
+                .collect();
+        }
         self.comandos.push(request);
         if let Some(arquivo) = &self.arquivo_do_comando {
             std::fs::write(arquivo, b"%PDF-1.4\n").map_err(|e| e.to_string())?;
