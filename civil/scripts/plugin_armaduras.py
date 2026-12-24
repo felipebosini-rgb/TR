@@ -104,6 +104,7 @@ Com ``--casos A28,A40`` roda só esses casos (padrão: todos).
   IfcOpenShell).
 - A28 a A32 (Parte 6E2, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32).
 - A40 a A43 (Parte 6C3 r3, ``TRS_ARMAR`` em várias peças): três pilares pela pré-seleção, uma janela «armar 3 pilares», 75 barras, 25 por pilar na caixa dele, seleção vazia no fim, undo e reabrir (A40); sem pré-seleção, com Enter durante o clique, duas ações de seleção, estribo 12 e cancel (A41); um pilar de 0,50 m que não cabe, com a seleção de P3, a porta da frente e a mistura de pilar com sapata (A42); duas sapatas com arranque «Sim», o aviso B, o p_n do clique e a seleção de todos os handles do desenho com o tempo (A43).
+- A50 a A54 (Parte 6D2b r2, ``TRS_ARMADURAIFC`` e ``TRS_CONCRETO3D`` no CAD real): IFC gerado em UTM (pilar, viga, parede com janela, laje em L; coordenadas locais e ``ePSet_MapConversion``): S = 54 e V = 12 linhas pela conta das medidas, rodar de novo não duplica, undo (A50); ``TRS_ARMAR`` na aresta do pilar (título, barras na caixa de 3 cm); na viga, «Receita» trocada para parede abre a janela da parede sem gravar, rearmar de volta a viga tira a parede, dois undos (A51); parede com janela (placa): nenhuma barra cruza o vão, barras dos dois lados, ``TRS_ARMARAPAGAR`` pela aresta tira só a parede (A52); salvar, reabrir, rearmar pela barra com estribo guardado, IFC renumerado (aresta antiga «não confere», outro número avisa, o total não dobra, o número novo fica gravado), pilar aumentado e renumerado rearma sem dobrar, e exportação com o grupo «Pilar P1» (A53); só com ``TR_GABARITO_SFQ_IFC`` (senão «pulado»): o IFC do cliente importa e ``TRS_CONCRETO3D`` roda em menos de 20 s com 2 200 arestas, arma laje, parede com vão e parede, e ``TRS_ARMARAPAGAR`` com a seleção de tudo leva menos de 20 s e deixa 0 barras; nada do arquivo sai na saída (A54).
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -2843,7 +2844,7 @@ CAMPOS_LAJE_A22 = ["id=L1", "x=0", "y=0", "largura_x=6", "largura_y=4", "cota_to
 NOME_BARRA_A21 = "BL-1"
 RESUMO_EXPORTACAO_5B = re.compile(
     r"(\d+) conjunto\(s\) de armadura: (\d+) pelo nome, (\d+) pela posição, (\d+) em grupo, (\d+) sem peça")
-IFCS_5B: list[Path] = []  # cada .ifc gravado pelos casos A20 a A27 e pela A30 (validador e --guardar-ifc)
+IFCS_5B: list[Path] = []  # cada .ifc gravado pelos casos A20 a A27, pela A30 e pela A53 (validador e --guardar-ifc)
 GUARDAR_IFC: Path | None = None  # pasta de --guardar-ifc: cada .ifc é copiado ao ser gravado
 
 
@@ -3671,7 +3672,7 @@ def a32(base: Base, tmp: Path, ctx: dict) -> str:
 
 
 def valida_ifc_5b(sfq: str | None) -> bool:
-    """Roda ``scripts/validar_ifc.py`` nos .ifc dos casos A20 a A27 e da A30 se o Python do roteiro importa o IfcOpenShell;
+    """Roda ``scripts/validar_ifc.py`` nos .ifc dos casos A20 a A27, da A30 e da A53 se o Python do roteiro importa o IfcOpenShell;
     senão escreve «validador não rodado» (não é erro). Devolve False só se o validador acusar erro."""
     pronto = subprocess.run([sys.executable, "-I", "-c", "import ifcopenshell"],
                             capture_output=True, check=False).returncode == 0
@@ -4122,6 +4123,666 @@ def a43(base: Base, tmp: Path, ctx: dict) -> str:
             f"{tempo_enter * 1000:.1f} ms, nada mudou")
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# A50 a A54 (Parte 6D2b, rodada 2): TRS_CONCRETO3D e TRS_ARMAR numa peça do Revit. O IFC de A50 a A53 é gerado aqui,
+# com medidas conhecidas (metros, sem unidade de prefixo, origem em UTM); A54 usa o IFC do cliente, só com
+# TR_GABARITO_SFQ_IFC. Os números de conferência saem das medidas do Python, não das mensagens da base.
+# ---------------------------------------------------------------------------------------------------------------------
+COMANDO_CONCRETO3D = "TRS_CONCRETO3D"
+CLASSE_CONCRETO3D = "CONCRETO_3D"
+CAMADA_S_A50 = "ARM_CONCRETO_3D"
+CAMADA_V_A50 = "ARM_CONCRETO_3D_VAOS"
+ORIGEM_A50 = (650000.0, 7000000.0, 0.0)  # UTM: o modelo inteiro fica nessa origem
+COBRIMENTO_A50_M = 0.03
+TOL_A50_M = 1e-4  # folga na conferência das barras contra as caixas (metros)
+PASSO_A50_M = 0.05  # amostragem das barras ao longo do eixo (A52)
+LIMITE_CONCRETO_A54_S = 20.0
+ARESTAS_SFQ_A54 = 2200
+
+
+def _real(valor: float) -> str:
+    return f"{valor:.6f}"
+
+
+def _produto(a: tuple, b: tuple) -> tuple:
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+class IfcTexto:
+    """Um IFC2X3 montado entidade a entidade; ``add`` devolve a referência STEP (``#n``)."""
+
+    def __init__(self, primeiro: int) -> None:
+        self.n = primeiro
+        self.linhas: list[str] = []
+        self.guids = 0
+        self.ctx = ""
+
+    def add(self, corpo: str) -> str:
+        ref = f"#{self.n}"
+        self.linhas.append(f"{ref}={corpo};")
+        self.n += 1
+        return ref
+
+    def guid(self) -> str:
+        self.guids += 1
+        return f"'G{self.guids:021d}'"
+
+    def ponto3(self, p: tuple) -> str:
+        return self.add(f"IFCCARTESIANPOINT(({','.join(_real(v) for v in p)}))")
+
+    def direcao(self, d: tuple) -> str:
+        return self.add(f"IFCDIRECTION(({','.join(_real(v) for v in d)}))")
+
+    def eixos(self, origem: tuple, eixo_z: tuple, eixo_x: tuple) -> str:
+        return self.add(f"IFCAXIS2PLACEMENT3D({self.ponto3(origem)},{self.direcao(eixo_z)},{self.direcao(eixo_x)})")
+
+
+def _elemento_a50(t: IfcTexto, classe: str, nome: str, origem: tuple, ux: tuple, uy: tuple,
+                  contorno: list[tuple[float, float]], prof: float) -> str:
+    """Produto com um sólido de extrusão: o contorno (u, v) no plano (ux, uy) em ``origem``, extrusado ``prof`` ao
+    longo de ux × uy. Devolve a referência do produto (o número STEP é o id da peça no concreto)."""
+    pontos = [t.add(f"IFCCARTESIANPOINT(({_real(u)},{_real(v)}))") for u, v in contorno + contorno[:1]]
+    linha = t.add(f"IFCPOLYLINE(({','.join(pontos)}))")
+    perfil = t.add(f"IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,{linha})")
+    pos = t.eixos(origem, _produto(ux, uy), ux)
+    # a Position do sólido é relativa ao placement do produto: ela fica na identidade, senão a transformação
+    # (origem e rotação) entraria duas vezes
+    identidade = t.eixos((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    solido = t.add(f"IFCEXTRUDEDAREASOLID({perfil},{identidade},{t.direcao((0.0, 0.0, 1.0))},{_real(prof)})")
+    rep = t.add(f"IFCSHAPEREPRESENTATION({t.ctx},'Body','SweptSolid',({solido}))")
+    forma = t.add(f"IFCPRODUCTDEFINITIONSHAPE($,$,({rep}))")
+    lugar = t.add(f"IFCLOCALPLACEMENT($,{pos})")
+    return t.add(f"{classe}({t.guid()},$,'{nome}',$,$,{lugar},{forma},$)")
+
+
+def ifc_a50(primeiro: int, pilar_x: float = 0.3) -> tuple[str, dict]:
+    """IFC2X3 com quatro peças e um vão. ``primeiro`` é o 1º número STEP (renumerar = outro ``primeiro``) e
+    ``pilar_x`` é o lado do pilar em X (0,3 m; outro valor é o pilar que mudou no Revit).
+
+    Coordenadas locais (metros, a partir de zero) e a origem UTM de ``ORIGEM_A50`` no Pset
+    ``ePSet_MapConversion`` do ``IfcProject`` (IFC2X3): sem a georreferência o leitor não soma a origem. Medidas
+    locais: pilar P1 (0,3 × 0,4 × 3,0, base em (0; 0; 0)); viga V1 (6 m em X,
+    0,2 em Y e 0,5 em Z, base em y = 2 e z = 2,5); parede W1 (4 m em X, 0,2 em Y, 3 m de altura, em y = 6) com a
+    janela de 1 × 1,2 m (x de 1,5 a 2,5; z de 1 a 2,2); laje L1 em L (6 × 4 m com recorte de 4 × 2 m, 0,2 de espessura,
+    em y = 8). Devolve o texto e as caixas de cada peça (já com a origem), que são a conta do roteiro.
+    """
+    t = IfcTexto(primeiro)
+    wcs = t.eixos((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    t.ctx = t.add(f"IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,{wcs},$)")
+    metro = t.add("IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)")
+    radiano = t.add("IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)")
+    unidades = t.add(f"IFCUNITASSIGNMENT(({metro},{radiano}))")
+    proj = t.add(f"IFCPROJECT({t.guid()},$,'Projeto TRSul A50',$,$,$,$,({t.ctx}),{unidades})")
+    o = ORIGEM_A50
+
+    def base(x: float, y: float, z: float) -> tuple:
+        return (x, y, z)
+
+    eixo_x, eixo_y, eixo_z = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    pilar = _elemento_a50(t, "IFCCOLUMN", "Pilar P1", base(0, 0, 0), eixo_x, eixo_y,
+                          [(0, 0), (pilar_x, 0), (pilar_x, 0.4), (0, 0.4)], 3.0)
+    viga = _elemento_a50(t, "IFCBEAM", "Viga V1", base(1.0, 2.0, 2.5), eixo_y, eixo_z,
+                         [(0, 0), (0.2, 0), (0.2, 0.5), (0, 0.5)], 6.0)
+    parede = _elemento_a50(t, "IFCWALL", "Parede W1", base(0, 6.2, 0), eixo_x, eixo_z,
+                           [(0, 0), (4, 0), (4, 3), (0, 3)], 0.2)
+    janela = _elemento_a50(t, "IFCOPENINGELEMENT", "Vão janela", base(0, 6.3, 0), eixo_x, eixo_z,
+                           [(1.5, 1.0), (2.5, 1.0), (2.5, 2.2), (1.5, 2.2)], 0.4)
+    laje = _elemento_a50(t, "IFCSLAB", "Laje L1", base(0, 8, 0), eixo_x, eixo_y,
+                         [(0, 0), (6, 0), (6, 2), (2, 2), (2, 4), (0, 4)], 0.2)
+    t.add(f"IFCRELVOIDSELEMENT({t.guid()},$,$,$,{parede},{janela})")
+    campos_mapa = [("Eastings", o[0]), ("Northings", o[1]), ("OrthogonalHeight", o[2]),
+                   ("XAxisAbscissa", 1.0), ("XAxisOrdinate", 0.0), ("Scale", 1.0)]
+    props = [t.add(f"IFCPROPERTYSINGLEVALUE('{nome}',$,IFCLENGTHMEASURE({_real(valor)}),$)")
+             for nome, valor in campos_mapa]
+    pset = t.add(f"IFCPROPERTYSET({t.guid()},$,'ePSet_MapConversion',$,({','.join(props)}))")
+    t.add(f"IFCRELDEFINESBYPROPERTIES({t.guid()},$,$,$,({proj}),{pset})")
+    corpo = "\n".join(t.linhas)
+    texto = ("ISO-10303-21;\nHEADER;\n"
+             "FILE_DESCRIPTION(('ViewDefinition [CoordinationView_V2.0]'),'2;1');\n"
+             "FILE_NAME('a50.ifc','2026-12-24T00:00:00',(''),(''),'TRSul','TRSul','');\n"
+             "FILE_SCHEMA(('IFC2X3'));\nENDSEC;\nDATA;\n" + corpo + "\nENDSEC;\nEND-ISO-10303-21;\n")
+
+    def caixa(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> list[tuple[float, float]]:
+        return [(o[0] + x0, o[0] + x1), (o[1] + y0, o[1] + y1), (z0, z1)]
+
+    medidas = {
+        "pilar": {"id": pilar, "caixa": caixa(0, pilar_x, 0, 0.4, 0, 3.0), "arestas": 12, "vao": False},
+        "viga": {"id": viga, "caixa": caixa(1.0, 7.0, 2.0, 2.2, 2.5, 3.0), "arestas": 12, "vao": False},
+        "parede": {"id": parede, "caixa": caixa(0, 4, 6.0, 6.2, 0, 3), "arestas": 12, "vao": False},
+        "janela": {"id": janela, "caixa": caixa(1.5, 2.5, 5.9, 6.3, 1.0, 2.2), "arestas": 12, "vao": True},
+        "laje": {"id": laje, "caixa": caixa(0, 6, 8, 12, 0, 0.2), "arestas": 18, "vao": False},
+    }
+    return texto, medidas
+
+
+def esperado_a50() -> tuple[int, int]:
+    """Linhas esperadas (camada S, camada V) do modelo de ``ifc_a50``: 3 arestas por aresta de contorno."""
+    _, medidas = ifc_a50(1)
+    s = sum(m["arestas"] for m in medidas.values() if not m["vao"])
+    v = sum(m["arestas"] for m in medidas.values() if m["vao"])
+    return s, v
+
+
+def arestas_concreto(base: Base) -> list[dict]:
+    """Linhas do 3D do concreto (``TRS_CONCRETO3D``): handle, camada, peça (``#n``), parte (``S0``/``V0``), ponto do
+    clique e as duas pontas (``pontas``)."""
+    saida = []
+    for e in entidades_do_tipo(base, "Line"):
+        if classe_xdata(e) != CLASSE_CONCRETO3D:
+            continue
+        valores = [list(v.values())[0] for v in next(iter(acha_listas(e, "values")), [])
+                   if isinstance(v, dict) and v]
+        xy = coords_xy(e)
+        saida.append({
+            "handle": str(e.get("handle")),
+            "camada": str(e.get("layer", "")),
+            "peca": str(valores[2]) if len(valores) > 2 else "",
+            "parte": str(valores[3]) if len(valores) > 3 else "",
+            "ponto": [xy[0], xy[1], 0.0] if xy is not None else [0.0, 0.0, 0.0],
+            "pontas": [[_numero(c) for c in e.get(ponta) or []] for ponta in ("start", "end")],
+        })
+    return saida
+
+
+def confere_arestas_a50(arestas: list[dict], medidas: dict) -> None:
+    """A caixa das pontas das arestas de cada parte é a da peça: contar as linhas não diz se estão no lugar."""
+    dona = {"janela": "parede"}  # as linhas do vão saem com o id da parede
+    for nome, m in medidas.items():
+        peca = medidas[dona.get(nome, nome)]["id"]
+        letra = "V" if m["vao"] else "S"
+        pontos = [p for a in arestas if a["peca"] == peca and a["parte"].startswith(letra) for p in a["pontas"]]
+        if not pontos or any(len(p) != 3 for p in pontos):
+            raise Falha(f"a peça «{nome}» não tem as duas pontas das arestas")
+        for eixo, (lo, hi) in enumerate(m["caixa"]):
+            valores = [p[eixo] for p in pontos]
+            if abs(min(valores) - lo) > TOL_A50_M or abs(max(valores) - hi) > TOL_A50_M:
+                raise Falha(f"arestas de «{nome}» fora do lugar no eixo {eixo}: {min(valores)} a {max(valores)} "
+                            f"(esperado {lo} a {hi})")
+
+
+def aresta_de(arestas: list[dict], peca: str, parte: str = "S0") -> dict:
+    for a in arestas:
+        if a["peca"] == peca and a["parte"] == parte:
+            return a
+    raise Falha(f"nenhuma aresta da peça {peca} ({parte}) no 3D do concreto")
+
+
+def roda_comando_sem_janela(base: Base, cmd: str) -> str:
+    """Comando que só roda (``run``): devolve a linha da mensagem dele no history."""
+    antes = historico(base)
+    base.pede(f"run {cmd}", {"op": "run", "cmd": cmd})
+    return espera_texto(base, antes, f"{cmd}: ", PRAZO_PADRAO)
+
+
+def espera_titulo_contendo(base: Base, trecho: str, prazo: float) -> bool:
+    fim = time.monotonic() + prazo
+    while True:
+        titulo = titulo_da_janela(base)
+        if titulo is not None and trecho in titulo:
+            return True
+        if time.monotonic() >= fim:
+            return False
+        time.sleep(0.25)
+
+
+def arma_clique(base: Base, handle: str, ponto: list[float], trecho_titulo: str,
+                campos: tuple[str, ...] = (), inspeciona: Callable[[], None] | None = None) -> tuple[str, list[str]]:
+    """``TRS_ARMAR`` pelo clique (aresta ou barra), espera a janela cujo título tem ``trecho_titulo``, manda os
+    ``campos`` e o submit. Devolve a mensagem final e as linhas novas do history."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique ({trecho_titulo})", kind="entity", handle=handle, point=ponto)
+    if not espera_titulo_contendo(base, trecho_titulo, PRAZO_JANELA):
+        raise Falha(f"a janela com «{trecho_titulo}» não abriu em {PRAZO_JANELA:g} s; título: "
+                    f"{titulo_da_janela(base)!r}")
+    for campo in campos:
+        acao(base, campo)
+    if inspeciona is not None:
+        inspeciona()
+    acao(base, "submit")
+    final = espera_texto(base, antes, TRECHOS_ARMAR, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return final, novas(antes, historico(base))
+
+
+def pontos_das_barras(barras: list[dict]) -> list[list[float]]:
+    return [p for b in barras for p in vertices_de(b)]
+
+
+def dentro_de_todas(pontos: list[list[float]], caixa: list[tuple[float, float]], folga: float) -> list[list[float]]:
+    return [p for p in pontos if not dentro_da_caixa(p, caixa, folga)]
+
+
+def amostras_das_barras(barras: list[dict], passo: float = PASSO_A50_M) -> list[list[float]]:
+    """Pontos de cada barra a cada ``passo`` metros ao longo dos segmentos (a barra não é só o vértice)."""
+    saida: list[list[float]] = []
+    for barra in barras:
+        vs = vertices_de(barra)
+        for a, b in zip(vs, vs[1:]):
+            n = max(1, math.ceil(math.dist(a, b) / passo))
+            for j in range(n + 1):
+                t = j / n
+                saida.append([a[k] + (b[k] - a[k]) * t for k in range(3)])
+    return saida
+
+
+def caixa_em_vao(ponto: list[float], caixa: list[tuple[float, float]]) -> bool:
+    """Ponto estritamente dentro da caixa (sem folga): o vão não pode ter barra."""
+    return all(lo < c < hi for c, (lo, hi) in zip(ponto, caixa))
+
+
+def encolhida(caixa: list[tuple[float, float]], cobrimento: float) -> list[tuple[float, float]]:
+    return [(lo + cobrimento, hi - cobrimento) for lo, hi in caixa]
+
+
+def arma_pilar_a50(base: Base, arestas: list[dict], medidas: dict, cobrimento: float = COBRIMENTO_A50_M) -> int:
+    """Arma o pilar pela aresta e confere que cada barra fica na caixa encolhida do cobrimento; devolve as barras."""
+    a = aresta_de(arestas, medidas["pilar"]["id"])
+    final, _ = arma_clique(base, a["handle"], a["ponto"], "«Pilar P1»")
+    exige_texto(final, "pilar «Pilar P1» armado:", "A51 pilar")
+    barras = conjunto_no_desenho(base)
+    if not barras:
+        raise Falha("o pilar não desenhou barra")
+    fora = dentro_de_todas(pontos_das_barras(barras), encolhida(medidas["pilar"]["caixa"], cobrimento), TOL_A50_M)
+    if fora:
+        raise Falha(f"{len(fora)} vértice(s) do pilar fora da caixa encolhida, p. ex. {fora[0]}")
+    return len(barras)
+
+
+def a50(base: Base, tmp: Path, ctx: dict) -> str:
+    """A50 (Parte 6D2b, ``TRS_CONCRETO3D``): IFC de quatro peças e um vão, em UTM. Importar, ``TRS_CONCRETO3D``:
+    S = 54 e V = 12 linhas (conta das medidas, não da mensagem); rodar de novo não duplica; um undo volta ao primeiro."""
+    novo(base)
+    ifc = tmp / "a50-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    s_esp, v_esp = esperado_a50()
+    msg1 = roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    s, v = (sum(1 for a in arestas if a["camada"] == c) for c in (CAMADA_S_A50, CAMADA_V_A50))
+    if (s, v) != (s_esp, v_esp):
+        raise Falha(f"linhas por camada: S = {s}, V = {v} (esperado {s_esp} e {v_esp}, pela conta das medidas); {msg1}")
+    confere_arestas_a50(arestas, medidas)
+    pecas = {a["peca"] for a in arestas}
+    # o vão (IFCOPENINGELEMENT) não é peça: as linhas V dele saem com a peça da parede
+    esperadas = {m["id"] for m in medidas.values() if not m["vao"]}
+    if pecas != esperadas:
+        raise Falha(f"peças no 3D {sorted(pecas)} (esperadas {sorted(esperadas)})")
+    v_da_parede = {a["peca"] for a in arestas if a["camada"] == CAMADA_V_A50}
+    if v_da_parede != {medidas["parede"]["id"]}:
+        raise Falha(f"as linhas V vieram de {sorted(v_da_parede)} (esperada só a parede {medidas['parede']['id']})")
+    msg2 = roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas2 = arestas_concreto(base)
+    if len(arestas2) != s_esp + v_esp:
+        raise Falha(f"o segundo TRS_CONCRETO3D deixou {len(arestas2)} linhas (esperadas {s_esp + v_esp}); {msg2}")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    depois_undo = arestas_concreto(base)
+    if contagem_camadas(depois_undo) != (s_esp, v_esp):
+        raise Falha(f"um undo deu {contagem_camadas(depois_undo)} (esperado {(s_esp, v_esp)})")
+    return (f"IFC de 4 peças e 1 vão em UTM: TRS_CONCRETO3D desenhou S = {s} e V = {v} (conta das medidas); rodar de "
+            f"novo: {len(arestas2)} linhas, sem duplicar ({msg2[:60]}…); undo volta a {s} e {v}")
+
+
+def contagem_camadas(arestas: list[dict]) -> tuple[int, int]:
+    return (sum(1 for a in arestas if a["camada"] == CAMADA_S_A50),
+            sum(1 for a in arestas if a["camada"] == CAMADA_V_A50))
+
+
+def espera_barras(base: Base, quantas: int, rotulo: str) -> None:
+    fim = time.monotonic() + PRAZO_JANELA
+    while len(conjunto_no_desenho(base)) != quantas:
+        if time.monotonic() >= fim:
+            raise Falha(f"{rotulo}: {len(conjunto_no_desenho(base))} barras (esperadas {quantas})")
+        time.sleep(0.25)
+
+
+def troca_receita_a51(base: Base, aresta: dict, titulo: str, receita: str, titulo_novo: str) -> tuple[str, list[str]]:
+    """Clica, confere o título, troca «Receita» e confirma: tem de abrir ``titulo_novo`` com a receita escolhida, sem
+    gravar nada; confirma a segunda janela. Devolve a mensagem final e o history de antes."""
+    n = len(conjunto_no_desenho(base))
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique ({titulo})", kind="entity", handle=aresta["handle"], point=aresta["ponto"])
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu; título: {titulo_da_janela(base)!r}")
+    acao(base, f"receita={receita}")
+    acao(base, "submit")
+    if not espera_titulo(base, titulo_novo, PRAZO_JANELA):
+        raise Falha(f"trocar a receita para «{receita}» não abriu «{titulo_novo}»; título: {titulo_da_janela(base)!r}")
+    confere_campo_na_janela(base, "receita", receita, "A51 receita da janela nova")
+    if len(conjunto_no_desenho(base)) != n or any(t in m for m in novas(antes, historico(base)) for t in TRECHOS_ARMAR):
+        raise Falha("trocar a receita gravou antes de confirmar a janela nova")
+    acao(base, "submit")
+    final = espera_texto(base, antes, TRECHOS_ARMAR, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return final, antes
+
+
+def a51(base: Base, tmp: Path, ctx: dict) -> str:
+    """A51 (Parte 6D2b, ``TRS_ARMAR`` numa aresta): pilar pelo clique (título, barras dentro da caixa encolhida); na
+    viga, trocar «Receita» para parede e confirmar abre a janela da parede sem gravar, e só ela grava; rearmar voltando
+    a viga troca a armação inteira; cada undo volta uma gravação."""
+    novo(base)
+    ifc = tmp / "a51-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    n_pilar = arma_pilar_a50(base, arestas, medidas)
+    viga = aresta_de(arestas, medidas["viga"]["id"])
+    caixa_viga = encolhida(medidas["viga"]["caixa"], COBRIMENTO_A50_M)
+
+    def barras_da_viga(rotulo: str) -> list[dict]:
+        barras = [b for b in conjunto_no_desenho(base) if vertices_de(b)[0][1] > ORIGEM_A50[1] + 1.0]
+        fora = dentro_de_todas(pontos_das_barras(barras), caixa_viga, TOL_A50_M)
+        if not barras or fora:
+            raise Falha(f"{rotulo}: {len(barras)} barras, {len(fora)} vértice(s) fora da caixa encolhida da viga")
+        return barras
+
+    final, _ = troca_receita_a51(base, viga, "TRSul: armar viga «Viga V1»", "Parede", "TRSul: armar parede «Viga V1»")
+    exige_texto(final, "parede «Viga V1» armada:", "A51 viga como parede")
+    n_parede = len(barras_da_viga("viga como parede"))
+    final, antes = troca_receita_a51(base, viga, "TRSul: rearmar parede «Viga V1»", "Viga",
+                                      "TRSul: armar viga «Viga V1»")
+    exige_texto(final, "viga «Viga V1» armada:", "A51 de volta a viga")
+    espera_texto(base, antes, (f"saiu a armação antiga de parede «Viga V1»: {n_parede} barra(s)",), PRAZO_PADRAO)
+    n_viga = len(barras_da_viga("viga"))
+    espera_barras(base, n_pilar + n_viga, "a armação de parede ficou")
+    for esperadas, rotulo in ((n_pilar + n_parede, "1º undo"), (n_pilar, "2º undo")):
+        base.pede("undo", {"op": "undo"})
+        espera_barras(base, esperadas, rotulo)
+    return (f"pilar «Pilar P1» com {n_pilar} barras dentro da caixa de 3 cm; viga: receita trocada para parede abriu a "
+            f"janela dela sem gravar, e gravou {n_parede} barras; de volta a viga, {n_viga} barras e a parede saiu; dois "
+            f"undos voltam uma gravação cada")
+
+
+def a52(base: Base, tmp: Path, ctx: dict) -> str:
+    """A52 (Parte 6D2b): parede com janela. A armação é placa: nenhuma barra cruza o vão (segmentos amostrados), há
+    barras dos dois lados e, só com a face −Y desligada, todas ficam do lado +Y (o lado da face ligada). TRS_ARMARAPAGAR
+    pela aresta da parede tira só ela e deixa as arestas e a armação do pilar."""
+    novo(base)
+    ifc = tmp / "a52-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    n_pilar = arma_pilar_a50(base, arestas, medidas)
+    total_arestas = len(arestas)
+    parede = medidas["parede"]
+    o_y = ORIGEM_A50[1]
+    a_par = aresta_de(arestas, parede["id"])
+    final, _ = arma_clique(base, a_par["handle"], a_par["ponto"], "«Parede W1»")
+    exige_texto(final, "armad", "A52 parede")
+    antes_parede = conjunto_no_desenho(base)
+    barras_par = [b for b in antes_parede if all(dentro_da_caixa(p, parede["caixa"], 0.0) for p in vertices_de(b))]
+    if not barras_par:
+        raise Falha("a parede não desenhou barra dentro da caixa dela")
+    janela = medidas["janela"]["caixa"]
+    cruzam = [p for p in amostras_das_barras(barras_par) if caixa_em_vao(p, janela)]
+    if cruzam:
+        raise Falha(f"{len(cruzam)} ponto(s) da barra dentro do vão, p. ex. {cruzam[0]}")
+    meio = o_y + 6.1
+    lados = {"−Y": sum(1 for p in pontos_das_barras(barras_par) if p[1] < meio),
+             "+Y": sum(1 for p in pontos_das_barras(barras_par) if p[1] > meio)}
+    if not (lados["−Y"] and lados["+Y"]):
+        raise Falha(f"barras só de um lado da parede: {lados}")
+    # Só a face +Y: a face −Y (campo «inf», «Lado −Y») desligada. Com as faces trocadas, as barras iriam para −Y.
+    a_par_de_novo = aresta_de(arestas, parede["id"])
+    final2, _ = arma_clique(base, a_par_de_novo["handle"], a_par_de_novo["ponto"], "«Parede W1»",
+                            campos=("inf=Não",))
+    exige_texto(final2, "rearmad", "A52 só +Y")
+    so_mais = [b for b in conjunto_no_desenho(base) if all(dentro_da_caixa(p, parede["caixa"], 0.0)
+                                                              for p in vertices_de(b))]
+    if not so_mais:
+        raise Falha("a parede sem a face −Y não desenhou barra")
+    do_lado_negativo = [p for p in pontos_das_barras(so_mais) if p[1] < meio]
+    if do_lado_negativo:
+        raise Falha(f"com a face −Y desligada, {len(do_lado_negativo)} vértice(s) ficaram do lado −Y")
+    # TRS_ARMARAPAGAR pela aresta da parede: tira a armação dela, deixa o pilar e as arestas.
+    seleciona(base, [a_par_de_novo["handle"]])
+    antes_msg = historico(base)
+    abre_comando(base, COMANDO_ARMAR_APAGAR)
+    msg = espera_texto(base, antes_msg, ("armação(ões) apagada(s)", "nada mudou", "não tem"), PRAZO_PADRAO)
+    limpa_selecao(base)
+    fecha_janela_se_aberta(base)
+    exige_texto(msg, "1 armação(ões) apagada(s)", "A52 apagar")
+    if len(conjunto_no_desenho(base)) != n_pilar:
+        raise Falha(f"o apagar pela parede deixou {len(conjunto_no_desenho(base))} barras (esperadas {n_pilar}: as do pilar)")
+    if len(arestas_concreto(base)) != total_arestas:
+        raise Falha("o apagar mexeu nas arestas do concreto")
+    return (f"placa da parede com a janela: {len(barras_par)} barras, nenhuma cruza o vão (amostragem de 5 cm); "
+            f"barras dos dois lados {lados}; com a face −Y desligada, todas do lado +Y; TRS_ARMARAPAGAR pela aresta "
+            f"tira só a parede ({n_pilar} barras do pilar ficam e as {total_arestas} arestas também)")
+
+
+def a53(base: Base, tmp: Path, ctx: dict) -> str:
+    """A53 (Parte 6D2b): salvar e reabrir; rearmar pela barra (o estribo guardado aparece, e a troca vale); importar o
+    MESMO IFC renumerado: a aresta antiga dá o erro de desenho desatualizado; TRS_CONCRETO3D de novo; a aresta nova
+    avisa o outro número, confirmar não dobra as barras e grava o número novo; o pilar que mudou E foi renumerado rearma
+    sem dobrar; exportar: o grupo tem o nome do Revit."""
+    novo(base)
+    ifc = tmp / "a53-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    a_pilar_antiga = aresta_de(arestas, medidas["pilar"]["id"])
+    arma_clique(base, a_pilar_antiga["handle"], a_pilar_antiga["ponto"], "«Pilar P1»", campos=("estribo_esp=12",))
+    n_antes = len(conjunto_no_desenho(base))
+    dwg = tmp / "a53-pecas.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    time.sleep(1.0)
+    if len(conjunto_no_desenho(base)) != n_antes:
+        raise Falha("reaberto sem as barras do pilar")
+    barra = conjunto_no_desenho(base)[0]
+    ponto = vertices_de(barra)[0]
+    final, _ = arma_clique(
+        base, barra["handle"], ponto, "«Pilar P1»", campos=("cobrimento=5",),
+        inspeciona=lambda: confere_campo_na_janela(base, "estribo_esp", "12", "A53 estribo guardado"))
+    exige_texto(final, "rearmad", "A53 rearmar pela barra")
+    barras_troca = conjunto_no_desenho(base)
+    fora = dentro_de_todas(pontos_das_barras(barras_troca), encolhida(medidas["pilar"]["caixa"], 0.05), TOL_A50_M)
+    if fora:
+        raise Falha(f"com cobrimento 5 cm, {len(fora)} vértice(s) fora da caixa encolhida")
+    # Reimportar o mesmo IFC com outros números STEP (o Revit renumera). A aresta antiga já não confere.
+    texto2, medidas2 = ifc_a50(600)
+    ifc2 = tmp / "a53-renumerado.ifc"
+    ifc2.write_text(texto2, encoding="utf-8")
+    importa_ifc(base, ifc2)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    erro = entrada_recusada(base, "clique na aresta antiga", "não confere",
+                            kind="entity", handle=a_pilar_antiga["handle"], point=a_pilar_antiga["ponto"])
+    limpa_comando(base)
+    exige_texto(erro, "não confere", "A53 aresta antiga")
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    nova = aresta_de(arestas_concreto(base), medidas2["pilar"]["id"])
+    antes_clique = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, "clique na aresta nova", kind="entity", handle=nova["handle"], point=nova["ponto"])
+    if not espera_titulo_contendo(base, "«Pilar P1»", PRAZO_JANELA):
+        raise Falha(f"a janela do pilar renumerado não abriu; título: {titulo_da_janela(base)!r}")
+    aviso = [m for m in novas(antes_clique, historico(base)) if "outro número do IFC" in m]
+    if not aviso:
+        raise Falha("sem o aviso de outro número do IFC")
+    acao(base, "submit")
+    espera_texto(base, antes_clique, TRECHOS_ARMAR, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    n_depois = len(conjunto_no_desenho(base))
+    if n_depois != len(barras_troca):
+        raise Falha(f"o total de barras mudou de {len(barras_troca)} para {n_depois} ao trocar o número do IFC")
+    # A linha gravada leva o número novo: na janela seguinte, o aviso não volta.
+    linhas = []
+    arma_clique(base, nova["handle"], nova["ponto"], "«Pilar P1»",
+                inspeciona=lambda: linhas.extend(novas(antes_clique, historico(base))))
+    if sum("outro número do IFC" in m for m in linhas) != 1:
+        raise Falha("depois de confirmar, a janela ainda diz que a armação tem outro número do IFC")
+    # O caso comum no Revit: o pilar mudou (30 → 40 cm) e os números de todas as peças andaram. O aço não dobra.
+    texto3, medidas3 = ifc_a50(900, pilar_x=0.4)
+    ifc3 = tmp / "a53-pilar-maior.ifc"
+    ifc3.write_text(texto3, encoding="utf-8")
+    importa_ifc(base, ifc3)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    maior = aresta_de(arestas_concreto(base), medidas3["pilar"]["id"])
+    final, linhas = arma_clique(base, maior["handle"], maior["ponto"], "rearmar pilar «Pilar P1»")
+    exige_texto(final, "rearmad", "A53 pilar que mudou")
+    if not any("a peça mudou desde a armação" in m for m in linhas):
+        raise Falha("sem o aviso de que a peça mudou")
+    barras_maior = conjunto_no_desenho(base)
+    fora = dentro_de_todas(pontos_das_barras(barras_maior), encolhida(medidas3["pilar"]["caixa"], 0.05), TOL_A50_M)
+    largura = max(p[0] for p in pontos_das_barras(barras_maior)) - ORIGEM_A50[0]
+    if fora or largura < 0.33 or len(barras_maior) != n_depois:
+        raise Falha(f"pilar de 40 cm: {len(barras_maior)} barras (esperadas {n_depois}), {len(fora)} vértice(s) fora, "
+                    f"barras até {largura:.3f} m")
+    saida = tmp / "a53-saida.ifc"
+    texto_ifc, _, _ = exporta_ifc_msg(base, saida)
+    if not re.search(r"IFCELEMENTASSEMBLY\([^\n]*'Pilar P1'", texto_ifc):
+        raise Falha("a exportação não tem o grupo com o nome do Revit («Pilar P1»)")
+    return (f"salvo e reaberto: estribo 12 guardado aparece na janela; rearmar pela barra com cobrimento 5 cm: "
+            f"barras na caixa encolhida; IFC renumerado (#100 → #600): a aresta antiga deu «não confere»; após "
+            f"TRS_CONCRETO3D, aviso de outro número, confirmar mantém {n_depois} barras e o aviso não volta; pilar "
+            f"aumentado e renumerado: rearma sem dobrar; exportação com o grupo «Pilar P1»")
+
+
+def base_do_vao(arestas: list[dict], peca: str, parte: str) -> tuple[list[float], list[tuple[list[float], float]]]:
+    """Canto e três direções (unitária, comprimento) do vão em forma de caixa, tirados das arestas ``V`` do desenho."""
+    segmentos = [a["pontas"] for a in arestas if a["peca"] == peca and a["parte"] == parte]
+    canto = segmentos[0][0]
+    eixos = []
+    for a, b in segmentos:
+        for de, ate in ((a, b), (b, a)):
+            if math.dist(de, canto) < TOL_A50_M:
+                comprimento = math.dist(de, ate)
+                eixos.append(([(ate[k] - de[k]) / comprimento for k in range(3)], comprimento))
+    if len(segmentos) != 12 or len(eixos) != 3:
+        raise Falha(f"o vão não é uma caixa ({len(segmentos)} arestas, {len(eixos)} no canto)")
+    return canto, eixos
+
+
+def pontos_no_vao(barras: list[dict], vao: tuple[list[float], list[tuple[list[float], float]]]) -> int:
+    """Quantos pontos das barras (a cada 5 cm) caem dentro do vão."""
+    canto, eixos = vao
+    return sum(
+        all(TOL_A50_M < sum((p[k] - canto[k]) * d[k] for k in range(3)) < comprimento - TOL_A50_M
+            for d, comprimento in eixos)
+        for p in amostras_das_barras(barras))
+
+
+def a54(base: Base, tmp: Path, ctx: dict) -> str:
+    """A54 (só com TR_GABARITO_SFQ_IFC; dado do cliente, nada dele na saída): importar, TRS_CONCRETO3D em menos de 20 s
+    e 2 200 arestas; armar uma laje, uma placa com vão e uma parede (cada uma pela primeira que a janela classificar);
+    seleção de tudo e TRS_ARMARAPAGAR em menos de 20 s, sem barra depois. O tempo de cada passo sai na evidência."""
+    caminho = os.environ.get(VAR_SFQ)
+    if not caminho:
+        raise Pulado(f"sem {VAR_SFQ} (arquivo do cliente)")
+    sfq_path = Path(caminho)
+    if not sfq_path.is_file():
+        raise Pulado("o arquivo de TR_GABARITO_SFQ_IFC não existe nesta máquina")
+    novo(base)
+    _, t_imp = importa_ifc(base, sfq_path)
+    if t_imp >= LIMITE_CONCRETO_A54_S:
+        raise Falha(f"importar levou {t_imp:.1f} s (limite {LIMITE_CONCRETO_A54_S:g} s)")
+    antes = historico(base)
+    inicio = time.monotonic()
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    t_c3d = time.monotonic() - inicio
+    arestas = arestas_concreto(base)
+    if len(arestas) != ARESTAS_SFQ_A54:
+        raise Falha(f"{len(arestas)} arestas no 3D (esperadas {ARESTAS_SFQ_A54})")
+    if t_c3d >= LIMITE_CONCRETO_A54_S:
+        raise Falha(f"TRS_CONCRETO3D levou {t_c3d:.1f} s (limite {LIMITE_CONCRETO_A54_S:g} s)")
+    pecas = sorted({a["peca"] for a in arestas if a["peca"]})
+    candidatas: dict[str, list[tuple[str, str]]] = {"laje": [], "placa_vao": [], "parede": []}
+    recusadas: list[str] = []
+    sem_barra: list[str] = []
+    com_vao = {a["peca"] for a in arestas if a["parte"].startswith("V")}  # arestas V = a peça tem vão no 3D
+    for peca in pecas:
+        a = aresta_de(arestas, peca)
+        abre_comando(base, COMANDO_ARMAR)
+        time.sleep(0.3)
+        try:
+            entrada_comando(base, f"clique em {peca}", kind="entity", handle=a["handle"], point=a["ponto"])
+        except Falha as erro:
+            if "não é prisma reto" not in str(erro):
+                raise
+            recusadas.append(peca)  # recusa do próprio produto: a peça não é prisma reto
+            limpa_comando(base)
+            continue
+        if not espera_titulo_contendo(base, "armar ", PRAZO_JANELA):
+            limpa_comando(base)
+            continue
+        titulo = titulo_da_janela(base) or ""
+        limpa_comando(base)
+        if peca in com_vao:  # parede ou placa com vão (o produto a chama de parede ou placa, pela forma)
+            candidatas["placa_vao"].append((peca, titulo))
+        elif "laje" in titulo:
+            candidatas["laje"].append((peca, titulo))
+        elif "parede" in titulo:
+            candidatas["parede"].append((peca, titulo))
+    faltam = sorted(k for k, v in candidatas.items() if not v)
+    if faltam:
+        raise Pulado(f"o IFC do cliente não tem {faltam} entre as peças ({len(recusadas)} recusada(s) por não serem prisma)")
+    tempos = []
+    vaos_conferidos = 0
+    for chave in ("laje", "placa_vao", "parede"):
+        for peca, titulo_esp in candidatas[chave]:
+            a = aresta_de(arestas, peca)
+            ja = {str(b.get("handle")) for b in conjunto_no_desenho(base)}
+            inicio = time.monotonic()
+            try:
+                final, _ = arma_clique(base, a["handle"], a["ponto"], "«" + titulo_esp.split("«")[-1])
+            except Falha as erro:
+                motivo = str(erro)
+                if "peça pequena demais" not in motivo:
+                    raise  # inclusive a peça aceita na varredura e recusada agora: seria defeito do produto
+                sem_barra.append(peca)  # bloco em que nenhuma barra cabe: próxima candidata
+                fecha_janela_se_aberta(base)
+                limpa_comando(base)
+                continue
+            tempos.append((chave, time.monotonic() - inicio))
+            exige_texto(final, "armad", f"A54 {chave}")
+            if chave == "placa_vao":
+                novas_barras = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in ja]
+                partes = sorted({x["parte"] for x in arestas if x["peca"] == peca and x["parte"].startswith("V")})
+                for parte in partes:
+                    dentro = pontos_no_vao(novas_barras, base_do_vao(arestas, peca, parte))
+                    if dentro:
+                        raise Falha(f"{dentro} ponto(s) de barra dentro do vão da peça")
+                vaos_conferidos = len(partes)
+            break
+        else:
+            raise Falha(f"nenhuma peça da classe {chave} foi aceita pelo TRS_ARMAR ({len(candidatas[chave])} tentativa(s))")
+    barras_antes = len(conjunto_no_desenho(base))
+    seleciona(base, todos_os_handles(base))
+    inicio = time.monotonic()
+    antes_ap = historico(base)
+    abre_comando(base, COMANDO_ARMAR_APAGAR)
+    msg = espera_texto(base, antes_ap, ("armação(ões) apagada(s)", "nada mudou"), PRAZO_COMANDO)
+    t_ap = time.monotonic() - inicio
+    limpa_selecao(base)
+    fecha_janela_se_aberta(base)
+    if t_ap >= LIMITE_CONCRETO_A54_S:
+        raise Falha(f"apagar com a seleção de tudo levou {t_ap:.1f} s (limite {LIMITE_CONCRETO_A54_S:g} s)")
+    if conjunto_no_desenho(base):
+        raise Falha(f"ainda há {len(conjunto_no_desenho(base))} barras depois de apagar tudo")
+    if len(arestas_concreto(base)) != ARESTAS_SFQ_A54:
+        raise Falha("o apagar mexeu nas arestas do concreto")
+    passos = ", ".join(f"{k} {t:.1f} s" for k, t in tempos)
+    return (f"IFC do cliente: importar {t_imp:.1f} s; TRS_CONCRETO3D {t_c3d:.1f} s e {ARESTAS_SFQ_A54} arestas; armar "
+            f"({passos}); {len(recusadas)} recusa(s) por não ser prisma reto e {len(sem_barra)} bloco(s) "
+            f"pequeno(s) demais antes de achar as aceitas; {vaos_conferidos} vão(s) sem barra dentro; {barras_antes} barras antes; "
+            f"seleção de tudo + TRS_ARMARAPAGAR {t_ap:.1f} s ({msg[:60]}…), 0 barras depois")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -4210,6 +4871,18 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A43", "duas sapatas com arranque «Sim» (S1 sobre P1 armado, S2 sobre P2 sem armação): arranques de S1 nas posições "
             "de P1 (um Ø para dentro) e topo 1,30, S2 com as digitadas, aviso B cita só S2; clique em S1 mostra p_n 3; seleção de todos os "
             "handles medida", a43),
+    ("A50", "TRS_ARMADURAIFC de um IFC gerado (pilar, viga, parede com janela, laje em L; UTM) e TRS_CONCRETO3D: "
+            "S = 54 e V = 12 linhas pela conta das medidas; rodar de novo não duplica; um undo volta", a50),
+    ("A51", "TRS_ARMAR na aresta do pilar: título e barras dentro da caixa encolhida de 3 cm; na viga, trocar «Receita» "
+            "para parede abre a janela da parede sem gravar; rearmar de volta a viga tira a armação de parede; dois undos", a51),
+    ("A52", "parede com janela (placa): nenhuma barra cruza o vão (amostragem de 5 cm), barras dos dois lados; com a "
+            "face −Y desligada, todas do lado +Y; TRS_ARMARAPAGAR pela aresta tira só a parede", a52),
+    ("A53", "salvar e reabrir, rearmar pela barra (estribo guardado aparece; cobrimento trocado); IFC renumerado: aresta "
+            "antiga dá «não confere»; TRS_CONCRETO3D de novo, aviso de outro número, o total de barras não dobra e "
+            "o número novo fica gravado; pilar aumentado e renumerado rearma sem dobrar; exportação com o grupo «Pilar P1»", a53),
+    ("A54", "só com TR_GABARITO_SFQ_IFC (IFC do cliente, nada dele na saída): importar e TRS_CONCRETO3D em menos de 20 s "
+            "com 2 200 arestas; armar uma laje, uma placa com vão (nenhuma barra no vão) e uma parede; seleção de tudo e TRS_ARMARAPAGAR em "
+            "menos de 20 s, 0 barras depois", a54),
 ]
 
 
@@ -4265,9 +4938,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--tempo", type=float, default=PRAZO_PADRAO,
                         help="prazo por resposta da base, em segundos (padrão 60)")
     parser.add_argument("--guardar-ifc", type=Path, default=None,
-                        help="pasta onde copiar os .ifc dos casos A20 a A27 e da A30 (para o validador à mão)")
+                        help="pasta onde copiar os .ifc dos casos A20 a A27, da A30 e da A53 (para o validador à mão)")
     parser.add_argument("--validar-ifc", action="store_true",
-                        help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27 e da A30 (importa o IfcOpenShell)")
+                        help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27, da A30 e da A53 (importa o IfcOpenShell)")
     parser.add_argument("--casos", default=None,
                         help="códigos dos casos a rodar, separados por vírgula (ex.: A28,A40); padrão: todos")
     args = parser.parse_args(argv[1:])

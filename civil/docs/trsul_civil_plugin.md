@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 50 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 16, com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 51 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 17 (com «Concreto 3D», `TRS_CONCRETO3D`, depois de «Barras 3D»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -437,14 +437,16 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
 ## Armar peça (`TRS_ARMAR`, `TRS_ARMARAPAGAR`, Partes 6C1, 6C2 e 6C3)
-- `TRS_ARMAR`: clique numa peça BIM do TRSul (pilar, viga retangular, laje, sapata ou muro). Clique numa barra de uma armação
-  vale como clique na peça dela (a armação se acha pelo id do conjunto). Com peças já selecionadas não há clique: `TRS_ARMAR`
+- `TRS_ARMAR`: clique numa peça BIM do TRSul (pilar, viga retangular, laje, sapata ou muro), ou numa aresta do concreto
+  do Revit desenhada por `TRS_CONCRETO3D` (seção «Peça do Revit»). Clique numa barra de uma armação vale como clique na
+  peça dela (a armação se acha pelo id do conjunto; a de peça do Revit se acha pela origem e pela geometria). Com peças já selecionadas não há clique: `TRS_ARMAR`
   vai direto para a janela delas (uma ou várias; ver «Várias peças»). Abre a janela «TRSul: armar pilar P1» (ou «rearmar»,
   se a peça já tem armação de peça do próprio tipo), com os padrões: (a) os campos da armação que a própria peça já tem, se
   ela é do tipo atual da peça; (b) senão, os da última armação do mesmo tipo; (c) senão, a tabela padrão desta parte. Enter executa: a armação sai da biblioteca
   `aco_lista::peca::armar_prisma`, troca os conjuntos da peça no registro (`trocar_grupo`), grava a linha da peça e
   lança as barras no desenho, tudo num grupo de desfazer «TRSul: armar peça». Botão «Armar peça» no grupo Armaduras.
-  Comandos internos: `TRS_ARMAR_JANELA` e `TRS_ARMAR_EXECUTAR` (não são de digitação).
+  Comandos internos: `TRS_ARMAR_JANELA` e `TRS_ARMAR_EXECUTAR` (não são de digitação); da peça do Revit,
+  `TRS_ARMAR_REVIT_RECEITA` e `TRS_ARMAR_REVIT_EXECUTAR`.
 - `TRS_ARMARAPAGAR`: apaga a armação de peça escolhida (barras, conjuntos e a linha da peça). Com seleção, apaga direto
   (a armação de cada peça selecionada e a armação inteira de cada barra selecionada); sem seleção, pede as peças e as
   barras. O sólido da peça nunca é apagado. Botão
@@ -505,14 +507,15 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - Conjunto de armação de peça não se edita com `TRS_CONJUNTOEDITAR` (a mensagem manda usar `TRS_ARMAR` na peça);
     `TRS_CONJUNTOAPAGAR` segue por conjunto; apagar um conjunto de armação deixa a linha da peça sem esse conjunto, e a
     linha sem conjunto nenhum vale como peça não armada.
-  - No IFC, todo conjunto da armação leva o nome da peça (o id BIM, ou o texto da peça do IFC do Revit), o que é o que
-    o campo «Peça de concreto no IFC» faria.
+  - No IFC, todo conjunto da armação leva o nome da peça (o id BIM; na peça do Revit, o nome do Revit guardado em
+    `_nome`, ou o texto da origem se não há), o que é o que o campo «Peça de concreto no IFC» faria.
 - Roteiro no CAD (`scripts/plugin_armaduras.py`, casos A28 a A32, Parte 6E2): pilar P1 armado e rearmado, com a caixa de
   3 cm, o topo, o undo e `TRS_ARMARAPAGAR` (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1,
   laje L1 e muro M1 com a caixa do cobrimento, `TRS_LISTAFERROS` e o IFC pelo nome (A30); sapata S1 com arranque do
   pilar P1, com a janela, o aviso e as duas peças independentes (A31); recusas: clique numa linha, pilar circular,
   `TRS_CONJUNTOEDITAR` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32). Rodar à mão:
   `python3 -I scripts/plugin_armaduras.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so>`.
+- Roteiro no CAD, casos A50 a A54 (Parte 6D2b r2): IFC gerado em UTM com pilar, viga, parede com janela e laje em L, com a conta de linhas do 3D (S = 54, V = 12), undo e rerun (A50); pilar e viga pela aresta; na viga, «Receita» trocada para parede abre a janela da parede sem gravar, e rearmar de volta a viga tira a armação de parede (A51); parede com janela sem barra no vão (A52); salvar, reabrir, rearmar pela barra, IFC renumerado (o número novo fica na linha), pilar aumentado e renumerado sem dobrar o aço, e exportação (A53); IFC do cliente só com `TR_GABARITO_SFQ_IFC`, com tempos e nenhuma barra dentro do vão da placa (A54). Rodar com `SCRIPTCOMMANDS=1 python3 -I scripts/plugin_armaduras.py --bin <OpenCADStudio> --lib <libtrsul_civil_plugin.so> --casos A50,A51,A52,A53,A54`.
 
 ### Laje, sapata e muro (`TRS_ARMAR`, Parte 6C2)
 As três peças usam a biblioteca `aco_lista::peca_malha` (`armar_laje`, `armar_sapata`, `armar_muro`), sem mudança nela.
@@ -618,8 +621,9 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   em silêncio. Sem sólido, cada barra de armação vale como a peça dela. Ids repetidos contam uma vez; outros objetos
   são ignorados.
 - Seleção sem peça de concreto do TRSul: com `TRS_ARMAR` pré-selecionado, avisa e segue para o clique; no Enter da
-  seleção, dá erro. Só peças do IFC dão erro (`TRS_ARMAR: esta armação é de uma peça do IFC; ainda não dá para rearmá-la
-  aqui`).
+  seleção, dá erro. Peça do Revit na seleção (arestas do 3D ou barras `I:`): um sólido só abre a janela dele; mais de um
+  dá `TRS_ARMAR: peça do Revit é armada uma por vez; selecione ou clique uma só`. Junto de peças BIM (barras ou
+  armações BIM, sem sólido BIM na seleção), as do Revit ficam de fora com o motivo «é peça do Revit; arme uma por vez».
 - Tipos misturados: nada muda e não abre janela. Ex.: `TRS_ARMAR: a seleção mistura tipos (3 pilares, 2 sapatas);
   selecione peças de um tipo só`.
 - Quem não serve vai para a lista de «não armadas», com o motivo, sem parar as outras: não está no projeto BIM; id
@@ -657,6 +661,15 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   `TRS_ARMAR_VARIAS_EXECUTAR`: não entram na lista de digitação nem na faixa. Desfaça (undo) uma vez para voltar tudo
   de uma armação em várias peças.
 
+- Contas da peça do IFC (`armar_ifc.rs`, Parte 6D2a, funções puras, sem `HostApi`; ligadas ao comando em `armar_revit.rs`,
+  Parte 6D2b): dado um sólido do concreto
+  guardado (`ARMADURA_CONCRETO`), reconhece o prisma (`aco_lista::forma`), escolhe as receitas (caixa sem vão: pilar,
+  viga, parede e laje; com vão, ou prisma que não é caixa: só a laje) e monta o mesmo pedido de armação que o `TRS_ARMAR`
+  usaria para a peça do IFC. Lado da placa pela normal (`|n_z| ≥ cos 45°` é deitada; senão o eixo dominante); face e
+  ângulo saem com o sinal da normal. Também guarda a assinatura da peça (caixa envolvente, área e centro da superfície,
+  área e centro da placa com os vãos) para dizer se duas peças são a mesma. A ligação ao comando está na seção «Peça do
+  Revit».
+
 ## Concreto guardado no desenho (`ARMADURA_CONCRETO`, Parte C2a)
 - `armadura_concreto.rs` guarda no desenho as peças de concreto do IFC, no XRecord `ARMADURA_CONCRETO` do
   dicionário `TRSUL_CIVIL`. Esquema 1: 1ª entrada código 70 `Int16` = 1; depois linhas de texto, uma por entrada:
@@ -676,6 +689,74 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
 - Mensagens: `aviso: concreto: …` (no máximo 20, depois `e mais <n> avisos`) e `TRS_ARMADURAIFC: concreto: <p> peças, <s> sólidos, <a> aberturas guardados no desenho`.
 - Peças BIM (`TRS_PILAR` etc.) entram como concreto por `pecas_do_desenho` (malha triangulada, um sólido por peça), sem serem gravadas no XRecord.
 - Limitação: peça BIM exportada para IFC e reimportada aparece duas vezes (a peça BIM do desenho e a do IFC).
+
+## Concreto do Revit em 3D (`TRS_CONCRETO3D`, Parte 6D2a)
+- `TRS_CONCRETO3D` desenha, a partir do concreto guardado no desenho (`ARMADURA_CONCRETO`, seção acima), as arestas de
+  cada sólido e de cada abertura (vão) como linhas 3D. É para ver as peças antes de armar. Botão «Concreto 3D» no grupo
+  Armaduras da aba Usina, com o ícone de «Barras 3D» (`armadura_3d.svg`). Sem concreto no desenho, dá erro e nada é desenhado.
+- Camadas: arestas de sólido em `ARM_CONCRETO_3D`; arestas de abertura em `ARM_CONCRETO_3D_VAOS`.
+- Carimbo (XDATA da aplicação `TRSUL_CIVIL`) em cada linha: classe `CONCRETO_3D`, versão 1, id da peça e a parte, `S<k>`
+  (sólido de índice `k`, a partir de 0) ou `V<j>` (abertura de índice `j`).
+- Refazer apaga só as linhas com o carimbo e desenha de novo, tudo num grupo de desfazer «TRSul: concreto em 3D». As
+  linhas e barras que o usuário desenhou não são tocadas. Desenha em lotes de 5000 entidades.
+- Arestas: cada par de pontos seguidos de cada laço (fora e furos). Uma aresta igual à outra (nos dois sentidos) sai uma
+  vez só, comparada por uma grade de `tol::PLANO_FORMA` (1e-6 m) relativa ao primeiro ponto; arestas de até 1e-6 m não
+  entram. Caixa: 12 arestas; caixa com furo: 24.
+- Mensagem final: `TRS_CONCRETO3D: <p> peça(s), <s> sólido(s), <v> vão(s), <a> aresta(s) desenhada(s) (<x> apagada(s));
+  rode TRS_ARMAR e clique numa aresta para armar a peça`. O clique existe desde a 6D2b (seção «Peça do Revit»). A
+  conferência do clique (`solido_do_clique`): a aresta tem de
+  bater com uma do sólido (em qualquer sentido, dentro de `tol::COMPRIMENTO`), senão a aresta é de outra peça ou foi
+  mudada; clique numa aresta de vão vale o sólido 0 se a peça tem um só sólido, e dá erro se tem mais.
+- Se o desenho 3D não bate com o IFC guardado (IFC reimportado ou aresta mudada), a conferência recusa com a mensagem
+  «rode TRS_CONCRETO3D de novo».
+
+## Peça do Revit (`TRS_ARMAR` numa aresta do concreto, Parte 6D2b)
+- Passos: importar o IFC (`TRS_ARMADURAIFC`); rodar `TRS_CONCRETO3D`; `TRS_ARMAR` e clicar numa aresta da peça (ou numa
+  barra da armação dela). A janela «TRSul: armar <receita> «<nome>»» (ou «rearmar») traz, no alto, a peça e as medidas, e
+  a receita proposta pela forma. Cada sólido do IFC é uma peça armada: a armação leva a origem `I:<id>.<k>` (ex.:
+  `I:#803.0`); peça de vários sólidos tem uma armação por sólido.
+- Receitas: caixa sem vão tem pilar, viga, parede e laje; com vão, ou prisma que não é caixa, só a placa. A laje deitada
+  é «Laje»; a placa em pé é «Placa» (a direção 1 é horizontal, com ângulo 0; as malhas ficam nos dois lados, nomeados
+  pelo eixo que cada lado olha). Trocar o campo «Receita» e confirmar abre a janela da outra receita, sem gravar nada.
+- Nenhuma receita põe barra num vão. Vão que não atravessa o sólido, sólido que não é prisma reto e peça curta são
+  recusados com a mensagem da conta (com um só prefixo `TRS_ARMAR: `); nada muda. Sólido que não é prisma: arme com
+  `TRS_BARRA` ou `TRS_MALHA`.
+- Peça comprida que não é caixa (sem receita de caixa) sai com o aviso «peça que não é caixa, com N cm de comprimento: a
+  malha fica só nas duas pontas, e o comprimento fica sem barra; para armá-lo, use TRS_BARRA ou TRS_MALHA». Para o meio
+  dela, use `TRS_BARRA` ou `TRS_MALHA`.
+- Ângulo da direção 1: quando a janela de uma peça abre com os padrões da última armação de outra peça, o ângulo volta ao
+  padrão da tabela se a peça de destino é do Revit ou se a armação emprestada é de peça do Revit (a laje deitada mede de X,
+  a placa em pé mede da horizontal, e um ângulo não serve de uma para a outra). BIM → BIM passa como antes; rearmar a
+  própria peça mantém o ângulo guardado.
+- Chaves internas da linha: `_forma` (assinatura da geometria: caixa envolvente, área e centro da superfície, área e
+  centro da placa com os vãos) e `_nome` (o nome do Revit, sem controle, até 60 caracteres; o nome mais longo perde o meio, com «…», porque é no fim
+  que o Revit põe o número do elemento). A exportação IFC usa `_nome` como nome da peça; se outra peça do Revit armada tem o
+  mesmo nome, ou se uma peça BIM tem esse id, sai «Nome (#id.k)», para não juntar as duas. Não aparecem na janela e não passam de uma peça para outra.
+- Aresta coincidente (duas peças encostadas, com uma face em comum): o clique pega uma delas, e a janela diz qual (peça e
+  sólido). A aresta guarda o carimbo da peça dela, então o clique não confunde as duas.
+- Limite conhecido: um vão que o leitor do IFC não conseguiu ler (o aviso «abertura não lida» na importação) não aparece no
+  desenho nem segura a armação. Confira os avisos da importação antes de armar.
+- Trechos curtos: barra com menos de 30 cm (`MINIMO_TRECHO_CM`) não é lançada. Se sobra alguma, a mensagem final conta os
+  trechos que faltaram; se não sobra nenhuma, a recusa é «peça pequena demais para esta receita». Nas peças BIM a regra é a
+  mesma, mas sem o aviso (não mudou).
+- Reimportação: o Revit renumera as peças a cada exportação, e um número velho pode passar a ser de outra peça. Por isso a
+  armação se acha assim, nesta ordem: (1) pela geometria (`_forma`), com qualquer número: aviso «foi feita com outro número
+  do IFC», e a linha passa para a origem nova ao confirmar; se só os vãos mudaram, há aviso dos vãos; (2) se a forma guardada
+  não casa com sólido nenhum (órfã: a peça mudou), pelo nome do Revit; sem peça com esse nome, pelo número. Nos dois casos as
+  caixas têm de ter em comum ao menos 10 % do volume da menor (`SOBREPOSICAO_MINIMA`); entre várias, vale a mais parecida, e o
+  aviso diz «a peça mudou desde a armação». Armação de peça que continua no IFC nunca é tirada por outra.
+- Órfã que pode ser desta peça mas não se liga com segurança (peça que andou, ou outra no mesmo lugar) não é tirada: a janela
+  avisa «há no desenho uma armação sem peça no IFC». Limite: se todas as peças têm o mesmo nome, a peça que anda para longe E
+  muda de número não tem como ser ligada nem avisada.
+- Entre a janela e a gravação, a forma da peça e a armação achada são conferidas de novo (`Vista`); se mudaram (reimportação
+  por script, por exemplo), nada é gravado.
+- Clique em barra de armação antiga de peça que já tem outra: é recusa, com o caminho.
+- Barra cuja peça sumiu do concreto: `TRS_ARMAR` recusa com «a peça desta armação não está no concreto do desenho
+  (IFC reimportado?)»; apague a armação com `TRS_ARMARAPAGAR` (pela barra) e arme a peça de novo.
+- `TRS_ARMARAPAGAR` aceita aresta (do sólido, ou do vão de peça de um sólido só) e barra. Aresta de vão em peça de vários
+  sólidos é ignorada. Aresta desatualizada é ignorada, com a contagem na mensagem; se é a única, dá o erro de conferência.
+  O desenho 3D do concreto nunca é apagado por este comando.
+- Reimportou o IFC: rode `TRS_CONCRETO3D` de novo (o clique confere a aresta com o concreto guardado e recusa a antiga).
 
 ## Corte de armaduras (`TRS_ARMADURACORTE`, `TRS_ARMADURACORTEREFAZER`, Parte 2B-2)
 - `armadura_corte` (função pura: planos, cortes, chamadas, desenho e XRecord) e `armadura_corte_comando`

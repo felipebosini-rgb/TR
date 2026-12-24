@@ -15,10 +15,14 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armar_dwg::{self, DadosPeca, OrigemPeca, TipoArmacao};
-use crate::armar_peca::{self, CAMPOS_DO_PILAR_NO_ARRANQUE, Controle, Opcoes, PONTAS_TEXTO, Sobre};
+use crate::armar_peca::{
+    self, CAMPOS_DO_PILAR_NO_ARRANQUE, Campo, Controle, Opcoes, PONTAS_TEXTO, Sobre,
+};
+use crate::armar_revit;
 use crate::armar_varias::{self, Seguimento};
 use crate::barra::{self, campo_texto, cota_texto, escolha};
 use crate::bim;
+use crate::concreto_3d::NAO_CONFERE;
 use crate::conjunto_dwg;
 use crate::conjunto_janela::{self, CampoJanela};
 use crate::malha::{self, HINT_UNDO};
@@ -40,11 +44,11 @@ const ROTULO_DESFAZER: &str = "TRSul: armar peça";
 /// Rótulo do grupo de desfazer do apagar.
 const ROTULO_APAGAR: &str = "TRSul: apagar armação";
 /// Prompt do clique na peça.
-const PROMPT_PECA: &str = "TRS_ARMAR: clique na peça de concreto (pilar, viga, laje, sapata ou muro do TRSul) ou numa barra da armação dela, ou tecle Enter para selecionar várias do mesmo tipo";
+const PROMPT_PECA: &str = "TRS_ARMAR: clique na peça de concreto (pilar, viga, laje, sapata ou muro do TRSul, ou aresta do concreto do Revit desenhado por TRS_CONCRETO3D) ou numa barra da armação dela, ou tecle Enter para selecionar várias do mesmo tipo";
 /// Aviso de pedido vencido (o mesmo texto do `TRS_MALHA`, com este comando).
 pub(crate) const TEXTO_VENCIDO: &str = "o pedido de TRS_ARMAR venceu; rode TRS_ARMAR de novo";
 /// Texto de ajuda no rodapé da janela, próprio de cada tipo. O pilar não tem barra em U, e a espera dele é medida do topo.
-fn ajuda_de(tipo: TipoArmacao) -> &'static str {
+pub(crate) fn ajuda_de(tipo: TipoArmacao) -> &'static str {
     match tipo {
         TipoArmacao::Pilar => {
             "Pilar: barras nas duas faces perpendiculares à profundidade; as intermediárias vão nas outras duas, se pedidas. A espera é medida do topo. Peça com menos de 50 cm livres é recusada."
@@ -170,18 +174,22 @@ fn peca_do_clique(host: &dyn HostApi, handle: Handle) -> Result<String, String> 
             return match &peca.origem {
                 OrigemPeca::Bim(id) => Ok(id.clone()),
                 OrigemPeca::Ifc(_) => Err(format!(
-                    "{COMANDO}: esta armação é de uma peça do IFC; ainda não dá para rearmá-la aqui"
+                    "{COMANDO}: o objeto clicado não é uma peça BIM do TRSul"
                 )),
             };
         }
     }
-    Err(format!(
-        "{COMANDO}: o objeto clicado não é uma peça BIM do TRSul"
-    ))
+    let mut motivo = format!("{COMANDO}: o objeto clicado não é uma peça BIM do TRSul");
+    let tem_concreto =
+        crate::armadura_concreto::ler_concreto_dwg(host).is_ok_and(|pecas| !pecas.is_empty());
+    if tem_concreto {
+        motivo.push_str("; para peça do Revit, rode TRS_CONCRETO3D e clique numa aresta dela");
+    }
+    Err(motivo)
 }
 
 /// Recusa de uma peça cuja armação guardada não se lê (linha ilegível dela, com conjuntos ainda no registro): nada muda.
-fn recusa_ilegivel(id: &str) -> String {
+pub(crate) fn recusa_ilegivel(id: &str) -> String {
     format!(
         "{COMANDO}: a armação guardada da peça {id} não se lê; apague as barras dela com TRS_CONJUNTOAPAGAR e arme de novo"
     )
@@ -206,10 +214,14 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
     // outro tipo abre como peça nova. Ao gravar, a armação antiga dessa origem sai de qualquer modo (ver `gravar`).
     let (padroes, rearmar, avisos) =
         match armar_dwg::armacao_da_origem(&lido, &registro, &origem).filter(|a| a.tipo == tipo) {
-            Some(armada) => (armada.campos.clone(), true, Vec::new()),
+            Some(armada) => (
+                armar_revit::sem_chaves_do_revit(&armada.campos),
+                true,
+                Vec::new(),
+            ),
             None => {
                 let lembrada = armar_dwg::ultima_do_tipo(&lido, &registro, tipo)
-                    .map(|ultima| ultima.campos.clone());
+                    .map(|ultima| armar_revit::padroes_para_outra_peca(ultima, false));
                 if tipo == TipoArmacao::Sapata {
                     let (padroes, avisos) =
                         padroes_da_sapata(&lido, &registro, &projeto, &elemento, lembrada);
@@ -376,6 +388,10 @@ pub(crate) fn despachar_janela(host: &mut dyn HostApi) {
         }
         Some((_, handle)) => handle,
     };
+    // Peça do Revit (aresta do concreto 3D ou barra `I:`): a janela é de `armar_revit`.
+    if armar_revit::tratar_clique(host, handle) {
+        return;
+    }
     match preparar_janela(host, handle) {
         Ok(janela) => {
             for aviso in &janela.avisos {
@@ -467,23 +483,36 @@ pub(crate) fn janela_armacao(
     padroes: &[(String, CampoJanela)],
 ) -> DialogDef {
     let mut def = DialogDef::new(titulo);
-    for campo in armar_peca::campos_do(tipo) {
-        let controle = match campo.controle {
-            Controle::Escolha { opcoes, padrao } => escolha(
-                padroes,
-                campo.id,
-                &campo.rotulo,
-                opcoes_texto(opcoes),
-                padrao,
-            ),
-            Controle::Texto { padrao } => campo_texto(padroes, campo.id, &campo.rotulo, padrao),
-        };
-        def = def.with_row(DialogRow::single(controle));
+    for linha in linhas_dos_campos(&armar_peca::campos_do(tipo), padroes) {
+        def = def.with_row(linha);
     }
     def.with_row(DialogRow::single(DialogControl::InfoText {
         text: ajuda_de(tipo).into(),
         align_h: None,
     }))
+}
+
+/// Uma linha da janela por campo (Choice ou Text), com o valor de `padroes` quando existe.
+pub(crate) fn linhas_dos_campos(
+    campos: &[Campo],
+    padroes: &[(String, CampoJanela)],
+) -> Vec<DialogRow> {
+    campos
+        .iter()
+        .map(|campo| {
+            let controle = match campo.controle {
+                Controle::Escolha { opcoes, padrao } => escolha(
+                    padroes,
+                    campo.id,
+                    &campo.rotulo,
+                    opcoes_texto(opcoes),
+                    padrao,
+                ),
+                Controle::Texto { padrao } => campo_texto(padroes, campo.id, &campo.rotulo, padrao),
+            };
+            DialogRow::single(controle)
+        })
+        .collect()
 }
 
 /// Passo `TRS_ARMAR_EXECUTAR` (interno): calcula e grava a armação com a resposta guardada.
@@ -522,7 +551,7 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
     let conjuntos = armar_peca::conta_da_peca(&projeto, &elemento, tipo, &resposta.campos)?;
     let origem = OrigemPeca::Bim(resposta.id.clone());
     let gravado = gravar(host, &origem, tipo, &resposta.campos, &conjuntos)?;
-    let mut linhas = mensagens(&resposta.id, tipo, &gravado, conjuntos.len());
+    let mut linhas = mensagens(&resposta.id, tipo, tipo.texto(), &gravado, conjuntos.len());
     // Depois da mensagem final: a sapata cujo arranque não casa com o pilar de cima avisa. O pilar é lido agora, com o
     // desenho já gravado; se a leitura falha, sai sem o aviso de barras.
     let do_pilar = campos_do_pilar_de_cima(host, &projeto, &elemento);
@@ -538,7 +567,7 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
 
 /// Resultado da gravação: o registro depois da troca, `(id, N)` de cada conjunto novo, se havia armação do mesmo tipo
 /// antes, a armação de outro tipo que saiu (tipo e barras dela que saíram do desenho), e as barras de cópias que saíram junto.
-struct Gravado {
+pub(crate) struct Gravado {
     registro: RegistroConjuntos,
     ids: Vec<(u32, u32)>,
     rearmou: bool,
@@ -546,10 +575,31 @@ struct Gravado {
     copiadas: u32,
 }
 
-/// Grava uma armação: troca os conjuntos antigos da peça pelos novos no registro, apaga as barras antigas, desenha as
-/// novas e grava a linha `A|…`, num só grupo de desfazer.
+/// Quem é a armação anterior da peça: a da origem (peça BIM, como sempre) ou a linha dada (peça do Revit, achada por
+/// `armar_revit::armacao_do_solido`, que pode ter outra origem guardada).
+pub(crate) enum Anterior<'a> {
+    /// A armação de mesma origem, como está no desenho na hora da gravação.
+    DaOrigem,
+    /// A linha dada (ou nenhuma), que sai do desenho no lugar da nova.
+    Linha(Option<&'a DadosPeca>),
+}
+
+/// Grava uma armação de peça BIM: a anterior é a da mesma origem. Ver [`gravar_sobre`].
 fn gravar(
     host: &mut dyn HostApi,
+    origem: &OrigemPeca,
+    tipo: TipoArmacao,
+    campos: &[(String, CampoJanela)],
+    conjuntos: &[NovoConjunto],
+) -> Result<Gravado, String> {
+    gravar_sobre(host, Anterior::DaOrigem, origem, tipo, campos, conjuntos)
+}
+
+/// Grava uma armação: troca os conjuntos antigos da peça pelos novos no registro, apaga as barras antigas, desenha as
+/// novas e grava a linha `A|…` (com a origem dada, e o id de linha da anterior), num só grupo de desfazer.
+pub(crate) fn gravar_sobre(
+    host: &mut dyn HostApi,
+    criterio: Anterior<'_>,
     origem: &OrigemPeca,
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
@@ -562,10 +612,16 @@ fn gravar(
     let mut registro = conjunto_dwg::ler_registro(host).map_err(|motivo| sem_troca(&motivo))?;
     let antes = registro.clone();
     let lido = armar_dwg::ler(host).map_err(|motivo| sem_troca(&motivo))?;
-    if armar_dwg::ilegivel_da_origem(&lido, &registro, origem) {
-        return Err(recusa_ilegivel(origem.texto()));
-    }
-    let anterior = armar_dwg::armacao_da_origem(&lido, &registro, origem).cloned();
+    let anterior = match criterio {
+        Anterior::DaOrigem => {
+            if armar_dwg::ilegivel_da_origem(&lido, &registro, origem) {
+                return Err(recusa_ilegivel(origem.texto()));
+            }
+            armar_dwg::armacao_da_origem(&lido, &registro, origem).cloned()
+        }
+        // peça do Revit: quem chama já conferiu a linha ilegível, pela forma (o número do IFC muda de peça)
+        Anterior::Linha(linha) => linha.cloned(),
+    };
     let existentes: Vec<u32> = anterior
         .as_ref()
         .map(|a| {
@@ -723,7 +779,13 @@ fn apagar_novos(host: &mut dyn HostApi, ids: &[u32]) -> usize {
 }
 
 /// Mensagem final de uma armação gravada, e o aviso de barras de cópias que saíram junto.
-fn mensagens(id: &str, tipo: TipoArmacao, gravado: &Gravado, conjuntos: usize) -> Vec<String> {
+pub(crate) fn mensagens(
+    id: &str,
+    tipo: TipoArmacao,
+    nome: &str,
+    gravado: &Gravado,
+    conjuntos: usize,
+) -> Vec<String> {
     let barras: u32 = gravado
         .registro
         .conjuntos
@@ -734,8 +796,7 @@ fn mensagens(id: &str, tipo: TipoArmacao, gravado: &Gravado, conjuntos: usize) -
     let posicoes: Vec<u32> = gravado.ids.iter().map(|(_, pos)| *pos).collect();
     let verbo = verbo_do_tipo(tipo, gravado.rearmou);
     let mut linhas = vec![format!(
-        "{COMANDO}: {} {id} {verbo}: {conjuntos} conjunto(s), {barras} barra(s), {}",
-        tipo.texto(),
+        "{COMANDO}: {nome} {id} {verbo}: {conjuntos} conjunto(s), {barras} barra(s), {}",
         malha_plano::faixas(&posicoes)
     )];
     if let Some((antigo, quantas)) = gravado.saiu_outra {
@@ -847,6 +908,9 @@ fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String,
     let mut registro = conjunto_dwg::ler_registro(host)
         .map_err(|m| format!("{COMANDO_APAGAR}: {m}; nada mudou"))?;
     let mut alvo: Vec<DadosPeca> = Vec::new();
+    // Arestas do concreto 3D (`TRS_CONCRETO3D`): cada uma vale como a peça dela. O concreto só se lê se há aresta.
+    let (pecas, solidos, desatualizadas) = armar_revit::solidos_das_arestas(host, selecao)
+        .map_err(|m| format!("{COMANDO_APAGAR}: {m}; nada mudou"))?;
     for handle in selecao {
         let achada = if let Some(id) = bim::id_do_carimbo_bim(host, *handle) {
             armar_dwg::armacao_da_origem(&lido, &registro, &OrigemPeca::Bim(id)).cloned()
@@ -865,7 +929,25 @@ fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String,
             alvo.push(peca);
         }
     }
+    let unicos: BTreeSet<(usize, usize)> = solidos.iter().copied().collect();
+    let sinais = armar_revit::sinais_de(&pecas);
+    for (i, k) in unicos {
+        let Some((peca, _)) =
+            armar_revit::armacao_com_sinais(&lido, &registro, &pecas, &sinais, i, k)
+        else {
+            continue;
+        };
+        if !alvo
+            .iter()
+            .any(|a| a.id == peca.id && a.origem == peca.origem)
+        {
+            alvo.push(peca);
+        }
+    }
     if alvo.is_empty() {
+        if desatualizadas > 0 {
+            return Err(format!("{COMANDO_APAGAR}: {NAO_CONFERE}"));
+        }
         return Err(sem_nada);
     }
     let conjuntos: BTreeSet<u32> = alvo
@@ -928,6 +1010,11 @@ fn apagar_armacoes(host: &mut dyn HostApi, selecao: &[Handle]) -> Result<String,
             texto.push_str(&format!(
                 "; {}",
                 aviso_de_copias(u32::try_from(copiadas).unwrap_or(u32::MAX))
+            ));
+        }
+        if desatualizadas > 0 {
+            texto.push_str(&format!(
+                "; {desatualizadas} aresta(s) do concreto 3D desatualizada(s) ignorada(s)"
             ));
         }
         texto

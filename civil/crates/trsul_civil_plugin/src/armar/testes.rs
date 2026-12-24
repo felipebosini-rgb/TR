@@ -1666,7 +1666,7 @@ fn m7_clique_numa_barra_da_armacao_abre_a_janela_da_peca() {
     assert_eq!(long_n.as_deref(), Some("3"));
 }
 
-/// m7: barra de armação de peça do IFC não abre janela; a mensagem diz que ainda não dá para rearmá-la.
+/// m7: barra de armação de peça do Revit sem o concreto no desenho não abre janela; a mensagem é o erro (d).
 #[test]
 fn m7_barra_de_armacao_do_ifc_nao_abre_a_janela() {
     let _t = trava();
@@ -1679,7 +1679,9 @@ fn m7_barra_de_armacao_do_ifc_nao_abre_a_janela() {
     assert!(host.janela_aberta.is_none());
     assert_eq!(
         host.erros.last().map(String::as_str),
-        Some("TRS_ARMAR: esta armação é de uma peça do IFC; ainda não dá para rearmá-la aqui")
+        Some(
+            "TRS_ARMAR: a peça desta armação não está no concreto do desenho (IFC reimportado?); apague a armação com TRS_ARMARAPAGAR e arme a peça de novo"
+        )
     );
 }
 
