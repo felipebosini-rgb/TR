@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 54 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 20 (com «Concreto 3D», `TRS_CONCRETO3D`, depois de «Barras 3D»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 55 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -1136,6 +1136,87 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     `TRS_CONJUNTOEDITAR: N1, 30 × U Ø12.5 CA-50, …`), e o aviso de folga quando couber.
   - **De onde vem**: no Revit era selecionar o vergalhão e mudar as propriedades (a confirmar com o Edsãn).
 - **De onde vem**: no Revit, o conjunto de vergalhões com "Espaçamento máximo" ou "Número fixo" (nomes a confirmar com o Edsãn).
+
+## Converter barras do Revit (`TRS_ARMADURACONVERTER`, Parte C2)
+
+- **O que faz**: transforma as barras que vieram do Revit (posições da lista, desenhadas pelo `TRS_ARMADURA3D`) em
+  conjuntos modelados do TRSul, por posição inteira, sem mover barra e mantendo o N. As barras do Revit das posições
+  convertidas saem do desenho, e os conjuntos entram na lista de ferros e no IFC como qualquer conjunto.
+- **Comando**: com barras selecionadas, converte as posições delas. Sem seleção, pede «TRS_ARMADURACONVERTER: selecione
+  barras do Revit a converter e tecle Enter (Enter sem seleção = todas)». Alvos: as posições dos carimbos `ARMADURA_3D`
+  da seleção; seleção vazia: todas as posições não avulsas. Seleção com entidades e nenhuma barra do Revit: erro
+  «nenhuma barra do Revit na seleção (TRS_ARMADURA3D desenha as barras); nada mudou». Barra de posição que não está na
+  lista: contada e ignorada («<k> barra(s) de posição fora da lista»).
+- **O que fica como barra do Revit**: a posição que a conta recusa (arco, sem eixo, desvio acima da tolerância, barra não
+  plana, ajuste VAR., avulsa). A mensagem diz o motivo: «N61 fica como barra do Revit: a barra não é plana». Se nenhuma
+  posição converte, erro «nenhuma posição convertida; nada mudou».
+- **Undo**: tudo num grupo de desfazer «TRSul: converter barras do Revit». Um undo volta às barras do Revit. Se a base
+  recusar apagar (camada travada), nada muda no registro. Falha no meio: a mensagem traz o motivo e «desfaça (undo) para
+  voltar às barras do Revit». As barras são desenhadas mesmo que as do Revit não estivessem no desenho.
+- **Gravação**: marcas (abaixo), registro de conjuntos, lista de ferros e dados da janela. A janela do convertido tem alvo
+  `R`: o conjunto não tem lugar clicado, e a pose é a do registro. `TRS_CONJUNTOEDITAR` edita o conjunto convertido (abaixo,
+  «Editar conjunto convertido»). Antes de gravar, o `compor` tem de dar certo e o nº de barras tem de ser o mesmo de
+  antes; senão erro e nada muda.
+- **Marcas `ARMADURA_CONVERTIDOS`**: XRecord no dicionário `TRSUL_CIVIL`, código 70 = 1 e uma linha `V|…` por conjunto do
+  Revit convertido (ids dos conjuntos do TRSul, N do Revit, aço, bitola, comprimento unitário, nº de barras, caixa,
+  centro, pontas e espalhamento; formato em `aco_lista.md`). Marca viva é a que tem algum id no registro. Toda gravação
+  tira as mortas. Marca de conjunto apagado inteiro não vale: a barra do Revit volta na reimportação (parte apagada, abaixo,
+  não tira a marca). Outro esquema ou linha ilegível: erro «marcas de conversão ilegíveis (<motivo>)», e nada muda.
+- **Reimportação do IFC do Revit**: com IFC de N não gravado, os conjuntos que casam com marca viva saem da lista antes da
+  mescla, para não dobrar o aço: «<k> conjunto(s) do IFC já convertido(s) para o TRSul: não importado(s) de novo». Marca
+  viva que não casa (o Revit mudou ou tirou a barra) vira aviso com os N, «aviso: <k> conjunto(s) convertido(s) não
+  está(ão) igual(is) no IFC (N5, N7): …», e a barra do TRSul fica como estava. Casa pelo aço, bitola, comprimento unitário,
+  nº de barras, caixa, centro, espalhamento e pontas, a 1 mm; o N não conta. Entre os livres que casam, pega o de centro
+  mais próximo. O IFC com todas as barras convertidas grava a lista vazia (mais as avulsas) e não diz que o IFC não tem
+  armaduras. Com N gravado (o IFC do próprio TRSul), a conta de N já tirou os lançados, e a marca que não casa não sai
+  como aviso. Se um conjunto do N foi editado ou apagado depois de exportar, os outros, iguais no desenho, saem do
+  arquivo («<k> conjunto(s) do arquivo já estão iguais no desenho: não importado(s) de novo»); só entra a versão antiga do
+  que mudou, com o aviso de que o aço pode ter dobrado.
+- **Parte apagada de conjunto convertido**: apagar só parte dos conjuntos de uma conversão (`TRS_CONJUNTOAPAGAR`)
+  não traz a barra do Revit de volta, e a reimportação diz «aviso: parte de um conjunto convertido foi apagada (N5) e não
+  volta; para a barra do Revit voltar, apague o conjunto inteiro». Apagar o conjunto inteiro tira a marca, e a barra do
+  Revit volta.
+- **Ordem de gravação**: marcas, depois registro, depois lista. Falha nas marcas não grava registro nem lista.
+  Falha na criação das barras do TRSul apaga as que já foram criadas; se a base não apagar algumas, a mensagem diz
+  quantas ficaram no desenho sem conjunto. Saída com barras do Revit já apagadas marca o desenho como sujo, mesmo
+  quando a falha vem depois.
+- **Conjunto irregular vira vários**: no Revit há conjuntos de passo irregular, e a conversão divide cada um em 2 ou 3 de
+  passo regular. Assim, um conjunto do Revit pode virar mais de um conjunto do TRSul, e o corte (uma chamada por conjunto)
+  ganha chamadas com as mesmas barras. No SFQ, o corte em planta z = 3 vai de 205 para 219 chamadas (N41 +2, N52 +4,
+  N56 +8), com os mesmos 1140 pontos cortados e as mesmas 1040 barras em vista.
+- **Mensagens** (infos, nesta ordem): `TRS_ARMADURACONVERTER: <p> posição(ões) convertida(s), <c> conjunto(s), <b>
+  barra(s), <m> m, <kg> kg`; «N5: <k> barra(s) têm outra dobra e viraram N68»; «N5 passou a ser N7 (barra igual já
+  lançada)», com todos os N de destino («N7, N8») quando há mais de um; «N5: comprimento de 300 para 301 cm
+  (arredondamento)»; «N5: cota B de 364 para 365 cm (arredondamento)»; «peso total da lista: <antes> → <depois> kg»,
+  quando o peso muda mais de 0,005 kg. Cada tipo com no máximo 10 linhas e «e mais <k>».
+- **Editar conjunto convertido (`TRS_CONJUNTOEDITAR`)**: o conjunto convertido tem a janela com os dados da receita e
+  se edita como o do TRSul. Regras (`conjunto_editar_registro.rs`):
+  - Modo, plano e cota de referência não se trocam: a mensagem manda apagar e lançar de novo.
+  - Livre mantém a geometria do registro; gancho num Livre dá «o formato Livre não usa gancho». A janela não
+    conta os ganchos no formato, e mostra U também para a barra em Z (3 cotas, cantos de 90° para lados opostos), que a
+    lista chama de Livre; mudar uma cota mantém o Z.
+  - Trocar o formato (Reta, L, U, Estribo) remonta a receita: letras que não mudaram ficam com as cotas do registro, e o
+    sinal do desvio antigo vale.
+  - Mesmo formato: só as cotas que mudaram são trocadas; ganchos são recalculados se gancho ou bitola mudam.
+  - Lugar: se a 1ª cota muda e a forma tem canto antes e depois, o 1º canto fica parado e a ponta inicial anda. Na reta
+    (ou de reta para outro formato, e o contrário), a ponta inicial fica.
+  - Distribuição: refeita só se peça, espaçamento, quantidade ou cobrimento mudaram; quantidade mudada vale sobre o
+    espaçamento; quantidade apagada deixa valer o espaçamento, e espaçamento apagado, a quantidade. Número igual com
+    outra escrita («15» e «15,0») não é mudança. A peça digitada vale para a bitola nova. A 1ª barra não sai do lugar, e
+    as outras vão para o lado das demais. O campo «peça» é o vão entre a primeira e a última barra mais o diâmetro, e o
+    cobrimento começa em 0: depois de cada edição a janela volta a mostrar o vão real, o espaçamento real e o cobrimento
+    0, e não o que foi digitado.
+  - Cada conjunto de um convertido irregular (um por trecho de passo regular) se edita sozinho.
+- **Testes**: `armadura_converter::testes` (com `FakeHost`: seleção, recusas de apagar e de criar, reimportação, marcas
+  ilegíveis, janela). Roteiro `scripts/plugin_armaduras.py`: A70 (IFC sintético: converte, undo, refaz, reimporta e
+  `TRS_CONJUNTOAPAGAR` num convertido) e A71 (só com `TR_GABARITO_SFQ_IFC`: 66 posições, 546 conjuntos, 7.438 barras;
+  corte com 203 a 205 chamadas antes e mais 12 a 16 depois; 7.694 barras e 41.591,30 kg depois de salvar, reabrir e
+  reimportar). A72 (edição do convertido: sem mudança o registro, as barras e a janela ficam iguais; espaçamento 5 cm;
+  bitola Ø10, cada uma com undo; reimportar não traz a barra do Revit de volta) e A73 (só com `TR_GABARITO_SFQ_IFC`:
+  exporta o IFC do TRSul antes de converter, converte, reimporta; 7.438 + 256 = 7.694 barras e kg ±0,02 do 41.591,30), e
+  A74 (só com `TR_GABARITO_SFQ_IFC`: exporta o IFC do TRSul depois de converter, edita a bitola de um conjunto da N59 e um
+  da N46, com undo de uma edição antes; reimporta: entram só as barras dos dois, com o aviso de aço em dobro). Rodar A72 a
+  A74 com `--casos A72,A73,A74`.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

@@ -85,6 +85,19 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
 - A19 (Parte C2b, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ e o concreto (57 peças, 130 sólidos,
   2 aberturas) em menos de 20 s; corte em planta z = 3 com o modelo inteiro: contorno de 10 a 20 peças, em menos de
   20 s, e 203 a 205 chamadas; salva, reabre e refaz «Todos» com o mesmo contorno.
+- A70 (Parte C2, ``TRS_ARMADURACONVERTER``, IFC sintético): ``TRS_ARMADURA3D *``; converte a posição de uma barra
+  pela seleção (barras do conjunto a 1 mm das do Revit, um para um); undo e redo; reimporta o mesmo IFC sem mudar o
+  quadro do ``TRS_LISTAFERROS``; ``TRS_CONJUNTOAPAGAR`` num convertido e reimporta: a posição volta do Revit.
+- A72 (Parte C3, sobre a A70): ``TRS_CONJUNTOEDITAR`` no convertido N4 sem mudança, com espaçamento e com bitola,
+  cada um desfeito com undo; reimporta e a barra do Revit não volta.
+- A74 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``): exporta o IFC do TRSul depois de converter, edita a bitola de um
+  conjunto da N59 e um da N46 (com undo de uma delas antes), reimporta: só as barras dos dois entram, com aviso.
+- A73 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``): exporta o IFC do TRSul antes de converter, converte tudo e importa esse
+  IFC: 7.694 barras e 41.591,30 kg (a reimportação do IFC do TRSul não dobra o aço).
+- A71 (Parte C2, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): converte todas as posições do SFQ (66 posições,
+  546 conjuntos, 7.438 barras); a lista tem 7.694 barras e 41.591,30 kg; o corte z = 3 vai de 203 a 205 chamadas
+  para mais 12 a 16, com os mesmos pontos e a mesma soma por N (salvo a troca de N de 28 barras); salva, reabre e
+  reimporta: conjuntos mais as barras que sobram dão 7.694.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -5841,6 +5854,620 @@ def a69(base: Base, tmp: Path, ctx: dict) -> str:
             f"«{e_gancho}», «{e_cotas}»")
 
 
+# ───────────── A70 e A71 (Parte C2): TRS_ARMADURACONVERTER, undo, reimportação e a prova do SFQ ─────────────
+COMANDO_CONVERTER = "TRS_ARMADURACONVERTER"
+CAMADA_QUADRO_C2 = "TRS-ARMADURA-QUADRO"
+# Posição do sintético que converte (N4: duas barras, arco e desvio das outras são recusados pelo converter).
+POS_CONVERSIVEL_C2 = "4"
+RESUMO_IMPORTACAO_C2 = re.compile(r"(\d+) barras, (\d+\.\d{2}) kg \(sem perda\)")
+RESUMO_CONVERTER = re.compile(r"TRS_ARMADURACONVERTER: (\d+) posição\(ões\) convertida\(s\), (\d+) conjunto\(s\), "
+                              r"(\d+) barra\(s\), (\d+,\d{2}) m, (\d+,\d{2}) kg")
+KG_IMPORTACAO_C2 = re.compile(r"(\d+\.\d{2}) kg \(sem perda\)")
+TRECHOS_CONVERTER = ("posição(ões) convertida", "nada mudou", "é interno", "venceu")
+TRECHO_JA_CONVERTIDO = "já convertido(s) para o TRSul"
+POSICOES_SFQ_CONV = 66
+CONJUNTOS_SFQ_CONV = 546
+BARRAS_SFQ_CONV = 7438
+BARRAS_SFQ_C2 = 7694  # a lista do SFQ inteira (conjuntos mais o que sobra no Revit)
+PESO_SFQ_KG = 41591.30
+# Corte z = 3 depois da conversão: o conjunto irregular do Revit vira 2 ou 3 de passo regular (N41 +2, N52 +4,
+# N56 +8), com as mesmas barras; por isso o corte ganha chamadas. A posição de 28 barras muda de N (N50 → N68).
+CHAMADAS_EXTRA_SFQ = (12, 16)
+BARRAS_TROCA_N_SFQ = 28
+TEXTO_CHAMADA = re.compile(r"(\d+)?N(\d+)")
+
+
+def numero_pt(texto: str) -> float:
+    """Número com vírgula decimal, como as mensagens do plugin (``41591,30`` ou ``41591.30``)."""
+    return float(texto.replace(".", "").replace(",", ".")) if "," in texto else float(texto)
+
+
+def quadro_do_desenho(base: Base) -> list[str]:
+    """Textos do quadro (camada ``TRS-ARMADURA-QUADRO``) como estão no desenho, ordenados. Não roda comando, então
+    não cria entrada no histórico (um ``TRS_LISTAFERROS`` a mais empilharia um undo a mais)."""
+    return sorted(valor_texto(e) or "" for e in entidades_do_tipo(base, "Text")
+                  if e.get("layer") == CAMADA_QUADRO_C2)
+
+
+def quadro_c2(base: Base) -> list[str]:
+    """Textos do quadro depois de um ``TRS_LISTAFERROS`` (o comando cria uma entrada no histórico)."""
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    textos = quadro_do_desenho(base)
+    if not textos:
+        raise Falha("o quadro do TRS_LISTAFERROS não tem textos na camada TRS-ARMADURA-QUADRO")
+    return textos
+
+
+def posicoes_do_quadro(textos: list[str]) -> list[str]:
+    return [t for t in textos if re.fullmatch(r"N\d+", t)]
+
+
+def barras_revit_c2(base: Base) -> list[dict]:
+    """Barras 3D do Revit (XDATA ``ARMADURA_3D``): handle, posição (texto) e vértices."""
+    saida = []
+    for entidade in entidades_3d(base):
+        valores = xdata_da_barra(entidade)
+        if valores is None or len(valores) < 3 or not isinstance(valores[2], dict):
+            continue
+        saida.append({"handle": str(entidade.get("handle")), "pos": str(valores[2].get("String", "")),
+                      "vertices": vertices_de(entidade)})
+    return saida
+
+
+def barras_conjunto_c2(base: Base) -> list[dict]:
+    """Barras de conjunto modelado (XDATA ``CONJUNTO``): handle e vértices."""
+    return [{"handle": str(e.get("handle")), "vertices": vertices_de(e)}
+            for e in entidades_3d(base) if classe_xdata(e) == CLASSE_CONJUNTO]
+
+
+def _dist_ponto_poli(p: list[float], poli: list[list[float]]) -> float:
+    """Distância de um ponto à polilinha (menor distância aos segmentos; um vértice se a polilinha tem um só)."""
+    if len(poli) == 1:
+        return math.dist(p, poli[0])
+    melhor = math.inf
+    for a, b in zip(poli, poli[1:]):
+        ab = [y - x for x, y in zip(a, b)]
+        comp2 = sum(v * v for v in ab)
+        t = 0.0 if comp2 == 0 else max(0.0, min(1.0, sum((x - y) * v for x, y, v in zip(p, a, ab)) / comp2))
+        q = [x + t * v for x, v in zip(a, ab)]
+        melhor = min(melhor, math.dist(p, q))
+    return melhor
+
+
+def mesma_barra_c2(a: list[list[float]], b: list[list[float]]) -> bool:
+    """Duas barras são a mesma se cada vértice de uma está a até TOL_EIXO da outra (em metros)."""
+    return (all(_dist_ponto_poli(p, b) <= TOL_EIXO for p in a)
+            and all(_dist_ponto_poli(q, a) <= TOL_EIXO for q in b))
+
+
+def um_para_um_c2(conjuntos: list[list[list[float]]], revit: list[list[list[float]]]) -> bool:
+    """Cada barra do conjunto acha uma barra do Revit a 1 mm, e cada uma do Revit é achada uma vez."""
+    if len(conjuntos) != len(revit):
+        return False
+    livres = list(revit)
+    for c in conjuntos:
+        k = next((i for i, r in enumerate(livres) if mesma_barra_c2(c, r)), None)
+        if k is None:
+            return False
+        livres.pop(k)
+    return True
+
+
+def converte_c2(base: Base, handles: list[str] | None) -> str:
+    """``TRS_ARMADURACONVERTER`` pela seleção (``handles``) ou, sem seleção, com Enter (todas as posições)."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_CONVERTER)
+    time.sleep(0.5)
+    if handles:
+        entrada_comando(base, "selecao de barras do Revit", kind="selection", handles=handles)
+        time.sleep(0.5)
+    entrada_comando(base, "enter (converter)", kind="enter")
+    msg = espera_texto(base, antes, TRECHOS_CONVERTER, PRAZO_COMANDO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def resumo_converter_c2(msg: str, posicoes: int, barras: int) -> tuple[int, str, str]:
+    """(conjuntos, metros, kg) da mensagem final, com as posições e as barras esperadas."""
+    m = RESUMO_CONVERTER.search(msg)
+    if not m:
+        raise Falha(f"TRS_ARMADURACONVERTER sem o resumo: {msg[:300]}")
+    if int(m.group(1)) != posicoes or int(m.group(3)) != barras:
+        raise Falha(f"TRS_ARMADURACONVERTER deu {m.group(1)} posições e {m.group(3)} barras "
+                    f"(esperado {posicoes} e {barras}): {msg[:300]}")
+    return int(m.group(2)), m.group(4), m.group(5)
+
+
+def resumo_importacao_c2(linhas: list[str]) -> tuple[int, float]:
+    """(barras, kg) da mensagem de ``TRS_ARMADURAIFC``: a lista que o comando gravou (sem os conjuntos)."""
+    for linha in linhas:
+        m = RESUMO_IMPORTACAO_C2.search(linha)
+        if m:
+            return int(m.group(1)), float(m.group(2))
+    raise Falha(f"a importação não deu o resumo de barras e kg: {linhas[-3:]}")
+
+
+def a70(base: Base, tmp: Path, ctx: dict) -> str:
+    """A70 (Parte C2, IFC sintético): ``TRS_ARMADURA3D *``; ``TRS_ARMADURACONVERTER`` pela seleção de uma barra converte
+    a posição inteira: barras do conjunto a 1 mm das do Revit, uma para uma, mesmo N, e o quadro do ``TRS_LISTAFERROS``
+    com as mesmas posições. ``undo`` volta as barras do Revit, sem barra de conjunto, e o quadro de antes; ``redo``
+    refaz. Reimporta o mesmo IFC: a mensagem diz «já convertido(s)» e o quadro não muda. ``TRS_CONJUNTOAPAGAR`` num
+    convertido e reimporta: a posição volta a ser do Revit (sem barra de conjunto)."""
+    novo(base)
+    importa_ifc(base, EIXOS_IFC)
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    if not revit0:
+        raise Falha("TRS_ARMADURA3D * não desenhou barras do Revit")
+    quadro0 = quadro_c2(base)
+    pos_alvo = POS_CONVERSIVEL_C2
+    do_n = [b for b in revit0 if b["pos"] == pos_alvo]
+    if not do_n:
+        raise Falha(f"o IFC sintético não tem barras do Revit da N{pos_alvo}")
+    msg = converte_c2(base, [do_n[0]["handle"]])
+    conjuntos, metros, kg = resumo_converter_c2(msg, 1, len(do_n))
+    conj1 = barras_conjunto_c2(base)
+    if len(conj1) != len(do_n):
+        raise Falha(f"{len(conj1)} barras de conjunto depois de converter (esperadas {len(do_n)})")
+    if not um_para_um_c2([b["vertices"] for b in conj1], [b["vertices"] for b in do_n]):
+        raise Falha(f"as barras do conjunto não estão a 1 mm das barras do Revit da N{pos_alvo}")
+    revit1 = barras_revit_c2(base)
+    if any(b["pos"] == pos_alvo for b in revit1) or len(revit1) != len(revit0) - len(do_n):
+        raise Falha(f"sobraram barras do Revit da N{pos_alvo} depois de converter")
+    # Cada TRS_LISTAFERROS é um comando com entrada própria no histórico: o undo de cada um é contado à parte.
+    quadro1 = quadro_c2(base)
+    if quadro1 != quadro0:
+        raise Falha("o quadro depois de converter mudou (N, quantidade ou peso): a lista tem de ficar igual")
+
+    # undo 1 desfaz só o TRS_LISTAFERROS; undo 2 desfaz a conversão inteira.
+    resp1 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha(f"o undo do quadro também desfez a conversão: {len(barras_conjunto_c2(base))} barras de conjunto "
+                    f"(resposta: {json.dumps(resp1, ensure_ascii=False)[:200]})")
+    if quadro_do_desenho(base) != quadro0:
+        raise Falha("o undo do quadro não voltou o quadro de antes")
+    resp2 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if barras_conjunto_c2(base):
+        raise Falha(f"o undo da conversão deixou {len(barras_conjunto_c2(base))} barras de conjunto "
+                    f"(resposta: {json.dumps(resp2, ensure_ascii=False)[:300]})")
+    if len(barras_revit_c2(base)) != len(revit0):
+        raise Falha(f"o undo da conversão não trouxe de volta as barras do Revit: {len(barras_revit_c2(base))} "
+                    f"de {len(revit0)}")
+    base.pede("redo", {"op": "redo"})
+    time.sleep(1.0)
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha("o redo não refez a conversão")
+    if len(barras_revit_c2(base)) != len(revit1):
+        raise Falha("o redo da conversão não tirou as barras do Revit de novo")
+
+    imp, _ = importa_ifc(base, EIXOS_IFC)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp):
+        raise Falha(f"a reimportação não disse que o conjunto já foi convertido: {imp[-3:]}")
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha("a reimportação mexeu nas barras de conjunto")
+    if quadro_c2(base) != quadro0:
+        raise Falha("a reimportação mudou a lista (quadro)")
+
+    alvo_conj = barras_conjunto_c2(base)[0]["handle"]
+    antes = historico(base)
+    abre_comando(base, COMANDO_CONJUNTO_APAGAR)
+    time.sleep(0.5)
+    entrada_comando(base, "selecao de uma barra do conjunto", kind="selection", handles=[alvo_conj])
+    time.sleep(0.5)
+    entrada_comando(base, "enter (apagar)", kind="enter")
+    msg_ap = espera_texto(base, antes, ("apagado(s)", "é interno", "venceu", "nenhuma", "não "), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if "conjunto(s) apagado(s)" not in msg_ap:
+        raise Falha(f"TRS_CONJUNTOAPAGAR sem o resumo: {msg_ap[:300]}")
+    if barras_conjunto_c2(base):
+        raise Falha("TRS_CONJUNTOAPAGAR deixou barras de conjunto")
+    importa_ifc(base, EIXOS_IFC)
+    quadro3 = quadro_c2(base)
+    if len(posicoes_do_quadro(quadro3)) != len(posicoes_do_quadro(quadro0)):
+        raise Falha("depois de apagar e reimportar, a posição não voltou a ser do Revit")
+    if barras_conjunto_c2(base):
+        raise Falha("a reimportação trouxe barras de conjunto de volta")
+    return (f"N{pos_alvo}: {len(do_n)} barras a 1 mm (um para um); «{msg}»; undo e redo ok; reimporta «{TRECHO_JA_CONVERTIDO}»"
+            f" e quadro igual; apagar «{msg_ap}»; reimporta: a posição volta do Revit (quadro com "
+            f"{len(posicoes_do_quadro(quadro3))} posições)")
+
+
+def soma_por_n_do_corte(base: Base) -> dict[int, int]:
+    """Soma das quantidades por N, lida dos textos das chamadas do corte (``12N56`` vale 12; ``N56`` vale 1)."""
+    soma: collections.Counter = collections.Counter()
+    for entidade in textos_do_corte(base):
+        texto = (valor_texto(entidade) or "").strip()
+        m = TEXTO_CHAMADA.fullmatch(texto)
+        if not m:
+            raise Falha(f"texto de chamada ilegível para a automação: «{texto}»")
+        soma[int(m.group(2))] += int(m.group(1) or 1)
+    return dict(soma)
+
+
+def a71(base: Base, tmp: Path, ctx: dict) -> str:
+    """A71 (Parte C2, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): ``TRS_ARMADURACONVERTER`` com todas as posições do
+    SFQ: 66 posições, 546 conjuntos, 7.438 barras; a lista importada tem 7.694 barras e 41.591,30 kg, e a conversão
+    tem os mesmos metros e kg (conjuntos mais o que sobra). O corte com ``TRS_ARMADURACORTE`` feito antes (203 a 205
+    chamadas) e refeito depois tem 12 a 16 chamadas a mais, os mesmos pontos cortados e a mesma soma por N lida dos
+    textos, salvo a posição que troca de N (28 barras: some o N antigo com o novo). Por que as chamadas sobem: o corte
+    faz uma chamada por conjunto, e no Revit há conjuntos de passo irregular, que a conversão divide em 2 ou 3 de passo
+    regular (no plano z = 3, 10 conjuntos viram mais de um: N41 +2, N52 +4, N56 +8: +14). As barras são as mesmas.
+    Salva, reabre e reimporta: os 7.438 conjuntos mais as barras que sobram dão 7.694.
+    O ``TRS_ARMADURAIFC`` diz as barras da lista que o comando grava (as que sobram); o total é conta da roteirização."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    a, b, insercao = janela_do_modelo_sfq(base)
+    final1, _, _ = monta_corte(base, "P4", a, b, insercao, tipo="1", escala="50", cota_planta=COTA_PLANO_SFQ)
+    m1 = RESUMO_CORTE.search(final1)
+    if not m1:
+        raise Falha(f"o corte do SFQ antes da conversão não foi desenhado: {final1[:300]}")
+    soma1 = soma_por_n_do_corte(base)
+    msg = converte_c2(base, None)
+    conjuntos, metros, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    final2, _ = refaz_corte(base, "Todos")
+    m2 = RESUMO_REFEITO.search(final2)
+    if not m2:
+        raise Falha(f"o corte refeito não disse as chamadas: {final2[:200]}")
+    c1, p1 = int(m1.group(1)), int(m1.group(2))
+    c2, p2 = int(m2.group(1)), int(m2.group(2))
+    if not CHAMADAS_SFQ[0] <= c1 <= CHAMADAS_SFQ[1]:
+        raise Falha(f"o corte do SFQ antes da conversão tem {c1} chamadas (esperado {CHAMADAS_SFQ[0]} a {CHAMADAS_SFQ[1]})")
+    if not CHAMADAS_EXTRA_SFQ[0] <= c2 - c1 <= CHAMADAS_EXTRA_SFQ[1]:
+        raise Falha(f"o corte refeito tem {c2} chamadas, {c2 - c1:+d} em relação a {c1} (esperado de "
+                    f"{CHAMADAS_EXTRA_SFQ[0]:+d} a {CHAMADAS_EXTRA_SFQ[1]:+d})")
+    if p1 != p2:
+        raise Falha(f"o corte refeito tem {p2} pontos cortados, antes {p1}")
+    soma2 = soma_por_n_do_corte(base)
+    if len(textos_do_corte(base)) != c2:
+        raise Falha(f"{len(textos_do_corte(base))} textos de chamada depois do refazer (esperados {c2})")
+    trocas = {n: soma2.get(n, 0) - soma1.get(n, 0) for n in set(soma1) | set(soma2)}
+    trocas = {n: d for n, d in trocas.items() if d}
+    if sorted(trocas.values()) != [-BARRAS_TROCA_N_SFQ, BARRAS_TROCA_N_SFQ]:
+        raise Falha(f"a soma por N mudou além da troca de N de {BARRAS_TROCA_N_SFQ} barras: {trocas}")
+    pasta = tmp / "a71"
+    pasta.mkdir()
+    dwg = pasta / "sfq-conversao.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    imp2, _ = importa_ifc(base, sfq)
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois de reabrir (esperadas {BARRAS_SFQ_CONV})")
+    if conj_no_desenho + barras_sobram != BARRAS_SFQ_C2:
+        raise Falha(f"{conj_no_desenho} conjuntos e {barras_sobram} na lista: não dão {BARRAS_SFQ_C2}")
+    if abs(numero_pt(kg_conv) + kg_sobra - PESO_SFQ_KG) > 0.02:
+        raise Falha(f"kg da conversão {kg_conv} e da lista que sobra {kg_sobra}: não dão {PESO_SFQ_KG}")
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp2):
+        raise Falha("a reimportação do SFQ não disse que os conjuntos já foram convertidos")
+    return (f"SFQ: {POSICOES_SFQ_CONV} posições, {conjuntos} conjuntos, {BARRAS_SFQ_CONV} barras, "
+            f"{metros} m e {kg_conv} kg convertidos; lista de {barras1} barras e {kg1:.2f} kg; corte antes e depois "
+            f"{c1} chamadas e {p1} pontos antes, {c2} depois (troca de N {trocas}); reabre e reimporta: "
+            f"{conj_no_desenho} conjuntos + "
+            f"{barras_sobram} da lista = {conj_no_desenho + barras_sobram} barras")
+
+
+# ───────────── A72 e A73 (Parte C3): edição do convertido e reimportação do IFC do TRSul ─────────────
+TITULO_EDITAR_N4_C3 = "TRSul: editar conjunto N4"
+RESUMO_EDITAR_C3 = re.compile(r"TRS_CONJUNTOEDITAR: N4, (\d+) ×")
+TRECHOS_EDITAR_C3 = ("TRS_CONJUNTOEDITAR: N", "não é barra", "venceu", "é interno", "recusou", "não cabe",
+                     "não se troca", "ilegíve", "não tem")
+
+
+def edita_conjunto_c2(base: Base, rotulo: str, handle: str, ponto: list[float], campos: list[str]) -> str:
+    """Uma edição de ``TRS_CONJUNTOEDITAR`` no conjunto convertido N4: clique na barra, a janela «editar conjunto N4»,
+    os campos dados (só esses), ``submit``. Devolve a mensagem final."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_EDITAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique numa barra do conjunto convertido ({rotulo})", kind="entity", handle=handle,
+                    point=ponto)
+    if not espera_titulo(base, TITULO_EDITAR_N4_C3, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_EDITAR_N4_C3}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    msg = espera_texto(base, antes, TRECHOS_EDITAR_C3, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def vertices_conjuntos_c2(base: Base) -> list[list[list[float]]]:
+    """Vértices de cada barra de conjunto, na ordem em que estão no desenho."""
+    return [b["vertices"] for b in barras_conjunto_c2(base)]
+
+
+def mesmos_vertices_c2(a: list[list[list[float]]], b: list[list[list[float]]]) -> bool:
+    """Mesmas barras, em qualquer ordem (o undo recria as entidades com outros handles), cada vértice a 1e-6 m do
+    vértice correspondente da outra barra; cada barra de um lado acha uma só do outro."""
+    if len(a) != len(b):
+        return False
+    livres = list(b)
+    for p in a:
+        k = next((i for i, q in enumerate(livres)
+                  if len(p) == len(q) and all(abs(x - y) <= 1e-6 for v, w in zip(p, q) for x, y in zip(v, w))), None)
+        if k is None:
+            return False
+        livres.pop(k)
+    return True
+
+
+def a72(base: Base, tmp: Path, ctx: dict) -> str:
+    """A72 (Parte C3, IFC sintético, sobre a A70): ``TRS_CONJUNTOEDITAR`` na N4 convertida. Sem mudança, as barras
+    ficam iguais (1e-6 m); espaçamento e bitola mudam o conjunto e a mensagem diz o nº de barras, que é o nº de
+    polilinhas do desenho; cada edição, desfeita com undo, volta às barras da conversão. Reimporta o mesmo IFC: a
+    barra do Revit não volta (o quadro e as barras do Revit ficam como depois da conversão)."""
+    novo(base)
+    importa_ifc(base, EIXOS_IFC)
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    do_n = [b for b in revit0 if b["pos"] == POS_CONVERSIVEL_C2]
+    if not do_n:
+        raise Falha(f"o IFC sintético não tem barras do Revit da N{POS_CONVERSIVEL_C2}")
+    msg = converte_c2(base, [do_n[0]["handle"]])
+    resumo_converter_c2(msg, 1, len(do_n))
+    conj0 = barras_conjunto_c2(base)
+    if len(conj0) != len(do_n):
+        raise Falha(f"{len(conj0)} barras de conjunto depois de converter (esperadas {len(do_n)})")
+    vert0 = vertices_conjuntos_c2(base)
+    revit_depois_conversao = len(barras_revit_c2(base))
+    alvo = conj0[0]["handle"]
+    ponto = vert0[0][0]
+
+    msg_0 = edita_conjunto_c2(base, "sem mudança", alvo, ponto, [])
+    if not RESUMO_EDITAR_C3.search(msg_0):
+        raise Falha(f"edição sem mudança sem o resumo da N4: {msg_0[:300]}")
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("a edição sem mudança mexeu nos vértices do conjunto convertido")
+    resp_0 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha(f"o undo da edição sem mudança não voltou à conversão: {len(barras_conjunto_c2(base))} barras de "
+                    f"conjunto (esperadas {len(vert0)}); resposta: {json.dumps(resp_0, ensure_ascii=False)[:300]}; "
+                    f"edição: {msg_0[:200]}")
+
+    msg_e = edita_conjunto_c2(base, "espaçamento 5", barras_conjunto_c2(base)[0]["handle"], ponto,
+                              ["espacamento=5"])
+    m_e = RESUMO_EDITAR_C3.search(msg_e)
+    if not m_e:
+        raise Falha(f"edição do espaçamento sem o resumo da N4: {msg_e[:300]}")
+    if int(m_e.group(1)) != len(barras_conjunto_c2(base)):
+        raise Falha(f"a edição diz {m_e.group(1)} barras e o desenho tem {len(barras_conjunto_c2(base))}")
+    n_espacamento = int(m_e.group(1))
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("o undo da edição de espaçamento não voltou à conversão")
+
+    msg_b = edita_conjunto_c2(base, "bitola Ø10", barras_conjunto_c2(base)[0]["handle"], ponto,
+                              [f"bitola={INDICE_D10_A14}"])
+    m_b = RESUMO_EDITAR_C3.search(msg_b)
+    if not m_b or int(m_b.group(1)) != len(barras_conjunto_c2(base)):
+        raise Falha(f"edição da bitola sem o resumo certo: {msg_b[:300]}")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("o undo da edição de bitola não voltou à conversão")
+
+    imp, _ = importa_ifc(base, EIXOS_IFC)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp):
+        raise Falha(f"a reimportação não disse que o conjunto já foi convertido: {imp[-3:]}")
+    if len(barras_revit_c2(base)) != revit_depois_conversao:
+        raise Falha("a reimportação trouxe de volta a barra do Revit da N4")
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("a reimportação mexeu nas barras do conjunto editado e desfeito")
+    return (f"N4 (Ø12,5 na conversão): edição sem mudança igual (1e-6 m); espaçamento 5 dá {n_espacamento} barras; "
+            f"bitola Ø10 "
+            f"«{msg_b[:80]}»; cada edição desfeita com undo volta à conversão; reimporta «{TRECHO_JA_CONVERTIDO}»; "
+            f"a barra do Revit não volta")
+
+
+def a73(base: Base, tmp: Path, ctx: dict) -> str:
+    """A73 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ, exporta o IFC do TRSul com
+    «Todas» (antes de converter), converte todas as posições e importa esse IFC do TRSul. Não pode dobrar o aço:
+    o total é 7.694 barras e 41.591,30 kg (± 0,02): 7.438 barras de conjunto mais as que sobram na lista."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    pasta = tmp / "a73"
+    pasta.mkdir()
+    ifc_trsul = pasta / "trsul-antes.ifc"
+    exporta_ifc(base, ifc_trsul)
+    msg = converte_c2(base, None)
+    conjuntos, _, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    imp2, _ = importa_ifc(base, ifc_trsul)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp2):
+        raise Falha("a reimportação do IFC do TRSul não disse que os conjuntos já foram convertidos")
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois da reimportação (esperadas {BARRAS_SFQ_CONV})")
+    if conj_no_desenho + barras_sobram != BARRAS_SFQ_C2:
+        raise Falha(f"a reimportação do TRSul deu {conj_no_desenho} conjuntos e {barras_sobram} na lista: não dão "
+                    f"{BARRAS_SFQ_C2} (aço dobrado?)")
+    if abs(numero_pt(kg_conv) + kg_sobra - PESO_SFQ_KG) > 0.02:
+        raise Falha(f"kg da conversão {kg_conv} e da lista que sobra {kg_sobra}: não dão {PESO_SFQ_KG}")
+    return (f"SFQ: exporta o IFC do TRSul antes de converter; {conjuntos} conjuntos, {kg_conv} kg; reimporta: "
+            f"{conj_no_desenho} conjuntos + {barras_sobram} da lista = {conj_no_desenho + barras_sobram} barras, "
+            f"{kg_conv} + {kg_sobra:.2f} kg")
+
+
+# ───────────── A74 (Parte C3, só com TR_GABARITO_SFQ_IFC): edição no meio não dobra o aço ─────────────
+N_EDITAR_A74 = ("59", "46")  # um conjunto convertido de cada N recebe a bitola nova depois da exportação
+INDICE_D12_5_A74 = 4  # Ø12,5 na lista de bitolas da janela (Bitola::TODAS)
+CAMADA_D10_A74 = "ARM_10.0"
+CAMADA_D12_5_A74 = "ARM_12.5"
+RESUMO_EDITAR_N_A74 = re.compile(r"TRS_CONJUNTOEDITAR: N(\d+), (\d+) ×")
+TRECHO_IGUAIS_A74 = "já estão iguais no desenho"
+AVISO_DOBRO_A74 = "confira se o aço não entrou em dobro"
+BARRAS_N61_SFQ = BARRAS_SFQ_C2 - BARRAS_SFQ_CONV  # 256: a posição que não converte, e que fica na lista
+
+
+def assinatura_conjuntos_a74(base: Base) -> collections.Counter:
+    """Barras de conjunto como (camada, vértices a 1e-5 m), contadas: serve para ver que um undo volta às barras de
+    antes sem comparar 7.438 barras uma a uma."""
+    return collections.Counter(
+        (str(e.get("layer", "")), tuple(tuple(round(c, 5) for c in v) for v in vertices_de(e)))
+        for e in entidades_3d(base) if classe_xdata(e) == CLASSE_CONJUNTO)
+
+
+def contagem_camadas_a74(base: Base) -> collections.Counter:
+    """Quantas barras de conjunto há em cada camada de bitola."""
+    return collections.Counter(str(e.get("layer", "")) for e in entidades_3d(base)
+                               if classe_xdata(e) == CLASSE_CONJUNTO)
+
+
+def acha_conjunto_a74(base: Base, barra_revit: dict) -> dict:
+    """A barra de conjunto convertido que está no lugar da barra do Revit dada (a 1 mm): handle, camada e vértices."""
+    for e in entidades_3d(base):
+        if classe_xdata(e) != CLASSE_CONJUNTO:
+            continue
+        vertices = vertices_de(e)
+        if mesma_barra_c2(vertices, barra_revit["vertices"]):
+            return {"handle": str(e.get("handle")), "layer": str(e.get("layer", "")), "vertices": vertices}
+    raise Falha(f"nenhuma barra de conjunto no lugar da barra do Revit da N{barra_revit['pos']}")
+
+
+def edita_bitola_a74(base: Base, n: str, barra_revit: dict) -> tuple[str, int, str]:
+    """Troca a bitola do conjunto convertido que tem a barra do Revit dada (``TRS_CONJUNTOEDITAR``, clique na barra,
+    «bitola» pela janela). Devolve (N do conjunto depois da conversão, barras do conjunto, mensagem final). A N é a
+    da conversão, que pode não ser a do Revit (a barra de outra dobra vira outro N). Confere que a mensagem e as
+    camadas dizem o mesmo nº de barras: o conjunto sai da camada antiga e entra na nova."""
+    alvo = acha_conjunto_a74(base, barra_revit)
+    indice = INDICE_D10_A14 if alvo["layer"] != CAMADA_D10_A74 else INDICE_D12_5_A74
+    antes = historico(base)
+    camadas_antes = contagem_camadas_a74(base)
+    abre_comando(base, COMANDO_EDITAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique numa barra do conjunto convertido (N{n})", kind="entity", handle=alvo["handle"],
+                    point=alvo["vertices"][0])
+    titulo = f"TRSul: editar conjunto N{n}"
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"bitola={indice}")
+    acao(base, "submit")
+    msg = espera_texto(base, antes, TRECHOS_EDITAR_C3, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    m = RESUMO_EDITAR_N_A74.search(msg)
+    if not m:
+        raise Falha(f"a edição da barra do Revit da N{n} sem o resumo do conjunto: {msg[:300]}")
+    camadas_depois = contagem_camadas_a74(base)
+    nova = CAMADA_D10_A74 if indice == INDICE_D10_A14 else CAMADA_D12_5_A74
+    saiu = camadas_antes[alvo["layer"]] - camadas_depois[alvo["layer"]]
+    entrou = camadas_depois[nova] - camadas_antes[nova]
+    if saiu != int(m.group(2)) or entrou != int(m.group(2)):
+        raise Falha(f"a edição da N{n} diz {m.group(2)} barras, e as camadas mudaram {saiu} (saíram) e {entrou} (entraram)")
+    return m.group(1), int(m.group(2)), msg
+
+
+def a74(base: Base, tmp: Path, ctx: dict) -> str:
+    """A74 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ, converte tudo, exporta o IFC do
+    TRSul com as conversões (antes de editar) e edita a bitola de um conjunto da N59 e de um da N46. Uma edição
+    desfeita com undo volta às barras de antes. Depois, importa esse IFC do TRSul: entram só as barras dos dois
+    conjuntos editados (versão antiga, com o aviso de que o aço pode ter dobrado). Os «já estão iguais no desenho» são
+    os outros da N59 (13 de 14) e da N46 (7 de 8), 20 no total: as outras 65 posições saem inteiras, pela conta de N. O
+    corte em z = 3 refeito não dá erro. Total: 7.438 barras de conjunto e 256 na lista, mais as barras dos dois
+    conjuntos editados."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    alvos = {}
+    for n in N_EDITAR_A74:
+        do_n = [b for b in revit0 if b["pos"] == n]
+        if not do_n:
+            raise Falha(f"o SFQ não tem barra do Revit da N{n}")
+        alvos[n] = do_n[0]
+    msg = converte_c2(base, None)
+    conjuntos, _, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    pasta = tmp / "a74"
+    pasta.mkdir()
+    ifc_trsul = pasta / "trsul-convertido.ifc"
+    exporta_ifc(base, ifc_trsul)
+
+    # Undo: uma edição desfeita volta às barras de antes (camada e vértices).
+    antes_edicao = assinatura_conjuntos_a74(base)
+    edita_bitola_a74(base, "59", alvos["59"])
+    if assinatura_conjuntos_a74(base) == antes_edicao:
+        raise Falha("a edição da bitola do conjunto N59 não mudou as barras")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if assinatura_conjuntos_a74(base) != antes_edicao:
+        raise Falha("o undo da edição do conjunto N59 não voltou às barras de antes")
+
+    # As edições que valem: N59 e N46, depois da exportação.
+    n_59, n59, msg_59 = edita_bitola_a74(base, "59", alvos["59"])
+    n_46, n46, msg_46 = edita_bitola_a74(base, "46", alvos["46"])
+    imp2, _ = importa_ifc(base, ifc_trsul)
+    if not any(TRECHO_IGUAIS_A74 in linha for linha in imp2):
+        raise Falha(f"a reimportação do IFC do TRSul não disse que os outros conjuntos «já estão iguais no desenho»: "
+                    f"{imp2[-3:]}")
+    aviso = next((linha for linha in imp2 if AVISO_DOBRO_A74 in linha), None)
+    if aviso is None:
+        raise Falha(f"a reimportação do IFC do TRSul não avisou do aço em dobro: {imp2[-3:]}")
+    # O aviso cita a N que o IFC do TRSul dá à posição (a do Revit, N59 e N46); no registro, o conjunto editado pode ter
+    # outro N depois da conversão (N69 na 1ª edição), e isso fica no relatório, não no aviso.
+    for n in N_EDITAR_A74:
+        if f"N{n}" not in aviso:
+            raise Falha(f"o aviso não cita a N{n} do conjunto editado: «{aviso[:300]}»")
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    entram = barras_sobram - BARRAS_N61_SFQ
+    if entram != n59 + n46:
+        raise Falha(f"entraram {entram} barras de conjunto editado (esperadas {n59 + n46}: só as dos dois conjuntos "
+                    f"editados; sobraram {barras_sobram} na lista)")
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois da reimportação (esperadas {BARRAS_SFQ_CONV})")
+
+    a, b, insercao = janela_do_modelo_sfq(base)
+    final1, _, _ = monta_corte(base, "P4", a, b, insercao, tipo="1", escala="50", cota_planta=COTA_PLANO_SFQ)
+    if not RESUMO_CORTE.search(final1):
+        raise Falha(f"o corte do SFQ depois da edição não foi desenhado: {final1[:300]}")
+    final2, _ = refaz_corte(base, "Todos")
+    if not RESUMO_REFEITO.search(final2):
+        raise Falha(f"o corte refeito depois da edição deu erro: {final2[:300]}")
+    linha_iguais = next((linha for linha in imp2 if TRECHO_IGUAIS_A74 in linha), "")
+    return (f"SFQ: exporta o IFC do TRSul depois de converter; undo de uma edição volta às barras; edita o conjunto da "
+            f"N59 (registro N{n_59}, {n59} barras) e o da N46 (registro N{n_46}, {n46} barras); reimporta: entram {entram} "
+            f"barras (só as dos dois) com o aviso «{AVISO_DOBRO_A74}» e «{linha_iguais.strip()}»; "
+            f"{conj_no_desenho} barras de conjunto + {barras_sobram} na lista; kg da lista {kg_sobra:.2f}; corte z = 3 refeito sem erro ({RESUMO_REFEITO.search(final2).group(1)} chamadas)")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -5962,6 +6589,11 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "ARM_20.0, «4 × Livre Ø20», cotas 33 × 179 × 70 × 76 × 265 cm e C = 599,55 cm, pontas a 1e-6 m da conta do "
             "protótipo; edição depois de mover o último vértice (287 cm, C = 621,55 cm); recusas: polilinha fechada, gancho "
             "e «por cotas», sem barra nova", a69),
+    ("A70", "TRS_ARMADURACONVERTER no IFC sintético: converte a posição de uma barra com barras a 1 mm e N iguais; undo e redo; reimporta sem mudar o quadro; TRS_CONJUNTOAPAGAR e reimporta: a posição volta do Revit", a70),
+    ("A71", "SFQ (só com TR_GABARITO_SFQ_IFC): TRS_ARMADURACONVERTER em todas as posições: 66 posições, 546 conjuntos, 7.438 barras; 7.694 barras e 41.591,30 kg; corte z = 3 antes (203 a 205 chamadas) e depois (+12 a +16) com os mesmos pontos e a soma por N; salva, reabre e reimporta", a71),
+    ("A72", "TRS_CONJUNTOEDITAR no convertido N4 (sobre a A70): sem mudança igual; espaçamento e bitola, cada um desfeito com undo; reimporta e a barra do Revit não volta", a72),
+    ("A73", "SFQ (só com TR_GABARITO_SFQ_IFC): exporta o IFC do TRSul antes de converter, converte tudo e importa esse IFC: 7.694 barras e 41.591,30 kg", a73),
+    ("A74", "SFQ (só com TR_GABARITO_SFQ_IFC): exporta o IFC do TRSul depois de converter; undo de uma edição volta às barras; edita a bitola de um conjunto da N59 e um da N46; reimporta o IFC do TRSul: entram só as barras desses dois, com o aviso, e os outros dizem «já estão iguais no desenho»; corte z = 3 refeito sem erro", a74),
 ]
 
 

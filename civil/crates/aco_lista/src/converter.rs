@@ -1010,8 +1010,8 @@ fn cramer(a: [[f64; 3]; 3], b: P3) -> Option<P3> {
 /// último ponto da 1ª barra e da última barra. `pos` é o N do Revit na conversão; `n` é o nº de barras
 /// do conjunto. Caixa, centro e pontas são coordenadas UTM absolutas.
 ///
-/// A caixa sozinha não separa diagonais «/» e «\», nem L girado de U virado; por isso o centro e as
-/// pontas entram no casamento (ver [`tirar_convertidos`]).
+/// A caixa sozinha não separa diagonais «/» e «\», nem L girado de U virado; por isso o centro, as
+/// pontas e o espalhamento entram no casamento (ver [`tirar_convertidos`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarcaConvertida {
     /// Ids dos conjuntos modelados que saíram deste conjunto do Revit (não vazio).
@@ -1033,6 +1033,9 @@ pub struct MarcaConvertida {
     /// Pontas, em metros: 1º e último ponto da 1ª barra, depois 1º e último ponto da última barra (com uma
     /// barra só, os mesmos dois pontos repetidos).
     pub pontas_m: [[f64; 3]; 4],
+    /// Espalhamento, em metros, por eixo: raiz da média de `(ponto − centro)²` sobre todos os pontos do
+    /// conjunto. Separa o Z de abas w/2 e alma h do Z de abas h/2 e alma w, que têm a mesma caixa e centro.
+    pub espalha_m: [f64; 3],
 }
 
 /// Números de um campo da marca, separados por `,`, em texto que volta igual (`f64` com a ida e volta
@@ -1057,9 +1060,9 @@ fn numeros_de(texto: &str) -> Result<Vec<f64>, ErroConjunto> {
 }
 
 impl MarcaConvertida {
-    /// Uma linha de texto da marca: `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas`, com `,` entre os
-    /// números de cada campo (6 na caixa, 3 no centro, 12 nas pontas). Ida e volta exata: a leitura recupera
-    /// os mesmos bits.
+    /// Uma linha de texto da marca: `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas|espalha`, com `,`
+    /// entre os números de cada campo (6 na caixa, 3 no centro, 12 nas pontas, 3 no espalhamento). Ida e
+    /// volta exata: a leitura recupera os mesmos bits.
     pub fn para_linha(&self) -> String {
         let ids = self
             .ids
@@ -1071,8 +1074,9 @@ impl MarcaConvertida {
         let centro = juntar_numeros(&self.centro_m);
         let pontas: Vec<f64> = self.pontas_m.iter().flatten().copied().collect();
         let pontas = juntar_numeros(&pontas);
+        let espalha = juntar_numeros(&self.espalha_m);
         format!(
-            "V|{ids}|{}|{}|{}|{}|{}|{caixa}|{centro}|{pontas}",
+            "V|{ids}|{}|{}|{}|{}|{}|{caixa}|{centro}|{pontas}|{espalha}",
             self.pos,
             self.aco.nome(),
             self.bitola.diametro_mm(),
@@ -1088,7 +1092,20 @@ impl MarcaConvertida {
     /// id, `pos` ou `n` zero, ou aço e bitola que o catálogo não tem.
     pub fn de_linha(linha: &str) -> Result<Self, ErroConjunto> {
         let campos: Vec<&str> = linha.split('|').collect();
-        let [v, ids, pos, aco, bitola, c_unt, n, caixa, centro, pontas] = campos.as_slice() else {
+        let [
+            v,
+            ids,
+            pos,
+            aco,
+            bitola,
+            c_unt,
+            n,
+            caixa,
+            centro,
+            pontas,
+            espalha,
+        ] = campos.as_slice()
+        else {
             return Err(ErroConjunto::LinhaInvalida);
         };
         if *v != "V" {
@@ -1124,6 +1141,9 @@ impl MarcaConvertida {
             .try_into()
             .map_err(|_| ErroConjunto::LinhaInvalida)?;
         let pontas_m = [[p0, p1, p2], [p3, p4, p5], [p6, p7, p8], [p9, p10, p11]];
+        let espalha_m: [f64; 3] = numeros_de(espalha)?
+            .try_into()
+            .map_err(|_| ErroConjunto::LinhaInvalida)?;
         Ok(Self {
             ids,
             pos,
@@ -1134,6 +1154,7 @@ impl MarcaConvertida {
             caixa_m,
             centro_m,
             pontas_m,
+            espalha_m,
         })
     }
 }
@@ -1218,6 +1239,7 @@ pub fn marcas_da_posicao(p: &PosicaoLista, ids_por_origem: &[Vec<u32>]) -> Vec<M
                 caixa_m: caixa_de(barras),
                 centro_m,
                 pontas_m,
+                espalha_m: espalha_de(barras, centro_m),
             })
         })
         .collect()
@@ -1253,20 +1275,41 @@ fn consistente(p: &PosicaoLista) -> bool {
     !p.conjuntos.is_empty() && usize::try_from(soma).ok() == Some(p.eixos.len())
 }
 
-/// `true` se a marca casa com o conjunto `inicio..inicio+tamanho` da posição: aço, bitola,
-/// `c_unt_cm` e nº de barras iguais; cada número da caixa, o centro e cada par de pontas (1º e último
-/// ponto da 1ª barra, depois da última) a até `CAIXA_CONVERSAO_M`. As pontas valem na ordem ou
-/// trocadas, em qualquer barra do conjunto: a ordem das barras e a inversão de cada uma não importam.
-fn casa(marca: &MarcaConvertida, p: &PosicaoLista, inicio: usize, tamanho: usize) -> bool {
-    let Some(barras) = p.eixos.get(inicio..inicio + tamanho) else {
-        return false;
-    };
-    let Some((centro, _)) = centro_e_pontas(barras) else {
-        return false;
-    };
+/// Espalhamento por eixo, em metros: raiz da média de `(ponto − centro)²` sobre todos os pontos do
+/// conjunto. Sem pontos, `[0, 0, 0]`.
+fn espalha_de(barras: &[Barra], centro: P3) -> [f64; 3] {
+    let mut soma_quadrados = [0.0; 3];
+    let mut pontos = 0usize;
+    for p in barras.iter().flatten() {
+        let d = sub(*p, centro);
+        for (acumulado, v) in soma_quadrados.iter_mut().zip(d) {
+            *acumulado += v * v;
+        }
+        pontos += 1;
+    }
+    if pontos == 0 {
+        return [0.0; 3];
+    }
+    let n = usize_f64(pontos);
+    soma_quadrados.map(|s| (s / n).sqrt())
+}
+
+/// Distância, em metros, do centro da marca ao centro do conjunto `inicio..inicio+tamanho` da posição,
+/// se a marca casa com esse conjunto; `None` se não casa. Casa: aço, bitola, `c_unt_cm` e nº de barras
+/// iguais; cada número da caixa, o centro e o espalhamento por eixo a até `CAIXA_CONVERSAO_M`; cada par de
+/// pontas (1º e último ponto da 1ª barra, depois da última) também. As pontas valem na ordem ou trocadas,
+/// em qualquer barra do conjunto: a ordem das barras e a inversão de cada uma não importam.
+fn distancia_se_casa(
+    marca: &MarcaConvertida,
+    p: &PosicaoLista,
+    inicio: usize,
+    tamanho: usize,
+) -> Option<f64> {
+    let barras = p.eixos.get(inicio..inicio + tamanho)?;
+    let (centro, _) = centro_e_pontas(barras)?;
     let caixa = caixa_de(barras);
     let [a, b, c, d] = marca.pontas_m;
-    marca.aco == p.aco
+    let casa = marca.aco == p.aco
         && marca.bitola == p.bitola
         && marca.c_unt_cm == p.c_unt_cm
         && usize::try_from(marca.n).ok() == Some(tamanho)
@@ -1276,13 +1319,16 @@ fn casa(marca: &MarcaConvertida, p: &PosicaoLista, inicio: usize, tamanho: usize
             .zip(caixa.iter())
             .all(|(x, y)| (x - y).abs() <= tol::CAIXA_CONVERSAO_M)
         && perto_m(marca.centro_m, centro)
+        && perto_m(marca.espalha_m, espalha_de(barras, centro))
         && tem_barra_entre(barras, a, b)
-        && tem_barra_entre(barras, c, d)
+        && tem_barra_entre(barras, c, d);
+    casa.then(|| norma(sub(marca.centro_m, centro)))
 }
 
 /// Tira da lista os conjuntos que casam com as marcas (P3). Um para um: cada marca casa no máximo
-/// um conjunto, o primeiro livre na ordem da lista. O conjunto que casa sai (eixos, `conjuntos`,
-/// `quantidade`); posição sem conjunto sai da lista; o resto fica igual, na mesma ordem.
+/// um conjunto, o livre de centro mais próximo do centro da marca (empate, o primeiro da lista). O
+/// conjunto que casa sai (eixos, `conjuntos`, `quantidade`); posição sem conjunto sai da lista; o resto
+/// fica igual, na mesma ordem.
 ///
 /// Devolve a lista nova e, por marca, se ela casou.
 #[must_use]
@@ -1301,18 +1347,30 @@ pub fn tirar_convertidos(
     let mut livre = vec![true; candidatos.len()];
     let mut casou = vec![false; marcas.len()];
     for (mi, marca) in marcas.iter().enumerate() {
-        let escolhido =
-            candidatos
-                .iter()
-                .zip(livre.iter())
-                .position(|((pi, inicio, tamanho), disponivel)| {
-                    *disponivel
-                        && lista
-                            .posicoes
-                            .get(*pi)
-                            .is_some_and(|p| casa(marca, p, *inicio, *tamanho))
-                });
-        if let Some(k) = escolhido {
+        // Entre os livres que casam, o de centro mais próximo da marca; empate, o primeiro da lista.
+        let mut escolhido: Option<(usize, f64)> = None;
+        for (k, ((pi, inicio, tamanho), disponivel)) in
+            candidatos.iter().zip(livre.iter()).enumerate()
+        {
+            if !*disponivel {
+                continue;
+            }
+            let Some(d) = lista
+                .posicoes
+                .get(*pi)
+                .and_then(|p| distancia_se_casa(marca, p, *inicio, *tamanho))
+            else {
+                continue;
+            };
+            let melhora = match escolhido {
+                None => true,
+                Some((_, melhor)) => d < melhor,
+            };
+            if melhora {
+                escolhido = Some((k, d));
+            }
+        }
+        if let Some((k, _)) = escolhido {
             if let Some(l) = livre.get_mut(k) {
                 *l = false;
             }
@@ -1407,6 +1465,11 @@ mod testes {
     /// Barra reta de `comprimento_m` ao longo de +x, a partir de `origem`.
     fn reta_m(origem: P3, comprimento_m: f64) -> Vec<P3> {
         vec![origem, soma(origem, [comprimento_m, 0.0, 0.0])]
+    }
+
+    /// `true` se a marca casa com o conjunto `inicio..inicio+tamanho` (ver [`distancia_se_casa`]).
+    fn casa(marca: &MarcaConvertida, p: &PosicaoLista, inicio: usize, tamanho: usize) -> bool {
+        distancia_se_casa(marca, p, inicio, tamanho).is_some()
     }
 
     /// Barra gerada pelo próprio motor de formatos (plano x–z, em metros), para ter a forma exata.
@@ -1783,6 +1846,7 @@ mod testes {
             caixa_m: caixa,
             centro_m,
             pontas_m,
+            espalha_m: espalha_de(&eixos, centro_m),
         };
         assert!(casa(&marca, &p, 0, 1));
         marca.caixa_m[3] = caixa[3] + 0.0009;
@@ -1844,11 +1908,12 @@ mod testes {
                 [0.5, 0.0, 3.25],
                 [4.0, 5.0, 6.0],
             ],
+            espalha_m: [0.5, 0.25, 1.0],
         };
         let linha = marca.para_linha();
         assert_eq!(
             linha,
-            "V|7,8|61|CA-60|8|512|28|0.1,-0.25,3,4.5,5,6.125|1.5,-0.125,4|0.1,-0.25,3,4.5,5,6.125,0.5,0,3.25,4,5,6"
+            "V|7,8|61|CA-60|8|512|28|0.1,-0.25,3,4.5,5,6.125|1.5,-0.125,4|0.1,-0.25,3,4.5,5,6.125,0.5,0,3.25,4,5,6|0.5,0.25,1"
         );
         assert_eq!(MarcaConvertida::de_linha(&linha), Ok(marca.clone()));
         assert!(MarcaConvertida::de_linha(&format!("{linha}|extra")).is_err());
@@ -1856,6 +1921,16 @@ mod testes {
             MarcaConvertida::de_linha("V|7,8|61|CA-60|8|512|28|0.1,-0.25,3,4.5,5,6.125"),
             Err(ErroConjunto::LinhaInvalida),
             "formato antigo, sem centro nem pontas"
+        );
+        assert_eq!(
+            MarcaConvertida::de_linha(&linha.replace("|0.5,0.25,1", "")),
+            Err(ErroConjunto::LinhaInvalida),
+            "formato de 10 campos, sem espalhamento"
+        );
+        assert_eq!(
+            MarcaConvertida::de_linha(&linha.replace("|0.5,0.25,1", "|0.5,0.25")),
+            Err(ErroConjunto::LinhaInvalida),
+            "espalhamento com 2 números"
         );
         assert_eq!(
             MarcaConvertida::de_linha(&linha.replace("|1.5,-0.125,4|", "|1.5,-0.125|")),
@@ -2239,6 +2314,7 @@ mod testes {
             caixa_m: caixa_de(&eixos),
             centro_m,
             pontas_m,
+            espalha_m: espalha_de(&eixos, centro_m),
         };
         assert!(casa(&marca, &p, 0, 2));
         marca.centro_m[1] += 0.0009;
@@ -2372,5 +2448,121 @@ mod testes {
         let ns: Vec<u32> = ids.iter().flatten().map(|(_, n)| *n).collect();
         assert_eq!(ns, vec![5, 5, 5]);
         assert_eq!(reg.conjuntos.len(), 3);
+    }
+
+    #[test]
+    fn cada_ponta_da_marca_conta_e_a_ordem_das_barras_nao() {
+        // Duas diagonais que se cruzam no meio: caixa, centro e nº de barras não mudam se uma delas vira.
+        let marca_de = |eixos: Vec<Barra>| {
+            let p = posicao(eixos, vec![3], Bitola::D10);
+            marcas_da_posicao(&p, &[vec![1]])
+        };
+        let casou = |marcas: &[MarcaConvertida], eixos: Vec<Barra>| {
+            let lista = ListaDeFerros {
+                posicoes: vec![posicao(eixos, vec![3], Bitola::D10)],
+                avisos: vec![],
+            };
+            tirar_convertidos(lista, marcas).1
+        };
+        let subir = |y: f64| vec![[0.0, y, 0.0], [1.0, y, 1.0]];
+        let descer = |y: f64| vec![[0.0, y, 1.0], [1.0, y, 0.0]];
+        let marcas = marca_de(vec![subir(0.0), subir(0.2), subir(0.4)]);
+        let primeira_virada = vec![descer(0.0), subir(0.2), subir(0.4)];
+        assert_eq!(casou(&marcas, primeira_virada), vec![false], "1ª barra");
+        let ultima_virada = vec![subir(0.0), subir(0.2), descer(0.4)];
+        assert_eq!(casou(&marcas, ultima_virada), vec![false], "última barra");
+        let outra_ordem = vec![subir(0.2), subir(0.0), subir(0.4)];
+        assert_eq!(casou(&marcas, outra_ordem), vec![true], "1ª no meio");
+        let outra_ordem = vec![subir(0.0), subir(0.4), subir(0.2)];
+        assert_eq!(casou(&marcas, outra_ordem), vec![true], "última no meio");
+    }
+
+    #[test]
+    fn marca_leva_todos_os_ids_do_conjunto() {
+        // Conjunto do Revit que virou três trechos: os três ids ficam na marca e na linha.
+        let p = posicao(
+            vec![reta_m([0.0; 3], 3.0), reta_m([0.0, 0.5, 0.0], 3.0)],
+            vec![1, 1],
+            Bitola::D10,
+        );
+        let marcas = marcas_da_posicao(&p, &[vec![7, 8, 12], vec![9]]);
+        let ids: Vec<Vec<u32>> = marcas
+            .iter()
+            .map(|m| {
+                MarcaConvertida::de_linha(&m.para_linha())
+                    .expect("linha")
+                    .ids
+            })
+            .collect();
+        assert_eq!(ids, vec![vec![7, 8, 12], vec![9]]);
+    }
+
+    #[test]
+    fn espalhamento_separa_conjuntos_de_mesma_caixa_centro_e_pontas() {
+        // A e B têm a mesma caixa, centro e pontas; só as barras do meio de B mudam, e com elas o espalhamento
+        // em y (0,50 m contra 0,41 m).
+        let a = posicao(
+            vec![
+                vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                vec![[0.0, 1.0, 0.0], [0.5, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            ],
+            vec![2],
+            Bitola::D10,
+        );
+        let b = posicao(
+            vec![
+                vec![[0.0, 0.0, 0.0], [0.5, 0.5, 0.0], [1.0, 0.0, 0.0]],
+                vec![[0.0, 1.0, 0.0], [0.5, 0.5, 0.0], [1.0, 1.0, 0.0]],
+            ],
+            vec![2],
+            Bitola::D10,
+        );
+        let marcas = marcas_da_posicao(&a, &[vec![1]]);
+        assert_eq!(marcas.len(), 1);
+        assert!(perto(marcas[0].espalha_m[1], 0.5, TOL));
+        assert!(casa(&marcas[0], &a, 0, 2));
+        assert!(!casa(&marcas[0], &b, 0, 2), "outra distribuição não casa");
+        let (_, casou) = tirar_convertidos(
+            ListaDeFerros {
+                posicoes: vec![b],
+                avisos: vec![],
+            },
+            &marcas,
+        );
+        assert_eq!(casou, vec![false]);
+    }
+
+    #[test]
+    fn tirar_escolhe_o_livre_de_centro_mais_proximo() {
+        // Dois conjuntos dentro de 1 mm da marca: o de 0,6 mm (1º na lista) e o de 0,3 mm. Sai o de 0,3 mm.
+        let base = vec![
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            vec![[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        ];
+        let deslocada = |dy: f64| -> Vec<Vec<P3>> {
+            base.iter()
+                .map(|barra| barra.iter().map(|p| [p[0], p[1] + dy, p[2]]).collect())
+                .collect()
+        };
+        let marcas = marcas_da_posicao(&posicao(base.clone(), vec![2], Bitola::D10), &[vec![1]]);
+        let longe = deslocada(0.0006);
+        let proximo = deslocada(-0.0003);
+        let lista = ListaDeFerros {
+            posicoes: vec![
+                posicao(longe, vec![2], Bitola::D10),
+                posicao(proximo, vec![2], Bitola::D10),
+            ],
+            avisos: vec![],
+        };
+        let (novo, casou) = tirar_convertidos(lista, &marcas);
+        assert_eq!(casou, vec![true]);
+        assert_eq!(novo.posicoes.len(), 1, "sobrou só o de 0,6 mm");
+        let y_restante = novo
+            .posicoes
+            .first()
+            .and_then(|p| p.eixos.first())
+            .and_then(|barra| barra.first())
+            .map(|p| p[1]);
+        assert!(y_restante.is_some_and(|y| perto(y, 0.0006, TOL)));
     }
 }

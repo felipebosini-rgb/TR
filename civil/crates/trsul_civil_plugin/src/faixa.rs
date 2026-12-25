@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
 use crate::armadura_3d;
+use crate::armadura_converter;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
@@ -377,6 +378,13 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/armadura_3d.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_ARMADURA_CONVERTER",
+                rotulo: "Converter do Revit",
+                comando: armadura_converter::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_converter.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_CONCRETO_3D",
                 rotulo: "Concreto 3D",
                 comando: concreto_3d::COMANDO,
@@ -581,8 +589,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 20]);
-        assert_eq!(contagens.iter().sum::<usize>(), 54);
+        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 21]);
+        assert_eq!(contagens.iter().sum::<usize>(), 55);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -686,6 +694,7 @@ mod tests {
                     ("Lista de Ferros", armaduras::COMANDO_LISTA),
                     ("Detalhes", armaduras::COMANDO_CHAMADAS),
                     ("Barras 3D", armadura_3d::COMANDO),
+                    ("Converter do Revit", armadura_converter::COMANDO),
                     ("Concreto 3D", concreto_3d::COMANDO),
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),

@@ -112,7 +112,7 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Passo da conversão | `PASSO_CONVERSAO_CM` | 0,03 cm | barra fora do passo regular de um trecho (`aco_lista::converter`) |
 | Desvio da conversão | `DESVIO_CONVERSAO_CM` | 0,1 cm | desvio máximo, barra a barra, do eixo refeito contra o do Revit, e planicidade da barra média (`aco_lista::converter`) |
 | Ângulo da conversão | `ANGULO_CONVERSAO` | 0,1° | desvio de canto de barras do mesmo grupo de conversão (`aco_lista::converter`) |
-| Marca da conversão | `CAIXA_CONVERSAO_M` | 1e-3 m (1 mm) | cada número da caixa envolvente, do centro e de cada ponta que casa um conjunto do Revit com a lista (`aco_lista::converter`, `tirar_convertidos`) |
+| Marca da conversão | `CAIXA_CONVERSAO_M` | 1e-3 m (1 mm) | cada número da caixa envolvente, do centro, do espalhamento e de cada ponta que casa um conjunto do Revit com a lista (`aco_lista::converter`, `tirar_convertidos`) |
 | Regularização da conversão | `REGULARIZACAO_AJUSTE_CONVERSAO` | 1e-9 (fração do traço) | sistema 3×3 do ajuste rígido: barra reta tem giro livre em torno do próprio eixo (`aco_lista::converter`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada

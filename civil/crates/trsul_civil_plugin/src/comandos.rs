@@ -4,6 +4,7 @@ use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
 use crate::armadura_3d;
+use crate::armadura_converter;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
@@ -89,6 +90,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
     armadura_3d::COMANDO,
+    armadura_converter::COMANDO,
     concreto_3d::COMANDO,
     barra::COMANDO,
     conjunto_apagar::COMANDO,
@@ -461,6 +463,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(conjunto_editar::COMANDO_EXECUTAR) {
         conjunto_editar::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_converter::COMANDO) {
+        armadura_converter::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_converter::COMANDO_EXECUTAR) {
+        armadura_converter::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(conjunto_sincronizar::COMANDO) {

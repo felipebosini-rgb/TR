@@ -710,7 +710,7 @@ impl RegistroConjuntos {
     /// da 1ª aparição):
     /// (a) chave igual à de um conjunto já no registro (antigo ou recém-adotado): o N dele; (b) senão, o 1º
     /// grupo que não caiu em (a) leva o N da posição; (c) senão, `max(maior_pos, maior N da lista, maior N
-    /// dos conjuntos) + 1`, e os seguintes sobem de um em um. Se o N da posição já é de um conjunto do
+    /// dos conjuntos, e dos N de `posicoes`) + 1`, e os seguintes sobem de um em um. Se o N da posição já é de um conjunto do
     /// registro, `PosicaoRepetida`. Tudo ou nada: em erro, o registro fica como estava.
     ///
     /// Devolve, por posição, `(id, N)` de cada conjunto, na ordem da entrada.
@@ -725,6 +725,8 @@ impl RegistroConjuntos {
     ) -> Result<Vec<Vec<(u32, u32)>>, ErroConjunto> {
         let mut trabalho = self.clone();
         let maior_lista = lista.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+        // Os N das posições da própria entrada contam no teto: a lista pode não as ter.
+        let maior_entrada = posicoes.iter().map(|(pos, _)| *pos).max().unwrap_or(0);
         let mut saida = Vec::with_capacity(posicoes.len());
         for (pos_revit, convertidos) in posicoes {
             if *pos_revit == 0 {
@@ -789,7 +791,11 @@ impl RegistroConjuntos {
             }
             // (c) os demais sobem a partir do maior N usado.
             let maior_conjunto = trabalho.conjuntos.iter().map(|c| c.pos).max().unwrap_or(0);
-            let mut alto = trabalho.maior_pos.max(maior_lista).max(maior_conjunto);
+            let mut alto = trabalho
+                .maior_pos
+                .max(maior_lista)
+                .max(maior_conjunto)
+                .max(maior_entrada);
             for slot in &mut atribuido {
                 if slot.is_none() {
                     alto = alto.checked_add(1).ok_or(ErroConjunto::ValorInvalido)?;
@@ -3411,6 +3417,30 @@ mod adocao_testes {
         )];
         let saida = reg.adotar(&lista_com(&[]), &entrada).expect("adota");
         let ns: Vec<u32> = saida.iter().flatten().map(|(_, n)| *n).collect();
-        assert_eq!(ns, vec![5, 5, 1]);
+        assert_eq!(ns, vec![5, 5, 6]);
+    }
+
+    #[test]
+    fn empate_de_chave_repetida_vale_o_grupo_da_primeira_aparicao() {
+        // A (grupos 0 e 2, mesma cota) soma 4 barras; B (grupo 1) tem 4. No empate, A leva o N da posição.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![
+            convertido(0, 500.05, 2),
+            convertido(1, 300.0, 4),
+            convertido(2, 500.05, 2),
+        ];
+        let saida = reg
+            .adotar(&lista_com(&[5]), &[(5, entrada)])
+            .expect("adota");
+        assert_eq!(saida, vec![vec![(1, 5), (2, 6), (3, 5)]]);
+    }
+
+    #[test]
+    fn n_novo_conta_os_n_das_posicoes_mesmo_fora_da_lista() {
+        // A N1 não está na lista. Sem o teto pela entrada, os dois grupos sairiam com N1.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![(1, vec![convertido(0, 300.0, 5), convertido(1, 300.2, 3)])];
+        let saida = reg.adotar(&lista_com(&[]), &entrada).expect("adota");
+        assert_eq!(saida, vec![vec![(1, 1), (2, 2)]]);
     }
 }

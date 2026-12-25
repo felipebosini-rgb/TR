@@ -54,21 +54,21 @@ const ROTULO_DESFAZER: &str = "TRSul: barra de armadura";
 pub(crate) const EIXO_X: [f64; 3] = [1.0, 0.0, 0.0];
 pub(crate) const EIXO_Y: [f64; 3] = [0.0, 1.0, 0.0];
 
-const ID_MODO: &str = "modo";
-const ID_PLANO: &str = "plano";
-const ID_COTA_REF: &str = "cota_ref";
-const ID_FORMATO: &str = "formato";
-const ID_ACO: &str = "aco";
-const ID_BITOLA: &str = "bitola";
-const ID_A: &str = "a";
-const ID_B: &str = "b";
-const ID_C: &str = "c";
-const ID_GANCHO_INICIO: &str = "gancho_inicio";
-const ID_GANCHO_FIM: &str = "gancho_fim";
-const ID_COBRIMENTO: &str = "cobrimento";
-const ID_PECA: &str = "peca";
-const ID_ESPACAMENTO: &str = "espacamento";
-const ID_QUANTIDADE: &str = "quantidade";
+pub(crate) const ID_MODO: &str = "modo";
+pub(crate) const ID_PLANO: &str = "plano";
+pub(crate) const ID_COTA_REF: &str = "cota_ref";
+pub(crate) const ID_FORMATO: &str = "formato";
+pub(crate) const ID_ACO: &str = "aco";
+pub(crate) const ID_BITOLA: &str = "bitola";
+pub(crate) const ID_A: &str = "a";
+pub(crate) const ID_B: &str = "b";
+pub(crate) const ID_C: &str = "c";
+pub(crate) const ID_GANCHO_INICIO: &str = "gancho_inicio";
+pub(crate) const ID_GANCHO_FIM: &str = "gancho_fim";
+pub(crate) const ID_COBRIMENTO: &str = "cobrimento";
+pub(crate) const ID_PECA: &str = "peca";
+pub(crate) const ID_ESPACAMENTO: &str = "espacamento";
+pub(crate) const ID_QUANTIDADE: &str = "quantidade";
 /// Cobrimento padrão da janela, em cm.
 const PADRAO_COBRIMENTO: &str = "5";
 /// Espaçamento máximo padrão da janela, em cm.
@@ -151,9 +151,9 @@ const FORMATOS: [Formato; 5] = [
     Formato::Estribo,
     Formato::Livre,
 ];
-const ACOS: [Aco; 2] = [Aco::CA50, Aco::CA60];
+pub(crate) const ACOS: [Aco; 2] = [Aco::CA50, Aco::CA60];
 /// Ganchos da janela: «Nenhum» é `None`.
-const ANGULOS: [Option<AnguloGancho>; 4] = [
+pub(crate) const ANGULOS: [Option<AnguloGancho>; 4] = [
     None,
     Some(AnguloGancho::G90),
     Some(AnguloGancho::G135),

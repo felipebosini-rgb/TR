@@ -953,19 +953,23 @@ modelados, e tira da lista os conjuntos já convertidos. Porta o `converter.py` 
   igual na posição vira um N só (a cota final arredondada pode igualar dois grupos). Ordem: barras (desc.)
   e 1ª aparição do grupo (asc.). N: (a) grupo cuja chave já está no registro leva o N dele; (b) o 1º grupo
   sem N leva o N da posição; (c) os demais sobem a partir de `max(maior_pos, maior N da lista, maior N dos
-  conjuntos) + 1`. Recusa `pos_revit == 0` e N já usado.
+  conjuntos, maior N das posições recebidas) + 1`. Recusa `pos_revit == 0` e N já usado.
 - `MarcaConvertida` é a marca que o conjunto deixa na lista para reimportar o IFC sem dobrar o aço.
-  Linha `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas`: 6 números na caixa, 3 no centro e 12 nas
-  pontas, com `,`. Formato antigo (sem centro e pontas) é `LinhaInvalida`. `caixa_m` é
-  `[x mín, y mín, z mín, x máx, y máx, z máx]`; `centro_m` é a média de todos os pontos; `pontas_m` é o
-  1º e o último ponto da 1ª barra, depois os da última (com uma barra, repete). Tudo em UTM, em metros.
+  Linha `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas|espalha`: 6 números na caixa, 3 no centro, 12 nas
+  pontas e 3 no espalhamento, com `,`. Formato antigo (sem centro e pontas, ou sem espalhamento) é `LinhaInvalida`.
+  `caixa_m` é `[x mín, y mín, z mín, x máx, y máx, z máx]`; `centro_m` é a média de todos os pontos; `pontas_m` é o
+  1º e o último ponto da 1ª barra, depois os da última (com uma barra, repete); `espalha_m` é, por eixo, a raiz da média
+  de `(ponto − centro)²` sobre todos os pontos (`espalha_de`; zero sem pontos). Tudo em UTM, em metros.
   `marcas_da_posicao` gera uma marca por conjunto com ids; `tirar_convertidos(lista, marcas) -> (ListaDeFerros, Vec<bool>)`
-  casa um para um, o primeiro livre: aço, bitola, `c_unt`, `n`, caixa, centro e cada par de pontas (na
-  ordem ou trocadas, em alguma barra do conjunto) a `CAIXA_CONVERSAO_M`. Sem o centro e as pontas, a
-  caixa casaria diagonal «/» com «\», L girado com L, U com U virado. Tira o conjunto casado (eixos,
-  `conjuntos`, `quantidade`).
+  casa um para um: para cada marca, entre os conjuntos livres que casam, pega o de centro mais próximo do centro da
+  marca (empate, o primeiro da lista; é `distancia_se_casa`). Casa quando aço, bitola, `c_unt` e `n` são iguais,
+  e caixa, centro, espalhamento e cada par de pontas (na ordem ou trocadas, em alguma barra do conjunto) batem a
+  `CAIXA_CONVERSAO_M`. Sem o centro, o espalhamento e as pontas, a caixa casaria diagonal «/» com «\», L girado com L,
+  U com U virado, e V e Λ com as mesmas pontas. Tira o conjunto casado (eixos, `conjuntos`, `quantidade`).
 - Tolerâncias só em `civil_base::tol` (tabela em `ARCHITECTURE.md`, seção 4).
 - Testes: `converter::testes` (unitários, inclusive limites e casos de fronteira), `conjunto::adocao_testes`,
   `tests/converter_dourado.rs` (156 casos de `tests/dados/casos_converter.txt`, cópia do
   `casos_converter.txt` do protótipo, com 6 NAO) e `tests/converter_sfq.rs` (gabarito `sfq.ifc` pela variável
-  `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula).
+  `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula). `sfq_corte_z3_antes_e_depois_da_conversao` confere o corte
+  em z = 3 nas duas listas (205 e 219 chamadas; 1140 pontos e 1040 em vista; soma por N igual, salvo a troca de N de 28
+  barras).
