@@ -119,6 +119,12 @@ Com ``--casos A28,A40`` roda só esses casos (padrão: todos).
   do modelo inteiro, prancha P1 A1 com PDF (corte 1:50), P2 A3 com um segundo corte igual em 1:100, cada uma em menos
   de 30 s; e P3 A3 com o corte 1:50 tem de dar «não cabe» com os handles do corte iguais. Com ``--guardar-pranchas PASTA`` os
   .dwg e .pdf desses casos vão para a pasta, fora do repositório.
+- A69 (Parte 8A, ``TRS_BARRA`` com o formato Livre, polilinha aberta = eixo da barra): num desenho novo, a polilinha
+  aberta de 5 lados (cinco_lados do protótipo / 100, Ø20, peça 1 m, quantidade 4) em corte vertical com R, A e B:
+  4 Polyline3D CONJUNTO em ARM_20.0, mensagem «4 × Livre Ø20 CA-50, cotas 33 × 179 × 70 × 76 × 265 cm, C = 599,55 cm»,
+  sem aviso, pontas no lugar real a 1e-6 m da conta do protótipo; move o último vértice para y 47,50 e edita a barra:
+  cotas 287 cm e C = 621,55 cm, pontas de novo conferidas; recusas: polilinha fechada, gancho e por cotas, sem barra
+  nova.
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -1340,15 +1346,15 @@ def extremos_a10(elevacao: float) -> tuple[list[float], list[float], float]:
 
 
 def cria_polilinha(base: Base, pontos: list[tuple[float, float]], elevacao: float,
-                   bulge_ultimo: float = 0.0) -> str:
-    """Cria uma ``LwPolyline`` FECHADA com elevação e bulge do último vértice; devolve o handle (port de
-    ``plugin_cava.cria_polilinha``: ``records_create`` com as propriedades serde)."""
+                   bulge_ultimo: float = 0.0, fechada: bool = True) -> str:
+    """Cria uma ``LwPolyline`` FECHADA (ou ABERTA, com ``fechada=False``) com elevação e bulge do último vértice;
+    devolve o handle (port de ``plugin_cava.cria_polilinha``: ``records_create`` com as propriedades serde)."""
     vertices = [{"location": {"x": x, "y": y}, "bulge": bulge_ultimo if i == len(pontos) - 1 else 0.0,
                  "start_width": 0.0, "end_width": 0.0, "vertex_id": 0}
                 for i, (x, y) in enumerate(pontos)]
     req: dict = {"op": "records_create", "collection": "entities",
                  "records": [{"type": "LwPolyline",
-                              "properties": {"vertices": vertices, "is_closed": True, "elevation": elevacao}}],
+                              "properties": {"vertices": vertices, "is_closed": fechada, "elevation": elevacao}}],
                  "client_id": CLIENTE}
     doc = doc_id(base)
     if doc is not None:
@@ -5652,6 +5658,189 @@ def a68(base: Base, tmp: Path, ctx: dict) -> str:
     return f"recusa «{recusa[:120]}», desenho igual; no Model o corte C3 saiu ({espacos})"
 
 
+# ───────────── A69 (Parte 8A): TRS_BARRA Livre (polilinha aberta = eixo da barra) em corte vertical ─────────────
+# cinco_lados do protótipo (cm) dividido por 100; R é o 1º vértice (100; 50) do desenho do corte (metros).
+PONTOS_LIVRE_A69 = [(100.0, 50.0), (100.0, 49.68), (101.77, 49.68), (101.77, 50.36), (101.03, 50.36), (101.03, 47.72)]
+PONTOS_CM_A69 = [(0.0, 0.0), (0.0, -32.0), (177.0, -32.0), (177.0, 36.0), (103.0, 36.0), (103.0, -228.0)]
+PONTOS_CM_MOVIDO_A69 = [(0.0, 0.0), (0.0, -32.0), (177.0, -32.0), (177.0, 36.0), (103.0, 36.0), (103.0, -250.0)]
+Y_ULTIMO_MOVIDO_A69 = 47.50  # o último vértice vai de y 47,72 para 47,50 (lado de 2,86 m)
+CLIQUE_LIVRE_A69 = [100.0, 49.84, 0.0]  # no 1º lado; o Livre não lê o ponto, só a polilinha
+# R (ponto do desenho do corte), A (lugar real de R na planta) e B (+X do desenho, no sentido +y real).
+PONTOS_REFERENCIA_A69 = [[100.0, 50.0, 0.0], [650000.0, 7000000.0, 0.0], [650000.0, 7000010.0, 0.0]]
+CAMPOS_LIVRE_A69 = ["modo=0", "plano=1", "cota_ref=102,5", "formato=4", "aco=0", "bitola=6", "a=", "b=", "c=",
+                    "gancho_inicio=0", "gancho_fim=0", "cobrimento=5", "peca=1", "espacamento=", "quantidade=4"]
+CAMPOS_LIVRE_NO_LUGAR_A69 = ["plano=0" if c == "plano=1" else c for c in CAMPOS_LIVRE_A69]
+N_BARRAS_A69 = 4
+LAYER_A69 = "ARM_20.0"
+MENSAGEM_A69 = ("4 × Livre Ø20 CA-50", "cotas 33 × 179 × 70 × 76 × 265 cm", "C = 599,55 cm")
+MENSAGEM_EDITADA_A69 = ("TRS_CONJUNTOEDITAR: N1, 4 × Livre Ø20 CA-50", "cotas 33 × 179 × 70 × 76 × 287 cm", "C = 621,55 cm")
+TRECHOS_LIVRE_A69 = ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou", "pedido incompleto",
+                     "não cabe", "não serve", "não existe mais", "pede uma polilinha aberta", "não é uma polilinha",
+                     "não usa gancho", "sai de uma polilinha aberta", "com arco", "alinhados", "fora da faixa",
+                     "cobrimento tem de", "ponto de referência inválido", "coincidem", "normal +Z", "menos de 2 pontos")
+TOL_PONTA_A69 = 1e-6  # metros: a conta do protótipo contra o desenho
+
+
+def pontas_esperadas_a69(pontos_cm: list[tuple[float, float]]) -> list[tuple[list[float], list[float]]]:
+    """Conta do protótipo (Parte 8A, ``linha.pela_linha``), em biblioteca padrão: sem ganchos, as pontas do eixo são as
+    da própria polilinha. No referencial do 1º lado (x along d, y à esquerda de d), a ponta inicial é (0; 0) e a final
+    é ((P_fim − P_0)·d; (P_fim − P_0)·esq(d)). Peça de 1 m, Ø20 (pino 8), cobrimento 5 cm, quantidade 4: início 6 cm e
+    passo 88/3 cm ao longo de +X real. Plano: origem (649999; 7000000; 102,5), eixo X = (0; 0; −1), eixo Y = (0; 1; 0)."""
+    dx = pontos_cm[1][0] - pontos_cm[0][0]
+    dy = pontos_cm[1][1] - pontos_cm[0][1]
+    comprimento = math.hypot(dx, dy)
+    d = (dx / comprimento, dy / comprimento)
+    esq = (-d[1], d[0])
+    vx = pontos_cm[-1][0] - pontos_cm[0][0]
+    vy = pontos_cm[-1][1] - pontos_cm[0][1]
+    ini = [0.0, 0.0]
+    fim = [vx * d[0] + vy * d[1], vx * esq[0] + vy * esq[1]]
+    origem = [649999.0, 7000000.0, 102.5]
+    eixo_x = [0.0, 0.0, -1.0]
+    eixo_y = [0.0, 1.0, 0.0]
+    w = [1.0, 0.0, 0.0]
+    inicio_cm = 5.0 + 2.0 / 2.0
+    passo_cm = (100.0 - 2 * 5.0 - 2.0) / (N_BARRAS_A69 - 1)
+
+    def real(p: list[float], off: float) -> list[float]:
+        return [origem[i] + 0.01 * (p[0] * eixo_x[i] + p[1] * eixo_y[i]) + off * w[i] for i in range(3)]
+
+    return [(real(ini, 0.01 * (inicio_cm + k * passo_cm)), real(fim, 0.01 * (inicio_cm + k * passo_cm)))
+            for k in range(N_BARRAS_A69)]
+
+
+def confere_pontas_a69(barras: list[dict], pontos_cm: list[tuple[float, float]], rotulo: str) -> str:
+    """As 4 barras batem com as pontas da conta do protótipo, a 1e-6 m, em qualquer ordem de vértice."""
+    esperadas = pontas_esperadas_a69(pontos_cm)
+    obtidas = [(vertices_de(b)[0], vertices_de(b)[-1]) for b in barras]
+
+    def perto(p: list[float], q: list[float]) -> bool:
+        return all(abs(a - b) <= TOL_PONTA_A69 for a, b in zip(p, q))
+
+    usadas: set[int] = set()
+    for e0, e1 in esperadas:
+        achou = None
+        for i, (o0, o1) in enumerate(obtidas):
+            if i in usadas:
+                continue
+            if (perto(o0, e0) and perto(o1, e1)) or (perto(o0, e1) and perto(o1, e0)):
+                achou = i
+                break
+        if achou is None:
+            raise Falha(f"{rotulo}: nenhuma barra com as pontas {e0} e {e1} (obtidas: {obtidas})")
+        usadas.add(achou)
+    return f"{len(esperadas)} barras com as pontas da conta do protótipo a 1e-6 m"
+
+
+def muda_vertice_y_a69(base: Base, handle: str, indice: int, y: float) -> None:
+    """Muda a coordenada Y de um vértice pelo ``set_properties`` (o handle não muda), como ``muda_vertice_a14``."""
+    req: dict = {"op": "set_properties", "collection": "entities", "handle": handle,
+                 "updates": [{"path": f"/vertices/{indice}/location/y", "value": y}], "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"set_properties vértice {indice} (y)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Falha(f"set_properties do vértice {indice} de {handle} recusado: "
+                    f"{json.dumps(resposta, ensure_ascii=False)[:300]}")
+
+
+def recusa_livre_a69(base: Base, rotulo: str, pontos: list[tuple[float, float]], fechada: bool,
+                     campos: list[str], erro_esperado: str, por_clique: bool) -> str:
+    """Uma recusa do Livre: ``por_clique`` (polilinha fechada) sai depois do clique; senão (gancho, por cotas) sai no
+    ``submit``, antes do clique. Devolve o texto do erro e não cria barra."""
+    if not por_clique:
+        abre_comando(base, COMANDO_BARRA)
+        if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+            raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+        for campo in campos:
+            acao(base, campo)
+        erro = submete_e_devolve_erro(base, rotulo)
+        fecha_janela_se_aberta(base)
+    else:
+        h = cria_polilinha(base, pontos, 0.0, fechada=fechada)
+        abre_comando(base, COMANDO_BARRA)
+        if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+            raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+        for campo in campos:
+            acao(base, campo)
+        acao(base, "submit")
+        time.sleep(0.5)
+        # Recusa do clique (fato 6E): a resposta do ``input`` vem com ``ok`` falso e o texto em ``error``.
+        req: dict = {"op": "input", "kind": "entity", "handle": h, "point": CLIQUE_LIVRE_A69, "client_id": CLIENTE}
+        doc = doc_id(base)
+        if doc is not None:
+            req["document_id"] = doc
+        resposta = base.pede(f"clique na polilinha ({rotulo})", req, envelope=True)
+        fecha_janela_se_aberta(base)
+        if resposta.get("ok") is True:
+            raise Falha(f"{rotulo}: o clique foi aceito, e a barra deveria recusar: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+        erro = str(resposta.get("error") or "")
+    if erro_esperado not in erro:
+        raise Falha(f"{rotulo}: erro sem «{erro_esperado}»: {erro[:300]}")
+    return erro
+
+
+def a69(base: Base, tmp: Path, ctx: dict) -> str:
+    """A69 (Parte 8A): ``TRS_BARRA`` com o formato Livre (índice 4, Ø20 índice 6) em corte vertical com nova referência,
+    sobre a polilinha aberta de 5 lados. Confere a mensagem, as 4 barras e as pontas contra a conta do protótipo; edita
+    depois de mover o último vértice; e recusa polilinha fechada, gancho e «por cotas»."""
+    novo(base)
+    h = cria_polilinha(base, PONTOS_LIVRE_A69, 0.0, fechada=False)
+    antes = historico(base)
+    abre_comando(base, COMANDO_BARRA)
+    if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in CAMPOS_LIVRE_A69:
+        acao(base, campo)
+    acao(base, "submit")
+    time.sleep(0.5)  # o clique entra depois do submit; depois os três pontos da referência
+    entrada_comando(base, f"clique na polilinha aberta ({h})", kind="entity", handle=h, point=CLIQUE_LIVRE_A69)
+    time.sleep(0.5)
+    for ponto in PONTOS_REFERENCIA_A69:
+        entrada_ponto(base, ponto)
+        time.sleep(0.3)
+    final = espera_texto(base, antes, TRECHOS_LIVRE_A69, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    msgs = novas(antes, historico(base))
+    if any(trecho not in final for trecho in MENSAGEM_A69):
+        raise Falha(f"mensagem sem {MENSAGEM_A69}: {final[:300]}")
+    if any("aviso" in m for m in msgs):
+        raise Falha(f"Livre não tem aviso de folga, e saiu: {[m for m in msgs if 'aviso' in m]}")
+    barras = conjunto_no_desenho(base)
+    if len(barras) != N_BARRAS_A69:
+        raise Falha(f"{len(barras)} Polyline3D CONJUNTO (esperadas {N_BARRAS_A69})")
+    if any(b.get("layer") != LAYER_A69 for b in barras):
+        raise Falha(f"barras fora de {LAYER_A69}: {[b.get('layer') for b in barras]}")
+    resumo_1 = confere_pontas_a69(barras, PONTOS_CM_A69, "1ª")
+
+    # Edição depois de mover o último vértice: a barra É a linha, então as cotas e o C mudam.
+    muda_vertice_y_a69(base, h, 5, Y_ULTIMO_MOVIDO_A69)
+    handle_barra = str(barras[0]["handle"])
+    msg_edit = edita_barra_a14(base, "editar depois de mover o último vértice", handle_barra, [])
+    if any(trecho not in msg_edit for trecho in MENSAGEM_EDITADA_A69):
+        raise Falha(f"edição sem {MENSAGEM_EDITADA_A69}: {msg_edit[:300]}")
+    barras_2 = conjunto_no_desenho(base)
+    if len(barras_2) != N_BARRAS_A69:
+        raise Falha(f"{len(barras_2)} barras depois da edição (esperadas {N_BARRAS_A69})")
+    resumo_2 = confere_pontas_a69(barras_2, PONTOS_CM_MOVIDO_A69, "após a edição")
+
+    # Recusas (nenhuma cria barra): polilinha fechada depois do clique; gancho e «por cotas» no submit.
+    e_fechada = recusa_livre_a69(base, "polilinha fechada", PONTOS_LIVRE_A69, True, CAMPOS_LIVRE_NO_LUGAR_A69,
+                                 "pede uma polilinha aberta", por_clique=True)
+    e_gancho = recusa_livre_a69(base, "gancho", PONTOS_LIVRE_A69, False,
+                                [c if c != "gancho_inicio=0" else "gancho_inicio=1" for c in CAMPOS_LIVRE_NO_LUGAR_A69],
+                                "não usa gancho", por_clique=False)
+    e_cotas = recusa_livre_a69(base, "por cotas", PONTOS_LIVRE_A69, False,
+                               ["modo=1" if c == "modo=0" else c for c in CAMPOS_LIVRE_NO_LUGAR_A69],
+                               "sai de uma polilinha aberta", por_clique=False)
+    if len(conjunto_no_desenho(base)) != N_BARRAS_A69:
+        raise Falha("uma recusa criou ou apagou barras")
+    return (f"1ª: «4 × Livre Ø20», cotas 33 × 179 × 70 × 76 × 265 cm, C = 599,55 cm, {resumo_1}; edição com o último "
+            f"vértice em y {Y_ULTIMO_MOVIDO_A69}: cotas 287 cm e C = 621,55 cm, {resumo_2}; recusas: «{e_fechada}», "
+            f"«{e_gancho}», «{e_cotas}»")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -5769,6 +5958,10 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A67", "três peças BIM armadas (sapata S1, muro M1, laje L1): prancha de cada uma pelo clique, Automático, uma "
             "folha cada, um viewport por corte, nenhum «agora pede»; PDFs", a67),
     ("A68", "com a folha Layout1 ativa, TRS_ARMADURACORTE recusa e não muda o desenho; no Model o corte sai", a68),
+    ("A69", "TRS_BARRA Livre (polilinha aberta de 5 lados, Ø20, peça 1 m, quantidade 4) em corte vertical: 4 barras em "
+            "ARM_20.0, «4 × Livre Ø20», cotas 33 × 179 × 70 × 76 × 265 cm e C = 599,55 cm, pontas a 1e-6 m da conta do "
+            "protótipo; edição depois de mover o último vértice (287 cm, C = 621,55 cm); recusas: polilinha fechada, gancho "
+            "e «por cotas», sem barra nova", a69),
 ]
 
 

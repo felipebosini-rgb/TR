@@ -97,6 +97,8 @@ Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   camada `ARM_<bitola>`. O conjunto entra na lista de ferros (`TRS_LISTAFERROS`), com o seu N, e no IFC (uma barra do
   IFC por conjunto). Um `undo` desfaz o conjunto inteiro.
 - Cotas são externas. Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b e o gancho do início nas duas pontas.
+- Livre (só no contorno): clique numa polilinha aberta, que é o próprio eixo da barra, com os cantos vivos; sem cota nem
+  gancho, e a ponta é a da polilinha. No Revit é o «esboço do vergalhão» (nome a confirmar com o Edsãn).
 - Gancho do Revit: «no Revit era Estrutura > Vergalhão, escolhendo o formato no navegador de formatos; no TRSul é
   TRS_BARRA (um conjunto de barras iguais por lançamento, na lista de ferros)».
 - Peça de concreto no IFC: o campo «Peça de concreto no IFC» põe a barra na peça BIM com esse nome (até 60 caracteres,

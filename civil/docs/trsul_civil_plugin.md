@@ -882,11 +882,14 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
 
 ## Barra e conjunto (`TRS_BARRA`, Partes 1B, 3B1, 3B2 e 3C)
 - Abre a janela «TRSul: barra de armadura». A primeira linha, «Lançamento», escolhe o modo: **No contorno** (padrão;
-  campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U ou Estribo), aço
+  campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U, Estribo ou Livre), aço
   (CA-50 ou CA-60), bitola (as 11 de `Bitola::TODAS`), cotas a, b e c (cm, padrão vazio), ganchos de início e de fim (Nenhum, 90°,
   135° ou 180°), cobrimento (cm, padrão 5), comprimento da peça (m, padrão vazio = uma barra só), espaçamento máximo
   (cm, padrão 15) e quantidade (vazia; se preenchida, vale no lugar do espaçamento). Números são texto: vírgula ou
   ponto decimal, espaços nas pontas. O texto de ajuda da janela resume as cotas de cada modo.
+- **Livre** (Parte 8A, só «No contorno»): clicar numa polilinha aberta de lados retos; ela é o eixo da barra (a barra
+  segue os cantos vivos, e o motor arredonda as dobras). Não usa cota nem gancho, não tem aviso de folga e a edição
+  refaz a barra pela polilinha, com vértice movido, acrescentado ou tirado.
 - **Peça de concreto no IFC** (Parte 5B, campo `nome_peca`, rótulo «Peça de concreto no IFC (nome; vazio = achar pela
   posição)»; padrão vazio): é o nome da peça BIM onde a barra vai no IFC. Até 60 caracteres, aparado; `|`, `;`, `=` e
   quebra de linha ou controle são recusados antes do clique («TRS_BARRA: nome da peça não pode ter …»). Fica guardado
@@ -1014,7 +1017,8 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     vértice repetido seguido): o lado de referência (a partir de 0), `1` quando o clique ficou na metade do lado perto
     do vértice inicial (`0`: perto do fim), o número de vértices, o vértice mais perto do clique (onde o estribo começa)
     e `1` quando o contorno é anti-horário. Linha com outro número de campos (inclusive a âncora de 3 itens, da 3D2,
-    que nunca foi publicada) é ilegível.
+    que nunca foi publicada) é ilegível. No formato Livre a âncora é fixa, `0,1,<vértices da linha limpa>,0,0`, e a
+    edição não a usa enquanto o formato for Livre.
   - Número com `{}` (ida e volta exata); número que não é finito é recusado, na escrita e na leitura.
   - `TRS_BARRA` acrescenta a linha do conjunto novo e tira as linhas de ids que não estão mais no registro.
     `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1, ou cabeçalho sem
@@ -1111,6 +1115,9 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     sai o que um lançamento novo daria com o mesmo clique original. Para Reta, L e U, o lado guardado (a metade em que o
     clique ficou); para o estribo, o vértice guardado. Assim, a edição sem mudança de nada dá sempre a mesma barra, e o
     estribo começa no mesmo canto em qualquer formato de contorno (trapézio, L, T, triângulo).
+  - **Formato Livre** (Parte 8A): a polilinha tem de estar aberta, e a edição a relê inteira, sem a âncora: vale vértice
+    movido, acrescentado ou tirado, e a polilinha revertida. Trocar de Livre para outro formato, ou o contrário, só serve
+    depois de fechar ou abrir a polilinha; senão sai «o contorno do conjunto não existe mais ou não serve (…)», e nada muda.
   - **Número N**: o id não muda. O número fica se só este conjunto o usa ou se a barra não mudou; passa ao número de
     outro conjunto igual, se a nova forma já existe; senão ganha número novo (regra da biblioteca, `substituir`).
   - **Desfazer**: a edição é um só grupo de desfazer («TRSul: editar conjunto»): um desfazer volta ao conjunto anterior,

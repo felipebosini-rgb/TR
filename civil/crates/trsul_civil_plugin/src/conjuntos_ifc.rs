@@ -311,7 +311,9 @@ mod testes {
     use aco_lista::{Aco, Bitola, ListaDeFerros, PosicaoLista};
     use civil_bim::{ElementoBim, MaterialConcreto, VersaoIfc};
     use ocs_plugin_api::dialog::DialogValue;
-    use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
+    use ocs_plugin_api::host::document::entities::LwPolyline;
+    use ocs_plugin_api::host::document::types::Vector2;
+    use ocs_plugin_api::host::{EntityType, XRecordEntry, XRecordValue};
 
     use super::*;
     use crate::armaduras::{NOME_XRECORD, executar_ifc_com_caminho, lista_para_entradas};
@@ -1347,6 +1349,67 @@ mod testes {
                     h.infos
                 );
             }
+        }
+    }
+
+    #[test]
+    fn livre_de_cinco_lados_vai_ao_ifc_e_nao_volta_em_dobro() {
+        // Livre pela janela do TRS_BARRA, em UTM; o IFC sai com as cinco cotas e a reimportação não muda nada.
+        let mut h = FakeHost::default();
+        let pontos = [
+            (0.0, 0.0),
+            (0.0, -0.32),
+            (1.77, -0.32),
+            (1.77, 0.36),
+            (1.03, 0.36),
+            (1.03, -2.28),
+        ]
+        .map(|(x, y)| Vector2::new(650_012.3 + x, 7_000_000.7 + y));
+        let linha = h.add_entity(EntityType::LwPolyline(LwPolyline::from_points(
+            pontos.to_vec(),
+        )));
+        let mut mapa = mapa_reta("15");
+        mapa.insert("formato".into(), escolha(4));
+        mapa.insert("bitola".into(), escolha(6));
+        let e = barra::escolhas_de(&mapa);
+        barra::desenhar_no_contorno_com(
+            &mut h,
+            &e,
+            linha,
+            [0.0; 3],
+            None,
+            None,
+            conjunto_janela::campos_do_mapa(&mapa),
+        );
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        let antes = conjunto_dwg::ler_lista_completa(&h, "sem lista").expect("lista");
+        let xrecords = h.xrecords.clone();
+        for versao in [VersaoIfc::Ifc4, VersaoIfc::Ifc2x3] {
+            let pasta = PastaTemp::nova("livre-ida-volta");
+            let caminho = pasta.0.join("livre.ifc");
+            exportar_ifc_para_arquivo(&mut h, &caminho, versao, "", false).expect("exportar");
+            let (lido, _) = ListaDeFerros::ler_arquivo_com_origem(&caminho).expect("ler IFC");
+            assert!(lido.avisos.is_empty(), "{:?}", lido.avisos);
+            assert_eq!(lido.posicoes.len(), 1);
+            let p = &lido.posicoes[0];
+            assert_eq!(p.formato, "Livre");
+            assert_eq!(
+                p.parametros_cm,
+                vec![('A', 33), ('B', 179), ('C', 70), ('D', 76), ('E', 265)]
+            );
+            assert_eq!(
+                (p.c_unt_cm, p.quantidade),
+                (600, antes.posicoes[0].quantidade)
+            );
+            h.infos.clear();
+            executar_ifc_com_caminho(&mut h, &caminho);
+            assert!(h.erros.is_empty(), "{:?}", h.erros);
+            assert!(
+                h.infos.iter().any(|i| i.contains("Nada novo a importar")),
+                "{:?}",
+                h.infos
+            );
+            assert_eq!(h.xrecords, xrecords);
         }
     }
 

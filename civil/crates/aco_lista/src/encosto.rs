@@ -11,6 +11,7 @@
 //! constante de [`civil_base::tol`]. Também aqui ficam a distribuição de barras ([`distribuir`])
 //! e a folga do eixo ao contorno ([`folga_minima_cm`]), que só avisa.
 
+use std::f64::consts::PI;
 use std::fmt;
 
 use aco_catalogo::formato::{self, EixoPlano, ErroFormato, Gancho, Receita};
@@ -450,6 +451,140 @@ pub fn encostar(contorno_cm: &[Ponto2], pedido: &PedidoEncosto) -> Result<Encost
         origem,
         direcao: r0.d,
         dentro_a_esquerda: sigma > 0.0,
+    })
+}
+
+/// Ângulo, em radianos, do canto `b` entre o lado `a→b` e o lado `b→c`: `atan2(cruz, escalar)`.
+/// Positivo quando a linha vira à esquerda.
+fn angulo_do_canto(a: Ponto2, b: Ponto2, c: Ponto2) -> f64 {
+    let u = b - a;
+    let v = c - b;
+    f64::atan2(u.vetorial(v), u.escalar(v))
+}
+
+/// `true` se os lados `a→b` e `b→c` estão sobre a mesma reta: `sen θ` nulo por `tol::ANGULO`, ou a ponta
+/// do lado mais curto a até `tol::COMPRIMENTO` (a régua do ponto repetido, em cm) da reta do outro.
+///
+/// A régua de distância existe por causa das coordenadas UTM: ali um vértice posto em cima de uma reta
+/// inclinada cai a até ~1e-7 cm dela, o que em lado de poucos metros passa de 1e-9 rad. Só pelo ângulo, a
+/// barra reta sairia com dois lados e outro N. Se os lados seguem ou voltam, quem diz é o escalar.
+fn sobre_a_mesma_reta(a: Ponto2, b: Ponto2, c: Ponto2) -> bool {
+    let u = b - a;
+    let v = c - b;
+    let t = angulo_do_canto(a, b, c).abs();
+    let afastamento = u.vetorial(v).abs() / u.comprimento().max(v.comprimento());
+    t.min(PI - t) <= tol::ANGULO || tol::nulo_comprimento(afastamento)
+}
+
+/// Limpeza da linha do eixo (protótipo `limpar`): tira ponto a até `tol::COMPRIMENTO` do último
+/// guardado e, depois, vértice alinhado com o último guardado ([`sobre_a_mesma_reta`], com a linha
+/// seguindo em frente). A volta de 180° fica: quem a recusa é [`desvios_da_linha`]. Pode sobrar menos
+/// de 2 pontos: quem recusa é [`pela_linha`].
+fn limpar_linha(linha_cm: &[Ponto2]) -> Vec<Ponto2> {
+    let mut q: Vec<Ponto2> = Vec::with_capacity(linha_cm.len());
+    for p in linha_cm {
+        if q.last().is_none_or(|ultimo| !p.coincide(*ultimo)) {
+            q.push(*p);
+        }
+    }
+    let mut r: Vec<Ponto2> = Vec::with_capacity(q.len());
+    for (i, atual) in q.iter().enumerate() {
+        let alinhado = match (r.last(), q.get(i + 1)) {
+            (Some(anterior), Some(proximo)) => {
+                (*atual - *anterior).escalar(*proximo - *atual) > 0.0
+                    && sobre_a_mesma_reta(*anterior, *atual, *proximo)
+            }
+            _ => false,
+        };
+        if !alinhado {
+            r.push(*atual);
+        }
+    }
+    r
+}
+
+/// Desvios com sinal dos cantos da linha já limpa. Depois da limpeza, canto com os dois lados sobre a
+/// mesma reta é volta de 180°.
+///
+/// # Errors
+/// `LadosInvalidos` com volta de 180° num canto.
+fn desvios_da_linha(r: &[Ponto2]) -> Result<Vec<f64>, ErroEncosto> {
+    r.iter()
+        .zip(r.iter().skip(1))
+        .zip(r.iter().skip(2))
+        .map(|((a, b), c)| {
+            if sobre_a_mesma_reta(*a, *b, *c) {
+                Err(ErroEncosto::LadosInvalidos)
+            } else {
+                Ok(angulo_do_canto(*a, *b, *c))
+            }
+        })
+        .collect()
+}
+
+/// Barra pela linha do eixo (Parte 8A): a polilinha aberta é o EIXO da barra, com cantos vivos (o
+/// motor de formatos arredonda as dobras). O protótipo é `prototipo/linha.py`.
+///
+/// Cota externa de cada lado = distância entre os vértices limpos mais, por canto das pontas do lado,
+/// `ajuste_cota_cm(θ, r, Ø) − r·tan(|θ|/2)`. Os desvios saem com sinal (positivo = vira à esquerda).
+/// `origem` é o 1º ponto e `direcao` o unitário do 1º lado; `dentro_a_esquerda` vale para o 1º desvio
+/// (reta: `true`). Um lado curto demais para as dobras não é recusado aqui: o motor devolve
+/// `TrechoCurto` ao montar o eixo ([`Encosto::eixo`]).
+///
+/// # Errors
+/// `ValorInvalido` para coordenada, raio ou diâmetro não finito ou não positivo; `LadosInvalidos`
+/// para volta de 180° ou menos de 2 pontos distintos.
+pub fn pela_linha(
+    linha_cm: &[Ponto2],
+    raio_eixo_cm: f64,
+    diametro_cm: f64,
+) -> Result<Encosto, ErroEncosto> {
+    if !linha_cm.iter().all(|p| p.e_finito())
+        || !raio_eixo_cm.is_finite()
+        || raio_eixo_cm <= 0.0
+        || !diametro_cm.is_finite()
+        || diametro_cm <= 0.0
+    {
+        return Err(ErroEncosto::ValorInvalido);
+    }
+    let r = limpar_linha(linha_cm);
+    let desvios = desvios_da_linha(&r)?;
+    let sobra = |t: f64| {
+        formato::ajuste_cota_cm(t, raio_eixo_cm, diametro_cm) - raio_eixo_cm * (0.5 * t.abs()).tan()
+    };
+    let cotas: Vec<f64> = r
+        .iter()
+        .zip(r.iter().skip(1))
+        .enumerate()
+        .map(|(i, (a, b))| {
+            let anterior = i.checked_sub(1).and_then(|j| desvios.get(j));
+            let proximo = desvios.get(i);
+            a.distancia(*b)
+                + anterior
+                    .into_iter()
+                    .chain(proximo)
+                    .map(|t| sobra(*t))
+                    .sum::<f64>()
+        })
+        .collect();
+    let (Some(a), Some(b)) = (r.first(), r.get(1)) else {
+        return Err(ErroEncosto::LadosInvalidos);
+    };
+    let direcao = (*b - *a)
+        .unitario()
+        .map_err(|_| ErroEncosto::LadosInvalidos)?;
+    let origem = *a;
+    let dentro_a_esquerda = desvios.first().is_none_or(|d| *d > 0.0);
+    Ok(Encosto {
+        receita: Receita {
+            cotas_cm: cotas,
+            desvios_rad: desvios,
+            gancho_inicio: None,
+            gancho_fim: None,
+        },
+        origem,
+        direcao,
+        dentro_a_esquerda,
     })
 }
 
@@ -2189,5 +2324,528 @@ mod testes {
             encostar(&quadrado, &pedido).err(),
             Some(ErroEncosto::NaoCabe)
         );
+    }
+
+    /// Esperado de um caso de `pela_linha` (`prototipo/casos_linha.txt`, 6 casas).
+    struct EsperadoLinha {
+        cotas: &'static [f64],
+        desvios_graus: &'static [f64],
+        dir: (f64, f64),
+        comprimento: f64,
+        fim_local: (f64, f64),
+        tolerancia: f64,
+    }
+
+    fn linha_de(pontos: &[(f64, f64)]) -> Vec<Ponto2> {
+        pontos.iter().map(|(x, y)| p(*x, *y)).collect()
+    }
+
+    /// Ponta final do eixo no plano local (último segmento).
+    fn fim_do_eixo(enc: &Encosto, raio: f64, diametro: f64) -> Ponto2 {
+        use aco_catalogo::formato::Segmento;
+        let eixo = enc.eixo(raio, diametro).expect("eixo");
+        match eixo.segmentos.last() {
+            Some(Segmento::Reta { p1, .. }) | Some(Segmento::Arco { p1, .. }) => *p1,
+            None => panic!("eixo sem segmentos"),
+        }
+    }
+
+    fn confere_linha(
+        nome: &str,
+        pontos: &[(f64, f64)],
+        raio: f64,
+        diametro: f64,
+        e: &EsperadoLinha,
+    ) {
+        let enc = pela_linha(&linha_de(pontos), raio, diametro).expect(nome);
+        let t = e.tolerancia;
+        let r = &enc.receita;
+        assert_eq!(r.cotas_cm.len(), e.cotas.len(), "{nome}: nº de cotas");
+        for (obtido, esperado) in r.cotas_cm.iter().zip(e.cotas) {
+            assert!(
+                (obtido - esperado).abs() <= t,
+                "{nome}: cota {obtido} != {esperado}"
+            );
+        }
+        assert_eq!(
+            r.desvios_rad.len(),
+            e.desvios_graus.len(),
+            "{nome}: nº de desvios"
+        );
+        for (obtido, esperado) in r.desvios_rad.iter().zip(e.desvios_graus) {
+            let graus = obtido.to_degrees();
+            assert!(
+                (graus - esperado).abs() <= t,
+                "{nome}: desvio {graus} != {esperado}"
+            );
+        }
+        assert!(
+            (enc.direcao.x - e.dir.0).abs() <= t && (enc.direcao.y - e.dir.1).abs() <= t,
+            "{nome}: direção"
+        );
+        let g = pontos.first().copied().unwrap_or((f64::NAN, f64::NAN));
+        assert!(
+            (enc.origem.x - g.0).abs() <= t && (enc.origem.y - g.1).abs() <= t,
+            "{nome}: origem"
+        );
+        let c = enc.eixo(raio, diametro).expect(nome).comprimento_cm;
+        assert!(
+            (c - e.comprimento).abs() <= t,
+            "{nome}: C {c} != {}",
+            e.comprimento
+        );
+        let fim = fim_do_eixo(&enc, raio, diametro);
+        assert!(
+            (fim.x - e.fim_local.0).abs() <= t && (fim.y - e.fim_local.1).abs() <= t,
+            "{nome}: fim {fim:?} != {:?}",
+            e.fim_local
+        );
+    }
+
+    #[test]
+    fn pela_linha_confere_os_9_casos_do_prototipo() {
+        let a86 = 420.0 + 45.0 * 86f64.to_radians().cos();
+        let b86 = 45.0 * 86f64.to_radians().sin();
+        let a120 = 200.0 + 100.0 * 120f64.to_radians().cos();
+        let b120 = 100.0 * 120f64.to_radians().sin();
+        confere_linha(
+            "reta_inclinada",
+            &[(10.0, 20.0), (310.0, 420.0)],
+            3.75,
+            1.25,
+            &EsperadoLinha {
+                cotas: &[500.0],
+                desvios_graus: &[],
+                dir: (0.6, 0.8),
+                comprimento: 500.0,
+                fim_local: (500.0, 0.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "l_90",
+            &[(0.0, 0.0), (300.0, 0.0), (300.0, 50.0)],
+            9.0,
+            2.0,
+            &EsperadoLinha {
+                cotas: &[301.0, 51.0],
+                desvios_graus: &[90.0],
+                dir: (1.0, 0.0),
+                comprimento: 346.137167,
+                fim_local: (300.0, 50.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "l_86",
+            &[(0.0, 0.0), (420.0, 0.0), (a86, b86)],
+            3.75,
+            1.25,
+            &EsperadoLinha {
+                cotas: &[420.582822, 45.582822],
+                desvios_graus: &[86.0],
+                dir: (1.0, 0.0),
+                comprimento: 463.634824,
+                fim_local: (423.139041, 44.890382),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "l_120_agudo",
+            &[(0.0, 0.0), (200.0, 0.0), (a120, b120)],
+            4.8,
+            1.6,
+            &EsperadoLinha {
+                cotas: &[197.286156, 97.286156],
+                desvios_graus: &[120.0],
+                dir: (1.0, 0.0),
+                comprimento: 293.425409,
+                fim_local: (150.0, 86.602540),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "quatro_lados",
+            &[
+                (0.0, 0.0),
+                (0.0, -44.0),
+                (177.0, -44.0),
+                (177.0, 96.0),
+                (127.0, 96.0),
+            ],
+            9.0,
+            2.0,
+            &EsperadoLinha {
+                cotas: &[45.0, 179.0, 142.0, 51.0],
+                desvios_graus: &[90.0, 90.0, 90.0],
+                dir: (0.0, -1.0),
+                comprimento: 399.411501,
+                fim_local: (-96.0, 127.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "cinco_lados",
+            &[
+                (0.0, 0.0),
+                (0.0, -32.0),
+                (177.0, -32.0),
+                (177.0, 36.0),
+                (103.0, 36.0),
+                (103.0, -228.0),
+            ],
+            9.0,
+            2.0,
+            &EsperadoLinha {
+                cotas: &[33.0, 179.0, 70.0, 76.0, 265.0],
+                desvios_graus: &[90.0, 90.0, 90.0, 90.0],
+                dir: (0.0, -1.0),
+                comprimento: 599.548668,
+                fim_local: (228.0, 103.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "z_sinais_trocados",
+            &[(0.0, 0.0), (100.0, 0.0), (130.0, 30.0), (230.0, 30.0)],
+            3.0,
+            1.0,
+            &EsperadoLinha {
+                cotas: &[100.207107, 42.84062, 100.207107],
+                desvios_graus: &[45.0, -45.0],
+                dir: (1.0, 0.0),
+                comprimento: 242.168233,
+                fim_local: (230.0, 30.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "repetido_e_alinhado",
+            &[
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (100.0, 0.0),
+                (300.0, 0.0),
+                (300.0, 50.0),
+                (300.0, 50.0),
+            ],
+            9.0,
+            2.0,
+            &EsperadoLinha {
+                cotas: &[301.0, 51.0],
+                desvios_graus: &[90.0],
+                dir: (1.0, 0.0),
+                comprimento: 346.137167,
+                fim_local: (300.0, 50.0),
+                tolerancia: 1e-5,
+            },
+        );
+        confere_linha(
+            "utm",
+            &[
+                (65_000_000.0, 700_000_000.0),
+                (65_000_000.0, 699_999_956.0),
+                (65_000_177.0, 699_999_956.0),
+                (65_000_177.0, 700_000_096.0),
+            ],
+            9.0,
+            2.0,
+            &EsperadoLinha {
+                cotas: &[45.0, 179.0, 141.0],
+                desvios_graus: &[90.0, 90.0],
+                dir: (0.0, -1.0),
+                comprimento: 353.274334,
+                fim_local: (-96.0, 177.0),
+                tolerancia: 1e-4,
+            },
+        );
+    }
+
+    #[test]
+    fn pela_linha_invertida_troca_cotas_e_sinais() {
+        let ida = [
+            (0.0, 0.0),
+            (0.0, -44.0),
+            (177.0, -44.0),
+            (177.0, 96.0),
+            (127.0, 96.0),
+        ];
+        let volta: Vec<Ponto2> = linha_de(&ida).into_iter().rev().collect();
+        let direta = pela_linha(&linha_de(&ida), 9.0, 2.0).expect("ida");
+        let invertida = pela_linha(&volta, 9.0, 2.0).expect("volta");
+        let cotas_ida = &direta.receita.cotas_cm;
+        let cotas_volta = &invertida.receita.cotas_cm;
+        assert_eq!(cotas_ida.len(), cotas_volta.len());
+        for (a, b) in cotas_ida.iter().rev().zip(cotas_volta) {
+            assert!((a - b).abs() <= 1e-9, "cota {a} != {b}");
+        }
+        for (a, b) in direta
+            .receita
+            .desvios_rad
+            .iter()
+            .rev()
+            .zip(&invertida.receita.desvios_rad)
+        {
+            assert!((a + b).abs() <= 1e-9, "desvio {a} não é o oposto de {b}");
+        }
+        let c_ida = direta.eixo(9.0, 2.0).expect("eixo").comprimento_cm;
+        let c_volta = invertida.eixo(9.0, 2.0).expect("eixo").comprimento_cm;
+        assert!((c_ida - c_volta).abs() <= 1e-9);
+        assert!(direta.dentro_a_esquerda);
+        assert!(!invertida.dentro_a_esquerda);
+        let reta = pela_linha(&linha_de(&[(0.0, 0.0), (5.0, 0.0)]), 3.0, 1.0).expect("reta");
+        assert!(reta.dentro_a_esquerda);
+    }
+
+    #[test]
+    fn pela_linha_limpeza_de_ponto_e_de_vertice_nos_limites() {
+        // Ponto a exatamente 1e-4 do anterior sai (distância inclusiva); a 1,01e-4 fica.
+        let sai = pela_linha(
+            &linha_de(&[(0.0, 0.0), (0.0, 1e-4), (100.0, 0.0)]),
+            9.0,
+            2.0,
+        )
+        .expect("ponto a 1e-4");
+        assert!(sai.receita.desvios_rad.is_empty());
+        assert_eq!(sai.receita.cotas_cm.len(), 1);
+        let fica = pela_linha(
+            &linha_de(&[(0.0, 0.0), (0.0, 1.01e-4), (100.0, 0.0)]),
+            9.0,
+            2.0,
+        )
+        .expect("ponto a 1,01e-4");
+        assert_eq!(fica.receita.desvios_rad.len(), 1);
+        // Vértice a até 1e-4 cm da reta sai, a 1,01e-4 fica; o lado mais curto (50) é que mede.
+        for (y, desvios) in [(0.99e-4, 0), (1.01e-4, 1), (-0.99e-4, 0), (-1.01e-4, 1)] {
+            for pontos in [
+                [(0.0, 0.0), (100.0, 0.0), (150.0, y)],
+                [(150.0, y), (100.0, 0.0), (0.0, 0.0)],
+            ] {
+                let enc = pela_linha(&linha_de(&pontos), 9.0, 2.0).expect("quase alinhado");
+                assert_eq!(enc.receita.desvios_rad.len(), desvios, "y = {y}");
+            }
+        }
+        // Em lado de 10 km a régua é a do ângulo: 5e-10 rad (5e-4 cm) sai, 2e-9 fica.
+        for (y, desvios) in [(5e-4, 0), (2e-3, 1)] {
+            let linha = linha_de(&[(0.0, 0.0), (1e6, 0.0), (2e6, y)]);
+            let enc = pela_linha(&linha, 9.0, 2.0).expect("lado longo");
+            assert_eq!(enc.receita.desvios_rad.len(), desvios, "y = {y}");
+        }
+        // A volta usa a mesma régua: 5e-10 rad de 180° em lado de 10 km é volta; 2e-9, não.
+        let quase_volta = |y: f64| linha_de(&[(0.0, 0.0), (1e6, 0.0), (0.0, y)]);
+        assert_eq!(
+            pela_linha(&quase_volta(5e-4), 9.0, 2.0).err(),
+            Some(ErroEncosto::LadosInvalidos)
+        );
+        assert!(pela_linha(&quase_volta(2e-3), 9.0, 2.0).is_ok());
+    }
+
+    #[test]
+    fn pela_linha_curva_suave_de_muitos_vertices_nao_vira_corda() {
+        // 1000 lados de 1 cm, cada um 5e-5 rad depois do anterior (0,5e-4 cm, abaixo da régua): a flecha é de
+        // ~6 cm. O alinhamento é medido do último vértice GUARDADO, e a linha limpa não larga a original.
+        let mut pontos = vec![p(0.0, 0.0)];
+        for k in 0..1000 {
+            let t = 5e-5 * f64::from(k);
+            let u = pontos[pontos.len() - 1];
+            pontos.push(p(u.x + t.cos(), u.y + t.sin()));
+        }
+        let limpa = limpar_linha(&pontos);
+        assert!(limpa.len() > 2);
+        for q in &pontos {
+            let i = limpa
+                .partition_point(|v| v.x <= q.x)
+                .clamp(1, limpa.len() - 1);
+            let (a, b) = (limpa[i - 1], limpa[i]);
+            let d = (b - a).vetorial(*q - a).abs() / a.distancia(b);
+            assert!(d <= 1e-3, "{q:?} a {d} cm da linha limpa");
+        }
+    }
+
+    #[test]
+    fn pela_linha_reta_inclinada_em_utm_com_vertice_no_meio_tem_um_lado() {
+        // Metros na UTM, como o desenho guarda: o vértice do meio cai a ~1e-7 cm da reta, e em parte dos
+        // ângulos θ passa de 1e-9 rad. Com um vértice a mais, a barra reta teria outro N.
+        let mut acima_do_angulo = 0;
+        for k in 0..400 {
+            let t = 0.0157 * f64::from(k);
+            let ponto = |s: f64| {
+                let (x, y) = (650_000.123 + s * t.cos(), 7_000_000.456 + s * t.sin());
+                p(x * 100.0, y * 100.0)
+            };
+            let (a, b, c) = (ponto(0.0), ponto(0.4), ponto(1.5));
+            acima_do_angulo += usize::from(angulo_do_canto(a, b, c).abs() > tol::ANGULO);
+            let enc = pela_linha(&[a, b, c], 3.75, 1.25).expect("reta");
+            assert_eq!(enc.receita.cotas_cm.len(), 1, "ângulo {t}");
+            assert!((enc.receita.cotas_cm[0] - 150.0).abs() <= 1e-6);
+            // Voltar sobre si mesma, com o mesmo ruído, é volta de 180°.
+            assert_eq!(
+                pela_linha(&[a, c, b], 3.75, 1.25).err(),
+                Some(ErroEncosto::LadosInvalidos),
+                "ângulo {t}"
+            );
+        }
+        assert!(acima_do_angulo > 0, "o ruído da UTM não se reproduziu");
+    }
+
+    #[test]
+    fn pela_linha_alinhados_em_sequencia_repetido_no_fim_e_laco() {
+        // Quatro vértices alinhados seguidos e o último ponto repetido três vezes: L de 2 lados.
+        let l = pela_linha(
+            &linha_de(&[
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (20.0, 0.0),
+                (30.0, 0.0),
+                (40.0, 0.0),
+                (300.0, 0.0),
+                (300.0, 20.0),
+                (300.0, 50.0),
+                (300.0, 50.0),
+                (300.0, 50.0),
+            ]),
+            9.0,
+            2.0,
+        )
+        .expect("L sujo");
+        assert_eq!(l.receita.cotas_cm.len(), 2);
+        assert!((l.receita.cotas_cm[0] - 301.0).abs() <= 1e-9);
+        assert!((l.receita.cotas_cm[1] - 51.0).abs() <= 1e-9);
+        // Laço: a linha aberta volta ao 1º ponto e o cruza. É barra (o 1º e o último não se fundem).
+        let laco = [
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 60.0),
+            (0.0, 60.0),
+            (0.0, 0.0),
+            (0.0, -40.0),
+        ];
+        let enc = pela_linha(&linha_de(&laco), 9.0, 2.0).expect("laço");
+        assert_eq!(enc.receita.cotas_cm.len(), 4);
+        assert!((enc.receita.cotas_cm[3] - 101.0).abs() <= 1e-9);
+        let fim = fim_do_eixo(&enc, 9.0, 2.0);
+        assert!(
+            fim.x.abs() <= 1e-9 && (fim.y + 40.0).abs() <= 1e-9,
+            "{fim:?}"
+        );
+    }
+
+    #[test]
+    fn pela_linha_o_eixo_acaba_no_ultimo_vertice_com_desvios_de_qualquer_angulo() {
+        // Propriedade: sem gancho, a ponta do eixo é o último vértice, com desvios dos dois sinais, abaixo e
+        // acima de 90°. Lados de 200 a 300 cm cabem nas dobras.
+        for k in 0..200 {
+            let mut direcao = 0.03 * f64::from(k);
+            let mut pontos = vec![p(65_000_000.0, 700_000_000.0)];
+            for (i, graus) in [35.0, -140.0, 90.0, 125.0, -60.0].into_iter().enumerate() {
+                let ultimo = pontos[i];
+                let lado = 200.0 + f64::from((k * 7 + i as i32 * 31) % 100);
+                pontos.push(p(
+                    ultimo.x + lado * direcao.cos(),
+                    ultimo.y + lado * direcao.sin(),
+                ));
+                direcao += f64::to_radians(graus);
+            }
+            let enc = pela_linha(&pontos, 9.0, 2.0).expect("linha");
+            assert_eq!(enc.receita.desvios_rad.len(), 4);
+            assert!((enc.receita.desvios_rad[1].to_degrees() + 140.0).abs() <= 1e-6);
+            let fim = fim_do_eixo(&enc, 9.0, 2.0);
+            let (d, g) = (enc.direcao, enc.origem);
+            let real = p(
+                g.x + fim.x * d.x - fim.y * d.y,
+                g.y + fim.x * d.y + fim.y * d.x,
+            );
+            let ultimo = pontos[5];
+            assert!(real.distancia(ultimo) <= 1e-5, "{real:?} x {ultimo:?}");
+        }
+    }
+
+    #[test]
+    fn pela_linha_volta_e_poucos_pontos_sao_lados_invalidos() {
+        let r = 9.0;
+        let d = 2.0;
+        for pontos in [
+            vec![(0.0, 0.0), (100.0, 0.0), (0.0, 0.0)],
+            vec![(0.0, 0.0), (100.0, 0.0), (-100.0, 1e-7)],
+            vec![(0.0, 0.0), (100.0, 0.0), (100.0, 0.0), (0.0, 0.0)],
+            vec![(1.0, 1.0), (1.0, 1.0)],
+            vec![(1.0, 1.0)],
+            vec![],
+        ] {
+            assert_eq!(
+                pela_linha(&linha_de(&pontos), r, d).err(),
+                Some(ErroEncosto::LadosInvalidos),
+                "{pontos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pela_linha_valores_nao_finitos_ou_nao_positivos_sao_valor_invalido() {
+        let linha = linha_de(&[(0.0, 0.0), (100.0, 0.0)]);
+        assert_eq!(
+            pela_linha(&linha, 0.0, 2.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        assert_eq!(
+            pela_linha(&linha, -1.0, 2.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        assert_eq!(
+            pela_linha(&linha, 9.0, 0.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        assert_eq!(
+            pela_linha(&linha, 9.0, -2.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        assert_eq!(
+            pela_linha(&linha, f64::NAN, 2.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        assert_eq!(
+            pela_linha(&linha, 9.0, f64::INFINITY).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+        let torta = vec![p(0.0, 0.0), p(f64::NAN, 0.0)];
+        assert_eq!(
+            pela_linha(&torta, 9.0, 2.0).err(),
+            Some(ErroEncosto::ValorInvalido)
+        );
+    }
+
+    #[test]
+    fn pela_linha_lado_curto_so_falha_ao_montar_o_eixo() {
+        // 1º lado de 3 cm com canto de 120° (Ø1,6, raio 4,8): a cota sai positiva (0,286), mas o trecho
+        // reto do eixo sai negativo. A linha é aceita; o motor recusa ao montar o eixo.
+        let linha = linha_de(&[(0.0, 0.0), (3.0, 0.0), (-47.0, 86.602_540_378_443_86)]);
+        let enc = pela_linha(&linha, 4.8, 1.6).expect("aceita a linha");
+        assert!(enc.receita.cotas_cm.first().is_some_and(|c| *c > 0.0));
+        assert!(matches!(
+            enc.eixo(4.8, 1.6),
+            Err(ErroEncosto::Formato(ErroFormato::TrechoCurto { .. }))
+        ));
+    }
+
+    #[test]
+    fn pela_linha_do_eixo_do_encostar_da_a_mesma_receita_do_l() {
+        // Pilar 40 × 60, L de 2 lados, cobrimento 3, Ø2, raio 9: o eixo tem cantos em (3,4), (36,4) e (36,57).
+        let enc = encostar(&pilar(), &base(0, 2, 3.0, 2.0, 8.0)).expect("encostar");
+        let linha = [p(3.0, 4.0), p(36.0, 4.0), p(36.0, 57.0)];
+        let pela = pela_linha(&linha, 9.0, 2.0).expect("pela linha");
+        assert_eq!(pela.receita.cotas_cm.len(), enc.receita.cotas_cm.len());
+        for (a, b) in pela.receita.cotas_cm.iter().zip(&enc.receita.cotas_cm) {
+            assert!((a - b).abs() <= 1e-9, "cota {a} != {b}");
+        }
+        for (a, b) in pela
+            .receita
+            .desvios_rad
+            .iter()
+            .zip(&enc.receita.desvios_rad)
+        {
+            assert!((a - b).abs() <= 1e-9, "desvio {a} != {b}");
+        }
+        assert!(perto_ponto(pela.origem, (3.0, 4.0)));
+        assert!(perto_ponto(enc.origem, (3.0, 4.0)));
     }
 }

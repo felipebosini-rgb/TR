@@ -6,7 +6,8 @@
 //! Não se troca na edição o modo (por cotas × no contorno), o plano (no lugar × corte vertical) nem o contorno. Troca-se
 //! o formato: vale como clicar de novo no mesmo lado. No corte vertical vale sempre a referência guardada (o campo de
 //! cota da janela é ignorado). Vértice movido: a barra acompanha o lado. Vértice acrescentado ou tirado: erro, apague o
-//! conjunto e lance de novo.
+//! conjunto e lance de novo. No formato Livre (Parte 8A) a barra é a própria polilinha aberta: a edição a relê inteira,
+//! e aceita vértice movido, acrescentado ou tirado.
 //!
 //! Três passos, como os outros comandos de conjunto: `PegarBarra` (clique na barra) → `TRS_CONJUNTOEDITAR_JANELA`
 //! (abre a janela com os dados guardados) → `TRS_CONJUNTOEDITAR_EXECUTAR` (conta, troca as barras e o registro num só
@@ -24,7 +25,7 @@ use ocs_plugin_api::host::{CommandStep, EntityType, Handle, HostApi, Interactive
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armar_dwg;
-use crate::barra::{self, Escolhas, Modo, Planejado, Plano};
+use crate::barra::{self, Escolhas, Formato, Modo, Planejado, Plano};
 use crate::barra_contorno;
 use crate::conjunto_dwg::{self, Remocao};
 use crate::conjunto_janela::{self, Alvo, DadosJanela};
@@ -315,7 +316,7 @@ fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Pla
     match dados.alvo {
         Alvo::Ponto(ponto) => barra::planejar_por_cotas(e, ponto).map_err(com_prefixo),
         Alvo::Lado { handle, clique } => {
-            let (contorno, elevacao_m) = contorno_da_barra(host, handle)?;
+            let (contorno, elevacao_m) = contorno_da_barra(host, handle, e.formato)?;
             let Some(ancora) = dados.ancora else {
                 return Err(format!(
                     "{COMANDO}: o conjunto não guarda a âncora do lançamento; apague e lance de novo"
@@ -335,10 +336,15 @@ fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Pla
     }
 }
 
-/// Contorno da polilinha guardada no lançamento: tem de existir e servir (fechada, lados retos, no plano XY).
-fn contorno_da_barra(host: &dyn HostApi, handle: Handle) -> Result<(Vec<Ponto2>, f64), String> {
+/// Vértices da polilinha guardada no lançamento: tem de existir e servir ao formato da janela (fechada, ou aberta no
+/// Livre; lados retos, no plano XY).
+fn contorno_da_barra(
+    host: &dyn HostApi,
+    handle: Handle,
+    formato: Formato,
+) -> Result<(Vec<Ponto2>, f64), String> {
     let lido = match host.document().get_entity(handle) {
-        Some(entidade) => barra_contorno::contorno_cm(entidade),
+        Some(entidade) => barra_contorno::entidade_do_lado(entidade, formato),
         None => Err("a polilinha não existe mais".to_owned()),
     };
     lido.map_err(|motivo| {
@@ -1323,6 +1329,287 @@ mod testes {
         let (dados, _) = dados_da_barra(&host, h1).expect("dados");
         assert!(editar(&mut host, &dados, &mapa_u(&[])).is_err());
         assert_eq!(barras(&host, 1), antes);
+    }
+
+    /// Os cinco lados do protótipo (`cinco_lados` / 100), em metros, a partir de (100; 50): o desenho do A69.
+    const LINHA_LIVRE_M: [(f64, f64); 6] = [
+        (100.0, 50.0),
+        (100.0, 49.68),
+        (101.77, 49.68),
+        (101.77, 50.36),
+        (101.03, 50.36),
+        (101.03, 47.72),
+    ];
+
+    fn escolha(index: usize) -> DialogValue {
+        DialogValue::Choice {
+            index,
+            text: String::new(),
+        }
+    }
+
+    /// Janela do Livre: índice 4, Ø20, peça de 1 m, 4 barras. As cotas digitadas (lixo) não são lidas.
+    fn mapa_livre(pares: &[(&str, DialogValue)]) -> HashMap<String, DialogValue> {
+        let mut mapa = mapa_u(&[
+            ("formato", escolha(4)),
+            ("bitola", escolha(6)),
+            ("a", DialogValue::Text("abc".into())),
+            ("peca", DialogValue::Text("1".into())),
+            ("quantidade", DialogValue::Text("4".into())),
+        ]);
+        for (chave, valor) in pares {
+            mapa.insert((*chave).to_owned(), valor.clone());
+        }
+        mapa
+    }
+
+    fn linha_livre(host: &mut FakeHost, pontos: &[(f64, f64)]) -> Handle {
+        let mut p =
+            LwPolyline::from_points(pontos.iter().map(|(x, y)| Vector2::new(*x, *y)).collect());
+        p.elevation = 7.0;
+        host.add_entity(EntityType::LwPolyline(p))
+    }
+
+    /// Muda os vértices da polilinha `h` (o que o usuário faz com os grips).
+    fn muda_linha(host: &mut FakeHost, h: Handle, mudar: impl Fn(&mut LwPolyline)) {
+        match host.doc.get_entity_mut(h) {
+            Some(EntityType::LwPolyline(p)) => mudar(p),
+            _ => panic!("a polilinha {h:?} não existe"),
+        }
+    }
+
+    /// Desenho com uma polilinha aberta e o Livre lançado nela (id 1).
+    fn desenho_livre(pontos: &[(f64, f64)]) -> (FakeHost, Handle) {
+        let mut host = FakeHost::default();
+        let h = linha_livre(&mut host, pontos);
+        lancar_u(&mut host, h, &mapa_livre(&[]));
+        (host, h)
+    }
+
+    #[test]
+    fn livre_editado_segue_a_polilinha_com_vertice_movido_acrescentado_ou_tirado() {
+        let (mut host, h) = desenho_livre(&LINHA_LIVRE_M);
+        // Cada passo muda a mesma polilinha e edita; o resultado é o de um lançamento novo naquela linha.
+        type Mudanca = fn(&mut LwPolyline);
+        let passos: [(Mudanca, usize); 3] = [
+            (|p| p.vertices[5].location.y = 47.50, 6),
+            (
+                |p| {
+                    let mut novo = p.vertices[5];
+                    novo.location.x = 102.0;
+                    p.vertices.push(novo);
+                },
+                7,
+            ),
+            (|p| p.vertices.truncate(3), 3),
+        ];
+        for (mudar, vertices) in passos {
+            muda_linha(&mut host, h, mudar);
+            let pontos: Vec<(f64, f64)> = match host.doc.get_entity(h) {
+                Some(EntityType::LwPolyline(p)) => p
+                    .vertices
+                    .iter()
+                    .map(|v| (v.location.x, v.location.y))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            editar_barra(&mut host, 1, &mapa_livre(&[]));
+            assert!(host.erros.is_empty(), "{:?}", host.erros);
+            assert_eq!(barras(&host, 1).len(), 4);
+            let (novo, _) = desenho_livre(&pontos);
+            assert_iguais(&host, &novo);
+            let (dados, pos) = dados_da_barra(&host, handle_da_barra(&host, 1)).expect("dados");
+            assert_eq!(pos, 1);
+            assert_eq!(dados.ancora.map(|a| a.vertices), Some(vertices));
+        }
+        assert!(
+            host.infos
+                .last()
+                .is_some_and(|m| m
+                    .starts_with("TRS_CONJUNTOEDITAR: N1, 4 × Livre Ø20 CA-50, cotas 33 × 178 cm")),
+            "{:?}",
+            host.infos
+        );
+    }
+
+    #[test]
+    fn livre_reta_de_dois_vertices_guarda_a_ancora_e_reabre_a_janela_no_livre() {
+        // A âncora de uma linha de 2 vértices (nenhum contorno tem tão poucos) tem de se ler de volta.
+        let (mut host, _) = desenho_livre(&[(0.0, 0.0), (3.0, 4.0)]);
+        let h = handle_da_barra(&host, 1);
+        let (dados, _) = dados_da_barra(&host, h).expect("dados");
+        assert_eq!(
+            dados.ancora,
+            Some(Ancora {
+                lado: 0,
+                perto_do_inicio: true,
+                vertices: 2,
+                vertice: 0,
+                anti_horario: false,
+            })
+        );
+        despachar_janela_com(&mut host, Some((Instant::now(), h)), Instant::now());
+        let janela = host.janela_aberta.take().expect("janela");
+        let dialogo = janela.modal_dialog().expect("diálogo");
+        let formato = dialogo
+            .rows
+            .iter()
+            .flat_map(|r| r.controls.iter())
+            .find_map(|c| match c {
+                ocs_plugin_api::dialog::DialogControl::Choice {
+                    id, default_index, ..
+                } if id == "formato" => Some(*default_index),
+                _ => None,
+            });
+        assert_eq!(formato, Some(4));
+        // No quadro é a «Reta» de 500 cm: o nome da lista sai da receita, não da janela.
+        let c = &registro_de(&host).conjuntos[0];
+        assert_eq!(c.formato(), "Reta");
+        assert_eq!(c.parametros_cm(), vec![('A', 500)]);
+    }
+
+    #[test]
+    fn livre_em_corte_vertical_vai_para_o_lugar_real_e_a_edicao_usa_a_referencia_guardada() {
+        let mut host = FakeHost::default();
+        let h = linha_livre(&mut host, &LINHA_LIVRE_M);
+        let mapa = mapa_livre(&[
+            ("plano", escolha(1)),
+            ("cota_ref", DialogValue::Text("102,5".into())),
+        ]);
+        // A→B para +x e depois para +y: o +X do desenho segue A→B, a peça vai para a esquerda.
+        let referencia = Some([
+            [100.0, 50.0, 0.0],
+            [650_000.0, 7_000_000.0, 0.0],
+            [650_000.0, 7_000_010.0, 0.0],
+        ]);
+        barra::desenhar_no_contorno_com(
+            &mut host,
+            &barra::escolhas_de(&mapa),
+            h,
+            [100.0, 49.84, 0.0],
+            referencia,
+            None,
+            conjunto_janela::campos_do_mapa(&mapa),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        // Desenho (x; y) → real (649999 + k; 7000000 + (x − 100); 102,5 + (y − 50)), com k de 0,06 a 0,94.
+        let confere = |host: &FakeHost, fim: (f64, f64)| {
+            let todas = barras(host, 1);
+            assert_eq!(todas.len(), 4);
+            let mut ks: Vec<f64> = Vec::new();
+            for (pontos, _) in &todas {
+                let (a, b) = (pontos[0], pontos[pontos.len() - 1]);
+                assert!(perto(a[1], 7_000_000.0) && perto(a[2], 102.5), "{a:?}");
+                assert!(
+                    perto(b[1], 7_000_000.0 + fim.0 - 100.0) && perto(b[2], 102.5 + fim.1 - 50.0),
+                    "{b:?}"
+                );
+                assert!(perto(a[0], b[0]));
+                ks.push(a[0] - 649_999.0);
+            }
+            ks.sort_by(f64::total_cmp);
+            assert!(perto(ks[0], 0.06) && perto(ks[3], 0.94), "{ks:?}");
+        };
+        confere(&host, (101.03, 47.72));
+        muda_linha(&mut host, h, |p| p.vertices[5].location.y = 47.50);
+        // «Mesma referência» e outra cota no campo: vale a referência guardada no lançamento.
+        editar_barra(
+            &mut host,
+            1,
+            &mapa_livre(&[
+                ("plano", escolha(2)),
+                ("cota_ref", DialogValue::Text("9".into())),
+            ]),
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        confere(&host, (101.03, 47.50));
+    }
+
+    #[test]
+    fn livre_que_nao_se_edita_da_erro_e_nada_muda() {
+        type Mudanca = fn(&mut FakeHost, Handle);
+        let casos: [(Mudanca, HashMap<String, DialogValue>, &str); 6] = [
+            (
+                |host, h| {
+                    host.remove_entities(vec![h]);
+                },
+                mapa_livre(&[]),
+                "a polilinha não existe mais",
+            ),
+            (
+                |host, h| muda_linha(host, h, |p| p.is_closed = true),
+                mapa_livre(&[]),
+                "o formato Livre pede uma polilinha aberta",
+            ),
+            (
+                |host, h| muda_linha(host, h, |p| p.vertices[0].bulge = 0.5),
+                mapa_livre(&[]),
+                "contorno com arco",
+            ),
+            (
+                |_, _| {},
+                mapa_livre(&[("gancho_inicio", escolha(1))]),
+                "o formato Livre não usa gancho",
+            ),
+            (
+                |_, _| {},
+                mapa_u(&[]),
+                "o objeto clicado não é uma polilinha fechada",
+            ),
+            (
+                |host, h| muda_linha(host, h, |p| p.vertices.truncate(1)),
+                mapa_livre(&[]),
+                "menos de 2 pontos ou volta de 180°",
+            ),
+        ];
+        for (mudar, mapa, esperado) in casos {
+            let (mut host, h) = desenho_livre(&LINHA_LIVRE_M);
+            let (antes, registro) = (barras(&host, 1), registro_de(&host));
+            let janela = host.xrecords.clone();
+            mudar(&mut host, h);
+            editar_barra(&mut host, 1, &mapa);
+            assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+            let erro = &host.erros[0];
+            assert!(erro.starts_with("TRS_CONJUNTOEDITAR: "), "{erro}");
+            assert!(erro.contains(esperado), "{erro}");
+            assert!(!erro.contains("TRS_BARRA"), "{erro}");
+            assert_eq!(barras(&host, 1), antes, "{esperado}");
+            assert_eq!(registro_de(&host), registro, "{esperado}");
+            assert_eq!(host.xrecords, janela, "{esperado}");
+        }
+    }
+
+    #[test]
+    fn trocar_entre_livre_e_u_so_serve_depois_de_abrir_ou_fechar_a_polilinha() {
+        // U no contorno fechado → Livre: a polilinha fechada recusa; aberta, a barra passa a ser ela.
+        let (mut host, h) = desenho_a10();
+        let antes = barras(&host, 1);
+        editar_barra(&mut host, 1, &mapa_livre(&[]));
+        assert!(
+            host.erros
+                .iter()
+                .any(|e| e.contains("o formato Livre pede uma polilinha aberta")),
+            "{:?}",
+            host.erros
+        );
+        assert_eq!(barras(&host, 1), antes);
+        host.erros.clear();
+        muda_linha(&mut host, h, |p| p.is_closed = false);
+        editar_barra(&mut host, 1, &mapa_livre(&[]));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let (novo, _) = desenho_livre(&[(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.0, 0.3)]);
+        let xy = |host: &FakeHost| -> Vec<[f64; 2]> {
+            barras(host, 1)[0].0.iter().map(|v| [v[0], v[1]]).collect()
+        };
+        assert_eq!(xy(&host), xy(&novo));
+        // E de volta: fechada de novo, a âncora do Livre serve ao U só se o contorno for horário.
+        muda_linha(&mut host, h, |p| {
+            p.is_closed = true;
+            p.vertices.reverse();
+        });
+        editar_barra(&mut host, 1, &mapa_u(&[]));
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(registro_de(&host).conjuntos[0].formato(), "U");
     }
 
     /// Linha de `TRS_BARRA` ilegível no XRecord da janela (o id 7 não tem conjunto).
