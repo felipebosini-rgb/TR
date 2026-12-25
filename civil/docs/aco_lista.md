@@ -931,3 +931,41 @@ desenha é o plugin, que ainda não usa este módulo.
   `src/cortes_da_peca.rs`. Tolerância do dourado: 2e-6 m nos planos; papéis, ordem e conjuntos vistos exatos.
 - Fato do protótipo: a seção do arranque leva a extensão de todas as barras acima da planta (e de qualquer trecho em
   pé). Por isso a «vista complementar» de sapata só aparece sem arranque (com arranque, a barra solta é pega pela seção).
+
+## Módulo `converter` (Parte C1: barras do Revit em conjuntos modelados)
+
+Converte uma posição da lista (`PosicaoLista`, com as barras do Revit em metros) em conjuntos
+modelados, e tira da lista os conjuntos já convertidos. Porta o `converter.py` do protótipo
+(`armaduras-modelar/converter/prototipo/`).
+
+- `converter_posicao(&PosicaoLista) -> Result<Vec<ConjuntoConvertido>, NaoConverte>`: recusa antes da
+  conta, nesta ordem (avulsa, ajustada, sem eixo, quantidade diferente, barra inutilizável).
+  Depois agrupa as barras por forma (`bate`: cotas a `FORMA_CONVERSAO_CM`, desvios a `ANGULO_CONVERSAO`),
+  mede cada forma (`forma`, com `croqui::retas`), posa o modelo no eixo médio (`posar`) e ajusta o
+  rígido por Gauss-Newton (`ajustar`, 6 voltas, Cramer com a matriz dividida pelo traço). `NaoConverte`
+  diz o motivo; o `Display` é em português, com vírgula no desvio.
+- Raios: `raio_eixo_cm` com `UsoDobra::Barra` e, se for outro, com `Estribo`. Uso sem pino na norma é
+  pulado; o erro de pino só sai se nenhum raio foi tentado (ex.: U Ø12,5 CA-60 fora do plano dá `NaoPlana`).
+- `ConjuntoConvertido.c_unt_cm` é o comprimento unitário que o conjunto modelado terá (mesma conta de
+  `ConjuntoModelado::c_unt_cm`, em `c_unt_do_comprimento`). O conversor não o compara com o do Revit.
+- `RegistroConjuntos::adotar(&ListaDeFerros, &[(u32, Vec<ConjuntoConvertido>)]) -> Result<Vec<Vec<(u32, u32)>>, ErroConjunto>`
+  (em `conjunto.rs`): tudo ou nada. Grupos pela chave (`chave()`), não pelo `grupo` do conversor: chave
+  igual na posição vira um N só (a cota final arredondada pode igualar dois grupos). Ordem: barras (desc.)
+  e 1ª aparição do grupo (asc.). N: (a) grupo cuja chave já está no registro leva o N dele; (b) o 1º grupo
+  sem N leva o N da posição; (c) os demais sobem a partir de `max(maior_pos, maior N da lista, maior N dos
+  conjuntos) + 1`. Recusa `pos_revit == 0` e N já usado.
+- `MarcaConvertida` é a marca que o conjunto deixa na lista para reimportar o IFC sem dobrar o aço.
+  Linha `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas`: 6 números na caixa, 3 no centro e 12 nas
+  pontas, com `,`. Formato antigo (sem centro e pontas) é `LinhaInvalida`. `caixa_m` é
+  `[x mín, y mín, z mín, x máx, y máx, z máx]`; `centro_m` é a média de todos os pontos; `pontas_m` é o
+  1º e o último ponto da 1ª barra, depois os da última (com uma barra, repete). Tudo em UTM, em metros.
+  `marcas_da_posicao` gera uma marca por conjunto com ids; `tirar_convertidos(lista, marcas) -> (ListaDeFerros, Vec<bool>)`
+  casa um para um, o primeiro livre: aço, bitola, `c_unt`, `n`, caixa, centro e cada par de pontas (na
+  ordem ou trocadas, em alguma barra do conjunto) a `CAIXA_CONVERSAO_M`. Sem o centro e as pontas, a
+  caixa casaria diagonal «/» com «\», L girado com L, U com U virado. Tira o conjunto casado (eixos,
+  `conjuntos`, `quantidade`).
+- Tolerâncias só em `civil_base::tol` (tabela em `ARCHITECTURE.md`, seção 4).
+- Testes: `converter::testes` (unitários, inclusive limites e casos de fronteira), `conjunto::adocao_testes`,
+  `tests/converter_dourado.rs` (156 casos de `tests/dados/casos_converter.txt`, cópia do
+  `casos_converter.txt` do protótipo, com 6 NAO) e `tests/converter_sfq.rs` (gabarito `sfq.ifc` pela variável
+  `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula).

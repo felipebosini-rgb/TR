@@ -5,6 +5,7 @@
 //! `encosto`: encosto da barra no contorno, cobrimento, distribuição das barras e folga
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
+//! `converter`: posição do Revit (só o eixo) para conjuntos modelados, e a marca que evita dobrar o aço (Parte C1).
 //! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
 //! `peca`: armação padrão de pilar e viga retangular, estribos, fileiras e pele (Parte 6A).
 //! `peca_malha`: armação padrão de laje, sapata com arranques, parede e muro (Parte 6B).
@@ -20,6 +21,7 @@
 pub mod chamadas;
 pub mod concreto;
 pub mod conjunto;
+pub mod converter;
 pub mod corte;
 pub mod cortes_da_peca;
 pub mod croqui;
