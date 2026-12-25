@@ -500,7 +500,7 @@ impl Opcoes {
             .and_then(|s| s.parse::<usize>().ok())
             .ok_or_else(|| "falta o número de vértices".to_owned())?;
         let modo = partes.get(2).and_then(|s| s.chars().next()).unwrap_or('a');
-        if !matches!(modo, 'a' | 'b' | 'c') {
+        if !matches!(modo, 'a'..='c') {
             return Err(format!("modo «{modo}» desconhecido (a, b ou c)"));
         }
         let mut o = Opcoes {
