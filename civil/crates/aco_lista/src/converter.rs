@@ -47,7 +47,7 @@ const ITERACOES_AJUSTE: usize = 6;
 
 /// Motivo de uma posição do Revit não virar conjunto modelado.
 ///
-/// [`fmt::Display`] é curto e em português, para caber em «N5: <motivo>».
+/// [`fmt::Display`] é curto e em português, para caber em «N5: motivo».
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NaoConverte {
     /// Posição avulsa (incluída à mão, sem barras do Revit).
@@ -120,7 +120,7 @@ pub struct ConjuntoConvertido {
     pub novo: NovoConjunto,
     /// Maior desvio, em cm, entre as barras do trecho e as barras refeitas.
     pub desvio_cm: f64,
-    /// Comprimento unitário do conjunto modelado, em cm inteiros (o de [`ConjuntoModelado::c_unt_cm`]).
+    /// Comprimento unitário do conjunto modelado, em cm inteiros (o de [`crate::conjunto::ConjuntoModelado::c_unt_cm`]).
     pub c_unt_cm: u32,
 }
 
