@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -22,7 +22,7 @@ Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Corte (`TRS_ARMADURACORTE`)<br>7. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>8. Barra (`TRS_BARRA`)<br>9. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>10. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>11. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>12. Malha (`TRS_MALHA`)<br>13. Editar malha (`TRS_MALHAEDITAR`)<br>14. Apagar malha (`TRS_MALHAAPAGAR`)<br>15. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>16. Apagar armação (`TRS_ARMARAPAGAR`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Concreto 3D (`TRS_CONCRETO3D`)<br>7. Corte (`TRS_ARMADURACORTE`)<br>8. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>9. Prancha (`TRS_ARMADURAPRANCHA`)<br>10. Refazer prancha (`TRS_ARMADURAPRANCHAREFAZER`)<br>11. Apagar prancha (`TRS_ARMADURAPRANCHAAPAGAR`)<br>12. Barra (`TRS_BARRA`)<br>13. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>14. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>15. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>16. Malha (`TRS_MALHA`)<br>17. Editar malha (`TRS_MALHAEDITAR`)<br>18. Apagar malha (`TRS_MALHAAPAGAR`)<br>19. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>20. Apagar armação (`TRS_ARMARAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -75,6 +75,19 @@ Os 50 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   para o corte com as chamadas, TRS_ARMADURACORTEREFAZER depois de reimportar o IFC.»
 - No Revit era a vista de corte com o concreto; no TRSul o corte de armaduras desenha o contorno do concreto lido
   do IFC (e das peças BIM do TRSul).
+
+## Prancha de armação (`TRS_ARMADURAPRANCHA`)
+
+- Botões «Prancha», «Refazer prancha» e «Apagar prancha» no grupo Armaduras, depois de «Refazer corte».
+- Pela peça: clique na peça armada (pilar, viga…) e a janela «prancha da peça» abre com o nome da peça, formato Automático (a menor folha, A3, A2 ou A1, que serve a todos os cortes; a mensagem diz qual), escala e PDF. Os cortes são os que a armação pede. Enter na pergunta do clique leva ao modo antigo, pelos cortes já feitos.
+- Crie a prancha com os cortes que quiser (vêm marcados os que ainda não estão em prancha), nome P1, P2… (não pode repetir), formato Automático, A1, A2 ou A3, e o PDF (ligado se o desenho já foi salvo). Ela vira layouts `TRS-ARM-…`, um viewport por corte.
+- Se outro desenho (linha, bloco, peça) cai na área de um corte, sai o aviso «há outro desenho na área do corte X; ele sai na prancha»: ele vai para a folha junto com o corte.
+- Peça do Revit: a prancha segue a peça pelo número da armação (ele nunca se repete depois de citado por uma prancha) e pela forma dela no modelo. O `#id` do IFC muda a cada exportação do Revit e não prova nada. Se a peça mudou no modelo, a prancha passa a seguir a peça de hoje e avisa; se a peça mudou desde a armação, o aviso diz «a peça X mudou desde a armação (prancha P1); rode TRS_ARMAR nela». Peça desarmada, mudada no modelo e armada de novo sai «não está mais armada»: refaça a prancha (apague e crie de novo).
+- Corte que não cabe na folha: com escala fixa, escolha uma escala menor, uma folha maior ou Automático (na A1, uma escala menor ou Automático); em 1:100 na A1 ele é grande demais e precisa ser feito à mão, com TRS_ARMADURACORTE.
+- Salve o desenho antes de criar a prancha se quiser o PDF: ele fica ao lado do .dwg, com o nome da prancha.
+- Mexeu no corte? Rode «Refazer corte» e depois «Refazer prancha» (ou `TRS_ARMADURAPRANCHAREFAZER` com «Todas»): só o «Refazer corte» não atualiza a prancha. Viewport que você moveu continua no lugar novo.
+- «Apagar prancha» tira os layouts e os viewports, e deixa os cortes.
+- Avisos: linhas `aviso:` no histórico de comandos, com a lista do que mudou e o que sobrou (não há janela de avisos). Detalhes em `docs/trsul_civil_plugin.md`, «Prancha de armação».
 
 ## Barra de armadura (`TRS_BARRA`)
 

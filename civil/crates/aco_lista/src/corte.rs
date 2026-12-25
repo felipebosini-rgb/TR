@@ -59,7 +59,7 @@ type Ponto3 = [f64; 3];
 /// Casa da grade de 1 micrômetro de um número em metros. Toda ordenação e todo desempate do módulo
 /// compara casas, não o `f64` cru. Arredonda para par, como o `round` do Python do protótipo.
 /// Valor não finito satura (ou vira zero, para NaN): não entra em pânico.
-fn q(x: f64) -> i64 {
+pub(crate) fn q(x: f64) -> i64 {
     (x / QUANTUM).round_ties_even() as i64
 }
 
@@ -159,7 +159,7 @@ pub fn conjuntos_da_lista(lista: &ListaDeFerros) -> Vec<ConjuntoBarras> {
 }
 
 /// Separa os eixos de uma posição em conjuntos pelos tamanhos; sem soma exata, um conjunto só.
-fn dividir_eixos(eixos: &[Vec<Ponto3>], conjuntos: &[u32]) -> Vec<Vec<Vec<Ponto3>>> {
+pub(crate) fn dividir_eixos(eixos: &[Vec<Ponto3>], conjuntos: &[u32]) -> Vec<Vec<Vec<Ponto3>>> {
     let soma: u64 = conjuntos.iter().map(|&n| u64::from(n)).sum();
     let confere = usize::try_from(soma).ok() == Some(eixos.len());
     if conjuntos.is_empty() || !confere {
@@ -179,7 +179,7 @@ fn dividir_eixos(eixos: &[Vec<Ponto3>], conjuntos: &[u32]) -> Vec<Vec<Vec<Ponto3
 }
 
 /// Barra utilizável: pelo menos dois pontos e todas as coordenadas finitas.
-fn barra_valida(barra: &[Ponto3]) -> bool {
+pub(crate) fn barra_valida(barra: &[Ponto3]) -> bool {
     barra.len() >= 2 && barra.iter().all(|p| p.iter().all(|c| c.is_finite()))
 }
 

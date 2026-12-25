@@ -34,6 +34,7 @@ use crate::importar_landxml;
 use crate::malha;
 use crate::malha_editar;
 use crate::manifesto::texto_versao;
+use crate::prancha_comando;
 use crate::pranchas;
 use crate::projeto;
 use crate::secao_tipo;
@@ -100,6 +101,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armar::COMANDO_APAGAR,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
+    prancha_comando::COMANDO,
+    prancha_comando::COMANDO_REFAZER,
+    prancha_comando::COMANDO_APAGAR,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -573,6 +577,42 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_REFAZER_EXECUTAR) {
         armadura_corte_comando::executar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO) {
+        prancha_comando::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_EXECUTAR) {
+        prancha_comando::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_PECA) {
+        prancha_comando::despachar_peca(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_CORTES) {
+        prancha_comando::despachar_cortes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER) {
+        prancha_comando::despachar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER_JANELA) {
+        prancha_comando::despachar_refazer_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER_EXECUTAR) {
+        prancha_comando::executar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_APAGAR) {
+        prancha_comando::despachar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_APAGAR_EXECUTAR) {
+        prancha_comando::executar_apagar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

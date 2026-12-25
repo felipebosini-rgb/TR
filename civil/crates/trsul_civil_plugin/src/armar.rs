@@ -190,8 +190,13 @@ fn peca_do_clique(host: &dyn HostApi, handle: Handle) -> Result<String, String> 
 
 /// Recusa de uma peça cuja armação guardada não se lê (linha ilegível dela, com conjuntos ainda no registro): nada muda.
 pub(crate) fn recusa_ilegivel(id: &str) -> String {
+    format!("{COMANDO}: {}", texto_ilegivel(id))
+}
+
+/// A mesma recusa sem o prefixo do comando (para quem chama põe o seu).
+pub(crate) fn texto_ilegivel(id: &str) -> String {
     format!(
-        "{COMANDO}: a armação guardada da peça {id} não se lê; apague as barras dela com TRS_CONJUNTOAPAGAR e arme de novo"
+        "a armação guardada da peça {id} não se lê; apague as barras dela com TRS_CONJUNTOAPAGAR e arme de novo"
     )
 }
 
@@ -633,9 +638,10 @@ pub(crate) fn gravar_sobre(
                 .collect()
         })
         .unwrap_or_default();
-    let id_linha = anterior
-        .as_ref()
-        .map_or_else(|| armar_dwg::proximo_id(&lido), |a| a.id);
+    let id_linha = anterior.as_ref().map_or_else(
+        || armar_dwg::proximo_id_com(&lido, crate::prancha_registro::maior_armacao_citada(&*host)),
+        |a| a.id,
+    );
     let novos: Vec<NovoConjunto> = conjuntos.to_vec();
     let ids = registro
         .trocar_grupo(&lista, &existentes, novos)

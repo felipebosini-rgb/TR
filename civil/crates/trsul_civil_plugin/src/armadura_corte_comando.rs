@@ -22,7 +22,8 @@ use aco_lista::concreto::PecaConcreto;
 use civil_base::tol;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
 use ocs_plugin_api::host::{
-    CommandStep, EntityType, Handle, HostApi, InteractiveCommand, PreviewWire, XDataValue,
+    CommandStep, EntityType, Handle, HostApi, HostSettingValue, InteractiveCommand, PreviewWire,
+    TableOperation, XDataValue,
 };
 
 use crate::armadura_3d::criar_em_lotes;
@@ -165,6 +166,10 @@ impl InteractiveCommand for PontosCorte {
 
 /// Abre `TRS_ARMADURACORTE`. Sem a lista `ARMADURAS` e sem peça de concreto no desenho, só dá a mensagem.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
+        return;
+    }
     let lido = armadura_concreto::pecas_do_desenho(host).and_then(|(pecas, avisos)| {
         ler_lista_ou_vazia(host, !pecas.is_empty()).map_err(|m| com_avisos_do_concreto(m, &avisos))
     });
@@ -186,6 +191,10 @@ fn despachar_janela_em(host: &mut dyn HostApi, agora: Instant) {
         host.push_error(&format!("{COMANDO_JANELA} é interno; use {COMANDO}"));
         return;
     };
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
+        return;
+    }
     let cortes = match ler_cortes(host) {
         Ok(c) => c,
         Err(motivo) => {
@@ -342,7 +351,10 @@ pub(crate) fn despachar_inserir(host: &mut dyn HostApi) {
 /// Corpo de `despachar_inserir`, com a hora de quem pede.
 fn despachar_inserir_em(host: &mut dyn HostApi, agora: Instant) {
     if pedido_digitado_em(agora).is_some_and(|p| p.campos.is_some()) {
-        host.start_interactive(Box::new(InserirCorte));
+        match fora_do_model(host) {
+            Some(motivo) => host.push_error(&motivo),
+            None => host.start_interactive(Box::new(InserirCorte)),
+        }
     } else {
         host.push_error(&format!("{COMANDO_INSERIR} é interno; use {COMANDO}"));
     }
@@ -360,6 +372,10 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         host.push_error(&format!(
             "{COMANDO}: o pedido venceu; use {COMANDO} de novo"
         ));
+        return;
+    }
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
         return;
     }
     executar_corte_com(host, &pedido);
@@ -479,7 +495,7 @@ pub(crate) fn executar_corte_com(host: &mut dyn HostApi, pedido: &Pedido) {
 
 /// Avisos de `pecas_do_desenho` (BIM), uma vez por comando e antes do 1º corte. Saem mesmo sem nenhuma
 /// peça: é o caso em que o BIM inteiro ficou fora do corte (cópia de um sólido, por exemplo).
-fn avisar_concreto(host: &mut dyn HostApi, comando: &str, avisos: &[String]) {
+pub(crate) fn avisar_concreto(host: &mut dyn HostApi, comando: &str, avisos: &[String]) {
     for aviso in avisos {
         host.push_info(&format!("aviso: {comando}: {aviso}"));
     }
@@ -503,7 +519,7 @@ fn reverter_xrecord(
 /// Mensagens de um corte desenhado ou refeito: o aviso de corte vazio, e, só com peça de concreto no
 /// desenho (`com_concreto`), os avisos de peça aberta e a linha do contorno do concreto. O resumo é
 /// sempre a última linha.
-fn mensagens_do_corte(
+pub(crate) fn mensagens_do_corte(
     host: &mut dyn HostApi,
     comando: &str,
     nome: &str,
@@ -706,7 +722,10 @@ fn mensagem_desencontro(nome: &str) -> String {
 
 /// Confere todos os alvos antes de refazer qualquer um: se algum está `Desencontrado`, recusa com a mensagem
 /// de cada corte, e nada é gravado nem apagado.
-fn confere_desencontro(host: &dyn HostApi, alvos: &[CorteGravado]) -> Result<(), String> {
+pub(crate) fn confere_desencontro(
+    host: &dyn HostApi,
+    alvos: &[CorteGravado],
+) -> Result<(), String> {
     let recusados: Vec<String> = alvos
         .iter()
         .filter(|c| matches!(deslocamento_do_corte(host, c), Deslocamento::Desencontrado))
@@ -734,9 +753,76 @@ fn refazer_um(
     refazer_um_com_concreto(host, corte, lista, &[])
 }
 
-/// Corpo de `refazer_um` com as peças de concreto do desenho (`pecas`, vazio sem concreto). O contorno do
-/// concreto sai no refazer como as barras: entra na regra do corte movido e é apagado e refeito junto.
-fn refazer_um_com_concreto(
+/// O que o refazer de um corte faria, sem gravar nem apagar: a inserção nova (a gravada mais o deslocamento do
+/// corte inteiro, com 6 casas), a montagem, as entidades que seriam criadas (com os textos movidos na posição
+/// deles), as posições movidas e se o corte saiu do lugar. A prancha mede o corte com esta mesma conta.
+pub(crate) struct CortePrevisto {
+    pub corte: CorteGravado,
+    pub montagem: Montagem,
+    pub entidades: Vec<EntityType>,
+    pub movidas: BTreeMap<String, [f64; 2]>,
+    pub deslocado: bool,
+}
+
+/// Conta do refazer de um corte, sem mudar o desenho. Barras que saíram do lugar de modos diferentes é erro.
+///
+/// # Errors
+/// `Desencontrado` (com a mensagem do corte) e o que `montar_com_concreto` recusa.
+pub(crate) fn prever_corte(
+    host: &dyn HostApi,
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    pecas: &[PecaConcreto],
+) -> Result<CortePrevisto, String> {
+    let (atual, movidas, deslocado) = insercao_e_movidas(host, corte)?;
+    let montagem = montar_com_concreto(&atual, lista, pecas)?;
+    let entidades =
+        entidades_do_corte(&corte.nome, &montagem.desenho, &movidas, &montagem.larguras);
+    Ok(CortePrevisto {
+        corte: atual,
+        montagem,
+        entidades,
+        movidas,
+        deslocado,
+    })
+}
+
+/// Corte com a inserção nova (a gravada mais o deslocamento do corte inteiro, com 6 casas), as posições movidas dele
+/// (absolutas no modelo) e se o corte saiu do lugar.
+pub(crate) type InsercaoEMovidas = (CorteGravado, BTreeMap<String, [f64; 2]>, bool);
+
+/// A inserção que o refazer dá ao corte, os textos movidos e se o corte saiu do lugar. `prever_corte` e a escolha de
+/// folha usam esta mesma conta, para que a caixa medida na escolha seja a que o refazer desenha.
+///
+/// # Errors
+/// `Desencontrado`: as barras saíram do lugar de modos diferentes (com a mensagem do corte).
+pub(crate) fn insercao_e_movidas(
+    host: &dyn HostApi,
+    corte: &CorteGravado,
+) -> Result<InsercaoEMovidas, String> {
+    let deslocamento = deslocamento_do_corte(host, corte);
+    if matches!(deslocamento, Deslocamento::Desencontrado) {
+        return Err(mensagem_desencontro(&corte.nome));
+    }
+    let (deslocado, [dx, dy]) = match deslocamento {
+        Deslocamento::Corte(d) => (true, d),
+        Deslocamento::Nenhum | Deslocamento::Desencontrado => (false, [0.0, 0.0]),
+    };
+    let [ix, iy] = corte.insercao;
+    let atual = CorteGravado {
+        insercao: [seis_casas(ix + dx), seis_casas(iy + dy)],
+        ..corte.clone()
+    };
+    let movidas = movidas_do_corte(host, &corte.nome, [dx, dy]);
+    Ok((atual, movidas, deslocado))
+}
+
+/// Refaz um corte com as peças de concreto do desenho (`pecas`, vazio sem concreto). O contorno do concreto sai
+/// no refazer como as barras: entra na regra do corte movido e é apagado e refeito junto. Com uma folha como aba
+/// ativa, o corte é refeito no Model (sem ele, a base põe a entidade sem dono na folha), e a aba volta à de antes
+/// em todo caminho, também em erro. A ida recusada sai antes de gravar e apagar: o corte e o registro ficam como
+/// estavam.
+pub(crate) fn refazer_um_com_concreto(
     host: &mut dyn HostApi,
     corte: &CorteGravado,
     lista: &ListaDeFerros,
@@ -745,33 +831,47 @@ fn refazer_um_com_concreto(
     if let Some(camada) = camada_travada(host) {
         return Err(format!("camada {camada} travada; destrave e refaça"));
     }
-    let deslocamento = deslocamento_do_corte(host, corte);
-    if matches!(deslocamento, Deslocamento::Desencontrado) {
-        return Err(mensagem_desencontro(&corte.nome));
+    let Some(aba) = aba_ativa(host).filter(|a| !a.eq_ignore_ascii_case("Model")) else {
+        return refazer_um_no_model(host, corte, lista, pecas);
+    };
+    let ida = host.table_operation(TableOperation::LayoutSetCurrent {
+        name: "Model".to_owned(),
+    });
+    if let Err(motivo) = ida {
+        voltar_aba(host, &aba);
+        return Err(format!(
+            "não foi para o Model para desenhar o corte {}: {motivo}",
+            corte.nome
+        ));
     }
-    let delta = match deslocamento {
-        Deslocamento::Corte(d) => Some(d),
-        Deslocamento::Nenhum | Deslocamento::Desencontrado => None,
-    };
-    let [dx, dy] = delta.unwrap_or([0.0, 0.0]);
-    let [ix, iy] = corte.insercao;
-    let atual = CorteGravado {
-        insercao: [seis_casas(ix + dx), seis_casas(iy + dy)],
-        ..corte.clone()
-    };
-    let montagem = montar_com_concreto(&atual, lista, pecas)?;
+    let feito = refazer_um_no_model(host, corte, lista, pecas);
+    voltar_aba(host, &aba);
+    feito
+}
+
+/// Corpo de `refazer_um_com_concreto`, já com o Model como aba ativa (se havia folha).
+fn refazer_um_no_model(
+    host: &mut dyn HostApi,
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    pecas: &[PecaConcreto],
+) -> Result<(), String> {
+    let CortePrevisto {
+        corte: atual,
+        montagem,
+        entidades,
+        movidas,
+        deslocado,
+    } = prever_corte(host, corte, lista, pecas)?;
     let antes = ler_cortes(host)?;
-    if delta.is_some() {
+    if deslocado {
         gravar_insercao(host, &atual)?;
     }
-    let movidas = movidas_do_corte(host, &corte.nome, [dx, dy]);
-    let entidades =
-        entidades_do_corte(&corte.nome, &montagem.desenho, &movidas, &montagem.larguras);
     let desenhado = apagar_do_corte(host, &corte.nome)
         .map(|_| ())
         .and_then(|()| criar_corte(host, entidades, &corte.nome));
     if let Err(motivo) = desenhado {
-        if delta.is_some() {
+        if deslocado {
             return Err(match gravar_cortes(host, &antes) {
                 Ok(()) => motivo,
                 Err(falha) => format!("{motivo}; {falha}"),
@@ -779,7 +879,7 @@ fn refazer_um_com_concreto(
         }
         return Err(motivo);
     }
-    if delta.is_some() {
+    if deslocado {
         host.push_info(&format!(
             "{COMANDO_REFAZER}: corte {} estava deslocado no desenho; a inserção nova foi gravada",
             corte.nome
@@ -823,7 +923,37 @@ fn refazer_um_com_concreto(
     Ok(())
 }
 
-/// Cria as entidades de um corte refeito, em lotes. Erro se alguma não entrou.
+/// Recusa o corte com uma folha ativa: os pontos e o desenho seriam do papel, e o corte sairia no papel
+/// sem aviso. `None` se a aba é o Model (sem diferenciar maiúsculas) ou se o host não diz a aba.
+fn fora_do_model(host: &dyn HostApi) -> Option<String> {
+    let aba = aba_ativa(host)?;
+    if aba.eq_ignore_ascii_case("Model") {
+        return None;
+    }
+    Some(format!(
+        "{COMANDO}: a folha {aba} está ativa; vá para a aba Model e rode o comando de novo"
+    ))
+}
+
+/// Nome da aba ativa do desenho (`CTAB`): `Model` ou o nome da folha. `None` se o host não diz.
+pub(crate) fn aba_ativa(host: &dyn HostApi) -> Option<String> {
+    match host.system_variable("CTAB") {
+        Some(HostSettingValue::Text(nome)) => Some(nome),
+        _ => None,
+    }
+}
+
+/// Volta à aba `aba`. Falha aqui é só aviso: o que já se fez no desenho fica.
+pub(crate) fn voltar_aba(host: &mut dyn HostApi, aba: &str) {
+    if let Err(motivo) = host.table_operation(TableOperation::LayoutSetCurrent {
+        name: aba.to_owned(),
+    }) {
+        host.push_info(&format!("aviso: não voltou para a folha {aba}: {motivo}"));
+    }
+}
+
+/// Cria as entidades de um corte refeito, em lotes, na aba ativa (o Model, em `refazer_um_com_concreto`). Erro se
+/// alguma não entrou.
 fn criar_corte(
     host: &mut dyn HostApi,
     entidades: Vec<EntityType>,
@@ -845,7 +975,7 @@ fn criar_corte(
 /// Primeira camada do corte (`ARM_CORTE_BARRAS`, `ARM_CORTE_PONTOS`, `ARM_CORTE_CHAMADAS`,
 /// `ARM_CORTE_CONCRETO`) travada no desenho, ou `None`. A trava é `flags.locked` da camada na tabela
 /// `layers`; o nome compara sem diferenciar maiúsculas.
-fn camada_travada(host: &dyn HostApi) -> Option<&'static str> {
+pub(crate) fn camada_travada(host: &dyn HostApi) -> Option<&'static str> {
     [
         camada_corte("barras"),
         camada_corte("pontos"),
@@ -863,7 +993,7 @@ fn camada_travada(host: &dyn HostApi) -> Option<&'static str> {
 
 /// O que o refazer faz com o corte, conforme o que o usuário moveu.
 #[derive(Debug, Clone, Copy)]
-enum Deslocamento {
+pub(crate) enum Deslocamento {
     /// Nada saiu do lugar: o corte fica na inserção gravada.
     Nenhum,
     /// O corte inteiro saiu deste Δ: a inserção nova é a gravada mais Δ.
@@ -877,7 +1007,7 @@ enum Deslocamento {
 /// (ou `Nenhum`, se ela não passa de 0,1 mm). Se alguma sai de 0,1 mm dela, `Desencontrado`. Sem barra
 /// legível, a mesma conta vale para os contornos do concreto; sem eles também (desenho de antes da
 /// versão 2, por exemplo), vale a regra do título (`deslocamento_pelo_titulo`).
-fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Deslocamento {
+pub(crate) fn deslocamento_do_corte(host: &dyn HostApi, corte: &CorteGravado) -> Deslocamento {
     // As barras mandam. O contorno do concreto só decide num corte sem barras: a camada dele costuma ficar
     // desligada ou travada, e aí ele não vai junto quando o usuário move o corte.
     let (barras, concreto) = desvios_das_barras(host, &corte.nome);
@@ -1057,7 +1187,7 @@ fn apagar_do_corte(host: &mut dyn HostApi, nome: &str) -> Result<usize, String> 
     Ok(velhas.len())
 }
 
-fn e_do_corte(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
+pub(crate) fn e_do_corte(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
     host.read_record(handle, APP_XDATA).is_some_and(|r| {
         matches!(
             (r.values.first(), r.values.get(2)),
@@ -1069,7 +1199,7 @@ fn e_do_corte(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
 
 /// A lista e `false`; ou, sem nenhuma lista no desenho e com peça de concreto, a lista vazia e `true`.
 /// Lista que existe e não se lê continua sendo erro: tratá-la como ausente faria o refazer apagar as barras.
-fn ler_lista_ou_vazia(
+pub(crate) fn ler_lista_ou_vazia(
     host: &dyn HostApi,
     tem_concreto: bool,
 ) -> Result<(ListaDeFerros, bool), String> {
@@ -1084,7 +1214,7 @@ fn ler_lista_ou_vazia(
 }
 
 /// Junta ao erro da lista o motivo de o concreto ter ficado de fora (peça BIM copiada, por exemplo).
-fn com_avisos_do_concreto(motivo: String, avisos: &[String]) -> String {
+pub(crate) fn com_avisos_do_concreto(motivo: String, avisos: &[String]) -> String {
     if avisos.is_empty() {
         motivo
     } else {
@@ -1101,14 +1231,14 @@ fn ler_lista(host: &dyn HostApi) -> Result<ListaDeFerros, String> {
 }
 
 /// Cortes gravados. Sem o XRecord, é lista vazia.
-fn ler_cortes(host: &dyn HostApi) -> Result<Vec<CorteGravado>, String> {
+pub(crate) fn ler_cortes(host: &dyn HostApi) -> Result<Vec<CorteGravado>, String> {
     match host.read_xrecord(DICIONARIO, NOME_CORTES) {
         Ok(entradas) => entradas_para_cortes(&entradas),
         Err(_) => Ok(Vec::new()),
     }
 }
 
-fn gravar_cortes(host: &mut dyn HostApi, cortes: &[CorteGravado]) -> Result<(), String> {
+pub(crate) fn gravar_cortes(host: &mut dyn HostApi, cortes: &[CorteGravado]) -> Result<(), String> {
     let entradas = cortes_para_entradas(cortes);
     let gravado = if host.read_xrecord(DICIONARIO, NOME_CORTES).is_ok() {
         host.update_xrecord(DICIONARIO, NOME_CORTES, entradas)
@@ -1497,6 +1627,134 @@ mod testes {
             "chamada curta"
         );
         assert!(host.sujo);
+    }
+
+    /// Host com uma folha ativa (`aba_ativa`), com o pedido guardado de um corte vertical `A`.
+    fn host_em_folha(nome: &str) -> FakeHost {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.aba_ativa = Some(nome.to_owned());
+        guardar(pedido_vertical("A"));
+        host
+    }
+
+    #[test]
+    fn folha_ativa_recusa_o_inicio_sem_abrir_janela() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert!(host.erros[0].contains("vá para a aba Model"));
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_janela_de_campos() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar_janela(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_insercao() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar_inserir(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_execucao_sem_criar_nada() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        executar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.doc.entities().count(), 0);
+        assert!(!host.xrecords.contains_key("ARMADURA_CORTES"));
+        assert!(host.sequencia.is_empty(), "{:?}", host.sequencia);
+        assert!(!host.sujo);
+    }
+
+    #[test]
+    fn folha_com_nome_que_comeca_por_model_tambem_recusa() {
+        let _t = trava();
+        for nome in ["Modelo", "Model 2"] {
+            let mut host = host_em_folha(nome);
+            despachar(&mut host);
+            assert_eq!(host.erros.len(), 1, "{nome}: {:?}", host.erros);
+            assert!(host.erros[0].contains(nome), "{:?}", host.erros);
+            assert_eq!(host.janelas, 0);
+        }
+    }
+
+    #[test]
+    fn folha_ativa_recusa_o_inicio_antes_de_ler_o_desenho() {
+        let _t = trava();
+        // Sem lista nem concreto: a mensagem é a da folha, não a da lista que falta.
+        let mut host = FakeHost {
+            aba_ativa: Some("Layout1".to_owned()),
+            ..FakeHost::default()
+        };
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn folha_ativa_sem_pedido_os_passos_internos_dizem_que_sao_internos() {
+        let _t = trava();
+        for passo in [despachar_janela, despachar_inserir, executar] {
+            let mut host = host_em_folha("Layout1");
+            if let Ok(mut guarda) = PENDENTE.lock() {
+                *guarda = None;
+            }
+            passo(&mut host);
+            assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+            assert!(host.erros[0].contains("é interno"), "{:?}", host.erros);
+        }
+    }
+
+    #[test]
+    fn folha_ativa_na_execucao_consome_o_pedido() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        executar(&mut host);
+        host.aba_ativa = None;
+        executar(&mut host);
+        assert_eq!(host.erros.len(), 2, "{:?}", host.erros);
+        assert!(host.erros[1].contains("é interno"), "{:?}", host.erros);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn model_em_maiusculas_segue_como_antes() {
+        let _t = trava();
+        let mut host = host_em_folha("MODEL");
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
+    }
+
+    #[test]
+    fn sem_ctab_o_corte_segue_como_antes() {
+        let _t = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.sem_ctab = true;
+        guardar(pedido_vertical("A"));
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
     }
 
     #[test]

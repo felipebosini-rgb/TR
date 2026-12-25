@@ -1571,7 +1571,7 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
                     "{COMANDO}: aviso: o desenho ainda não foi salvo; as folhas foram criadas, mas o PDF não foi gerado (salve o desenho e rode de novo)"
                 ));
             }
-            Some(pdf) => gerar_pdf(host, &pdf, &nomes_layouts),
+            Some(pdf) => gerar_pdf(host, COMANDO, &pdf, &nomes_layouts),
         }
     }
 
@@ -1582,13 +1582,14 @@ pub(crate) fn executar_com(host: &mut dyn HostApi, dados: DadosPranchas) {
 
 /// Gera o PDF das folhas com `-PUBLISH`. Apaga o PDF antigo antes e só anuncia sucesso quando o
 /// arquivo existe depois do comando (o `-PUBLISH` pode devolver erro ou terminar sem gravar).
-fn gerar_pdf(host: &mut dyn HostApi, pdf: &Path, nomes: &[String]) {
+/// `comando` é o nome que vai nas mensagens (`TRS_PRANCHAS`, `TRS_ARMADURAPRANCHA`…).
+pub(crate) fn gerar_pdf(host: &mut dyn HostApi, comando: &str, pdf: &Path, nomes: &[String]) {
     match std::fs::remove_file(pdf) {
         Ok(()) => {}
         Err(erro) if erro.kind() == std::io::ErrorKind::NotFound => {}
         Err(erro) => {
             host.push_error(&format!(
-                "{COMANDO}: não foi possível substituir {} ({erro}); feche o PDF se estiver aberto",
+                "{comando}: não foi possível substituir {} ({erro}); feche o PDF se estiver aberto",
                 pdf.display()
             ));
             return;
@@ -1597,16 +1598,16 @@ fn gerar_pdf(host: &mut dyn HostApi, pdf: &Path, nomes: &[String]) {
     let cmd = format!("-PUBLISH \"{}\" {}", pdf.display(), nomes.join(" "));
     match host.run_command(CommandRequest::Run { line: cmd }) {
         Err(motivo) => {
-            host.push_error(&format!("{COMANDO}: falha ao gerar PDF: {motivo}"));
+            host.push_error(&format!("{comando}: falha ao gerar PDF: {motivo}"));
         }
         Ok(saida) => {
             if let Some(motivo) = saida.error {
-                host.push_error(&format!("{COMANDO}: falha ao gerar PDF: {motivo}"));
+                host.push_error(&format!("{comando}: falha ao gerar PDF: {motivo}"));
             } else if pdf.is_file() {
-                host.push_info(&format!("{COMANDO}: PDF gravado em {}", pdf.display()));
+                host.push_info(&format!("{comando}: PDF gravado em {}", pdf.display()));
             } else {
                 host.push_error(&format!(
-                    "{COMANDO}: o -PUBLISH terminou sem gravar {}",
+                    "{comando}: o -PUBLISH terminou sem gravar {}",
                     pdf.display()
                 ));
             }

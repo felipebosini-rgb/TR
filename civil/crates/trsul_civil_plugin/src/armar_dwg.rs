@@ -4,7 +4,8 @@
 //! de ids dos conjuntos (`primeiro-ultimo`, contígua porque o `trocar_grupo` dá ids seguidos).
 //!
 //! Formato da linha: `A|id|origem|tipo|campos|primeiro-ultimo`.
-//! - `id`: número da armação no desenho (maior id + 1, contando as linhas ilegíveis cujo id se lê).
+//! - `id`: número da armação no desenho (maior id + 1, contando as linhas ilegíveis cujo id se lê e os números que as
+//!   pranchas de peça citam).
 //! - `origem`: `B:<id da peça BIM>` ou `I:<texto>`. Divide no PRIMEIRO `:` (o id pode ter `:`).
 //! - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Pilar, viga, laje, sapata e muro são armados pelo
 //!   comando; a parede é só lida e regravada.
@@ -90,7 +91,7 @@ impl OrigemPeca {
     }
 
     /// `B:<id>` ou `I:<texto>`, como vai para a linha.
-    fn para_texto(&self) -> String {
+    pub(crate) fn para_texto(&self) -> String {
         match self {
             Self::Bim(t) => format!("B:{t}"),
             Self::Ifc(t) => format!("I:{t}"),
@@ -99,7 +100,7 @@ impl OrigemPeca {
 }
 
 /// Lê a origem da linha. Prefixo diferente de `B` e `I`, ou texto vazio depois do `:`, é erro.
-fn ler_origem(texto: &str) -> Result<OrigemPeca, String> {
+pub(crate) fn ler_origem(texto: &str) -> Result<OrigemPeca, String> {
     let (prefixo, resto) = texto
         .split_once(':')
         .ok_or_else(|| format!("origem sem «:»: «{texto}»"))?;
@@ -287,15 +288,23 @@ pub(crate) fn ilegiveis(host: &dyn HostApi) -> usize {
     ler(host).map_or(1, |lido| lido.ilegiveis.len() + lido.nao_texto.len())
 }
 
-/// Próximo número de armação: o maior entre as legíveis e as ilegíveis (cujo id se lê), mais um.
-pub(crate) fn proximo_id(lido: &Lido) -> u32 {
+/// Próximo número de armação: o maior entre as legíveis, as ilegíveis (cujo id se lê) e `citada` (o maior número que
+/// uma prancha ainda cita, de `prancha_registro::maior_armacao_citada`), mais um. Número citado nunca é dado de novo.
+pub(crate) fn proximo_id_com(lido: &Lido, citada: u32) -> u32 {
     let legiveis = lido.legiveis.iter().map(|p| p.id);
     let ilegiveis = lido.ilegiveis.iter().filter_map(|l| id_da_linha(l));
     legiveis
         .chain(ilegiveis)
+        .chain(std::iter::once(citada))
         .max()
         .unwrap_or(0)
         .saturating_add(1)
+}
+
+/// `proximo_id_com` sem números citados por pranchas (os testes de antes).
+#[cfg(test)]
+fn proximo_id(lido: &Lido) -> u32 {
+    proximo_id_com(lido, 0)
 }
 
 /// A armação legível desta origem que AINDA tem conjunto no registro (linha sem conjunto vale como peça não armada).
@@ -547,6 +556,24 @@ mod testes {
         );
         assert_eq!(gravadas.last(), Some(&cru));
         assert_eq!(ilegiveis(&host), 2);
+    }
+
+    #[test]
+    fn proximo_id_com_numero_citado_maior_menor_ou_ausente() {
+        let lido = Lido {
+            legiveis: vec![peca(3, OrigemPeca::Bim("P1".to_owned()), 1, 2)],
+            ilegiveis: vec!["A|9|lixo".to_owned()],
+            nao_texto: Vec::new(),
+        };
+        // Citado maior: o próximo passa dele (o número citado nunca volta).
+        assert_eq!(proximo_id_com(&lido, 50), 51);
+        // Citado menor: as armações vivas decidem, como antes.
+        assert_eq!(proximo_id_com(&lido, 2), 10);
+        // Ausente (zero): igual ao de antes.
+        assert_eq!(proximo_id_com(&lido, 0), 10);
+        // Sem armação nenhuma, o citado conta: a primeira armação nova passa dele.
+        assert_eq!(proximo_id_com(&Lido::default(), 7), 8);
+        assert_eq!(proximo_id_com(&Lido::default(), 0), 1);
     }
 
     #[test]

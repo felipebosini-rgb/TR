@@ -247,7 +247,7 @@ fn texto_grande_demais(entrada: &XRecordEntry) -> bool {
 }
 
 /// Tira o que o formato usa como separador: `|` vira `/`, quebra de linha vira espaço.
-fn limpar_campo(texto: &str) -> String {
+pub(crate) fn limpar_campo(texto: &str) -> String {
     texto
         .chars()
         .map(|c| match c {

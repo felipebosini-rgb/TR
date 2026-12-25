@@ -443,7 +443,7 @@ pub(crate) fn nome_valido(nome: &str) -> Result<String, String> {
 const NOME_RESERVADO: &str = "Todos";
 
 /// Texto em minúsculas e sem acento, para comparar nomes.
-fn sem_acento_minusculo(texto: &str) -> String {
+pub(crate) fn sem_acento_minusculo(texto: &str) -> String {
     texto
         .chars()
         .map(|c| match c.to_lowercase().next().unwrap_or(c) {
@@ -554,20 +554,45 @@ pub(crate) fn montar(corte: &CorteGravado, lista: &ListaDeFerros) -> Result<Mont
     montar_com_concreto(corte, lista, &[])
 }
 
-/// `montar` mais o contorno do concreto de `pecas` cortadas pelo plano do corte.
-pub(crate) fn montar_com_concreto(
+/// Corte cortado da lista e do concreto: as barras no plano e os contornos das peças. Não depende da escala: o
+/// mesmo `CorteCortado` serve a cada escala (`montar_cortado`).
+pub(crate) struct CorteCortado {
+    pub elementos: Vec<ConjuntoNoCorte>,
+    pub contornos: Vec<ContornoConcreto>,
+}
+
+/// Corta a lista e as peças de concreto pelo plano do corte (sem escala).
+///
+/// # Errors
+/// Plano de corte inválido (`plano_de_corte`).
+pub(crate) fn cortar_para(
     corte: &CorteGravado,
     lista: &ListaDeFerros,
     pecas: &[PecaConcreto],
-) -> Result<Montagem, String> {
+) -> Result<CorteCortado, String> {
     let plano = plano_de_corte(corte)?;
     let conjuntos = conjuntos_da_lista(lista);
-    let elementos = cortar(&conjuntos, &plano);
-    let contornos = cortar_concreto(pecas, &plano);
-    let mut chamadas = gerar_chamadas(&elementos, corte.estilo);
+    Ok(CorteCortado {
+        elementos: cortar(&conjuntos, &plano),
+        contornos: cortar_concreto(pecas, &plano),
+    })
+}
+
+/// Monta o corte já cortado (`cortar_para`) na escala do corte: chamadas, desenho e resumo do concreto.
+///
+/// # Errors
+/// Texto de chamada que não posiciona (`posicionar_chamadas`).
+pub(crate) fn montar_cortado(
+    cortado: &CorteCortado,
+    corte: &CorteGravado,
+    pecas: &[PecaConcreto],
+) -> Result<Montagem, String> {
+    let elementos = &cortado.elementos;
+    let contornos = &cortado.contornos;
+    let mut chamadas = gerar_chamadas(elementos, corte.estilo);
     posicionar_chamadas(
         &mut chamadas,
-        &elementos,
+        elementos,
         ALTURA_TEXTO_POR_ESCALA * corte.escala,
     )
     .map_err(|e| e.to_string())?;
@@ -576,9 +601,9 @@ pub(crate) fn montar_com_concreto(
         .map(|ch| (ch.id.clone(), ch.largura))
         .collect();
     let desenho = desenhar_corte_com_concreto(
-        &elementos,
+        elementos,
         &chamadas,
-        &contornos,
+        contornos,
         corte.insercao,
         corte.escala,
         &corte.nome,
@@ -606,6 +631,16 @@ pub(crate) fn montar_com_concreto(
         pecas_cortadas,
         pecas_abertas,
     })
+}
+
+/// `montar` mais o contorno do concreto de `pecas` cortadas pelo plano do corte.
+pub(crate) fn montar_com_concreto(
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    pecas: &[PecaConcreto],
+) -> Result<Montagem, String> {
+    let cortado = cortar_para(corte, lista, pecas)?;
+    montar_cortado(&cortado, corte, pecas)
 }
 
 fn numero_opcional_str(v: Option<f64>) -> String {
