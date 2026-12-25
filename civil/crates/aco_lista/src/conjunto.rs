@@ -349,6 +349,38 @@ pub struct ChaveModelado {
     gancho_fim: Option<(i64, i64)>,
 }
 
+impl ChaveModelado {
+    /// `true` se as duas chaves podem dividir um N na leitura do registro: tudo igual, menos cada cota
+    /// e cada ponta de gancho, que podem diferir de até 1 décimo de mm.
+    ///
+    /// Motivo (Parte 8A): num desenho anterior à folga do décimo, um N junta cotas que hoje caem em
+    /// dois décimos VIZINHOS (36,62 e 36,62499999: 3662 e 3663), nunca mais longe. Inserir, trocar e
+    /// apagar com a regra nova só põem ou tiram do N uma chave que já está nele, então a diferença
+    /// continua em até 1 décimo, qualquer que seja o conjunto que sai.
+    fn divide_o_n_com(&self, outra: &Self) -> bool {
+        let vizinhos = |a: i64, b: i64| a.abs_diff(b) <= 1;
+        let ganchos = |a: Option<(i64, i64)>, b: Option<(i64, i64)>| match (a, b) {
+            (None, None) => true,
+            (Some((angulo_a, ponta_a)), Some((angulo_b, ponta_b))) => {
+                angulo_a == angulo_b && vizinhos(ponta_a, ponta_b)
+            }
+            _ => false,
+        };
+        self.aco == outra.aco
+            && self.bitola == outra.bitola
+            && self.uso == outra.uso
+            && self.desvios == outra.desvios
+            && self.cotas.len() == outra.cotas.len()
+            && self
+                .cotas
+                .iter()
+                .zip(&outra.cotas)
+                .all(|(a, b)| vizinhos(*a, *b))
+            && ganchos(self.gancho_inicio, outra.gancho_inicio)
+            && ganchos(self.gancho_fim, outra.gancho_fim)
+    }
+}
+
 /// Leva o encosto 2D (cm, coordenadas do contorno) ao referencial 3D do formato.
 ///
 /// `origem_plano_m` é o ponto 3D da origem das coordenadas do contorno; `u` e `v` são os eixos
@@ -787,8 +819,9 @@ impl RegistroConjuntos {
     /// ser `H|`. `maior_pos` e `maior_id` lidos sobem para o maior dos conjuntos, se for o caso.
     ///
     /// # Errors
-    /// `LinhaInvalida` para linha que não se lê, ou para dois conjuntos com o mesmo N e chaves
-    /// diferentes; `IdRepetido` para dois conjuntos com o mesmo id.
+    /// `LinhaInvalida` para linha que não se lê, ou para dois conjuntos com o mesmo N e barras
+    /// diferentes (cota ou ponta de gancho a mais de 1 décimo de mm, ou qualquer outra diferença);
+    /// `IdRepetido` para dois conjuntos com o mesmo id.
     pub fn de_linhas(linhas: &[String]) -> Result<Self, ErroConjunto> {
         // Cada linha é aparada (tira `\r` do fim de CRLF e espaços das pontas) antes de ler.
         let mut uteis = linhas.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
@@ -812,15 +845,21 @@ impl RegistroConjuntos {
                 return Err(ErroConjunto::IdRepetido(a.id));
             }
         }
-        // Dois conjuntos com o mesmo N têm de ter a mesma chave (revisão M4): senão o `compor`
-        // fundiria formatos diferentes numa só posição.
-        let mut chaves: BTreeMap<u32, ChaveModelado> = BTreeMap::new();
+        // Dois conjuntos com o mesmo N têm de ser a mesma posição (revisão M4): senão o `compor`
+        // fundiria formatos diferentes numa só posição. Desenho anterior à Parte 8A tem, no mesmo N,
+        // cotas em décimos vizinhos: ver [`ChaveModelado::divide_o_n_com`]. Cada N guarda só as chaves
+        // distintas (uma, quase sempre), e a nova é conferida contra todas.
+        let mut chaves: BTreeMap<u32, Vec<ChaveModelado>> = BTreeMap::new();
         for c in &conjuntos {
             let chave = c.chave();
-            let guardada = chaves.entry(c.pos).or_insert_with(|| chave.clone());
-            if *guardada != chave {
+            let grupo = chaves.entry(c.pos).or_default();
+            if grupo.contains(&chave) {
+                continue;
+            }
+            if !grupo.iter().all(|k| k.divide_o_n_com(&chave)) {
                 return Err(ErroConjunto::LinhaInvalida);
             }
+            grupo.push(chave);
         }
         let maior_pos = conjuntos.iter().map(|c| c.pos).fold(maior_pos, u32::max);
         let maior_id = conjuntos.iter().map(|c| c.id).fold(maior_id, u32::max);
@@ -954,9 +993,11 @@ fn letra(i: usize) -> char {
     char::from_u32(u32::from('A') + deslocado).unwrap_or('?')
 }
 
-/// Cota em décimos de milímetro (1 cm = 100 décimos).
+/// Cota em décimos de milímetro (1 cm = 100 décimos), com a folga `tol::EMPATE_DECIMO_MM` somada antes
+/// do arredondamento: o meio décimo com ruído de ponto flutuante sobe sempre (36,625 cm vira 3663, e
+/// 36,62499999 também). Vale para cotas e pontas de ganchos.
 fn decimos_mm(cm: f64) -> i64 {
-    (cm * 100.0).round() as i64
+    (cm * 100.0 + tol::EMPATE_DECIMO_MM).round() as i64
 }
 
 /// Ângulo em centésimos de grau.
@@ -1436,6 +1477,297 @@ mod testes {
         assert_eq!(cota56.chave(), cota56004.chave());
         let cota56006 = modelo(Receita::reta(56.006), Bitola::D10, UsoDobra::Barra);
         assert_ne!(cota56.chave(), cota56006.chave());
+    }
+
+    #[test]
+    fn l_pela_linha_e_l_do_encostar_tem_a_mesma_chave_e_o_mesmo_n() {
+        // Parte 8A: o eixo de um L encostado (cantos (3,4), (36,4), (36,57) no pilar 40 × 60) dado pela
+        // linha do eixo sai com a mesma receita, a mesma chave e o mesmo N.
+        let contorno = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(40.0, 0.0),
+            Ponto2::novo(40.0, 60.0),
+            Ponto2::novo(0.0, 60.0),
+        ];
+        let pedido = PedidoEncosto {
+            primeiro: 0,
+            n_lados: 2,
+            inverter: false,
+            cobrimento_cm: 3.0,
+            diametro_cm: 2.0,
+            raio_eixo_cm: 9.0,
+            ponta_inicio: Ponta::Cobrimento,
+            ponta_fim: Ponta::Cobrimento,
+            gancho_inicio: None,
+            gancho_fim: None,
+        };
+        let enc = encostar(&contorno, &pedido).expect("encostar");
+        let linha = [
+            Ponto2::novo(3.0, 4.0),
+            Ponto2::novo(36.0, 4.0),
+            Ponto2::novo(36.0, 57.0),
+        ];
+        let pela = crate::encosto::pela_linha(&linha, 9.0, 2.0).expect("pela linha");
+        let a = modelo(enc.receita.clone(), Bitola::D12_5, UsoDobra::Barra);
+        let b = modelo(pela.receita.clone(), Bitola::D12_5, UsoDobra::Barra);
+        assert_eq!(a.chave(), b.chave());
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let novo_a = NovoConjunto {
+            receita: enc.receita.clone(),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let novo_b = NovoConjunto {
+            receita: pela.receita.clone(),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, na) = reg.inserir(&vazia, novo_a).expect("L do encostar");
+        let (_, nb) = reg.inserir(&vazia, novo_b).expect("L pela linha");
+        assert_eq!(na, nb);
+    }
+
+    #[test]
+    fn decimos_com_folga_sobem_o_meio_decimo_com_ruido() {
+        // Parte 8A: 36,625 é o meio de um décimo; o ruído de ponto flutuante não pode mudar o décimo.
+        assert_eq!(decimos_mm(36.62), 3662);
+        assert_eq!(decimos_mm(36.63), 3663);
+        assert_eq!(decimos_mm(36.625), 3663);
+        assert_eq!(decimos_mm(36.625 - 1e-12), 3663);
+        assert_eq!(decimos_mm(36.625 + 1e-12), 3663);
+        assert_eq!(decimos_mm(36.625 - 5e-7), 3663);
+        // A mais de 1e-5 cm do meio já não é ruído: fica no décimo de baixo.
+        assert_eq!(decimos_mm(36.625 - 2e-5), 3662);
+    }
+
+    #[test]
+    fn u_no_meio_de_decimo_tem_o_mesmo_n_com_ruido() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let base = NovoConjunto {
+            receita: Receita::u(36.625, 72.25, 36.625),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, n0) = reg.inserir(&vazia, base).expect("U exato");
+        for ruido in [-1e-12, 1e-12, -5e-7] {
+            let novo = NovoConjunto {
+                receita: Receita::u(36.625 + ruido, 72.25, 36.625 + ruido),
+                ..novo_u(FRAC_PI_2, 1)
+            };
+            let (_, n) = reg.inserir(&vazia, novo).expect("U com ruído");
+            assert_eq!(n, n0, "ruído {ruido}");
+        }
+        // A cota do meio com ruído também casa.
+        let meio = NovoConjunto {
+            receita: Receita::u(36.625 - 1e-12, 72.25 + 1e-12, 36.625),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, n) = reg.inserir(&vazia, meio).expect("U com ruído no meio");
+        assert_eq!(n, n0);
+    }
+
+    #[test]
+    fn cotas_36_62_e_36_63_ganham_n_diferentes() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let (_, a) = reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        let (_, b) = reg.inserir(&vazia, reta(36.63, 1)).expect("36,63");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn registro_antigo_com_36_62_e_36_62499999_no_mesmo_n_abre() {
+        // Desenho antigo: as duas cotas tinham a mesma chave (3662) e o mesmo N. Com a folga são 3662 e
+        // 3663, décimos vizinhos: abre, e o compor sai com 1 posição.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        let segundo = modelado_com_pos(2, 1, reta(36.62499999, 1));
+        reg.conjuntos.push(segundo);
+        reg.maior_id = 2;
+        let linhas = reg.para_linhas();
+        let lido = RegistroConjuntos::de_linhas(&linhas).expect("abre");
+        assert_eq!(lido.conjuntos.len(), 2);
+        let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+        assert_eq!(composta.posicoes.len(), 1);
+    }
+
+    #[test]
+    fn registro_com_36_625_e_36_625_menos_1e_12_no_mesmo_n_abre() {
+        // Com a folga as duas são 3663: o N que a regra nova dá na inserção se lê de volta.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.625, 1)).expect("36,625");
+        reg.conjuntos
+            .push(modelado_com_pos(2, 1, reta(36.625 - 1e-12, 1)));
+        reg.maior_id = 2;
+        let lido = RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("abre");
+        assert_eq!(lido.conjuntos.len(), 2);
+    }
+
+    #[test]
+    fn registro_antigo_com_decimos_vizinhos_segue_legivel_depois_de_inserir_trocar_e_apagar() {
+        // Desenho antigo com 36,62 (id 1) e 36,62499999 (id 2) no N 1. Lançar 36,625 leva o N 1 (chave da
+        // id 2): o N fica com três cotas, e 36,62 × 36,625 diferem pela regra nova e pela antiga. O desenho
+        // tem de reabrir, também depois de apagar a do meio.
+        let vazia = ListaDeFerros::default();
+        let antigo = || {
+            let mut reg = RegistroConjuntos::default();
+            reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+            reg.conjuntos
+                .push(modelado_com_pos(2, 1, reta(36.62499999, 1)));
+            reg.maior_id = 2;
+            RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("desenho antigo")
+        };
+        let reabre = |reg: &RegistroConjuntos| {
+            let lido = RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("reabre");
+            assert_eq!(&lido, reg);
+            let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+            assert_eq!(composta.posicoes.len(), 1);
+        };
+        let mut reg = antigo();
+        assert_eq!(reg.inserir(&vazia, reta(36.625, 1)), Ok((3, 1)));
+        reabre(&reg);
+        assert!(reg.remover(2));
+        reabre(&reg);
+        let mut reg = antigo();
+        assert_eq!(reg.substituir(&vazia, 2, reta(36.625, 1)), Ok(1));
+        reabre(&reg);
+        let mut reg = antigo();
+        let trocados = reg.trocar_grupo(&vazia, &[2], vec![reta(36.625, 1)]);
+        assert_eq!(trocados, Ok(vec![(3, 1)]));
+        reabre(&reg);
+    }
+
+    #[test]
+    fn mesmo_n_so_aceita_cota_e_ponta_em_decimos_vizinhos() {
+        // A folga da leitura é de 1 décimo por cota e por ponta de gancho; o resto tem de ser igual.
+        let base = NovoConjunto {
+            receita: Receita {
+                gancho_inicio: Some(Gancho {
+                    desvio_rad: FRAC_PI_2,
+                    ponta_cm: 10.0,
+                }),
+                gancho_fim: Some(Gancho {
+                    desvio_rad: FRAC_PI_2,
+                    ponta_cm: 10.0,
+                }),
+                ..Receita::u(40.0, 72.0, 40.0)
+            },
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let abre = |mudar: &dyn Fn(&mut NovoConjunto)| {
+            let mut outro = base.clone();
+            mudar(&mut outro);
+            let reg = RegistroConjuntos {
+                conjuntos: vec![
+                    modelado_com_pos(1, 1, base.clone()),
+                    modelado_com_pos(2, 1, outro),
+                ],
+                maior_pos: 1,
+                maior_id: 2,
+            };
+            match RegistroConjuntos::de_linhas(&reg.para_linhas()) {
+                Ok(_) => true,
+                Err(erro) => {
+                    assert_eq!(erro, ErroConjunto::LinhaInvalida);
+                    false
+                }
+            }
+        };
+        let gancho = |desvio_rad: f64, ponta_cm: f64| {
+            Some(Gancho {
+                desvio_rad,
+                ponta_cm,
+            })
+        };
+        assert!(abre(&|_| {}));
+        for sinal in [1.0, -1.0] {
+            assert!(abre(&|n| n.receita.cotas_cm[2] += sinal * 0.01));
+            assert!(!abre(&|n| n.receita.cotas_cm[2] += sinal * 0.02));
+            assert!(abre(
+                &|n| n.receita.gancho_inicio = gancho(FRAC_PI_2, 10.0 + sinal * 0.01)
+            ));
+            assert!(!abre(
+                &|n| n.receita.gancho_inicio = gancho(FRAC_PI_2, 10.0 + sinal * 0.02)
+            ));
+            assert!(abre(
+                &|n| n.receita.gancho_fim = gancho(FRAC_PI_2, 10.0 + sinal * 0.01)
+            ));
+            assert!(!abre(
+                &|n| n.receita.gancho_fim = gancho(FRAC_PI_2, 10.0 + sinal * 0.02)
+            ));
+        }
+        assert!(!abre(&|n| n.receita.gancho_fim = None));
+        assert!(!abre(&|n| n.receita.gancho_inicio = gancho(PI, 10.0)));
+        assert!(!abre(&|n| n.receita.gancho_fim = gancho(PI, 10.0)));
+        assert!(!abre(&|n| n.receita.desvios_rad[1] = FRAC_PI_2 + 1e-3));
+        assert!(!abre(&|n| n.aco = Aco::CA60));
+        assert!(!abre(&|n| n.bitola = Bitola::D10));
+        assert!(!abre(&|n| n.uso = UsoDobra::Estribo));
+        assert!(!abre(&|n| {
+            n.receita.cotas_cm.pop();
+            n.receita.desvios_rad.pop();
+        }));
+    }
+
+    #[test]
+    fn registro_com_36_62_e_36_70_no_mesmo_n_e_linha_invalida() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        reg.conjuntos.push(modelado_com_pos(2, 1, reta(36.70, 1)));
+        reg.maior_id = 2;
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&reg.para_linhas()),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+    }
+
+    #[test]
+    fn tres_decimos_seguidos_no_mesmo_n_e_linha_invalida_em_qualquer_ordem() {
+        // 36,62 e 36,64 não são vizinhos, mesmo com 36,63 entre os dois: a conferência é contra todas as
+        // chaves do N, não só contra uma.
+        for cotas in [
+            [36.62, 36.63, 36.64],
+            [36.63, 36.62, 36.64],
+            [36.64, 36.62, 36.63],
+        ] {
+            let mut linhas = vec!["H|1|3".to_owned()];
+            for (id, cota) in (1..).zip(cotas) {
+                linhas.push(modelado_com_pos(id, 1, reta(cota, 1)).para_linha());
+            }
+            assert_eq!(
+                RegistroConjuntos::de_linhas(&linhas),
+                Err(ErroConjunto::LinhaInvalida),
+                "{cotas:?}"
+            );
+            linhas.pop();
+            let dois = RegistroConjuntos::de_linhas(&linhas);
+            assert_eq!(
+                dois.is_ok(),
+                (cotas[0] - cotas[1]).abs() < 0.015,
+                "{cotas:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn registro_antigo_com_dois_n_que_agora_casam_abre_sem_renumerar() {
+        // O inverso: 36,625 no N 1 e 36,62499999 no N 2 têm a mesma chave nova (3663). Abrem como estão.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.625, 1)).expect("36,625");
+        reg.conjuntos
+            .push(modelado_com_pos(2, 2, reta(36.62499999, 1)));
+        reg.maior_id = 2;
+        reg.maior_pos = 2;
+        let linhas = reg.para_linhas();
+        let lido = RegistroConjuntos::de_linhas(&linhas).expect("abre");
+        let ns: Vec<u32> = lido.conjuntos.iter().map(|c| c.pos).collect();
+        assert_eq!(ns, vec![1, 2]);
+        let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+        let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(posicoes, vec![1, 2]);
     }
 
     #[test]

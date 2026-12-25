@@ -179,6 +179,11 @@ pub const EMPATE_LADO_CORTE_PECA: f64 = 1e-9;
 /// Grade, em centímetros, do espaçamento das barras na assinatura de uma seção: 0,001 cm. Duas
 /// seções com o mesmo espaçamento nesta grade são a mesma (`aco_lista::cortes_da_peca`).
 pub const QUANTUM_ESPACAMENTO_CM: f64 = 1e-3;
+/// Folga, em décimos de milímetro (1e-5 cm), somada antes do arredondamento de uma cota de barra para
+/// a chave e o N do conjunto modelado (`aco_lista::conjunto`). Uma cota no meio de um décimo (36,625 cm
+/// com ruído de ponto flutuante) sobe sempre para o décimo de cima, e barras iguais não viram N
+/// diferentes.
+pub const EMPATE_DECIMO_MM: f64 = 1e-3;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

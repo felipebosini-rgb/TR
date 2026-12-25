@@ -79,6 +79,14 @@ const ESTRIBO_SEM_GANCHO: &str =
 /// Cota negativa (a receita não fecha com ela): a mesma mensagem que o motor dá para cota não positiva.
 const COTAS_INVALIDAS: &str = "TRS_BARRA: cotas inválidas (use valores maiores que zero)";
 const COBRIMENTO_ZERO: &str = "TRS_BARRA: cobrimento tem de ser maior que zero";
+/// Livre por cotas: o formato sai de uma polilinha aberta, então só o lançamento «No contorno» serve.
+const LIVRE_POR_COTAS: &str =
+    "TRS_BARRA: o formato Livre sai de uma polilinha aberta; escolha o lançamento \"No contorno\"";
+/// Livre com gancho: a ponta é a da própria polilinha, sem gancho.
+const LIVRE_GANCHO: &str =
+    "TRS_BARRA: o formato Livre não usa gancho; desenhe a ponta na polilinha";
+/// Pedido do clique no Livre: a polilinha aberta é o eixo.
+const PROMPT_LIVRE: &str = "TRS_BARRA: clique na polilinha aberta que é o eixo da barra";
 const SEM_REFERENCIA: &str = "TRS_BARRA: este desenho ainda não tem referência de corte vertical; escolha \"nova referência\"";
 const JANELA_ILEGIVEL: &str =
     "TRS_BARRA: há dados de janela ilegíveis neste desenho; escolha \"nova referência\"";
@@ -112,6 +120,8 @@ pub(crate) enum Formato {
     L,
     U,
     Estribo,
+    /// Livre (Parte 8A): a polilinha aberta é o eixo da barra. Só no lançamento «No contorno».
+    Livre,
 }
 
 impl Formato {
@@ -121,11 +131,26 @@ impl Formato {
             Self::L => "L",
             Self::U => "U",
             Self::Estribo => "Estribo",
+            Self::Livre => "Livre",
+        }
+    }
+
+    /// Texto da opção na janela (Choice). O Livre leva a explicação do eixo; o nome na mensagem é só «Livre».
+    fn opcao_janela(self) -> String {
+        match self {
+            Self::Livre => "Livre (polilinha aberta = eixo da barra)".to_owned(),
+            outro => outro.nome().to_owned(),
         }
     }
 }
 
-const FORMATOS: [Formato; 4] = [Formato::Reta, Formato::L, Formato::U, Formato::Estribo];
+const FORMATOS: [Formato; 5] = [
+    Formato::Reta,
+    Formato::L,
+    Formato::U,
+    Formato::Estribo,
+    Formato::Livre,
+];
 const ACOS: [Aco; 2] = [Aco::CA50, Aco::CA60];
 /// Ganchos da janela: «Nenhum» é `None`.
 const ANGULOS: [Option<AnguloGancho>; 4] = [
@@ -287,7 +312,7 @@ fn incompleto() -> String {
 pub(crate) struct JanelaBarra;
 
 /// Texto do rodapé da janela (a ajuda dos dois modos e do corte vertical).
-const AJUDA_JANELA: &str = "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Cotas externas. A ponta do gancho é a mínima da NBR 6118. Corte vertical: depois do lado, clique R (ponto do desenho do corte), A (lugar real de R na planta) e B (outro ponto da linha de corte na planta, no sentido do +X do desenho); a peça segue para a esquerda de A→B.";
+const AJUDA_JANELA: &str = "Por cotas: Reta usa a; L usa a e b; U usa a, b e c; Estribo usa a e b. No contorno: os lados saem da polilinha; a (e b no L, c no U) é a cota da ponta, e vazia ou 0 leva a ponta até o cobrimento. Estribo usa o gancho do início nas duas pontas. Livre (só no contorno): clique numa polilinha aberta, que é o eixo da barra; sem cota nem gancho, e a ponta é a da polilinha. Cotas externas. A ponta do gancho é a mínima da NBR 6118. Corte vertical: depois do lado, clique R (ponto do desenho do corte), A (lugar real de R na planta) e B (outro ponto da linha de corte na planta, no sentido do +X do desenho); a peça segue para a esquerda de A→B.";
 
 /// Índice da opção de um Choice guardado como padrão, se ele existe e cabe nas `opcoes` do controle.
 fn padrao_indice(padroes: &[(String, CampoJanela)], id: &str, opcoes: usize) -> Option<usize> {
@@ -379,7 +404,7 @@ pub(crate) fn janela_barra(titulo: &str, padroes: &[(String, CampoJanela)]) -> D
             padroes,
             ID_FORMATO,
             "Formato",
-            FORMATOS.iter().map(|f| f.nome().to_owned()).collect(),
+            FORMATOS.iter().map(|f| f.opcao_janela()).collect(),
             1,
         )))
         .with_row(DialogRow::single(escolha(
@@ -531,7 +556,11 @@ struct PegarLado {
 
 impl InteractiveCommand for PegarLado {
     fn prompt(&self) -> String {
-        "TRS_BARRA: clique num lado do contorno (polilinha fechada)".into()
+        if self.pedido.escolhas.formato == Formato::Livre {
+            PROMPT_LIVRE.into()
+        } else {
+            "TRS_BARRA: clique num lado do contorno (polilinha fechada)".into()
+        }
     }
 
     fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
@@ -897,7 +926,7 @@ fn pontas_de(
         Formato::Reta => Ok((cota_ponta_de(mapa, ID_A)?, None)),
         Formato::L => Ok((cota_ponta_de(mapa, ID_A)?, cota_ponta_de(mapa, ID_B)?)),
         Formato::U => Ok((cota_ponta_de(mapa, ID_A)?, cota_ponta_de(mapa, ID_C)?)),
-        Formato::Estribo => Ok((None, None)),
+        Formato::Estribo | Formato::Livre => Ok((None, None)),
     }
 }
 
@@ -980,6 +1009,8 @@ fn letras_usadas(formato: Formato) -> &'static [&'static str] {
         Formato::Reta => &[ID_A],
         Formato::L | Formato::Estribo => &[ID_A, ID_B],
         Formato::U => &[ID_A, ID_B, ID_C],
+        // O Livre não lê cota: a polilinha é a barra.
+        Formato::Livre => &[],
     }
 }
 
@@ -1059,6 +1090,8 @@ pub(crate) fn montar(e: &Escolhas) -> Result<Montagem, String> {
         UsoDobra::Barra
     };
     let (mut receita, ganchos) = match e.formato {
+        // O Livre sai de polilinha: por cotas não há barra.
+        Formato::Livre => return Err(LIVRE_POR_COTAS.to_owned()),
         Formato::Reta => (Receita::reta(e.a), (e.gancho_inicio, e.gancho_fim)),
         Formato::L => (Receita::l(e.a, e.b), (e.gancho_inicio, e.gancho_fim)),
         Formato::U => (Receita::u(e.a, e.b, e.c), (e.gancho_inicio, e.gancho_fim)),
@@ -1084,6 +1117,8 @@ pub(crate) fn montar(e: &Escolhas) -> Result<Montagem, String> {
         Formato::Reta => vec![e.a],
         Formato::L | Formato::Estribo => vec![e.a, e.b],
         Formato::U => vec![e.a, e.b, e.c],
+        // Não chega: o Livre sai acima.
+        Formato::Livre => Vec::new(),
     };
     let (distribuicao, cobrimento_cm) = distribuicao_de(e)?;
     Ok(Montagem {
@@ -1131,6 +1166,9 @@ fn mensagem_distribuicao(erro: ErroEncosto, peca: Peca) -> String {
 pub(crate) fn validar_sem_contorno(e: &Escolhas) -> Result<(), String> {
     if let Some(motivo) = &e.erro_cota {
         return Err(motivo.clone());
+    }
+    if e.formato == Formato::Livre && (e.gancho_inicio.is_some() || e.gancho_fim.is_some()) {
+        return Err(LIVRE_GANCHO.to_owned());
     }
     if e.formato == Formato::Estribo && e.gancho_inicio.is_none() {
         return Err(ESTRIBO_SEM_GANCHO.to_owned());
@@ -1210,7 +1248,12 @@ pub(crate) fn planejar_no_contorno(
             eixo_x: lancamento.eixo_x,
             eixo_y: lancamento.eixo_y,
         },
-        aviso: barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno),
+        // O Livre não tem contorno de concreto: sem aviso de folga.
+        aviso: if e.formato == Formato::Livre {
+            None
+        } else {
+            barra_contorno::aviso_folga(lancamento.folga_cm, e.cobrimento_contorno)
+        },
         referencia: usada,
         ancora: Some(lancamento.ancora),
     })
@@ -1261,7 +1304,7 @@ pub(crate) fn desenhar_no_contorno_com(
     campos: Vec<(String, CampoJanela)>,
 ) -> Option<Referencia> {
     let lido = match host.document().get_entity(handle) {
-        Some(entidade) => barra_contorno::contorno_cm(entidade),
+        Some(entidade) => barra_contorno::entidade_do_lado(entidade, e.formato),
         None => Err("TRS_BARRA: o contorno clicado não existe mais".to_owned()),
     };
     let (contorno, elevacao_m) = match lido {
@@ -2330,7 +2373,16 @@ mod testes {
                 ..
             } => {
                 let textos: Vec<&str> = options.iter().map(String::as_str).collect();
-                assert_eq!(textos, vec!["Reta", "L", "U", "Estribo"]);
+                assert_eq!(
+                    textos,
+                    vec![
+                        "Reta",
+                        "L",
+                        "U",
+                        "Estribo",
+                        "Livre (polilinha aberta = eixo da barra)"
+                    ]
+                );
                 assert_eq!(*default_index, 1);
             }
             _ => panic!("formato deve ser Choice"),
@@ -3723,6 +3775,225 @@ mod testes_contorno {
             "{pontas:?}"
         );
         assert!(perto(menor_h[0][2], 102.55625, 1e-6), "{:?}", menor_h[0]);
+    }
+
+    /// Escolhas do Livre no contorno: o U de `escolha_u_contorno` com o formato trocado (sem cotas, sem ganchos).
+    fn escolha_livre(peca: Option<Peca>) -> Escolhas {
+        Escolhas {
+            formato: Formato::Livre,
+            bitola: Bitola::D20,
+            ..escolha_u_contorno(peca)
+        }
+    }
+
+    /// Polilinha de metros no plano XY do desenho (elevação 0), aberta ou fechada.
+    fn linha_no_desenho(host: &mut FakeHost, pontos: &[(f64, f64)], fechada: bool) -> Handle {
+        let mut p =
+            LwPolyline::from_points(pontos.iter().map(|(x, y)| Vector2::new(*x, *y)).collect());
+        p.is_closed = fechada;
+        host.add_entity(EntityType::LwPolyline(p))
+    }
+
+    /// Os cinco lados do A69: `cinco_lados` do protótipo dividido por 100 (metros).
+    const CINCO_LADOS_M: [(f64, f64); 6] = [
+        (0.0, 0.0),
+        (0.0, -0.32),
+        (1.77, -0.32),
+        (1.77, 0.36),
+        (1.03, 0.36),
+        (1.03, -2.28),
+    ];
+
+    fn peca_1m_quatro() -> Option<Peca> {
+        Some(Peca {
+            peca_m: 1.0,
+            cobrimento_cm: 5.0,
+            regra: RegraDistribuicao::Quantidade(4),
+        })
+    }
+
+    #[test]
+    fn livre_cinco_lados_no_lugar_da_quatro_barras_e_a_mensagem_com_as_cotas() {
+        let mut host = FakeHost::default();
+        let h = linha_no_desenho(&mut host, &CINCO_LADOS_M, false);
+        desenhar_no_contorno(
+            &mut host,
+            &escolha_livre(peca_1m_quatro()),
+            h,
+            [0.0, 0.0, 0.0],
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras_do_conjunto(&host).len(), 4);
+        let msg = host.infos.join("\n");
+        assert!(
+            msg.contains("4 × Livre Ø20 CA-50, cotas 33 × 179 × 70 × 76 × 265 cm, C = 599,55 cm"),
+            "{msg}"
+        );
+        assert!(
+            !msg.contains("aviso"),
+            "Livre não tem aviso de folga: {msg}"
+        );
+    }
+
+    #[test]
+    fn livre_polilinha_fechada_recusa_com_o_texto_proprio() {
+        let mut host = FakeHost::default();
+        let h = linha_no_desenho(
+            &mut host,
+            &[(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.0, 0.3)],
+            true,
+        );
+        desenhar_no_contorno(&mut host, &escolha_livre(peca_3m_15()), h, [0.0, 0.0, 0.0]);
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: o formato Livre pede uma polilinha aberta".to_owned()]
+        );
+        assert!(barras_do_conjunto(&host).is_empty());
+    }
+
+    #[test]
+    fn polilinha_aberta_com_u_mantem_a_mensagem_de_hoje() {
+        let mut host = FakeHost::default();
+        let h = linha_no_desenho(
+            &mut host,
+            &[(0.0, 0.0), (4.0, 0.0), (4.0, 0.3), (0.0, 0.3)],
+            false,
+        );
+        desenhar_no_contorno(
+            &mut host,
+            &escolha_u_contorno(peca_3m_15()),
+            h,
+            [4.02, 0.15, 0.0],
+        );
+        assert_eq!(
+            host.erros,
+            vec!["TRS_BARRA: o objeto clicado não é uma polilinha fechada".to_owned()]
+        );
+    }
+
+    #[test]
+    fn livre_linha_com_volta_de_180_recusa_com_o_texto_da_linha() {
+        let mut host = FakeHost::default();
+        let h = linha_no_desenho(&mut host, &[(0.0, 0.0), (1.0, 0.0), (0.0, 0.0)], false);
+        desenhar_no_contorno(
+            &mut host,
+            &escolha_livre(peca_1m_quatro()),
+            h,
+            [0.0, 0.0, 0.0],
+        );
+        assert_eq!(
+            host.erros,
+            vec![
+                "TRS_BARRA: a polilinha aberta não serve: menos de 2 pontos ou volta de 180°"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn livre_com_normal_que_nao_e_z_recusa() {
+        let mut host = FakeHost::default();
+        let mut p = LwPolyline::from_points(
+            CINCO_LADOS_M
+                .iter()
+                .map(|(x, y)| Vector2::new(*x, *y))
+                .collect(),
+        );
+        p.normal = Vector3::new(0.0, 0.0, -1.0);
+        let h = host.add_entity(EntityType::LwPolyline(p));
+        desenhar_no_contorno(
+            &mut host,
+            &escolha_livre(peca_1m_quatro()),
+            h,
+            [0.0, 0.0, 0.0],
+        );
+        assert_eq!(
+            host.erros,
+            vec![
+                "TRS_BARRA: o contorno tem de estar no plano XY do desenho (normal +Z)".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn livre_com_gancho_recusa_antes_do_clique() {
+        let peca = peca_1m_quatro();
+        let com_inicio = Escolhas {
+            gancho_inicio: Some(AnguloGancho::G90),
+            ..escolha_livre(peca)
+        };
+        assert_eq!(
+            validar_sem_contorno(&com_inicio),
+            Err(
+                "TRS_BARRA: o formato Livre não usa gancho; desenhe a ponta na polilinha"
+                    .to_owned()
+            )
+        );
+        let com_fim = Escolhas {
+            gancho_fim: Some(AnguloGancho::G180),
+            ..escolha_livre(peca)
+        };
+        assert_eq!(
+            validar_sem_contorno(&com_fim),
+            Err(
+                "TRS_BARRA: o formato Livre não usa gancho; desenhe a ponta na polilinha"
+                    .to_owned()
+            )
+        );
+        assert_eq!(validar_sem_contorno(&escolha_livre(peca)), Ok(()));
+    }
+
+    #[test]
+    fn livre_por_cotas_recusa_com_o_texto_do_modo() {
+        assert_eq!(
+            montar(&escolha_livre(None)).err().as_deref(),
+            Some(
+                "TRS_BARRA: o formato Livre sai de uma polilinha aberta; escolha o lançamento \"No contorno\""
+            )
+        );
+    }
+
+    #[test]
+    fn livre_pede_a_linha_no_prompt_do_clique() {
+        let pedido = Pedido {
+            escolhas: escolha_livre(None),
+            ponto: None,
+            alvo: None,
+            referencia_pontos: None,
+            campos: Vec::new(),
+        };
+        assert_eq!(
+            PegarLado { pedido }.prompt(),
+            "TRS_BARRA: clique na polilinha aberta que é o eixo da barra"
+        );
+    }
+
+    #[test]
+    fn livre_guarda_a_ancora_que_o_formato_atual_le() {
+        let contorno: Vec<Ponto2> = CINCO_LADOS_M
+            .iter()
+            .map(|(x, y)| Ponto2::novo(x * 100.0, y * 100.0))
+            .collect();
+        let planejado = planejar_no_contorno(
+            &escolha_livre(peca_1m_quatro()),
+            &contorno,
+            0.0,
+            [0.0, 0.0, 0.0],
+            None,
+            None,
+        )
+        .expect("planejado");
+        assert_eq!(
+            planejado.ancora,
+            Some(Ancora {
+                lado: 0,
+                perto_do_inicio: true,
+                vertices: 6,
+                vertice: 0,
+                anti_horario: false,
+            })
+        );
+        assert!(planejado.aviso.is_none());
     }
 
     #[test]

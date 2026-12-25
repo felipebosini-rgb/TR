@@ -105,6 +105,7 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Horizontal da camada | `HORIZONTAL_CORTE_PECA` | 0,01 (adimensional) | trecho horizontal para achar a camada de laje, sapata ou muro (`aco_lista::cortes_da_peca`) |
 | Empate de lado da elevação | `EMPATE_LADO_CORTE_PECA` | 1e-9 (adimensional) | componente X ou Y de vetor unitário que empata no nome do lado da elevação (`aco_lista::cortes_da_peca`) |
 | Grade do espaçamento de corte | `QUANTUM_ESPACAMENTO_CM` | 1e-3 cm | espaçamento de barras na assinatura de uma seção (`aco_lista::cortes_da_peca`) |
+| Empate do décimo de mm | `EMPATE_DECIMO_MM` | 1e-3 décimo de mm (1e-5 cm) | folga somada antes de arredondar uma cota de barra em décimos de mm: meio décimo com ruído sobe sempre (`aco_lista::conjunto`, chave e N) |
 | Área do aviso de outro desenho | `FOLGA_AREA_AVISO_M` | 1e-3 m (1 mm) | entidade do Model que entra mais de 1 mm na caixa de um corte da prancha avisa «há outro desenho na área do corte X» (`trsul_civil_plugin::prancha_desenho`; linha de espessura zero toca a caixa encolhida 1 mm) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada

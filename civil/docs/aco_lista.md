@@ -110,6 +110,13 @@ Biblioteca pura, em centímetros, no plano 2D do contorno. Segue o protótipo do
 lado do meio com projeção com sinal, área do contorno relativa ao primeiro vértice e teto de
 barras. Não é reexportado na raiz: use `aco_lista::encosto::…`.
 
+- `pela_linha` (Parte 8A, formato Livre): a polilinha aberta é o eixo da barra, com cantos vivos. Tira ponto repetido
+  (até `tol::COMPRIMENTO`, em cm) e vértice alinhado (ângulo até `tol::ANGULO`, ou a ponta do lado mais curto a até
+  `tol::COMPRIMENTO`, em cm, da reta do outro: em UTM, o vértice posto sobre uma reta inclinada cai a ~1e-7 cm dela, e
+  só pelo ângulo a barra reta sairia com dois lados e outro N); volta de 180°, com a mesma régua, ou menos de 2 pontos dá
+  `LadosInvalidos`. Não confere se o lado cabe nas dobras: isso é o `TrechoCurto` do motor, ao montar o eixo. A cota sai
+  na ordem em que a linha foi desenhada: a mesma barra desenhada da outra ponta tem outra chave e outro N (como o L
+  20 × 56 e o L 56 × 20).
 - Cobrimento: distância da face do concreto à face da barra. O eixo da barra anda sobre o
   contorno deslocado para dentro de `e = cobrimento + Ø/2` (a face da barra fica a um
   cobrimento da face do concreto, e o eixo, a meio diâmetro dela).
@@ -163,6 +170,11 @@ Biblioteca pura. Não é reexportado na raiz: use `aco_lista::conjunto::…`. Um
 uma barra lançada no TRSul e repetida `n` vezes na direção perpendicular ao seu plano. O registro
 guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
 
+- Décimos de mm (Parte 8A): a cota entra com a folga `tol::EMPATE_DECIMO_MM` antes do arredondamento, então o meio de
+  um décimo sobe sempre (36,625 cm vira 3663). Na leitura, dois conjuntos do mesmo N podem diferir de até 1 décimo em
+  cada cota e em cada ponta de gancho (o resto tem de ser igual): um desenho anterior à folga junta num N cotas que hoje
+  caem em décimos vizinhos (36,62 e 36,62499999), e ele tem de abrir, também depois de inserir, trocar ou apagar. Dois N
+  antigos que agora têm a mesma chave ficam como estão. Desenho gravado com a folga pode não abrir na versão anterior.
 - Chave de posição: aço, bitola, uso, cotas em décimos de mm, desvios em centésimos de grau e, para
   cada gancho, o desvio em centésimos de grau e a ponta em décimos de mm. Se o primeiro desvio da
   sequência [gancho de início, cantos, gancho de fim] for negativo, o sinal de todos é trocado: a

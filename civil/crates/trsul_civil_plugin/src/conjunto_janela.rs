@@ -12,7 +12,8 @@
 //!   o clique estava mais perto do vértice inicial do lado, o número de vértices do contorno limpo, o vértice mais perto
 //!   do clique e `1` se o contorno limpo é anti-horário, tudo no lançamento). Linha com a âncora de 3 itens (formato
 //!   antigo) é ilegível. Quem é `L` em `alvo` tem âncora, e quem é `P` não tem. A âncora não depende do formato: a
-//!   edição monta o clique sintético sobre o lado (ou no vértice) e escolhe os lados do formato de hoje.
+//!   edição monta o clique sintético sobre o lado (ou no vértice) e escolhe os lados do formato de hoje. No formato Livre
+//!   (Parte 8A) a âncora é fixa (`0,1,<vértices da linha limpa>,0,0`) e a edição relê a linha inteira.
 //!
 //! Todo número sai com `{}` (ida e volta exata) e é recusado se não for finito, nos dois sentidos.
 
