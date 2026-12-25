@@ -372,3 +372,24 @@ fn cotas_cortadas_na_celula_geram_aviso_com_o_texto_inteiro() {
     );
     assert_eq!(tabela.corpo.len(), 1);
 }
+
+#[test]
+fn formato_a2_e_594_por_420_com_area_util_propria() {
+    use super::FormatoFolha;
+    let [l, a] = FormatoFolha::A2.papel_mm();
+    assert!(
+        (l - 594.0).abs() < civil_base::tol::RELATIVA_TESTE
+            && (a - 420.0).abs() < civil_base::tol::RELATIVA_TESTE,
+        "{l} x {a}"
+    );
+    let [x0, y0, x1, y1] = FormatoFolha::A2.area_util_mm();
+    assert!(
+        (x0 - 25.0).abs() < civil_base::tol::RELATIVA_TESTE
+            && (y0 - 45.0).abs() < civil_base::tol::RELATIVA_TESTE
+    );
+    assert!(
+        (x1 - 584.0).abs() < civil_base::tol::RELATIVA_TESTE
+            && (y1 - 410.0).abs() < civil_base::tol::RELATIVA_TESTE,
+        "{x1} {y1}"
+    );
+}

@@ -759,6 +759,32 @@ pub(crate) fn prever_corte(
     lista: &ListaDeFerros,
     pecas: &[PecaConcreto],
 ) -> Result<CortePrevisto, String> {
+    let (atual, movidas, deslocado) = insercao_e_movidas(host, corte)?;
+    let montagem = montar_com_concreto(&atual, lista, pecas)?;
+    let entidades =
+        entidades_do_corte(&corte.nome, &montagem.desenho, &movidas, &montagem.larguras);
+    Ok(CortePrevisto {
+        corte: atual,
+        montagem,
+        entidades,
+        movidas,
+        deslocado,
+    })
+}
+
+/// Corte com a inserção nova (a gravada mais o deslocamento do corte inteiro, com 6 casas), as posições movidas dele
+/// (absolutas no modelo) e se o corte saiu do lugar.
+pub(crate) type InsercaoEMovidas = (CorteGravado, BTreeMap<String, [f64; 2]>, bool);
+
+/// A inserção que o refazer dá ao corte, os textos movidos e se o corte saiu do lugar. `prever_corte` e a escolha de
+/// folha usam esta mesma conta, para que a caixa medida na escolha seja a que o refazer desenha.
+///
+/// # Errors
+/// `Desencontrado`: as barras saíram do lugar de modos diferentes (com a mensagem do corte).
+pub(crate) fn insercao_e_movidas(
+    host: &dyn HostApi,
+    corte: &CorteGravado,
+) -> Result<InsercaoEMovidas, String> {
     let deslocamento = deslocamento_do_corte(host, corte);
     if matches!(deslocamento, Deslocamento::Desencontrado) {
         return Err(mensagem_desencontro(&corte.nome));
@@ -772,17 +798,8 @@ pub(crate) fn prever_corte(
         insercao: [seis_casas(ix + dx), seis_casas(iy + dy)],
         ..corte.clone()
     };
-    let montagem = montar_com_concreto(&atual, lista, pecas)?;
     let movidas = movidas_do_corte(host, &corte.nome, [dx, dy]);
-    let entidades =
-        entidades_do_corte(&corte.nome, &montagem.desenho, &movidas, &montagem.larguras);
-    Ok(CortePrevisto {
-        corte: atual,
-        montagem,
-        entidades,
-        movidas,
-        deslocado,
-    })
+    Ok((atual, movidas, deslocado))
 }
 
 /// Refaz um corte com as peças de concreto do desenho (`pecas`, vazio sem concreto). O contorno do concreto sai

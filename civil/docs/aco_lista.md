@@ -840,7 +840,7 @@ em `civil_base::tol`: `FOLHA_MM` (0,001 mm), `DEGENERADO_FOLHA_MM` (1e-9 mm) e `
 arco; terceira tolerância, acrescentada porque o `src` não aceita literal com expoente negativo).
 
 - `folha::arranjar_folhas(&PedidoFolha)`: cortes (com as escalas candidatas, `OpcaoEscala`) e tabelas em folhas
-  `FormatoFolha::A1` (área útil [25, 45, 831, 584]) ou `A3` ([25, 45, 410, 287]). Cada corte fica na maior escala
+  `FormatoFolha::A1` (área útil [25, 45, 831, 584]), `A2` ([25, 45, 584, 410], papel 594 × 420 mm) ou `A3` ([25, 45, 410, 287]). Cada corte fica na maior escala
   que cabe; ao juntar, a escala só reduz até 1:50 (`ESCALA_JUNTA`). Devolve `Vec<Folha>` ou `ErroFolha`, sem pânico.
 - Regras da revisão 2 (cada uma está no topo do arquivo que a tem):
   - Cota não atravessa outro trecho da barra: o traço do lado até a cota não pode cruzar a barra (`cotar`, `cruza`).
@@ -867,3 +867,53 @@ arco; terceira tolerância, acrescentada porque o `src` não aceita literal com 
   cenas); `tests/folha_revisao_r2.rs` (regras da revisão 2); `src/folha/testes.rs` (conferência no SFQ com
   `TR_GABARITO_SFQ_IFC`, sem a variável o teste é pulado; testes unitários de texto, bloco, cota e aviso). O arquivo
   do cliente nunca entra no repositório.
+
+## Módulo `cortes_da_peca` e `RegistroConjuntos::indices_na_lista` (Parte 7D1: cortes automáticos da peça)
+
+Espelho do protótipo do diretor (`armaduras-modelar/parte7/7d/prototipo/cortes_peca.py`), função por função. Dada a
+peça (tipo e conjuntos de barras dela), propõe os cortes que mostram a armadura inteira. Biblioteca pura: quem
+desenha é o plugin, que ainda não usa este módulo.
+
+- `cortes_da_peca(TipoDaPeca, &[ConjuntoBarras]) -> Result<Vec<CorteProposto>, ErroCortesDaPeca>`. Cada corte tem
+  `papel` (texto do protótipo, como «seção meio» ou «elevação lado +X») e `plano` (`PlanoProposto`, com
+  `plano()` para o `PlanoDeCorte` de `corte`). Conjunto sem barra válida, ou com diâmetro não positivo ou não finito,
+  é ignorado; se não sobra nenhum, `SemBarras`. Nunca entra em pânico.
+- `papel_automatico(&str) -> bool` (m5): `true` se o papel é um dos que `cortes_da_peca` dá (elevação, longitudinal, planta, seção, vista complementar, com os complementos). O comando de prancha só compara o corte gravado com a peça atual quando o papel é automático; o nome que a pessoa dá a um corte próprio nunca é comparado.
+- Regras por tipo (o protótipo manda):
+
+| Peça | Cortes | Regra |
+|---|---|---|
+| Pilar | elevação; seções em planta (meio, topo, base) | a elevação mostra tudo. Seções nas pontas a 10% do comprimento; a base vale antes do topo |
+| Viga | longitudinal; seções transversais (início, meio, fim) | a longitudinal mostra tudo. Seções nas pontas a 10% |
+| Laje | uma planta, ou duas («planta inferior» e «planta superior») e uma seção | duas plantas se há duas camadas afastadas por mais de 1,5 diâmetro máximo. A seção vai até a próxima barra de cada conjunto e de cada camada (cotas a até 1 mm), se a da camada está a até 35 cm |
+| Sapata | planta na altura da malha de baixo; seção pelo arranque | arranque = trechos em pé (mais de 20 cm e mais de 2 vezes a horizontal), fora os das barras da malha (perna da dobra na borda); a seção vai no mínimo até a próxima barra de cada conjunto da malha. Sem arranque, a seção vai ao meio |
+| Muro, parede | duas elevações («elevação lado +X» e «-X») ou uma; seção transversal | duas se as barras em pé se espalham por mais de 3 diâmetros máximos; as barras em pé são medidas a 3/4 da altura. Com uma face, o plano fica por dentro da parede e olha para a malha, só com as verticais que cruzam os 3/4 (espera da outra face e U do topo não mudam o plano) |
+
+- Corte que não mostra barra não sai. Seção que mostra as mesmas `(N, espaçamento)` de outra já aceita também sai
+  (a do meio é aceita antes). Se algum conjunto não aparece em corte nenhum, o último corte é «vista complementar».
+- Direção da peça: o maior trecho reto horizontal (muro e parede: só acima da meia altura); empate pela grade de 1 mm
+  e pelo ângulo canônico em (-90°, 90°].
+- Limites: folga da janela de 15 cm, folga do plano de 5 mm, grade de 1 µm nas ordenações e de 0,001 cm no
+  espaçamento (`civil_base::tol`); proporções do desenho são constantes do módulo (camada 1,5 diâmetro, ponta 10%,
+  altura em pé 20 cm e 2 vezes, metade e 3/4). Os nomes de lado vêm dos eixos globais: um giro troca «+X» por «-X»
+  (as contagens não mudam).
+- A janela só conhece as barras (mais 15 cm): em peça armada numa face só ela apara o concreto (laje a partir de 20 cm só
+  com a malha inferior, sapata sem arranque, parede com uma face). Quem tem o sólido chama
+  `PlanoProposto::com_janela_em(vértices)` antes de desenhar. O plano da vista inteira (pilar e viga) sai do concreto com
+  cobrimento abaixo de cerca de `Ømáx/2 + 5 mm − Øestribo/2` (Ø32 com estribo Ø5: 1,9 cm; Ø25: 1,6 cm; Ø20: 1,3 cm).
+- Viga inclinada: a seção é vertical; quando `altura x sen(inclinação)` passa do espaçamento dos estribos (50 cm c/15: a
+  partir de uns 20°) ela pega mais de um estribo. Viga mais curta que a largura mais uns 8 cm: a direção sai pela largura.
+- Laje com caimento e contorno ou malha inclinados: acima de cerca de 0,5% as barras vizinhas da mesma camada têm cotas
+  diferentes, e a seção pode mostrar a barra paralela de uma face só. Sapata pequena e alta, com perna da malha mais
+  comprida que a base: a perna conta como arranque.
+- `RegistroConjuntos::indices_na_lista(&completa, escolhe)`: índices, em `conjuntos_da_lista(completa)`, dos
+  conjuntos modelados cujo `id` é escolhido. Um conjunto de N = `pos` é a k-ésima parte da posição (k pela ordem
+  crescente de `id`, na divisão de `dividir_eixos`). Posição sem eixo não conta; posição com número de partes
+  diferente do de conjuntos no mesmo N não devolve nada. Saída crescente.
+- Testes: `tests/cortes_da_peca_dourado.rs` (22 peças e 55 cortes do protótipo, com `tests/dados/cortes_peca_dourado.txt`
+  copiado sem edição; giro de 33° e 201° com soma UTM em 12 peças; embaralhamento; zonas; sapata com barra solta; casos
+  degenerados), `tests/cortes_da_peca_revisao.rs`, `tests/cortes_da_peca_correcoes.rs` e
+  `tests/cortes_da_peca_revisao2.rs` (casos das revisões) e `tests/cortes_da_peca_lista.rs` (`indices_na_lista` contra a comparação barra a barra); unitários em
+  `src/cortes_da_peca.rs`. Tolerância do dourado: 2e-6 m nos planos; papéis, ordem e conjuntos vistos exatos.
+- Fato do protótipo: a seção do arranque leva a extensão de todas as barras acima da planta (e de qualquer trecho em
+  pé). Por isso a «vista complementar» de sapata só aparece sem arranque (com arranque, a barra solta é pega pela seção).

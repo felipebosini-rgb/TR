@@ -106,6 +106,7 @@ mod painel;
 mod prancha_comando;
 mod prancha_desenho;
 mod prancha_montar;
+mod prancha_peca;
 mod prancha_registro;
 mod prancha_selo;
 mod pranchas;

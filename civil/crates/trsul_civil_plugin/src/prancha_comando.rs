@@ -18,17 +18,23 @@ use std::time::Instant;
 
 use aco_lista::folha::FormatoFolha;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow, DialogValue};
-use ocs_plugin_api::host::{CommandStep, HostApi, InteractiveCommand};
+use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_concreto::limpar_campo;
 use crate::armadura_corte::CorteGravado;
 use crate::armadura_corte_comando::ler_cortes;
 use crate::armaduras::COMANDO_IFC;
+use crate::armar_dwg::{OrigemPeca, TipoArmacao};
+
 use crate::conjunto_dwg::ler_lista_completa;
 use crate::csv_saida::caminho_do_desenho;
-use crate::prancha_desenho::{apagar_prancha, executar_pranchas};
+use crate::prancha_desenho::{
+    NovaPeca, PedidoDesenho, apagar_prancha, executar_pedido, nome_para_aviso,
+};
+use crate::prancha_peca::{self, ESCALAS, Leitura, PecaArmada, nome_do_corte};
 use crate::prancha_registro::{
-    PranchaGravada, RegistroPranchas, Revisao, SeloObra, ler_registro, nome_valido, slug,
+    PecaDaPrancha, PranchaGravada, RegistroPranchas, Revisao, SeloObra, ler_registro, nome_valido,
+    slug,
 };
 use crate::projeto::vencido;
 
@@ -44,6 +50,11 @@ pub(crate) const COMANDO_REFAZER_JANELA: &str = "TRS_ARMADURAPRANCHAREFAZER_JANE
 pub(crate) const COMANDO_REFAZER_EXECUTAR: &str = "TRS_ARMADURAPRANCHAREFAZER_EXECUTAR";
 /// Comando do usuário: apaga uma prancha (as folhas somem, os cortes ficam).
 pub(crate) const COMANDO_APAGAR: &str = "TRS_ARMADURAPRANCHAAPAGAR";
+/// Texto do clique na peça armada (com a alternativa de Enter).
+const PROMPT_PECA: &str = "Clique na peça armada, ou Enter para escolher os cortes já feitos";
+pub(crate) const COMANDO_PECA: &str = "TRS_ARMADURAPRANCHA_PECA";
+/// Passo interno: a escolha de cortes gravados (Enter no clique da peça).
+pub(crate) const COMANDO_CORTES: &str = "TRS_ARMADURAPRANCHA_CORTES";
 /// Passo interno: apaga a prancha escolhida.
 pub(crate) const COMANDO_APAGAR_EXECUTAR: &str = "TRS_ARMADURAPRANCHAAPAGAR_EXECUTAR";
 
@@ -76,16 +87,12 @@ const ID_DESENHISTA: &str = "desenhista";
 const ID_REFAZER_CORTES: &str = "refazer_cortes";
 const ID_PDF: &str = "pdf";
 const ID_PRANCHA: &str = "prancha";
-
-/// Um pedido pronto para o desenho: o registro novo e as pranchas alvo.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Pedido {
-    pub comando: &'static str,
-    pub registro: RegistroPranchas,
-    pub alvos: Vec<String>,
-    pub refazer_cortes: bool,
-    pub pdf: bool,
-}
+const ID_ESCALA: &str = "escala";
+const ID_SO_DA_PECA: &str = "so_da_peca";
+/// Opções de «Formato»: Automático, depois os formatos.
+const OPCOES_FORMATO: [&str; 4] = ["Automático", "A1", "A2", "A3"];
+/// Opções de «Escala dos cortes» na janela de peça.
+const OPCOES_ESCALA: [&str; 6] = ["Automática", "1:20", "1:25", "1:50", "1:75", "1:100"];
 
 /// Valores de uma janela de criar ou editar.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +112,19 @@ pub(crate) struct CamposPrancha {
     pub obra: SeloObra,
     pub refazer_cortes: bool,
     pub pdf: bool,
+    /// Formato «Automático»: o desenho escolhe a menor folha que serve.
+    pub automatico: bool,
+    /// Peça armada da prancha (só na criação de prancha de peça e na edição de prancha de peça).
+    pub peca: Option<PecaDaPrancha>,
+    /// Escala dos cortes da peça (`None` = Automática); só na criação de prancha de peça.
+    pub escala: Option<f64>,
+}
+
+/// Janela de prancha de peça nova: a peça e os papéis dos cortes automáticos dela (ex.: elevação, seção meio).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NovaPecaJanela {
+    pub peca: PecaArmada,
+    pub papeis: Vec<String>,
 }
 
 /// Escolha da janela de refazer, guardada até a próxima janela ou o executor.
@@ -116,19 +136,34 @@ struct Escolha {
 }
 
 /// Pedido de criar ou editar, pronto ou com o erro da janela (a mensagem sai no executor).
-type PedidoExecutar = (Instant, &'static str, Result<Pedido, String>);
+type PedidoExecutar = (Instant, &'static str, Result<PedidoDesenho, String>);
 
 static PENDENTE_EXECUTAR: Mutex<Option<PedidoExecutar>> = Mutex::new(None);
+/// Clique na peça armada (handle e hora), à espera da janela da peça.
+static PENDENTE_PECA: Mutex<Option<(Instant, Handle)>> = Mutex::new(None);
 static PENDENTE_REFAZER: Mutex<Option<(Instant, Escolha)>> = Mutex::new(None);
 static PENDENTE_APAGAR: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 
-/// Primeiro nome «P1», «P2»… que não é de prancha gravada (sem diferença de maiúscula).
+/// Primeiro nome «P1», «P2»… que não é de prancha gravada (sem diferença de maiúscula) e cujo corte `<nome> <papel>`
+/// não está em prancha nenhuma: a prancha «P1» com o corte «P2 elevação» pula o «P2».
 #[must_use]
 pub(crate) fn nome_padrao(pranchas: &[PranchaGravada]) -> String {
     (1..)
         .map(|k| format!("P{k}"))
-        .find(|nome| !pranchas.iter().any(|p| p.nome.eq_ignore_ascii_case(nome)))
+        .find(|nome| !nome_em_uso(nome, pranchas))
         .unwrap_or_default()
+}
+
+/// `true` se o nome já é de uma prancha, ou se um corte com esse nome («<nome> <papel>») já está numa prancha: é o
+/// teste que a execução faz, e um nome que passa nele não recusa na hora de desenhar (m3).
+fn nome_em_uso(nome: &str, pranchas: &[PranchaGravada]) -> bool {
+    let prefixo = format!("{} ", nome.to_ascii_lowercase());
+    pranchas.iter().any(|p| {
+        p.nome.eq_ignore_ascii_case(nome)
+            || p.cortes
+                .iter()
+                .any(|c| c.to_ascii_lowercase().starts_with(prefixo.as_str()))
+    })
 }
 
 /// Cortes marcados na criação: os que não estão em nenhuma prancha.
@@ -226,6 +261,18 @@ pub(crate) fn aplicar_campos(
         .and_then(|e| atual.pranchas.iter().find(|p| p.nome == e))
         .map_or_else(Vec::new, |p| p.revisoes.clone());
     let revisoes = aplicar_revisao(&revisoes_antes, campos)?;
+    // A peça vem dos campos: criação de prancha de peça, ou edição (com «Contar só o aço da peça» marcado).
+    let peca = campos.peca.clone();
+    if peca.is_some() && editando.is_none() {
+        for corte in &campos.cortes {
+            if let Some(outra) = atual.pranchas.iter().find(|p| p.cortes.contains(corte)) {
+                return Err(format!(
+                    "o corte {corte} já está na prancha {}; escolha outro nome para a prancha",
+                    outra.nome
+                ));
+            }
+        }
+    }
     let nova = PranchaGravada {
         nome: nome.clone(),
         formato: campos.formato,
@@ -236,6 +283,7 @@ pub(crate) fn aplicar_campos(
         data: texto_limpo(&campos.data),
         observacoes: texto_limpo(&campos.observacoes),
         revisoes,
+        peca,
     };
     let mut saida = atual.clone();
     saida.obra = obra_limpa(&campos.obra);
@@ -278,6 +326,9 @@ fn campos_da_prancha(
         obra: obra.clone(),
         refazer_cortes: refazer,
         pdf,
+        automatico: false,
+        peca: p.peca.clone(),
+        escala: None,
     }
 }
 
@@ -304,6 +355,9 @@ fn campos_de_criacao(
         obra: registro.obra.clone(),
         refazer_cortes: true,
         pdf,
+        automatico: true,
+        peca: None,
+        escala: None,
     }
 }
 
@@ -349,11 +403,14 @@ fn campos_da_resposta(
         .collect();
     CamposPrancha {
         nome,
-        formato: if indice_de(mapa, ID_FORMATO) == 1 {
-            FormatoFolha::A3
-        } else {
-            FormatoFolha::A1
+        formato: match indice_de(mapa, ID_FORMATO) {
+            2 => FormatoFolha::A2,
+            3 => FormatoFolha::A3,
+            _ => FormatoFolha::A1,
         },
+        automatico: indice_de(mapa, ID_FORMATO) == 0,
+        peca: None,
+        escala: None,
         cortes,
         avulsas: marcado_de(mapa, ID_AVULSAS),
         titulo: texto_de(mapa, ID_TITULO),
@@ -380,12 +437,14 @@ fn campos_da_resposta(
 }
 
 /// Janela de criar (`editando` = `None`) ou editar uma prancha. Os cortes são os gravados mais os da prancha
-/// que sumiram do desenho (aparecem marcados e avisam ao desenhar).
+/// que sumiram do desenho (aparecem marcados e avisam ao desenhar). Prancha de peça nova (`nova`): sem a lista de
+/// cortes (os cortes são os automáticos da peça), com a escala dos cortes e sem «refazer»: sempre refaz.
 fn dialogo(
     titulo: &str,
     c: &CamposPrancha,
     editando: Option<&str>,
     opcoes_cortes: &[String],
+    nova: Option<&NovaPecaJanela>,
 ) -> DialogDef {
     let texto = |id: &str, rotulo: &str, valor: &str| DialogControl::Text {
         id: id.to_owned(),
@@ -407,8 +466,8 @@ fn dialogo(
     let formato = DialogControl::Choice {
         id: ID_FORMATO.to_owned(),
         label: "Formato".to_owned(),
-        options: vec!["A1".to_owned(), "A3".to_owned()],
-        default_index: if c.formato == FormatoFolha::A3 { 1 } else { 0 },
+        options: OPCOES_FORMATO.iter().map(|o| (*o).to_owned()).collect(),
+        default_index: indice_do_formato(c.automatico, c.formato),
     };
     let primeira = match editando {
         Some(n) => DialogControl::InfoText {
@@ -417,25 +476,59 @@ fn dialogo(
         },
         None => texto(ID_NOME, "Nome", &c.nome),
     };
-    DialogDef::new(titulo)
+    let dialogo = DialogDef::new(titulo)
         .width(880.0)
         .with_row(info("PRANCHA"))
-        .with_row(DialogRow::new(vec![primeira, formato]))
-        .with_row(DialogRow::new(vec![
-            DialogControl::ListBox {
-                id: ID_CORTES.to_owned(),
-                label: "Cortes desta prancha".to_owned(),
-                options: opcoes_cortes.to_vec(),
-                default_selected: indices,
-                multi_select: true,
-                height: Some(120.0),
-            },
-            DialogControl::Checkbox {
-                id: ID_AVULSAS.to_owned(),
-                label: "Barras avulsas nesta prancha".to_owned(),
-                default: c.avulsas,
-            },
-        ]))
+        .with_row(DialogRow::new(vec![primeira, formato]));
+    let dialogo = match nova {
+        Some(n) => dialogo
+            .with_row(DialogRow::new(vec![DialogControl::InfoText {
+                text: format!("Cortes automáticos: {}", n.papeis.join(", ")),
+                align_h: None,
+            }]))
+            .with_row(DialogRow::new(vec![
+                DialogControl::Choice {
+                    id: ID_ESCALA.to_owned(),
+                    label: "Escala dos cortes".to_owned(),
+                    options: OPCOES_ESCALA.iter().map(|o| (*o).to_owned()).collect(),
+                    default_index: 0,
+                },
+                DialogControl::Checkbox {
+                    id: ID_AVULSAS.to_owned(),
+                    label: "Barras avulsas nesta prancha".to_owned(),
+                    default: c.avulsas,
+                },
+            ])),
+        None => {
+            let linha = DialogRow::new(vec![
+                DialogControl::ListBox {
+                    id: ID_CORTES.to_owned(),
+                    label: "Cortes desta prancha".to_owned(),
+                    options: opcoes_cortes.to_vec(),
+                    default_selected: indices,
+                    multi_select: true,
+                    height: Some(120.0),
+                },
+                DialogControl::Checkbox {
+                    id: ID_AVULSAS.to_owned(),
+                    label: "Barras avulsas nesta prancha".to_owned(),
+                    default: c.avulsas,
+                },
+            ]);
+            let dialogo = dialogo.with_row(linha);
+            match (editando, &c.peca) {
+                (Some(_), Some(gravada)) => {
+                    dialogo.with_row(DialogRow::single(DialogControl::Checkbox {
+                        id: ID_SO_DA_PECA.to_owned(),
+                        label: format!("Contar só o aço da peça {}", nome_para_aviso(gravada)),
+                        default: true,
+                    }))
+                }
+                _ => dialogo,
+            }
+        }
+    };
+    let dialogo = dialogo
         .with_row(info("CARTELA"))
         .with_row(DialogRow::new(vec![
             texto(ID_TITULO, "Título", &c.titulo),
@@ -467,28 +560,45 @@ fn dialogo(
             texto(ID_VISTO, "Visto", &c.obra.visto),
             texto(ID_DESENHISTA, "Desenhista", &c.obra.desenhista),
         ]))
-        .with_row(info("OPÇÕES"))
-        .with_row(DialogRow::new(vec![
-            DialogControl::Checkbox {
-                id: ID_REFAZER_CORTES.to_owned(),
-                label: "Refazer os cortes antes".to_owned(),
-                default: c.refazer_cortes,
-            },
-            DialogControl::Checkbox {
-                id: ID_PDF.to_owned(),
-                label: "Gerar o PDF".to_owned(),
-                default: c.pdf,
-            },
-        ]))
+        .with_row(info("OPÇÕES"));
+    let refazer = DialogControl::Checkbox {
+        id: ID_REFAZER_CORTES.to_owned(),
+        label: "Refazer os cortes antes".to_owned(),
+        default: c.refazer_cortes,
+    };
+    let pdf = DialogControl::Checkbox {
+        id: ID_PDF.to_owned(),
+        label: "Gerar o PDF".to_owned(),
+        default: c.pdf,
+    };
+    if nova.is_some() {
+        dialogo.with_row(DialogRow::new(vec![pdf]))
+    } else {
+        dialogo.with_row(DialogRow::new(vec![refazer, pdf]))
+    }
 }
 
-/// Janela de criar ou editar uma prancha. Ao OK guarda o pedido (ou o erro) e passa ao `_EXECUTAR`.
+/// Índice da escolha «Formato» (0 = Automático, depois A1, A2, A3).
+fn indice_do_formato(automatico: bool, formato: FormatoFolha) -> usize {
+    if automatico {
+        return 0;
+    }
+    match formato {
+        FormatoFolha::A1 => 1,
+        FormatoFolha::A2 => 2,
+        FormatoFolha::A3 => 3,
+    }
+}
+
+/// Janela de criar ou editar uma prancha. Ao OK guarda o pedido (ou o erro) e passa ao `_EXECUTAR`. Com `nova`, é a
+/// janela de prancha de peça nova (7D2b).
 pub(crate) struct JanelaPrancha {
     comando: &'static str,
     campos: CamposPrancha,
     editando: Option<String>,
     opcoes_cortes: Vec<String>,
     registro: RegistroPranchas,
+    nova: Option<NovaPecaJanela>,
 }
 
 impl InteractiveCommand for JanelaPrancha {
@@ -501,15 +611,17 @@ impl InteractiveCommand for JanelaPrancha {
     }
 
     fn modal_dialog(&self) -> Option<DialogDef> {
-        let titulo = match &self.editando {
-            Some(n) => format!("TRSul: editar prancha {n}"),
-            None => TITULO_CRIAR.to_owned(),
+        let titulo = match (&self.nova, &self.editando) {
+            (Some(n), _) => titulo_da_peca_nova(&n.peca),
+            (None, Some(n)) => format!("TRSul: editar prancha {n}"),
+            (None, None) => TITULO_CRIAR.to_owned(),
         };
         Some(dialogo(
             &titulo,
             &self.campos,
             self.editando.as_deref(),
             &self.opcoes_cortes,
+            self.nova.as_ref(),
         ))
     }
 
@@ -520,14 +632,41 @@ impl InteractiveCommand for JanelaPrancha {
                     Some(n) => n.clone(),
                     None => texto_de(&mapa, ID_NOME),
                 };
-                let campos = campos_da_resposta(&mapa, &self.opcoes_cortes, nome);
+                let mut campos = campos_da_resposta(&mapa, &self.opcoes_cortes, nome.clone());
+                let mut escala_da_peca: Option<f64> = None;
+                if let Some(nova) = &self.nova {
+                    let limpo = nome.trim().to_owned();
+                    campos.cortes = nova
+                        .papeis
+                        .iter()
+                        .map(|papel| nome_do_corte(&limpo, papel))
+                        .collect();
+                    campos.peca = Some(prancha_peca::gravada_de(&nova.peca));
+                    campos.refazer_cortes = true;
+                    escala_da_peca = escala_de(&mapa);
+                } else {
+                    // Desmarcar «Contar só o aço da peça» tira a peça: a prancha vira comum.
+                    let fica =
+                        !mapa.contains_key(ID_SO_DA_PECA) || marcado_de(&mapa, ID_SO_DA_PECA);
+                    campos.peca = self.campos.peca.clone().filter(|_| fica);
+                }
+                let automatico = campos.automatico;
                 let resultado = aplicar_campos(&self.registro, &campos, self.editando.as_deref())
-                    .map(|(registro, nome)| Pedido {
-                        comando: self.comando,
+                    .map(|(registro, nome)| PedidoDesenho {
                         registro,
-                        alvos: vec![nome],
+                        alvos: vec![nome.clone()],
                         refazer_cortes: campos.refazer_cortes,
                         pdf: campos.pdf,
+                        automatico: if automatico {
+                            vec![nome.clone()]
+                        } else {
+                            Vec::new()
+                        },
+                        nova: self.nova.as_ref().map(|n| NovaPeca {
+                            prancha: nome,
+                            peca: n.peca.clone(),
+                            escala: escala_da_peca,
+                        }),
                     });
                 guardar_executar(self.comando, resultado);
                 CommandStep::Dispatch(COMANDO_EXECUTAR.into())
@@ -537,14 +676,185 @@ impl InteractiveCommand for JanelaPrancha {
     }
 }
 
-fn guardar_executar(comando: &'static str, resultado: Result<Pedido, String>) {
+/// Escala escolhida na janela de peça: `None` para Automática.
+fn escala_de(mapa: &HashMap<String, DialogValue>) -> Option<f64> {
+    match indice_de(mapa, ID_ESCALA) {
+        0 => None,
+        k => ESCALAS.get(k - 1).copied(),
+    }
+}
+
+fn guardar_executar(comando: &'static str, resultado: Result<PedidoDesenho, String>) {
     if let Ok(mut guarda) = PENDENTE_EXECUTAR.lock() {
         *guarda = Some((Instant::now(), comando, resultado));
     }
 }
 
-/// Abre `TRS_ARMADURAPRANCHA`. Sem corte gravado ou sem lista de armaduras, só dá a mensagem.
+/// Abre `TRS_ARMADURAPRANCHA`. Sem peça armada no desenho, é o fluxo de sempre (os cortes gravados). Com peça
+/// armada: a peça da pré-seleção abre a janela dela; senão pede o clique (Enter vai para os cortes gravados).
 pub(crate) fn despachar(host: &mut dyn HostApi) {
+    match Leitura::new(host).ha_peca_armada() {
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+        Ok(false) => return despachar_cortes(host),
+        Ok(true) => {}
+    }
+    if let Some(peca) = prancha_peca::peca_da_selecao(host) {
+        return abrir_peca(host, Ok(peca));
+    }
+    host.start_interactive(Box::new(PegarPecaPrancha));
+}
+
+/// Clique na peça armada: guarda o handle com a hora e segue para `_PECA`. Enter segue para os cortes gravados.
+struct PegarPecaPrancha;
+
+impl InteractiveCommand for PegarPecaPrancha {
+    fn prompt(&self) -> String {
+        PROMPT_PECA.into()
+    }
+
+    fn on_point(&mut self, _pt: [f64; 3]) -> CommandStep {
+        CommandStep::NeedPoint
+    }
+
+    fn needs_object_pick(&self) -> bool {
+        true
+    }
+
+    fn on_object_pick(&mut self, handle: Handle, _pt: [f64; 3]) -> CommandStep {
+        if let Ok(mut guarda) = PENDENTE_PECA.lock() {
+            *guarda = Some((Instant::now(), handle));
+        }
+        CommandStep::Dispatch(COMANDO_PECA.into())
+    }
+
+    fn on_enter(&mut self) -> CommandStep {
+        CommandStep::Dispatch(COMANDO_CORTES.into())
+    }
+}
+
+/// Passo interno: a janela da peça do clique guardado (vale `VALIDADE_PEDIDO`).
+pub(crate) fn despachar_peca(host: &mut dyn HostApi) {
+    let guardado = PENDENTE_PECA.lock().ok().and_then(|mut g| g.take());
+    let Some((instante, handle)) = guardado else {
+        host.push_error(&format!("{COMANDO_PECA} é interno; use {COMANDO}"));
+        return;
+    };
+    if vencido(instante, Instant::now()) {
+        host.push_error(&format!(
+            "{COMANDO}: o pedido venceu; rode {COMANDO} de novo"
+        ));
+        return;
+    }
+    let achada = prancha_peca::peca_do_clique(host, handle);
+    abrir_peca(host, achada);
+}
+
+/// Janela da prancha de uma peça armada: cortes automáticos (elevação, seção meio, seção base), escala e formato.
+/// Peça que já está numa prancha não abre (a prancha dela se refaz ou se apaga).
+fn abrir_peca(host: &mut dyn HostApi, achada: Result<PecaArmada, String>) {
+    let peca = match achada {
+        Ok(p) => p,
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+    };
+    let registro = match ler_registro(host) {
+        Ok(r) => r,
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+    };
+    let leitura = Leitura::new(host);
+    for prancha in &registro.pranchas {
+        let Some(gravada) = &prancha.peca else {
+            continue;
+        };
+        match leitura.peca_gravada(gravada) {
+            Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+            Ok(Some(atual)) if atual.dados.id == peca.dados.id => {
+                return host.push_error(&format!(
+                    "{COMANDO}: a peça {} já está na prancha {}; use {COMANDO_REFAZER} ou apague a prancha",
+                    nome_da_peca(&peca),
+                    prancha.nome
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    let lista = match ler_lista_completa(
+        host,
+        &format!("nenhuma lista de armaduras no desenho; importe o IFC com {COMANDO_IFC}"),
+    ) {
+        Ok(l) => l,
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+    };
+    let conjuntos = match crate::conjunto_dwg::ler_registro(host) {
+        Ok(c) => c,
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+    };
+    let indices = prancha_peca::conjuntos_da_peca(&conjuntos, &lista, &peca.dados);
+    let propostos = match prancha_peca::cortes_propostos(&lista, &indices, &peca) {
+        Ok(p) => p,
+        Err(motivo) => return host.push_error(&format!("{COMANDO}: {motivo}")),
+    };
+    let papeis: Vec<String> = propostos.into_iter().map(|c| c.papel).collect();
+    let nome = nome_padrao_da_peca(&peca, &registro.pranchas);
+    if let Some(aviso) = &peca.aviso {
+        host.push_info(&format!("aviso: {aviso}"));
+    }
+    let mut campos = campos_de_criacao(&registro, &[], false, pdf_padrao(host));
+    campos.titulo = format!(
+        "ARMAÇÃO: {} {}",
+        rotulo_do_tipo(peca.dados.tipo),
+        nome_da_peca(&peca)
+    );
+    campos.nome = nome;
+    campos.avulsas = false;
+    host.start_interactive(Box::new(JanelaPrancha {
+        comando: COMANDO,
+        campos,
+        editando: None,
+        opcoes_cortes: Vec::new(),
+        registro,
+        nova: Some(NovaPecaJanela { peca, papeis }),
+    }));
+}
+
+/// Nome padrão da prancha de uma peça: o id da peça BIM se for nome válido e livre; senão «P1», «P2»…
+fn nome_padrao_da_peca(peca: &PecaArmada, pranchas: &[PranchaGravada]) -> String {
+    match &peca.dados.origem {
+        OrigemPeca::Bim(id) if nome_valido(id).is_ok_and(|n| !nome_em_uso(&n, pranchas)) => {
+            id.clone()
+        }
+        _ => nome_padrao(pranchas),
+    }
+}
+
+/// Nome da peça no título e nas mensagens: o nome que sai no desenho; sem ele, o texto da origem.
+fn nome_da_peca(peca: &PecaArmada) -> String {
+    if peca.nome.trim().is_empty() {
+        peca.dados.origem.texto().to_owned()
+    } else {
+        peca.nome.clone()
+    }
+}
+
+/// Título da janela de prancha nova da peça: o nome da peça, ou a origem dela se a peça não tem nome (m9).
+fn titulo_da_peca_nova(peca: &PecaArmada) -> String {
+    format!("TRSul: prancha da peça {}", nome_da_peca(peca))
+}
+
+/// Rótulo do tipo da peça no título (PILAR, VIGA…).
+fn rotulo_do_tipo(tipo: TipoArmacao) -> &'static str {
+    match tipo {
+        TipoArmacao::Pilar => "PILAR",
+        TipoArmacao::Viga => "VIGA",
+        TipoArmacao::Laje => "LAJE",
+        TipoArmacao::Sapata => "SAPATA",
+        TipoArmacao::Muro => "MURO",
+        TipoArmacao::Parede => "PAREDE",
+    }
+}
+
+/// Abre `TRS_ARMADURAPRANCHA` pelos cortes gravados (o fluxo de antes). Sem corte gravado ou sem lista, só dá a
+/// mensagem.
+pub(crate) fn despachar_cortes(host: &mut dyn HostApi) {
     let registro = match ler_registro(host) {
         Ok(r) => r,
         Err(motivo) => {
@@ -584,6 +894,7 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
         editando: None,
         opcoes_cortes: opcoes,
         registro,
+        nova: None,
     }));
 }
 
@@ -602,14 +913,7 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     }
     match resultado {
         Err(motivo) => host.push_error(&format!("{comando}: {motivo}")),
-        Ok(p) => executar_pranchas(
-            host,
-            p.comando,
-            &p.registro,
-            &p.alvos,
-            p.refazer_cortes,
-            p.pdf,
-        ),
+        Ok(pedido) => executar_pedido(host, comando, &pedido),
     }
 }
 
@@ -758,6 +1062,7 @@ pub(crate) fn despachar_refazer_janela(host: &mut dyn HostApi) {
         editando: Some(prancha.nome.clone()),
         opcoes_cortes: opcoes,
         registro,
+        nova: None,
     }));
 }
 
@@ -790,13 +1095,17 @@ pub(crate) fn executar_refazer(host: &mut dyn HostApi) {
         ));
         return;
     }
-    executar_pranchas(
+    executar_pedido(
         host,
         COMANDO_REFAZER,
-        &registro,
-        &alvos,
-        escolha.refazer_cortes,
-        escolha.pdf,
+        &PedidoDesenho {
+            registro,
+            alvos,
+            refazer_cortes: escolha.refazer_cortes,
+            pdf: escolha.pdf,
+            automatico: Vec::new(),
+            nova: None,
+        },
     );
 }
 
@@ -887,3 +1196,9 @@ pub(crate) fn executar_apagar(host: &mut dyn HostApi) {
 
 #[cfg(test)]
 mod testes;
+
+#[cfg(test)]
+mod revisao_7d2;
+
+#[cfg(test)]
+mod testes_7d2e;

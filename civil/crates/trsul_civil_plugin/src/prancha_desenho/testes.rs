@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use ocs_plugin_api::host::document::Layer;
-use ocs_plugin_api::host::document::entities::BoundaryEdge;
+use ocs_plugin_api::host::document::entities::{BoundaryEdge, Solid3D};
 use ocs_plugin_api::host::{CommandRequest, Handle};
 
 use super::*;
@@ -70,6 +70,7 @@ fn prancha(nome: &str, cortes: &[&str]) -> PranchaGravada {
         data: String::new(),
         observacoes: String::new(),
         revisoes: Vec::new(),
+        peca: None,
     }
 }
 
@@ -106,7 +107,7 @@ fn layouts(h: &FakeHost) -> Vec<String> {
 }
 
 /// Viewports de prancha `nome` (XDATA `ARMADURA_PRANCHA_JANELA`).
-fn viewports_de(h: &FakeHost, nome: &str) -> Vec<(String, Viewport)> {
+pub(crate) fn viewports_de(h: &FakeHost, nome: &str) -> Vec<(String, Viewport)> {
     h.doc
         .entities()
         .filter_map(|e| match e {
@@ -156,7 +157,7 @@ fn eventos_de_mudanca(h: &FakeHost) -> usize {
 }
 
 /// Move a entidade `h` por `(dx, dy)` (metros ou mm, conforme o desenho).
-fn mover_entidade(h: &mut FakeHost, handle: Handle, dx: f64, dy: f64) {
+pub(crate) fn mover_entidade(h: &mut FakeHost, handle: Handle, dx: f64, dy: f64) {
     for ent in h.doc.entities_mut() {
         if ent.common().handle != handle {
             continue;
@@ -200,7 +201,7 @@ fn mover_entidade(h: &mut FakeHost, handle: Handle, dx: f64, dy: f64) {
 }
 
 /// Move todas as entidades do corte `nome` (XDATA `ARMADURA_CORTE` ou `ARMADURA_CORTE_TEXTO`) por `(dx, dy)`.
-fn mover_corte(h: &mut FakeHost, nome: &str, dx: f64, dy: f64) {
+pub(crate) fn mover_corte(h: &mut FakeHost, nome: &str, dx: f64, dy: f64) {
     let alvos: Vec<Handle> = h
         .doc
         .entities()
@@ -1318,7 +1319,7 @@ fn pdf_com_falha_so_de_cor_mantem_as_folhas_e_a_linha_desenhada() {
     assert!(
         h.infos
             .iter()
-            .any(|i| i.contains("prancha P1 desenhada: 1 folha(s), 1 corte(s)")),
+            .any(|i| i.contains("prancha P1 desenhada: 1 folha(s) A1, 1 corte(s)")),
         "{:?}",
         h.infos
     );
@@ -2550,4 +2551,719 @@ fn ida_ao_model_recusada_no_refazer_deixa_o_corte_e_o_registro() {
     assert_eq!(handles_do_corte_7c3(&h, "A"), cortes_antes);
     assert_eq!(ler_registro(&h).expect("registro"), registro_antes);
     assert_eq!(aba_de(&h), "TRS-ARM-P1-01");
+}
+
+#[test]
+fn caixa_da_escala_pega_a_opcao_da_escala_pedida() {
+    use crate::armadura_corte::TipoCorte;
+    use crate::prancha_montar::OpcaoDoCorte;
+    use aco_lista::corte::EstiloChamada;
+    let corte = CorteGravado {
+        nome: "A".into(),
+        tipo: TipoCorte::Vertical,
+        a: [-0.5, 0.0, 0.0],
+        b: [2.5, 0.0, 0.0],
+        profundidade: 0.2,
+        z_planta: None,
+        cota_min: Some(-0.5),
+        cota_max: Some(0.5),
+        escala: 50.0,
+        estilo: EstiloChamada::Curta,
+        insercao: [0.0, 0.0],
+    };
+    let opcao = |escala: f64, caixa: [f64; 4]| OpcaoDoCorte {
+        escala,
+        caixa_desenho: caixa,
+        origem_caixa: [0.0, 0.0],
+    };
+    let cc = CorteComOpcoes {
+        corte,
+        opcoes: vec![
+            opcao(20.0, [0.0, 0.0, 1.0, 1.0]),
+            opcao(50.0, [0.0, 0.0, 2.0, 2.0]),
+        ],
+    };
+    assert_eq!(caixa_da_escala(&cc, 50.0), Some([0.0, 0.0, 2.0, 2.0]));
+    assert_eq!(caixa_da_escala(&cc, 20.0), Some([0.0, 0.0, 1.0, 1.0]));
+    assert_eq!(caixa_da_escala(&cc, 75.0), None);
+}
+
+/// Camada nova no desenho, ligada ou desligada e congelada conforme pedido.
+fn camada_de_teste(h: &mut FakeHost, nome: &str, desligada: bool, congelada: bool) {
+    let mut camada = Layer::new(nome);
+    camada.flags.off = desligada;
+    camada.flags.frozen = congelada;
+    h.doc.layers.add(camada).expect("camada de teste");
+}
+
+/// Linha de `a` a `b` (no plano z = 0) na camada `camada`, no Model.
+fn linha_na_camada(h: &mut FakeHost, a: [f64; 2], b: [f64; 2], camada: &str) -> Handle {
+    let mut linha = Line::from_points(
+        ocs_plugin_api::host::document::types::Vector3::new(a[0], a[1], 0.0),
+        ocs_plugin_api::host::document::types::Vector3::new(b[0], b[1], 0.0),
+    );
+    linha.common.layer = camada.into();
+    h.add_entity(EntityType::Line(linha))
+}
+
+/// Host com a prancha P1 (corte A) desenhada, a caixa do corte A e as mensagens zeradas.
+fn prancha_p1_desenhada() -> (FakeHost, RegistroPranchas, [f64; 4]) {
+    let mut h = com_dois_cortes();
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let caixa = medidas_do_corte(&h, "A").0.expect("caixa do corte A");
+    h.infos.clear();
+    (h, reg, caixa)
+}
+
+/// Refaz a prancha P1 sem refazer os cortes (as mensagens ficam em `infos`).
+fn redesenhar_p1(h: &mut FakeHost, reg: &RegistroPranchas) {
+    h.infos.clear();
+    executar_pranchas(h, COMANDO_TESTE, reg, &nomes(&["P1"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+}
+
+/// Mensagens de aviso de outro desenho na área.
+fn avisos_de_area(h: &FakeHost) -> Vec<String> {
+    h.infos
+        .iter()
+        .filter(|m| m.contains("há outro desenho na área"))
+        .cloned()
+        .collect()
+}
+
+const AVISO_AREA_A: &str = "aviso: há outro desenho na área do corte A; ele sai na prancha";
+
+#[test]
+fn aviso_de_outro_desenho_na_area_sai_uma_vez_por_corte() {
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    linha_na_camada(&mut h, [mx - 0.1, my], [mx + 0.1, my + 0.1], "DESENHO");
+    linha_na_camada(&mut h, [mx, my - 0.2], [mx, my + 0.2], "DESENHO");
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+fn aviso_sem_outro_desenho_na_area_fica_quieto() {
+    let (mut h, reg, _) = prancha_p1_desenhada();
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn linha_de_espessura_zero_conta_se_toca_a_area_encolhida_1_mm() {
+    // Linha horizontal que cruza a caixa: conta. A 0,5 mm da borda (dentro da faixa de 1 mm): não conta.
+    let (mut h, reg, [x0, _, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    linha_na_camada(
+        &mut h,
+        [x0 - 5.0, y1 - 0.002],
+        [x1 + 5.0, y1 - 0.002],
+        "DESENHO",
+    );
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+
+    let (mut h, reg, [x0, _, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    linha_na_camada(
+        &mut h,
+        [x0 - 5.0, y1 - 0.0005],
+        [x1 + 5.0, y1 - 0.0005],
+        "DESENHO",
+    );
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn entidade_com_menos_de_1_mm_de_sobreposicao_nao_avisa() {
+    // Linha horizontal que entra 0,5 mm na caixa: não conta. Entrando 2 mm: conta.
+    let (mut h, reg, [x0, y0, _, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let my = (y0 + y1) / 2.0;
+    linha_na_camada(&mut h, [x0 - 5.0, my], [x0 + 0.0005, my], "DESENHO");
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+
+    let (mut h, reg, [x0, y0, _, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let my = (y0 + y1) / 2.0;
+    linha_na_camada(&mut h, [x0 - 5.0, my], [x0 + 0.002, my], "DESENHO");
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+fn camada_desligada_congelada_folha_de_papel_e_o_proprio_corte_nao_avisam() {
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESLIGADA", true, false);
+    camada_de_teste(&mut h, "CONGELADA", false, true);
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    linha_na_camada(&mut h, [mx - 1.0, my], [mx + 1.0, my], "DESLIGADA");
+    linha_na_camada(&mut h, [mx - 1.0, my], [mx + 1.0, my], "CONGELADA");
+    // Uma linha da folha de papel da prancha (dono = bloco do layout), no meio do corte.
+    let bloco = h
+        .doc
+        .objects
+        .values()
+        .find_map(|o| match o {
+            ObjectType::Layout(l) if l.name == "TRS-ARM-P1-01" => Some(l.block_record),
+            _ => None,
+        })
+        .expect("folha da P1");
+    let mut na_folha = Line::from_points(
+        ocs_plugin_api::host::document::types::Vector3::new(mx - 1.0, my, 0.0),
+        ocs_plugin_api::host::document::types::Vector3::new(mx + 1.0, my, 0.0),
+    );
+    na_folha.common.owner_handle = bloco;
+    na_folha.common.layer = "0".into();
+    h.add_entity(EntityType::Line(na_folha));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn corte_que_se_sobrepoe_a_outro_desenho_avisa_o_corte_que_entrou_na_area() {
+    // A P1 (corte A) está desenhada. A P2 (corte B) é desenhada longe; depois o B é movido sobre a área do A.
+    let (mut h, _reg, [ax0, ay0, ax1, ay1]) = prancha_p1_desenhada();
+    let reg2 = registro(vec![prancha("P1", &["A"]), prancha("P2", &["B"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg2, &nomes(&["P2"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    // A base põe cada camada usada na tabela do desenho; o FakeHost não cria as do corte, então põe aqui.
+    let usadas: Vec<String> = h.doc.entities().map(|e| e.common().layer.clone()).collect();
+    for nome in usadas {
+        if !h.doc.layers.iter().any(|c| c.name == nome) {
+            camada_de_teste(&mut h, &nome, false, false);
+        }
+    }
+    let [bx0, by0, bx1, by1] = medidas_do_corte(&h, "B").0.expect("caixa do B");
+    let dx = (ax0 + ax1) / 2.0 - (bx0 + bx1) / 2.0;
+    let dy = (ay0 + ay1) / 2.0 - (by0 + by1) / 2.0;
+    mover_corte(&mut h, "B", dx, dy);
+    redesenhar_p2(&mut h, &reg2);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec!["aviso: há outro desenho na área do corte B; ele sai na prancha".to_owned()],
+        "{:?}",
+        h.infos
+    );
+}
+
+/// Refaz a prancha P2 sem refazer os cortes (as mensagens ficam em `infos`).
+fn redesenhar_p2(h: &mut FakeHost, reg: &RegistroPranchas) {
+    h.infos.clear();
+    executar_pranchas(h, COMANDO_TESTE, reg, &nomes(&["P2"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+}
+
+#[test]
+fn caixa_para_aviso_de_solido_sem_caixa_usa_os_vertices_da_peca_bim() {
+    use crate::bim::APP_XDATA_BIM;
+    let mut h = FakeHost::default();
+    let hd = h.add_entity(EntityType::Solid3D(Solid3D::default()));
+    let mut carimbo = ExtendedDataRecord::new(APP_XDATA_BIM);
+    carimbo.add_value(XDataValue::String("P9".into()));
+    assert!(h.write_record(hd, carimbo));
+    let pecas = vec![caixa_de_concreto("P9", [1.0, 2.0, 0.0], [3.0, 4.0, 5.0])];
+    let ent = h
+        .doc
+        .entities()
+        .find(|e| e.common().handle == hd)
+        .expect("sólido");
+    assert_eq!(
+        caixa_para_aviso(&h, ent, &pecas),
+        Some([1.0, 2.0, 3.0, 4.0])
+    );
+    // Peça com outro id, ou sólido sem carimbo: não há caixa, e não se avisa.
+    let outras = vec![caixa_de_concreto("OUTRA", [1.0, 2.0, 0.0], [3.0, 4.0, 5.0])];
+    assert_eq!(caixa_para_aviso(&h, ent, &outras), None);
+    let sem = Solid3D::default();
+    assert_eq!(
+        caixa_para_aviso(&h, &EntityType::Solid3D(sem), &pecas),
+        None
+    );
+}
+
+#[test]
+fn conjunto_de_peca_e_de_prancha_comum_conta_na_primeira_e_a_outra_diz_ver() {
+    // P1 é da peça (conta os conjuntos dela); P2, prancha comum criada depois, mostra o mesmo conjunto.
+    let h = com_dois_cortes();
+    let lista = lista_sintetica();
+    let cortes = ler_cortes(&h).expect("cortes");
+    let todos: Vec<usize> = (0..aco_lista::corte::conjuntos_da_lista(&lista).len()).collect();
+    let mut da_peca_p1 = prancha("P1", &["A"]);
+    da_peca_p1.peca = Some(crate::prancha_registro::PecaDaPrancha {
+        armacao: 1,
+        origem: crate::armar_dwg::OrigemPeca::Bim("X".into()),
+        nome: "X".into(),
+        forma: String::new(),
+    });
+    let reg = registro(vec![da_peca_p1, prancha("P2", &["B"])]);
+    let mapa = BTreeMap::from([("P1".to_owned(), todos)]);
+    let aco = aco_das_pranchas(&reg, &cortes, &lista, &mapa).expect("aço");
+    assert_eq!(aco.pranchas.len(), 2);
+    assert!(
+        aco.pranchas[0].linhas.iter().any(|l| l.quantidade > 0),
+        "a peça conta o aço dela"
+    );
+    assert!(
+        aco.pranchas[0].linhas.iter().all(|l| l.ver.is_empty()),
+        "a primeira não diz ver"
+    );
+    assert!(!aco.pranchas[1].linhas.is_empty());
+    assert!(
+        aco.pranchas[1].linhas.iter().all(|l| l.ver == vec![0]),
+        "a comum diz «ver P1»: {:?}",
+        aco.pranchas[1].linhas
+    );
+}
+
+#[test]
+fn mapa_das_pecas_de_peca_sem_armacao_fica_vazio_e_avisa() {
+    let h = com_dois_cortes();
+    let mut p = prancha("P9", &["A"]);
+    p.peca = Some(crate::prancha_registro::PecaDaPrancha {
+        armacao: 7,
+        origem: crate::armar_dwg::OrigemPeca::Bim("P9".into()),
+        nome: "P9".into(),
+        forma: String::new(),
+    });
+    let reg = registro(vec![p]);
+    let lista = lista_sintetica();
+    let mut avisos: Vec<String> = Vec::new();
+    let mapa = mapa_das_pecas(&h, &reg, &lista, &mut avisos);
+    assert_eq!(mapa.get("P9"), Some(&Vec::new()));
+    assert!(
+        avisos
+            .iter()
+            .any(|a| a == "a peça P9 não está mais armada; a prancha P9 ficou sem aço"),
+        "{avisos:?}"
+    );
+}
+
+/// Bloco novo (registro de bloco) com o nome dado; devolve o handle dele.
+fn bloco_de_teste(h: &mut FakeHost, nome: &str) -> Handle {
+    let mut br = ocs_plugin_api::host::document::tables::BlockRecord::new(nome);
+    let hd = h.doc.allocate_handle();
+    br.handle = hd;
+    h.doc.block_records.add(br).expect("bloco de teste");
+    hd
+}
+
+#[test]
+fn aviso_de_area_conta_camada_que_nao_esta_na_tabela_como_ligada() {
+    // Decisão 6 da 7D2d: a camada que não está na tabela conta como ligada.
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    linha_na_camada(&mut h, [mx - 0.1, my], [mx + 0.1, my], "SEM_TABELA");
+    linha_na_camada(&mut h, [mx, my - 0.2], [mx, my + 0.2], "SEM_TABELA");
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+fn aviso_de_area_nao_conta_linha_de_dentro_de_definicao_de_bloco() {
+    // A definição de um bloco não está no Model: a linha dela na área do corte não avisa.
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let bloco = bloco_de_teste(&mut h, "DEFINICAO");
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut dentro = ocs_plugin_api::host::document::entities::Line::from_points(
+        ocs_plugin_api::host::document::types::Vector3::new(mx - 0.1, my, 0.0),
+        ocs_plugin_api::host::document::types::Vector3::new(mx + 0.1, my, 0.0),
+    );
+    dentro.common.layer = "DESENHO".into();
+    dentro.common.owner_handle = bloco;
+    h.add_entity(EntityType::Line(dentro));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn aviso_de_area_mede_o_bloco_inserido_pela_definicao() {
+    // O ponto de inserção fica fora da área, mas a definição (5 m para a direita) entra nela.
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let bloco = bloco_de_teste(&mut h, "PLANTA");
+    let mut na_definicao = ocs_plugin_api::host::document::entities::Line::from_points(
+        ocs_plugin_api::host::document::types::Vector3::new(0.0, 0.0, 0.0),
+        ocs_plugin_api::host::document::types::Vector3::new(5.0, 0.0, 0.0),
+    );
+    na_definicao.common.owner_handle = bloco;
+    h.add_entity(EntityType::Line(na_definicao));
+    let my = (y0 + y1) / 2.0;
+    let mut ins = ocs_plugin_api::host::document::entities::Insert::new(
+        "PLANTA",
+        ocs_plugin_api::host::document::types::Vector3::new(x0 - 2.0, my, 0.0),
+    );
+    ins.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::Insert(ins));
+    assert!(x1 - x0 > 0.01, "o corte tem de ter largura");
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+}
+
+fn vetor_de_teste(x: f64, y: f64) -> ocs_plugin_api::host::document::types::Vector3 {
+    ocs_plugin_api::host::document::types::Vector3::new(x, y, 0.0)
+}
+
+#[test]
+fn aviso_de_area_ignora_entidade_invisivel() {
+    // Visível, a linha avisa; invisível, na mesma posição, não (m7).
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut escondida = ocs_plugin_api::host::document::entities::Line::from_points(
+        vetor_de_teste(mx - 0.1, my),
+        vetor_de_teste(mx + 0.1, my),
+    );
+    escondida.common.layer = "DESENHO".into();
+    escondida.common.invisible = true;
+    h.add_entity(EntityType::Line(escondida));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn aviso_de_area_ignora_bloco_sem_desenho_no_ponto_de_insercao() {
+    // Definição vazia: o ponto de inserção (dentro da área) não conta como desenho (m7).
+    let (mut h, reg, [x0, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    bloco_de_teste(&mut h, "VAZIO");
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut ins =
+        ocs_plugin_api::host::document::entities::Insert::new("VAZIO", vetor_de_teste(mx, my));
+    ins.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::Insert(ins));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn xline_que_cruza_a_area_avisa_e_xline_de_fora_nao() {
+    // Linha de construção horizontal pelo meio do corte: cruza, avisa. Vertical a 1 m à direita: não cruza.
+    let (mut h, reg, [x0, y0, _, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let my = (y0 + y1) / 2.0;
+    let mut cruza = ocs_plugin_api::host::document::entities::XLine::new(
+        vetor_de_teste(x0 - 5.0, my),
+        vetor_de_teste(1.0, 0.0),
+    );
+    cruza.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::XLine(cruza));
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+
+    let (mut h, reg, [_, y0, x1, _]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let mut longe = ocs_plugin_api::host::document::entities::XLine::new(
+        vetor_de_teste(x1 + 1.0, y0),
+        vetor_de_teste(0.0, 1.0),
+    );
+    longe.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::XLine(longe));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn raio_avisa_so_no_sentido_em_que_aponta() {
+    // Raio que sai da esquerda do corte para a direita: cruza. Raio que sai da direita para a direita: não.
+    let (mut h, reg, [x0, y0, _, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let my = (y0 + y1) / 2.0;
+    let mut entra = ocs_plugin_api::host::document::entities::Ray::new(
+        vetor_de_teste(x0 - 5.0, my),
+        vetor_de_teste(1.0, 0.0),
+    );
+    entra.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::Ray(entra));
+    redesenhar_p1(&mut h, &reg);
+    assert_eq!(
+        avisos_de_area(&h),
+        vec![AVISO_AREA_A.to_owned()],
+        "{:?}",
+        h.infos
+    );
+
+    let (mut h, reg, [_, y0, x1, y1]) = prancha_p1_desenhada();
+    camada_de_teste(&mut h, "DESENHO", false, false);
+    let my = (y0 + y1) / 2.0;
+    let mut foge = ocs_plugin_api::host::document::entities::Ray::new(
+        vetor_de_teste(x1 + 5.0, my),
+        vetor_de_teste(1.0, 0.0),
+    );
+    foge.common.layer = "DESENHO".into();
+    h.add_entity(EntityType::Ray(foge));
+    redesenhar_p1(&mut h, &reg);
+    assert!(avisos_de_area(&h).is_empty(), "{:?}", h.infos);
+}
+
+#[test]
+fn reta_cruza_caixa_com_folga_de_1_mm_e_semirreta() {
+    let caixa = [0.0, 0.0, 10.0, 10.0];
+    let horiz = [1.0, 0.0, 0.0];
+    // Dentro da faixa de 1 mm da borda inferior: não cruza; 2 mm dentro: cruza.
+    assert!(!reta_cruza_caixa([-5.0, 0.0005, 0.0], horiz, false, caixa));
+    assert!(reta_cruza_caixa([-5.0, 0.002, 0.0], horiz, false, caixa));
+    // Semirreta: só para a frente da base.
+    assert!(reta_cruza_caixa([-1.0, 5.0, 0.0], horiz, true, caixa));
+    assert!(!reta_cruza_caixa([11.0, 5.0, 0.0], horiz, true, caixa));
+    // Reta paralela ao eixo fora da caixa; diagonal que passa pelo meio.
+    assert!(!reta_cruza_caixa([-5.0, 20.0, 0.0], horiz, false, caixa));
+    assert!(reta_cruza_caixa(
+        [-5.0, -5.0, 0.0],
+        [1.0, 1.0, 0.0],
+        false,
+        caixa
+    ));
+}
+
+#[test]
+fn xline_e_raio_nao_mudam_o_canto_livre() {
+    // A caixa de uma reta vai a ±1e10 e o canto livre a descarta; a reta que sai pelo canto não muda o canto.
+    let (mut h, _reg, _) = prancha_p1_desenhada();
+    let antes = crate::prancha_peca::canto_livre(&h);
+    let mut xl = ocs_plugin_api::host::document::entities::XLine::new(
+        vetor_de_teste(5.0, 5.0),
+        vetor_de_teste(1.0, 0.0),
+    );
+    xl.common.layer = "0".into();
+    h.add_entity(EntityType::XLine(xl));
+    let ray = ocs_plugin_api::host::document::entities::Ray::new(
+        vetor_de_teste(1.0, 1.0),
+        vetor_de_teste(1.0, 1.0),
+    );
+    h.add_entity(EntityType::Ray(ray));
+    let depois = crate::prancha_peca::canto_livre(&h);
+    assert!(
+        (depois[0] - antes[0]).abs() < 1e-9 && (depois[1] - antes[1]).abs() < 1e-9,
+        "{depois:?} != {antes:?}"
+    );
+}
+
+/// Respostas padrão da janela de `TRS_ARMAR` (escolha e texto; o que o teste não mexe fica como vem).
+fn respostas_armar(
+    janela: &dyn ocs_plugin_api::host::InteractiveCommand,
+) -> std::collections::HashMap<String, ocs_plugin_api::dialog::DialogValue> {
+    use ocs_plugin_api::dialog::{DialogControl, DialogValue};
+    let mut mapa = std::collections::HashMap::new();
+    let Some(def) = janela.modal_dialog() else {
+        return mapa;
+    };
+    for linha in &def.rows {
+        for controle in &linha.controls {
+            match controle {
+                DialogControl::Choice {
+                    id, default_index, ..
+                } => {
+                    mapa.insert(
+                        id.clone(),
+                        DialogValue::Choice {
+                            index: *default_index,
+                            text: String::new(),
+                        },
+                    );
+                }
+                DialogControl::Text { id, default, .. } => {
+                    mapa.insert(id.clone(), DialogValue::Text(default.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    mapa
+}
+
+/// Pilar BIM `id` (0,30 × 0,40 × 3,00 m) na base `x` armado com o estribo de bitola `estribo` (índice da janela).
+fn armar_pilar_com_estribo(h: &mut FakeHost, id: &str, x: f64, estribo: usize) -> Handle {
+    use ocs_plugin_api::dialog::{DialogResponse, DialogValue};
+    let pilar = civil_bim::ElementoBim::PilarRetangular {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        base: [x, 20.0, 100.0],
+        largura: 0.30,
+        profundidade: 0.40,
+        altura: 3.00,
+        rotacao_rad: 0.0,
+        material: civil_bim::MaterialConcreto::padrao(),
+    };
+    let handle = crate::bim::criar_elemento(h, pilar).expect("pilar");
+    crate::armar::guardar_alvo(std::time::Instant::now(), handle);
+    crate::armar::despachar_janela(h);
+    let mut janela = h.janela_aberta.take().expect("janela de TRS_ARMAR");
+    let mut mapa = respostas_armar(janela.as_ref());
+    mapa.insert(
+        "estribo_bitola".to_owned(),
+        DialogValue::Choice {
+            index: estribo,
+            text: String::new(),
+        },
+    );
+    let _ = janela.on_dialog_response(DialogResponse::Submitted(mapa));
+    crate::armar::executar(h);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    handle
+}
+
+/// Croquis de barra postos na folha da prancha «P1» da peça P1 (o detalhe de dobra) (criada pelo desenho), com ou sem a peça vizinha P2 (mesmo
+/// pilar, estribo de outra bitola, 0,05 m de folga) armada logo ao lado.
+fn detalhes_da_prancha_p1(com_vizinha: bool) -> usize {
+    let mut h = FakeHost::default();
+    let p1 = armar_pilar_com_estribo(&mut h, "P1", 10.0, 1);
+    if com_vizinha {
+        armar_pilar_com_estribo(&mut h, "P2", 10.35, 2);
+    }
+    let peca = crate::prancha_peca::peca_do_clique(&h, p1).expect("peça P1");
+    let gravada = PecaDaPrancha {
+        armacao: peca.dados.id,
+        origem: peca.dados.origem.clone(),
+        nome: String::new(),
+        forma: String::new(),
+    };
+    let registro = RegistroPranchas {
+        pranchas: vec![PranchaGravada {
+            nome: "P1".into(),
+            formato: aco_lista::folha::FormatoFolha::A1,
+            cortes: vec!["P1 elevação".to_owned(), "P1 seção".to_owned()],
+            avulsas: false,
+            titulo: String::new(),
+            desenho: String::new(),
+            data: String::new(),
+            observacoes: String::new(),
+            revisoes: Vec::new(),
+            peca: Some(gravada),
+        }],
+        ..RegistroPranchas::default()
+    };
+    let criar = PedidoDesenho {
+        registro,
+        alvos: vec!["P1".to_owned()],
+        refazer_cortes: true,
+        pdf: false,
+        automatico: Vec::new(),
+        nova: Some(NovaPeca {
+            prancha: "P1".to_owned(),
+            peca: peca.clone(),
+            escala: None,
+        }),
+    };
+    executar_pedido(&mut h, "TESTE", &criar);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let pedido = PedidoDesenho {
+        registro: ler_registro(&h).expect("registro"),
+        alvos: vec!["P1".to_owned()],
+        refazer_cortes: false,
+        pdf: false,
+        automatico: Vec::new(),
+        nova: None,
+    };
+    let plano = planejar(&h, &pedido).expect("planeja");
+    plano
+        .montadas
+        .iter()
+        .filter(|m| m.prancha.nome == "P1")
+        .flat_map(|m| m.montagem.folhas.iter())
+        .flat_map(|f| f.pecas.iter())
+        .filter(|p| p.camada == crate::prancha_selo::C_BARRA)
+        .count()
+}
+
+/// R-K (7D2e): a folha da peça P1 não tem o detalhe de dobra da posição que é só da vizinha P2 (dentro da janela).
+#[test]
+fn r_k_detalhe_da_vizinha_na_janela_nao_vai_para_a_folha_da_peca() {
+    let _t = crate::armar::testes::trava();
+    let sozinha = detalhes_da_prancha_p1(false);
+    let com_vizinha = detalhes_da_prancha_p1(true);
+    assert!(sozinha > 0, "a peça tem detalhe de dobra: {sozinha}");
+    assert_eq!(
+        com_vizinha, sozinha,
+        "o detalhe da vizinha não entra na folha da P1"
+    );
+}
+
+#[test]
+fn i4_corte_que_nao_e_trocado_com_refazer_mede_a_conta_de_hoje() {
+    // I4: com «refazer os cortes», o corte mede o que o refazer desenha, não o que está no desenho. Uma entidade
+    // marcada como do corte e longe dele (sobra de antes) não pode mandar a prancha para a folha maior.
+    let mut h = com_dois_cortes();
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let sobra = linha_na_camada(&mut h, [10.0, 900.0], [11.0, 900.0], "0");
+    assert!(h.write_record(sobra, crate::armadura_corte::carimbo_corte("A")));
+    h.infos.clear();
+    let pedido = PedidoDesenho {
+        registro: reg.clone(),
+        alvos: nomes(&["P1"]),
+        refazer_cortes: true,
+        pdf: false,
+        automatico: nomes(&["P1"]),
+        nova: None,
+    };
+    executar_pedido(&mut h, COMANDO_TESTE, &pedido);
+    assert!(h.erros.is_empty(), "{:?} {:?}", h.erros, h.infos);
+    assert!(
+        h.infos
+            .iter()
+            .any(|m| m.contains("prancha P1 desenhada: 1 folha(s) A3")),
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+fn papel_automatico_so_vale_para_os_papeis_que_cortes_da_peca_da() {
+    // m5: o corte com nome próprio do usuário não é comparado com a peça; os papéis do protótipo, sim.
+    for papel in [
+        "elevação",
+        "elevação lado +X",
+        "longitudinal",
+        "planta",
+        "planta inferior",
+        "seção",
+        "seção meio",
+        "vista complementar",
+    ] {
+        assert!(
+            aco_lista::cortes_da_peca::papel_automatico(papel),
+            "{papel} devia ser automático"
+        );
+    }
+    assert!(!aco_lista::cortes_da_peca::papel_automatico("meu detalhe"));
+    assert!(!aco_lista::cortes_da_peca::papel_automatico(""));
 }

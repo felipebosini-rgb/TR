@@ -13,6 +13,9 @@
 //! - Janela movida: o corte é arranjado sozinho, o bloco dele é andado para o centro pedido e fica como área
 //!   ocupada na folha dele no arranjo dos outros cortes e tabelas.
 //! - `outras_que_mudam` compara pelos nomes das pranchas, não pelos índices.
+//! - Prancha de peça (`da_peca`): conta só o aço dos conjuntos da peça; o detalhe de dobra sai só para os conjuntos
+//!   dela (a barra vizinha mostrada no corte fica só com a chamada).
+//! - `escolher_folha`: o formato (e a escala de cada corte) que serve, entre os da lista, sem montar a prancha.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +24,7 @@ use aco_lista::corte::{ConjuntoBarras, conjuntos_da_lista, cortar};
 use aco_lista::croqui::croqui_do_conjunto_no_corte;
 use aco_lista::folha::{
     AncoraTexto, AreaOcupada, Caixa, CorteNaFolha, CorteParaFolha, DetalheDoCorte, ErroFolha,
-    FormatoFolha, OpcaoEscala, PedidoFolha, TabelaNaFolha, TextoFolha, arranjar_folhas,
+    Folha, FormatoFolha, OpcaoEscala, PedidoFolha, TabelaNaFolha, TextoFolha, arranjar_folhas,
     tabelas_da_prancha,
 };
 use aco_lista::formatar_etiqueta_detalhe;
@@ -99,12 +102,14 @@ pub(crate) fn conjuntos_mostrados(
     Ok(cortar(conjuntos, &plano).iter().map(|e| e.indice).collect())
 }
 
-/// Um `PedidoPrancha` por prancha (na ordem), com os avisos dos cortes que não entram.
+/// Um `PedidoPrancha` por prancha (na ordem), com os avisos dos cortes que não entram. Prancha que está em `da_peca`
+/// (nome → índices dos conjuntos da peça) conta só esses conjuntos; as demais contam tudo o que mostram.
 #[must_use]
-pub(crate) fn pedidos(
+pub(crate) fn pedidos_com_pecas(
     registro: &RegistroPranchas,
     cortes: &[CorteGravado],
     lista: &ListaDeFerros,
+    da_peca: &BTreeMap<String, Vec<usize>>,
 ) -> (Vec<PedidoPrancha>, Vec<String>) {
     let conjuntos = conjuntos_da_lista(lista);
     let mut avisos: Vec<String> = Vec::new();
@@ -138,23 +143,48 @@ pub(crate) fn pedidos(
         saida.push(PedidoPrancha {
             nome: p.nome.clone(),
             mostrados: mostrados.into_iter().collect(),
-            contam: None,
+            contam: da_peca.get(&p.nome).cloned(),
             sem_barra,
         });
     }
     (saida, avisos)
 }
 
-/// Detalhes do corte com o número da posição de cada um, por ordem de posição.
+/// `pedidos_com_pecas` sem prancha de peça.
+#[cfg(test)]
+pub(crate) fn pedidos(
+    registro: &RegistroPranchas,
+    cortes: &[CorteGravado],
+    lista: &ListaDeFerros,
+) -> (Vec<PedidoPrancha>, Vec<String>) {
+    pedidos_com_pecas(registro, cortes, lista, &BTreeMap::new())
+}
+
+/// `detalhes_com_pos_da_peca` sem prancha de peça.
+#[cfg(test)]
 fn detalhes_com_pos(
     corte: &CorteGravado,
     lista: &ListaDeFerros,
     conjuntos: &[ConjuntoBarras],
 ) -> Result<Vec<(u32, DetalheDoCorte)>, String> {
+    detalhes_com_pos_da_peca(corte, lista, conjuntos, None)
+}
+
+/// Detalhes do corte com o número da posição de cada um, por ordem de posição. Com `da_peca` (conjuntos de uma
+/// peça), só os elementos desses conjuntos geram detalhe: a posição usa o primeiro deles.
+fn detalhes_com_pos_da_peca(
+    corte: &CorteGravado,
+    lista: &ListaDeFerros,
+    conjuntos: &[ConjuntoBarras],
+    da_peca: Option<&[usize]>,
+) -> Result<Vec<(u32, DetalheDoCorte)>, String> {
     let plano = plano_de_corte(corte)?;
     let elementos = cortar(conjuntos, &plano);
     let mut feitos: BTreeMap<u32, DetalheDoCorte> = BTreeMap::new();
     for el in &elementos {
+        if da_peca.is_some_and(|peca| !peca.contains(&el.indice)) {
+            continue;
+        }
         if feitos.contains_key(&el.pos) {
             continue;
         }
@@ -274,6 +304,53 @@ struct Preparado {
     janela: Option<JanelaMovida>,
 }
 
+/// Escala até a qual um corte com várias opções é escolhido (1:50): acima dela, o formato não serve.
+const ESCALA_SERVE: f64 = 50.0;
+
+/// Uma escala possível de um corte: denominador, caixa no desenho e origem da caixa (em metros de modelo).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OpcaoDoCorte {
+    pub escala: f64,
+    pub caixa_desenho: [f64; 4],
+    pub origem_caixa: [f64; 2],
+}
+
+/// Um corte com as escalas em que ele pode sair (uma por opção).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CorteComOpcoes {
+    pub corte: CorteGravado,
+    pub opcoes: Vec<OpcaoDoCorte>,
+}
+
+/// Folha escolhida para a prancha: o formato e a escala de cada corte, na ordem dos cortes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FolhaEscolhida {
+    pub formato: FormatoFolha,
+    pub escalas: Vec<f64>,
+}
+
+/// Nome do formato, como vai nas mensagens e na linha `P`.
+const fn nome_do_formato(formato: FormatoFolha) -> &'static str {
+    match formato {
+        FormatoFolha::A1 => "A1",
+        FormatoFolha::A2 => "A2",
+        FormatoFolha::A3 => "A3",
+    }
+}
+
+/// Caixa do desenho em (u, v), em metros: a caixa do modelo deslocada da inserção do corte até a origem da caixa.
+fn caixa_uv_da_opcao(corte: &CorteGravado, caixa: [f64; 4], origem: [f64; 2]) -> Caixa {
+    let deslocamento = [origem[0] - corte.insercao[0], origem[1] - corte.insercao[1]];
+    let a = [caixa[0] + deslocamento[0], caixa[1] + deslocamento[1]];
+    let b = [caixa[2] + deslocamento[0], caixa[3] + deslocamento[1]];
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
+
 /// Número com até 3 casas, sem zeros à direita, vírgula decimal.
 fn numero(valor: f64) -> String {
     let texto = format!("{valor:.3}");
@@ -281,11 +358,22 @@ fn numero(valor: f64) -> String {
     texto.replace('.', ",")
 }
 
-/// Prepara um corte: detalhes, caixa em (u, v) e uma opção de escala (a do corte).
+/// `preparar_da_peca` sem prancha de peça.
+#[cfg(test)]
 fn preparar(
     c: &CorteDaPrancha,
     lista: &ListaDeFerros,
     conjuntos: &[ConjuntoBarras],
+) -> Result<Preparado, String> {
+    preparar_da_peca(c, lista, conjuntos, None)
+}
+
+/// Prepara um corte: detalhes, caixa em (u, v) e uma opção de escala (a do corte).
+fn preparar_da_peca(
+    c: &CorteDaPrancha,
+    lista: &ListaDeFerros,
+    conjuntos: &[ConjuntoBarras],
+    da_peca: Option<&[usize]>,
 ) -> Result<Preparado, String> {
     let nome = c.corte.nome.clone();
     let [x0, y0, x1, y1] = c.caixa_desenho;
@@ -295,20 +383,9 @@ fn preparar(
     if !finitos || (x1 - x0 <= 0.0 && y1 - y0 <= 0.0) {
         return Err(format!("o corte {nome}: caixa do desenho inválida"));
     }
-    let com_pos =
-        detalhes_com_pos(&c.corte, lista, conjuntos).map_err(|m| format!("o corte {nome}: {m}"))?;
-    let deslocamento = [
-        c.origem_caixa[0] - c.corte.insercao[0],
-        c.origem_caixa[1] - c.corte.insercao[1],
-    ];
-    let a = [x0 + deslocamento[0], y0 + deslocamento[1]];
-    let b = [x1 + deslocamento[0], y1 + deslocamento[1]];
-    let caixa_uv: Caixa = [
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        a[0].max(b[0]),
-        a[1].max(b[1]),
-    ];
+    let com_pos = detalhes_com_pos_da_peca(&c.corte, lista, conjuntos, da_peca)
+        .map_err(|m| format!("o corte {nome}: {m}"))?;
+    let caixa_uv = caixa_uv_da_opcao(&c.corte, c.caixa_desenho, c.origem_caixa);
     let (posicoes, detalhes): (Vec<u32>, Vec<DetalheDoCorte>) = com_pos.into_iter().unzip();
     let pedido = CorteParaFolha {
         titulo: String::new(),
@@ -490,17 +567,12 @@ fn erro_folha(e: &ErroFolha, cortes: &[&Preparado], formato: FormatoFolha) -> St
             altura_mm,
         } => {
             let escala = cortes.get(*corte).map_or(0.0, |p| p.escala);
-            let (folha, sufixo) = match formato {
-                FormatoFolha::A1 => ("A1", "; faça outro corte com escala menor"),
-                FormatoFolha::A3 => (
-                    "A3",
-                    "; faça outro corte com escala menor ou use a folha A1",
-                ),
-            };
             format!(
-                "o corte {} não cabe na folha {folha} em 1:{} (precisa de {largura_mm:.0} × {altura_mm:.0} mm){sufixo}",
+                "o corte {} não cabe na folha {} em 1:{} (precisa de {largura_mm:.0} × {altura_mm:.0} mm){}",
                 nome(*corte),
-                numero(escala)
+                nome_do_formato(formato),
+                numero(escala),
+                sufixo_de_corte(formato)
             )
         }
         outro => outro.to_string(),
@@ -522,17 +594,19 @@ fn escala_da_prancha(preparados: &[Preparado]) -> String {
     }
 }
 
-/// Monta a prancha `indice`: folhas com cortes, viewports, tabelas e selo, e os avisos.
+/// Monta a prancha `indice`: folhas com cortes, viewports, tabelas e selo, e os avisos. `da_peca` são os conjuntos
+/// da peça (prancha de peça) ou `None`.
 ///
 /// # Errors
 /// Prancha inexistente, tabelas (`tabelas_da_prancha`), arranjo (corte que não cabe, dados inválidos).
-pub(crate) fn montar_prancha(
+pub(crate) fn montar_prancha_com(
     registro: &RegistroPranchas,
     indice: usize,
     cortes: &[CorteDaPrancha],
     lista: &ListaDeFerros,
     aco: &AcoDasPranchas,
     perda: f64,
+    da_peca: Option<&[usize]>,
 ) -> Result<PranchaMontada, String> {
     let prancha = registro
         .pranchas
@@ -556,7 +630,7 @@ pub(crate) fn montar_prancha(
             ));
             continue;
         };
-        match preparar(c, lista, &conjuntos) {
+        match preparar_da_peca(c, lista, &conjuntos, da_peca) {
             Ok(p) => preparados.push(p),
             Err(m) => avisos.push(format!("prancha {}: {m}", prancha.nome)),
         }
@@ -651,6 +725,239 @@ pub(crate) fn montar_prancha(
         folhas: montadas,
         avisos,
     })
+}
+
+/// `montar_prancha_com` sem prancha de peça.
+///
+/// # Errors
+/// O que `montar_prancha_com` recusa.
+#[cfg(test)]
+pub(crate) fn montar_prancha(
+    registro: &RegistroPranchas,
+    indice: usize,
+    cortes: &[CorteDaPrancha],
+    lista: &ListaDeFerros,
+    aco: &AcoDasPranchas,
+    perda: f64,
+) -> Result<PranchaMontada, String> {
+    montar_prancha_com(registro, indice, cortes, lista, aco, perda, None)
+}
+
+/// Os cortes de uma prancha com todas as escalas de cada um (a prancha em `formatos`); cada folha candidata é
+/// arranjada com as tabelas reais da prancha. Um formato serve se sai uma folha só, nenhum detalhe fica de fora e,
+/// nos cortes com mais de uma escala, a escolhida é até 1:50. Devolve o primeiro que serve; se nenhum serve, o último
+/// da lista (se arranja).
+///
+/// # Errors
+/// Prancha inexistente, tabelas, detalhe que não se lê, e o erro do último formato quando ele não arranja (corte que
+/// não cabe em nenhuma escala com a folha dele: «escolha uma folha maior»).
+#[allow(clippy::too_many_arguments)] // oito partes do pedido, sem struct só para isto
+pub(crate) fn escolher_folha_com(
+    registro: &RegistroPranchas,
+    indice: usize,
+    formatos: &[FormatoFolha],
+    cortes: &[CorteComOpcoes],
+    lista: &ListaDeFerros,
+    aco: &AcoDasPranchas,
+    da_peca: Option<&[usize]>,
+    perda: f64,
+    pela_janela: bool,
+) -> Result<FolhaEscolhida, String> {
+    if indice >= registro.pranchas.len() {
+        return Err(format!("prancha {indice} não existe"));
+    }
+    if formatos.is_empty() {
+        return Err("nenhum formato de folha para escolher".to_owned());
+    }
+    let tab = tabelas_da_prancha(lista, aco, indice, perda).map_err(|e| e.to_string())?;
+    let conjuntos = conjuntos_da_lista(lista);
+    // Os detalhes não dependem da escala: saem uma vez por corte.
+    let mut detalhes: Vec<Vec<DetalheDoCorte>> = Vec::new();
+    for c in cortes {
+        let com_pos = detalhes_com_pos_da_peca(&c.corte, lista, &conjuntos, da_peca)
+            .map_err(|m| format!("o corte {}: {m}", c.corte.nome))?;
+        detalhes.push(com_pos.into_iter().map(|(_, d)| d).collect());
+    }
+    let mut ultimo: Option<(FormatoFolha, Result<Vec<Folha>, ErroFolha>)> = None;
+    for &formato in formatos {
+        let pedido = PedidoFolha {
+            formato,
+            cortes: cortes
+                .iter()
+                .zip(detalhes.iter())
+                .map(|(c, det)| CorteParaFolha {
+                    titulo: String::new(),
+                    opcoes: c
+                        .opcoes
+                        .iter()
+                        .map(|o| OpcaoEscala {
+                            denominador: o.escala,
+                            caixa_m: caixa_uv_da_opcao(&c.corte, o.caixa_desenho, o.origem_caixa),
+                        })
+                        .collect(),
+                    detalhes: det.clone(),
+                })
+                .collect(),
+            tabelas: tab.tabelas.clone(),
+            ocupado: Vec::new(),
+        };
+        let arranjo = arranjar_folhas(&pedido);
+        if let Ok(folhas) = &arranjo
+            && serve(folhas, cortes)
+        {
+            return escolhida(formato, folhas, cortes.len());
+        }
+        ultimo = Some((formato, arranjo));
+    }
+    let Some((formato, arranjo)) = ultimo else {
+        return Err("nenhum formato de folha para escolher".to_owned());
+    };
+    match arranjo {
+        Ok(folhas) => escolhida(formato, &folhas, cortes.len()),
+        Err(e) => Err(erro_da_escolha(&e, cortes, formato, pela_janela)),
+    }
+}
+
+/// [`escolher_folha_com`] para quem escolhe pelos cortes (sem escala da janela).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn escolher_folha(
+    registro: &RegistroPranchas,
+    indice: usize,
+    formatos: &[FormatoFolha],
+    cortes: &[CorteComOpcoes],
+    lista: &ListaDeFerros,
+    aco: &AcoDasPranchas,
+    da_peca: Option<&[usize]>,
+    perda: f64,
+) -> Result<FolhaEscolhida, String> {
+    escolher_folha_com(
+        registro, indice, formatos, cortes, lista, aco, da_peca, perda, false,
+    )
+}
+
+/// `true` se o arranjo é uma folha só, sem detalhe de fora, e cada corte com mais de uma escala sai até 1:50.
+fn serve(folhas: &[Folha], cortes: &[CorteComOpcoes]) -> bool {
+    let [folha] = folhas else {
+        return false;
+    };
+    folha.cortes.len() == cortes.len()
+        && folha.cortes.iter().all(|cn| {
+            let com_escolha = cortes.get(cn.corte).is_some_and(|c| c.opcoes.len() > 1);
+            cn.detalhes_fora.is_empty() && (!com_escolha || cn.denominador <= ESCALA_SERVE)
+        })
+}
+
+/// Formato escolhido e a escala de cada corte (na ordem dos cortes). `None` se algum corte não foi posto.
+fn escolhida(formato: FormatoFolha, folhas: &[Folha], n: usize) -> Result<FolhaEscolhida, String> {
+    let mut escalas: Vec<Option<f64>> = vec![None; n];
+    for cn in folhas.iter().flat_map(|f| f.cortes.iter()) {
+        if let Some(slot) = escalas.get_mut(cn.corte) {
+            *slot = Some(cn.denominador);
+        }
+    }
+    let escalas: Vec<f64> = escalas
+        .into_iter()
+        .collect::<Option<Vec<f64>>>()
+        .ok_or_else(|| "algum corte não foi posto na folha".to_owned())?;
+    Ok(FolhaEscolhida { formato, escalas })
+}
+
+/// Fim da frase de um corte que não cabe na folha (m4): mais uma escala menor e, se há, a folha maior.
+fn sufixo_de_corte(formato: FormatoFolha) -> &'static str {
+    match formato {
+        FormatoFolha::A1 => "; faça outro corte com escala menor",
+        FormatoFolha::A2 => "; faça outro corte com escala menor ou use a folha A1",
+        FormatoFolha::A3 => "; faça outro corte com escala menor ou use a folha A2 ou A1",
+    }
+}
+
+/// Mensagem do erro do arranjo de uma escolha (m4). Pela janela (`pela_janela`), a escala é a da janela: uma opção só
+/// pede escala menor, folha maior ou Automático (a folha A1 não tem maior: só escala menor ou Automático, e em 1:100
+/// só fazer à mão). Pelos cortes, a escala é a do corte: a frase é a de [`ErroFolha`] («faça outro corte com escala
+/// menor», com a folha maior quando há).
+fn erro_da_escolha(
+    e: &ErroFolha,
+    cortes: &[CorteComOpcoes],
+    formato: FormatoFolha,
+    pela_janela: bool,
+) -> String {
+    let nome = |i: usize| {
+        cortes
+            .get(i)
+            .map_or_else(|| "?".to_owned(), |c| c.corte.nome.clone())
+    };
+    match e {
+        ErroFolha::NaoCabe {
+            corte,
+            largura_mm,
+            altura_mm,
+        } if !pela_janela => {
+            let escala = cortes
+                .get(*corte)
+                .and_then(|c| c.opcoes.first())
+                .map_or(0.0, |o| o.escala);
+            format!(
+                "o corte {} não cabe na folha {} em 1:{} (precisa de {largura_mm:.0} × {altura_mm:.0} mm){}",
+                nome(*corte),
+                nome_do_formato(formato),
+                numero(escala),
+                sufixo_de_corte(formato)
+            )
+        }
+        ErroFolha::NaoCabe { corte, .. } => {
+            let nome_corte = nome(*corte);
+            let fixa = cortes
+                .get(*corte)
+                .filter(|c| c.opcoes.len() == 1)
+                .and_then(|c| c.opcoes.first());
+            if let Some(unica) = fixa {
+                let em_cem = (unica.escala - 100.0).abs() < 0.5;
+                if formato == FormatoFolha::A1 && em_cem {
+                    return format!(
+                        "o corte {nome_corte} não cabe nem em 1:100 na folha A1; faça os cortes à mão com TRS_ARMADURACORTE"
+                    );
+                }
+                if formato == FormatoFolha::A1 {
+                    return format!(
+                        "o corte {nome_corte} não cabe na folha A1 em 1:{}; escolha uma escala menor ou Automática",
+                        numero(unica.escala)
+                    );
+                }
+                if em_cem {
+                    return format!(
+                        "o corte {nome_corte} não cabe na folha {} nem em 1:100; escolha uma folha maior ou Automático",
+                        nome_do_formato(formato)
+                    );
+                }
+                return format!(
+                    "o corte {nome_corte} não cabe na folha {} em 1:{}; escolha uma escala menor, uma folha maior ou Automático",
+                    nome_do_formato(formato),
+                    numero(unica.escala)
+                );
+            }
+            // Automático: a maior folha (A1) com as escalas; não há folha maior, só fazer à mão.
+            if formato == FormatoFolha::A1 {
+                return format!(
+                    "o corte {nome_corte} não cabe nem em 1:100 na folha A1; faça os cortes à mão com TRS_ARMADURACORTE"
+                );
+            }
+            let menor = cortes
+                .get(*corte)
+                .and_then(|c| c.opcoes.iter().map(|o| o.escala).max_by(f64::total_cmp))
+                .unwrap_or(0.0);
+            format!(
+                "o corte {nome_corte} não cabe na folha {} nem em 1:{}; escolha uma folha maior",
+                nome_do_formato(formato),
+                numero(menor)
+            )
+        }
+        ErroFolha::CorteInvalido(i) => format!("corte {} inválido: escala ou caixa", nome(*i)),
+        ErroFolha::DetalheInvalido { corte, detalhe } => {
+            format!("corte {}: detalhe {detalhe} inválido", nome(*corte))
+        }
+        outro => outro.to_string(),
+    }
 }
 
 /// Linhas de uma prancha (posição, quantidade, nomes das pranchas do «ver», barras sem prancha), para comparar.

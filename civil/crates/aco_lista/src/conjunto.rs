@@ -17,6 +17,7 @@ use std::str::FromStr;
 use aco_catalogo::formato::{self, EixoPlano, ErroFormato, Gancho, Receita, UsoDobra};
 use civil_base::{Ponto3, Vetor3, tol};
 
+use crate::corte::dividir_eixos;
 use crate::encosto::{Distribuicao, Encosto, MAX_BARRAS_CONJUNTO};
 use crate::{Aco, Bitola, ListaDeFerros, PosicaoLista, excede_comprimento_padrao};
 
@@ -733,6 +734,46 @@ impl RegistroConjuntos {
         }
         posicoes.sort_by_key(|p| p.pos);
         Ok(ListaDeFerros { posicoes, avisos })
+    }
+
+    /// Índices, em `conjuntos_da_lista(completa)`, dos conjuntos modelados cujo `id` é escolhido por
+    /// `escolhe`. Saída crescente.
+    ///
+    /// `completa` é a saída de [`RegistroConjuntos::compor`]. Um conjunto modelado de N = `pos` é a
+    /// k-ésima parte da posição `pos` (k pela ordem crescente de `id` entre os do mesmo N), na divisão
+    /// de `dividir_eixos`. Posição sem eixo não conta, como em `conjuntos_da_lista`. Se a posição
+    /// não tem tantas partes quantos conjuntos o registro tem naquele N (lista de outra origem), ela
+    /// não devolve nada.
+    #[must_use]
+    pub fn indices_na_lista(
+        &self,
+        completa: &ListaDeFerros,
+        escolhe: impl Fn(u32) -> bool,
+    ) -> Vec<usize> {
+        let mut saida = Vec::new();
+        let mut inicio = 0_usize;
+        for posicao in &completa.posicoes {
+            if posicao.eixos.is_empty() {
+                continue;
+            }
+            let partes = dividir_eixos(&posicao.eixos, &posicao.conjuntos).len();
+            let mut ids: Vec<u32> = self
+                .conjuntos
+                .iter()
+                .filter(|c| c.pos == posicao.pos)
+                .map(|c| c.id)
+                .collect();
+            ids.sort_unstable();
+            if ids.len() == partes {
+                for (k, id) in ids.into_iter().enumerate() {
+                    if escolhe(id) {
+                        saida.push(inicio + k);
+                    }
+                }
+            }
+            inicio += partes;
+        }
+        saida
     }
 
     /// Linhas do registro: a 1ª é `H|maior_pos|maior_id`; depois uma `J|…` por conjunto.

@@ -25,6 +25,7 @@ fn prancha(formato: FormatoFolha) -> PranchaGravada {
         data: "24/12/2026".into(),
         observacoes: "Observação de teste".into(),
         revisoes: Vec::new(),
+        peca: None,
     }
 }
 
@@ -113,6 +114,48 @@ fn selo_a1_e_o_a3_deslocado_421_em_x() {
 }
 
 #[test]
+fn selo_a2_e_o_a3_deslocado_174_em_x() {
+    let obra = obra_longa();
+    let a3 = selo_de(&obra, &prancha(FormatoFolha::A3), 0, 1).0;
+    let a2 = selo_de(&obra, &prancha(FormatoFolha::A2), 0, 1).0;
+    let do_selo = |v: &[PecaPapel]| -> Vec<PecaPapel> {
+        v.iter()
+            .filter(|p| p.camada != C_CYAN && p.camada != C_VERDE)
+            .filter(
+                |p| !matches!(&p.forma, FormaPapel::Texto { valor, .. } if valor.ends_with(" mm")),
+            )
+            .cloned()
+            .collect()
+    };
+    let deslocados: Vec<PecaPapel> = do_selo(&a3).iter().map(|p| desloca(p, 174.0)).collect();
+    assert_eq!(do_selo(&a2), deslocados);
+}
+
+#[test]
+fn a2_tem_a_linha_verde_do_vinco_em_199_e_nada_de_ciano() {
+    let obra = obra_longa();
+    let a2 = selo_de(&obra, &prancha(FormatoFolha::A2), 0, 1).0;
+    let verdes: Vec<&PecaPapel> = a2
+        .iter()
+        .filter(|p| p.camada == C_VERDE && matches!(p.forma, FormaPapel::Linha(..)))
+        .collect();
+    // Régua de 45 mm (sempre) e o vinco vertical em 25 + 174 = 199 (só sem marcas de dobra).
+    assert_eq!(verdes.len(), 2, "régua e vinco");
+    let vertical = verdes.iter().any(|p| match p.forma {
+        FormaPapel::Linha(a, b) => {
+            (a[0] - 199.0).abs() < 1e-9 && (b[0] - 199.0).abs() < 1e-9 && (a[1] - b[1]).abs() > 1.0
+        }
+        _ => false,
+    });
+    assert!(vertical, "vinco em x = 199");
+    let ciano = a2
+        .iter()
+        .filter(|p| p.camada == C_CYAN && matches!(p.forma, FormaPapel::Linha(..)))
+        .count();
+    assert_eq!(ciano, 0, "A2 não tem marcas de dobra");
+}
+
+#[test]
 fn a1_sem_marcas_de_dobra_e_a3_com_quatro() {
     let obra = obra_longa();
     let conta = |v: &[PecaPapel]| {
@@ -133,7 +176,7 @@ fn a1_sem_marcas_de_dobra_e_a3_com_quatro() {
 #[test]
 fn nenhuma_peca_fora_da_folha() {
     let obra = obra_longa();
-    for formato in [FormatoFolha::A3, FormatoFolha::A1] {
+    for formato in [FormatoFolha::A3, FormatoFolha::A2, FormatoFolha::A1] {
         let [l, a] = formato.papel_mm();
         let (pecas, _) = selo_de(&obra, &prancha(formato), 0, 3);
         for p in &pecas {

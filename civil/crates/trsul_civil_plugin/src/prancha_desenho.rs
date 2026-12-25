@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 
 use aco_lista::ListaDeFerros;
 use aco_lista::PERDA_PADRAO;
+use aco_lista::concreto::PecaConcreto;
+use aco_lista::cortes_da_peca::PlanoProposto;
 use aco_lista::folha::FormatoFolha;
 use aco_lista::prancha::{AcoDasPranchas, distribuir_aco};
 use ocs_plugin_api::host::document::entities::{
@@ -40,21 +42,30 @@ use ocs_plugin_api::host::{
 
 use crate::armadura_3d::criar_em_lotes;
 use crate::armadura_concreto::pecas_do_desenho;
-use crate::armadura_corte::{CLASSE_CORTE, CorteGravado, entidades_do_corte, montar_com_concreto};
+use crate::armadura_corte::{
+    CLASSE_CORTE, CorteGravado, entidades_do_corte, montar_com_concreto, seis_casas,
+};
 use crate::armadura_corte_comando::{
     Deslocamento, camada_travada, confere_desencontro, deslocamento_do_corte, e_do_corte,
-    ler_cortes, prever_corte, refazer_um_com_concreto,
+    gravar_cortes, insercao_e_movidas, ler_cortes, prever_corte, refazer_um_com_concreto,
 };
+use crate::armar_dwg::OrigemPeca;
+use crate::bim::id_do_carimbo_bim;
 use crate::canal_escrita::APP_XDATA;
 use crate::conjunto_dwg::ler_lista_completa;
 use crate::csv_saida::caminho_do_desenho;
 use crate::prancha_montar::{
-    CorteDaPrancha, JanelaDaFolha, JanelaMovida, PranchaMontada, caixa_da_entidade, montar_prancha,
-    outras_que_mudam, pedidos,
+    CorteComOpcoes, CorteDaPrancha, JanelaDaFolha, JanelaMovida, OpcaoDoCorte, PranchaMontada,
+    caixa_da_entidade, escolher_folha_com, montar_prancha_com, outras_que_mudam, pedidos_com_pecas,
+};
+use crate::prancha_peca::{
+    ESCALAS, Leitura, Modelo, PecaArmada, caixa_do_ponto, canto_da_peca, canto_livre,
+    conjuntos_da_peca, corte_gravado, cortes_propostos, gravada_de, nome_do_corte,
+    opcoes_do_corte_movidas, por_em_fila, vertices_do_solido,
 };
 use crate::prancha_registro::{
-    PranchaGravada, RegistroPranchas, gravar_registro, indice_da_folha, ler_registro,
-    nome_da_folha, slug,
+    PecaDaPrancha, PranchaGravada, RegistroPranchas, gravar_registro, indice_da_folha,
+    ler_registro, nome_da_folha, slug,
 };
 use crate::prancha_selo::{Ancora, C_JANELA, CAMADAS, FormaPapel, PecaPapel};
 use crate::pranchas::gerar_pdf;
@@ -77,20 +88,7 @@ const TOL_MOVIDA_MM: f64 = 0.01;
 const COR_PRETO: i16 = 7;
 /// Prefixo das camadas do corte de armaduras; as que existem têm a cor trocada para preto no PDF.
 const PREFIXO_CORTE: &str = "ARM_CORTE_";
-/// Papel de cada formato, em mm (largura, altura).
-const PAPEL_A1: [f64; 2] = [841.0, 594.0];
-const PAPEL_A3: [f64; 2] = [420.0, 297.0];
-
-/// Papel do formato, em mm.
-#[must_use]
-pub(crate) fn papel(formato: FormatoFolha) -> [f64; 2] {
-    match formato {
-        FormatoFolha::A1 => PAPEL_A1,
-        FormatoFolha::A3 => PAPEL_A3,
-    }
-}
-
-/// Um corte com o que `montar_prancha` precisa, sem a janela movida (que é de cada prancha).
+/// Um corte com o que `montar_prancha_com` precisa, sem a janela movida (que é de cada prancha).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CorteBase {
     pub corte: CorteGravado,
@@ -110,8 +108,11 @@ struct Plano {
     avisos: Vec<String>,
     lista: ListaDeFerros,
     pecas: Vec<aco_lista::concreto::PecaConcreto>,
-    refazer_cortes: bool,
+    /// Cortes a refazer no desenho (todos com «refazer os cortes», senão os novos e os de peça trocados).
     cortes_alvo: Vec<CorteGravado>,
+    /// Lista única de cortes depois do pedido (gravados, novos e trocados): o que o registro de cortes guarda.
+    cortes_mesclados: Vec<CorteGravado>,
+    cortes_mudaram: bool,
     registro_novo: RegistroPranchas,
     montadas: Vec<Montada>,
     aco: AcoDasPranchas,
@@ -120,7 +121,8 @@ struct Plano {
 
 /// Saída de `desenhar`: as folhas de cada prancha, o aço depois e o erro do PDF (as folhas já estão prontas).
 struct Saida {
-    linhas: Vec<(String, usize, usize)>,
+    /// Prancha, folhas, cortes com folha e formato de cada prancha desenhada.
+    linhas: Vec<(String, usize, usize, FormatoFolha)>,
     aco: AcoDasPranchas,
     erro_pdf: Option<String>,
 }
@@ -256,7 +258,7 @@ pub(crate) fn janela_em_entidade(
 }
 
 /// Caixa da união de duas caixas (`None` é a primeira).
-fn unir(acumulada: Option<[f64; 4]>, caixa: [f64; 4]) -> [f64; 4] {
+pub(crate) fn unir(acumulada: Option<[f64; 4]>, caixa: [f64; 4]) -> [f64; 4] {
     match acumulada {
         None => caixa,
         Some(a) => [
@@ -270,7 +272,7 @@ fn unir(acumulada: Option<[f64; 4]>, caixa: [f64; 4]) -> [f64; 4] {
 
 /// Caixa, quantas entidades há e quantas não são só o título, de um conjunto de entidades de um corte. Cada item é
 /// a entidade e se ela é o título (`CORTE <nome>`).
-fn medir<'a>(
+pub(crate) fn medir<'a>(
     entidades: impl Iterator<Item = (&'a EntityType, bool)>,
 ) -> (Option<[f64; 4]>, usize, usize) {
     let mut caixa: Option<[f64; 4]> = None;
@@ -311,7 +313,7 @@ fn titulo_da_previsao(ent: &EntityType) -> bool {
 /// tem e quantas não são só o título (`CORTE <nome>`, texto com a classe do corte, não a dos textos). Só conta o
 /// que está no modelo: um corte que tenha ido para uma folha (desenho estragado) não existe aqui, e dá o erro
 /// «não está no desenho» em vez de uma folha em branco.
-fn medidas_do_corte(host: &dyn HostApi, nome: &str) -> (Option<[f64; 4]>, usize, usize) {
+pub(crate) fn medidas_do_corte(host: &dyn HostApi, nome: &str) -> (Option<[f64; 4]>, usize, usize) {
     let doc = host.document();
     let folhas: Vec<Handle> = doc
         .objects
@@ -327,6 +329,52 @@ fn medidas_do_corte(host: &dyn HostApi, nome: &str) -> (Option<[f64; 4]>, usize,
         .filter(|e| e_do_corte(host, e.common().handle, nome))
         .map(|e| (e, titulo_do_host(host, e)));
     medir(itens)
+}
+
+/// Mensagem do corte que não está no desenho (sem barra nem concreto que o desenhe).
+fn sem_desenho(nome: &str) -> String {
+    format!("o corte {nome} não está no desenho; rode TRS_ARMADURACORTEREFAZER")
+}
+
+/// Por que a prancha de peça `alvo` não se desenha: a peça não está mais armada e um dos cortes dela sai vazio. `None`
+/// se a prancha pode ser refeita.
+#[allow(clippy::too_many_arguments)]
+fn sem_peca_no_desenho(
+    host: &dyn HostApi,
+    leitura: &Leitura,
+    registro: &RegistroPranchas,
+    alvo: &str,
+    lista: &ListaDeFerros,
+    pecas: &[aco_lista::concreto::PecaConcreto],
+    refazer: bool,
+    cortes: &[CorteGravado],
+) -> Result<Option<String>, String> {
+    let Some(prancha) = registro.pranchas.iter().find(|p| p.nome == alvo) else {
+        return Ok(None);
+    };
+    let Some(gravada) = &prancha.peca else {
+        return Ok(None);
+    };
+    if leitura.peca_gravada(gravada)?.is_some() {
+        return Ok(None);
+    }
+    let vazio = prancha
+        .cortes
+        .iter()
+        .filter_map(|n| cortes.iter().find(|c| c.nome == *n))
+        .any(|corte| {
+            base_do_corte(host, corte, lista, pecas, refazer, &mut Vec::new())
+                .err()
+                .is_some_and(|motivo| motivo == sem_desenho(&corte.nome))
+        });
+    Ok(vazio.then(|| {
+        format!(
+            "a peça {} não está mais no desenho; apague a prancha {} com {}",
+            nome_para_aviso(gravada),
+            prancha.nome,
+            crate::prancha_comando::COMANDO_APAGAR
+        )
+    }))
 }
 
 /// Base de um corte para a prancha: a inserção usada (gravada mais o deslocamento de quem o moveu sem refazer),
@@ -352,9 +400,7 @@ fn base_do_corte(
         let caixa = match caixa {
             Some(c) if alem_do_titulo > 0 => c,
             _ => {
-                return Err(format!(
-                    "o corte {nome} não está no desenho; rode TRS_ARMADURACORTEREFAZER"
-                ));
+                return Err(sem_desenho(nome));
             }
         };
         return Ok(CorteBase {
@@ -376,9 +422,7 @@ fn base_do_corte(
     let caixa = match caixa {
         Some(c) if alem_do_titulo > 0 => c,
         _ => {
-            return Err(format!(
-                "o corte {nome} não está no desenho; rode TRS_ARMADURACORTEREFAZER"
-            ));
+            return Err(sem_desenho(nome));
         }
     };
     let usado = CorteGravado {
@@ -403,6 +447,154 @@ fn base_do_corte(
         caixa,
         origem: montagem.desenho.origem_caixa,
     })
+}
+
+/// Ponto ou vetor do acadrust em `[x, y, z]`.
+fn v3_plano(v: ocs_plugin_api::host::document::types::Vector3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// Folga (1 mm, em m) do aviso de outro desenho na área de um corte: a entidade tem de entrar mais que isto na caixa.
+const FOLGA_AREA_AVISO_M: f64 = 0.001;
+
+/// Caixa em planta de uma entidade para o aviso de área: a de `caixa_da_entidade_inteira` (linha de espessura zero
+/// conta). Sólido 3D sem caixa (o acadrust a zera) vale pelos vértices da peça BIM dele, achada pelo carimbo `TRSBIM`;
+/// sem peça com esse id, não há caixa e não se avisa.
+#[cfg(test)]
+fn caixa_para_aviso(
+    host: &dyn HostApi,
+    ent: &EntityType,
+    pecas: &[PecaConcreto],
+) -> Option<[f64; 4]> {
+    caixa_para_aviso_com(host, &Modelo::new(host.document()), ent, pecas)
+}
+
+/// Caixa de uma entidade para o aviso de área (ver [`Modelo::caixa`]); sólido sem caixa, pela peça BIM dele.
+fn caixa_para_aviso_com(
+    host: &dyn HostApi,
+    modelo: &Modelo,
+    ent: &EntityType,
+    pecas: &[PecaConcreto],
+) -> Option<[f64; 4]> {
+    // Bloco sem desenho (definição vazia) não tem caixa para o aviso: o ponto de inserção não conta (m7).
+    if let EntityType::Insert(ins) = ent {
+        return modelo.caixa_de_desenho(ins);
+    }
+    if let Some(caixa) = modelo.caixa(ent) {
+        return Some(caixa);
+    }
+    if !matches!(ent, EntityType::Solid3D(_)) {
+        return None;
+    }
+    let id = id_do_carimbo_bim(host, ent.common().handle)?;
+    let peca = pecas.iter().find(|p| p.id == id)?;
+    peca.solidos
+        .iter()
+        .flat_map(vertices_do_solido)
+        .filter_map(caixa_do_ponto)
+        .fold(None, |acumulada, caixa| Some(unir(acumulada, caixa)))
+}
+
+/// `true` se a reta (ou a semirreta, a partir de `base`, se `semirreta`) em planta cruza a caixa `[x0, y0, x1, y1]`
+/// (interseção de reta com retângulo, por recorte de Liang-Barsky), com a mesma folga de 1 mm da área do corte: quem
+/// só toca a faixa da borda não conta. Linha de construção (XLINE) e raio (RAY) vão até o infinito: a caixa delas não
+/// serve para o aviso de área (m7).
+pub(crate) fn reta_cruza_caixa(
+    base: [f64; 3],
+    direcao: [f64; 3],
+    semirreta: bool,
+    caixa: [f64; 4],
+) -> bool {
+    let [x0, y0, x1, y1] = caixa;
+    let (x0, y0) = (x0 + FOLGA_AREA_AVISO_M, y0 + FOLGA_AREA_AVISO_M);
+    let (x1, y1) = (x1 - FOLGA_AREA_AVISO_M, y1 - FOLGA_AREA_AVISO_M);
+    let mut t0 = if semirreta { 0.0 } else { f64::NEG_INFINITY };
+    let mut t1 = f64::INFINITY;
+    for (p, d, lo, hi) in [(base[0], direcao[0], x0, x1), (base[1], direcao[1], y0, y1)] {
+        if d.abs() < 1e-12 {
+            if p < lo || p > hi {
+                return false;
+            }
+            continue;
+        }
+        let (ta, tb) = ((lo - p) / d, (hi - p) / d);
+        let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+        t0 = t0.max(ta);
+        t1 = t1.min(tb);
+    }
+    t0 <= t1
+}
+
+/// `true` se a caixa `ent` entra na caixa do corte mais de 1 mm em x e em y. Eixo em que `ent` não tem espessura (uma
+/// linha): basta a coordenada cair na caixa do corte encolhida 1 mm de cada lado.
+fn entra_na_area(ent: [f64; 4], corte: [f64; 4]) -> bool {
+    let eixo = |a0: f64, a1: f64, c0: f64, c1: f64| {
+        if a1 > a0 {
+            a1.min(c1) - a0.max(c0) > FOLGA_AREA_AVISO_M
+        } else {
+            a0 >= c0 + FOLGA_AREA_AVISO_M && a0 <= c1 - FOLGA_AREA_AVISO_M
+        }
+    };
+    eixo(ent[0], ent[2], corte[0], corte[2]) && eixo(ent[1], ent[3], corte[1], corte[3])
+}
+
+/// Aviso «há outro desenho na área do corte X; ele sai na prancha», uma vez por corte. Uma passada pelas entidades do
+/// Model (ver [`Modelo`]): sai o que é das folhas de papel, o que é do próprio corte e o que está em camada desligada
+/// ou congelada. Camada que não está na tabela conta como ligada. Os cortes novos da prancha ainda não estão no
+/// desenho, então não se avisam entre si.
+fn avisa_desenho_na_area(
+    host: &dyn HostApi,
+    cortes: &[CorteBase],
+    pecas: &[PecaConcreto],
+    avisos: &mut Vec<String>,
+) {
+    if cortes.is_empty() {
+        return;
+    }
+    let doc = host.document();
+    let modelo = Modelo::new(doc);
+    let desligadas: BTreeSet<String> = doc
+        .layers
+        .iter()
+        .filter(|c| c.flags.off || c.flags.frozen)
+        .map(|c| c.name.to_ascii_lowercase())
+        .collect();
+    let mut avisados = vec![false; cortes.len()];
+    for ent in modelo.entidades() {
+        // Entidade invisível não se desenha, e não avisa (m7).
+        if ent.common().invisible || desligadas.contains(&ent.common().layer.to_ascii_lowercase()) {
+            continue;
+        }
+        let infinita = match ent {
+            EntityType::XLine(x) => Some((v3_plano(x.base_point), v3_plano(x.direction), false)),
+            EntityType::Ray(r) => Some((v3_plano(r.base_point), v3_plano(r.direction), true)),
+            _ => None,
+        };
+        let caixa = match infinita {
+            Some(_) => None,
+            None => caixa_para_aviso_com(host, &modelo, ent, pecas),
+        };
+        if infinita.is_none() && caixa.is_none() {
+            continue;
+        }
+        for (corte, avisado) in cortes.iter().zip(avisados.iter_mut()) {
+            let entra = match (infinita, caixa) {
+                (Some((base, direcao, semirreta)), _) => {
+                    reta_cruza_caixa(base, direcao, semirreta, corte.caixa)
+                }
+                (None, Some(caixa)) => entra_na_area(caixa, corte.caixa),
+                (None, None) => false,
+            };
+            if *avisado || !entra || e_do_corte(host, ent.common().handle, &corte.corte.nome) {
+                continue;
+            }
+            *avisado = true;
+            avisos.push(format!(
+                "há outro desenho na área do corte {}; ele sai na prancha",
+                corte.corte.nome
+            ));
+        }
+    }
 }
 
 /// Lista de nomes de corte das pranchas `alvos`, sem repetir, na ordem das pranchas.
@@ -443,8 +635,9 @@ fn aco_das_pranchas(
     registro: &RegistroPranchas,
     cortes: &[CorteGravado],
     lista: &ListaDeFerros,
+    da_peca: &BTreeMap<String, Vec<usize>>,
 ) -> Result<AcoDasPranchas, String> {
-    let (lista_de_pedidos, _avisos) = pedidos(registro, cortes, lista);
+    let (lista_de_pedidos, _avisos) = pedidos_com_pecas(registro, cortes, lista, da_peca);
     distribuir_aco(lista, &lista_de_pedidos).map_err(|e| e.to_string())
 }
 
@@ -837,55 +1030,493 @@ pub(crate) fn caminho_pdf_prancha(dwg: &Path, prancha: &str) -> Option<PathBuf> 
     Some(pasta.join(format!("{stem}-{}.pdf", slug(prancha))))
 }
 
-/// Confere e calcula tudo que a execução precisa, sem mudar o desenho. Erro aqui não tem grupo nem `set_dirty`.
-fn planejar(
-    host: &dyn HostApi,
-    registro_novo: &RegistroPranchas,
-    alvos: &[String],
-    refazer_cortes: bool,
-) -> Result<Plano, String> {
-    let registro_atual = ler_registro(host)?;
-    for alvo in alvos {
-        if !registro_novo.pranchas.iter().any(|p| p.nome == *alvo) {
-            return Err(format!("a prancha {alvo} não existe"));
-        }
+/// Pedido de desenhar pranchas: o registro com os campos novos, as pranchas alvo, as opções da janela e, se for a
+/// prancha nova de uma peça, a peça (7D2b).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PedidoDesenho {
+    pub registro: RegistroPranchas,
+    pub alvos: Vec<String>,
+    pub refazer_cortes: bool,
+    pub pdf: bool,
+    /// Pranchas com formato «Automático»: o desenho escolhe a menor folha que serve.
+    pub automatico: Vec<String>,
+    /// Prancha nova de uma peça armada: os cortes automáticos dela entram no desenho.
+    pub nova: Option<NovaPeca>,
+}
+
+/// Prancha nova de uma peça: a prancha (já no registro), a peça e a escala (`None` = Automática).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NovaPeca {
+    pub prancha: String,
+    pub peca: PecaArmada,
+    pub escala: Option<f64>,
+}
+
+/// Formatos que o «Automático» tenta, do menor para o maior.
+const FORMATOS_AUTOMATICOS: [FormatoFolha; 3] =
+    [FormatoFolha::A3, FormatoFolha::A2, FormatoFolha::A1];
+
+/// Texto do formato na mensagem final.
+fn texto_formato(formato: FormatoFolha) -> &'static str {
+    match formato {
+        FormatoFolha::A1 => "A1",
+        FormatoFolha::A2 => "A2",
+        FormatoFolha::A3 => "A3",
     }
-    let lista = ler_lista_completa(
+}
+
+/// Conjuntos de cada prancha de peça do registro: os índices (na lista) das barras da peça dela. Peça que não está
+/// mais armada conta vazio, e sai como aviso se `avisos` é dado.
+///
+/// Peça ilegível e erro de leitura saem como erro (o comando para antes de mudar o desenho). Peça que mudou desde a
+/// armação, ou que não está mais armada, sai como aviso.
+///
+/// # Errors
+/// Registro de conjuntos ilegível; armação de peça ilegível; leitura do concreto que falhou.
+pub(crate) fn mapa_das_pecas_com(
+    leitura: &Leitura,
+    registro: &RegistroPranchas,
+    lista: &ListaDeFerros,
+    alvos: &[String],
+    avisos: &mut Vec<String>,
+) -> Result<BTreeMap<String, Vec<usize>>, String> {
+    let conjuntos = leitura.conjuntos()?;
+    let mut mapa = BTreeMap::new();
+    for prancha in &registro.pranchas {
+        let Some(gravada) = &prancha.peca else {
+            continue;
+        };
+        // Avisos só das pranchas do pedido (I2); o aço de todas sai igual.
+        let do_pedido = alvos.contains(&prancha.nome);
+        let indices = match leitura.peca_gravada(gravada)? {
+            Some(peca) => {
+                if do_pedido {
+                    avisos.extend(aviso_da_peca(&peca, &prancha.nome));
+                }
+                conjuntos_da_peca(conjuntos, lista, &peca.dados)
+            }
+            None => {
+                if do_pedido {
+                    avisos.push(format!(
+                        "a peça {} não está mais armada; a prancha {} ficou sem aço",
+                        nome_para_aviso(gravada),
+                        prancha.nome
+                    ));
+                }
+                Vec::new()
+            }
+        };
+        mapa.insert(prancha.nome.clone(), indices);
+    }
+    Ok(mapa)
+}
+
+/// Aviso de que a prancha passou a seguir a peça de hoje (a armação dela tem outra forma). `peca` tem de vir
+/// da gravada de antes do refazer: a gravada nova já é a de hoje, e não diz que mudou.
+fn aviso_de_seguir(peca: &PecaArmada, prancha: &str) -> Option<String> {
+    peca.seguiu_mudanca.then(|| {
+        format!(
+            "a prancha {prancha} passou a seguir a peça {} de hoje (a peça mudou no modelo)",
+            nome_para_aviso(&gravada_de(peca))
+        )
+    })
+}
+
+/// Avisos de uma peça que a prancha segue (I2): a peça mudou desde a armação (com o nome e a prancha), ou a prancha
+/// passou a seguir a peça de hoje (a armação dela tem outra forma).
+fn aviso_da_peca(peca: &PecaArmada, prancha: &str) -> Vec<String> {
+    let mut saida = Vec::new();
+    if peca.aviso.is_some() {
+        saida.push(format!(
+            "a peça {} mudou desde a armação (prancha {prancha}); rode TRS_ARMAR nela",
+            nome_para_aviso(&gravada_de(peca))
+        ));
+    }
+    saida.extend(aviso_de_seguir(peca, prancha));
+    saida
+}
+
+/// [`mapa_das_pecas_com`] com uma leitura nova e sem erro (um erro vira mapa vazio); todas as pranchas são do pedido.
+#[cfg(test)]
+pub(crate) fn mapa_das_pecas(
+    host: &dyn HostApi,
+    registro: &RegistroPranchas,
+    lista: &ListaDeFerros,
+    avisos: &mut Vec<String>,
+) -> BTreeMap<String, Vec<usize>> {
+    let todas: Vec<String> = registro.pranchas.iter().map(|p| p.nome.clone()).collect();
+    mapa_das_pecas_com(&Leitura::new(host), registro, lista, &todas, avisos).unwrap_or_default()
+}
+
+/// Lista de aço para o plano. Sem lista nenhuma (saiu a última armação) e com alguma prancha de peça, a lista é vazia:
+/// a prancha de peça sai com o aviso de que ficou sem aço, em vez de o refazer parar. Sem peça, a falta de lista é o
+/// erro de sempre.
+fn lista_do_plano(
+    host: &dyn HostApi,
+    registro: &RegistroPranchas,
+) -> Result<ListaDeFerros, String> {
+    let com_peca = registro.pranchas.iter().any(|p| p.peca.is_some());
+    let sem_armacao = crate::conjunto_dwg::lista_do_desenho(host)?.is_none()
+        && crate::conjunto_dwg::ler_registro(host)?
+            .conjuntos
+            .is_empty();
+    if com_peca && sem_armacao {
+        return Ok(ListaDeFerros::default());
+    }
+    ler_lista_completa(
         host,
         &format!(
             "nenhuma lista de armaduras no desenho; importe o IFC com {}",
             crate::armaduras::COMANDO_IFC
         ),
-    )?;
+    )
+}
+
+/// Nome da peça gravada para as mensagens: o nome gravado; sem ele (a peça BIM não tem `_nome`), o id BIM ou o texto
+/// do IFC; e, por último, o número da armação.
+pub(crate) fn nome_para_aviso(gravada: &PecaDaPrancha) -> String {
+    if !gravada.nome.trim().is_empty() {
+        return gravada.nome.clone();
+    }
+    match &gravada.origem {
+        OrigemPeca::Bim(id) => id.clone(),
+        OrigemPeca::Ifc(texto) if !texto.trim().is_empty() => texto.clone(),
+        OrigemPeca::Ifc(_) => format!("nº {}", gravada.armacao),
+    }
+}
+
+/// Troca o plano de um corte pelo proposto, guardando inserção, escala e estilo (são do desenho, não da peça).
+fn trocar_plano(antigo: &CorteGravado, plano: &PlanoProposto) -> CorteGravado {
+    CorteGravado {
+        escala: antigo.escala,
+        estilo: antigo.estilo,
+        insercao: antigo.insercao,
+        ..corte_gravado(antigo.nome.clone(), plano, antigo.escala, antigo.insercao)
+    }
+}
+
+/// Escala de um corte para a escolha: a opção que casa com `escala` (a escala é inteira, 1:20 a 1:100).
+fn caixa_da_escala(corte: &CorteComOpcoes, escala: f64) -> Option<[f64; 4]> {
+    corte
+        .opcoes
+        .iter()
+        .find(|o| (o.escala - escala).abs() < 0.5)
+        .map(|o| o.caixa_desenho)
+}
+
+/// Confere e calcula tudo que a execução precisa, sem mudar o desenho. Erro aqui não tem grupo nem `set_dirty`.
+///
+/// Ordem: pranchas alvo; cortes automáticos da peça nova (ou sua troca, no REFAZER de peça); cortes desenhados; aço
+/// (com as contas das pranchas de peça); escolha de folha e escala das pranchas «Automático» e da prancha nova; e a
+/// montagem de cada alvo.
+fn planejar(host: &dyn HostApi, pedido: &PedidoDesenho) -> Result<Plano, String> {
+    let registro_atual = ler_registro(host)?;
+    let mut registro_novo = pedido.registro.clone();
+    let alvos = pedido.alvos.as_slice();
+    for alvo in alvos {
+        if !registro_novo.pranchas.iter().any(|p| p.nome == *alvo) {
+            return Err(format!("a prancha {alvo} não existe"));
+        }
+    }
+    let lista = lista_do_plano(host, &registro_novo)?;
     let (pecas, avisos_bim) = pecas_do_desenho(host)?;
     let mut avisos: Vec<String> = avisos_bim;
-    let cortes_gravados = ler_cortes(host)?;
-    let nomes_cortes = nomes_dos_cortes(registro_novo, alvos);
-    let cortes_alvo: Vec<CorteGravado> = nomes_cortes
-        .iter()
-        .filter_map(|n| cortes_gravados.iter().find(|c| c.nome == *n).cloned())
-        .collect();
+    let gravados = ler_cortes(host)?;
+    let mut mesclados: Vec<CorteGravado> = gravados.clone();
+    // Cortes que entram no desenho mesmo sem «refazer os cortes»: os novos e os de peça cujo plano mudou.
+    let mut trocados: Vec<String> = Vec::new();
     if let Some(camada) = camada_travada(host) {
         return Err(format!("camada {camada} travada; destrave e refaça"));
     }
-    confere_desencontro(host, &cortes_alvo)?;
+    let leitura = Leitura::new(host);
+    let reg_conj = leitura.conjuntos()?;
+    // I3: prancha de peça que não está mais armada e cujos cortes saem vazios: em «Todas», pula com aviso e refaz as
+    // outras; sozinha, é o erro, sem mudar nada.
+    let mut vivas: Vec<String> = Vec::new();
+    let mut mortas: Vec<String> = Vec::new();
+    for alvo in alvos {
+        match sem_peca_no_desenho(
+            host,
+            &leitura,
+            &registro_novo,
+            alvo,
+            &lista,
+            &pecas,
+            pedido.refazer_cortes,
+            &mesclados,
+        )? {
+            None => vivas.push(alvo.clone()),
+            Some(frase) => mortas.push(frase),
+        }
+    }
+    if vivas.is_empty() && !mortas.is_empty() {
+        return Err(mortas.join("; "));
+    }
+    avisos.extend(mortas);
+    let alvos: &[String] = &vivas;
+    // Peça achada agora: o registro novo guarda a armação, a origem e o nome atuais dela (renumeração do IFC,
+    // TRS_ARMAR de novo na peça). Peça que não está mais armada fica como está (o aviso sai no laço abaixo).
+    for alvo in alvos {
+        let Some(gravada) = registro_novo
+            .pranchas
+            .iter()
+            .find(|p| p.nome == *alvo)
+            .and_then(|p| p.peca.clone())
+        else {
+            continue;
+        };
+        let Some(peca) = leitura.peca_gravada(&gravada)? else {
+            continue;
+        };
+        // O aviso de seguir sai daqui, da gravada de antes: depois de gravar, o mapa das peças já vê a de hoje.
+        avisos.extend(aviso_de_seguir(&peca, alvo));
+        let atual = gravada_de(&peca);
+        if let Some(p) = registro_novo.pranchas.iter_mut().find(|p| p.nome == *alvo) {
+            p.peca = Some(atual);
+        }
+    }
+    if pedido.refazer_cortes {
+        for alvo in alvos {
+            // A prancha nova não tem cortes gravados: os cortes dela entram abaixo, como cortes novos.
+            if pedido.nova.as_ref().is_some_and(|n| n.prancha == *alvo) {
+                continue;
+            }
+            let Some(prancha) = registro_novo.pranchas.iter().find(|p| p.nome == *alvo) else {
+                continue;
+            };
+            let Some(gravada) = prancha.peca.clone() else {
+                continue;
+            };
+            // Peça que não está mais armada não refaz nada: o aviso sai do mapa das pranchas.
+            let Some(peca) = leitura.peca_gravada(&gravada)? else {
+                continue;
+            };
+            let indices = conjuntos_da_peca(reg_conj, &lista, &peca.dados);
+            let propostos = cortes_propostos(&lista, &indices, &peca)?;
+            for prop in &propostos {
+                let nome = nome_do_corte(&prancha.nome, &prop.papel);
+                match mesclados.iter().position(|m| m.nome == nome) {
+                    Some(i) if prancha.cortes.contains(&nome) => {
+                        if let Some(m) = mesclados.get_mut(i) {
+                            let novo_plano = trocar_plano(m, &prop.plano);
+                            *m = novo_plano;
+                        }
+                        trocados.push(nome);
+                    }
+                    _ => avisos.push(format!(
+                        "a peça {} agora pede o corte «{}», que não está na prancha {}; para incluir, apague a prancha e crie de novo",
+                        nome_para_aviso(&gravada), prop.papel, prancha.nome
+                    )),
+                }
+            }
+            for nome in &prancha.cortes {
+                let Some(papel) = nome.strip_prefix(format!("{} ", prancha.nome).as_str()) else {
+                    continue;
+                };
+                if aco_lista::cortes_da_peca::papel_automatico(papel)
+                    && !propostos.iter().any(|p| p.papel == papel)
+                {
+                    avisos.push(format!(
+                        "a peça {} não pede mais o corte «{}», que segue na prancha {}",
+                        nome_para_aviso(&gravada),
+                        papel,
+                        prancha.nome
+                    ));
+                }
+            }
+        }
+    }
+    let mut criados: Vec<String> = Vec::new();
+    if let Some(nova) = &pedido.nova {
+        if !registro_novo
+            .pranchas
+            .iter()
+            .any(|p| p.nome == nova.prancha)
+        {
+            return Err(format!("a prancha {} não existe", nova.prancha));
+        }
+        let indices = conjuntos_da_peca(reg_conj, &lista, &nova.peca.dados);
+        let escala_inicial = nova.escala.unwrap_or(ESCALAS[0]);
+        for prop in cortes_propostos(&lista, &indices, &nova.peca)? {
+            let nome = nome_do_corte(&nova.prancha, &prop.papel);
+            if let Some(outra) = registro_novo
+                .pranchas
+                .iter()
+                .find(|p| p.nome != nova.prancha && p.cortes.contains(&nome))
+            {
+                return Err(format!(
+                    "o corte {nome} já está na prancha {}; escolha outro nome para a prancha",
+                    outra.nome
+                ));
+            }
+            let gravado = corte_gravado(nome.clone(), &prop.plano, escala_inicial, [0.0, 0.0]);
+            match mesclados.iter().position(|m| m.nome == nome) {
+                Some(i) => {
+                    avisos.push(format!(
+                        "o corte {nome} já existia: foi refeito na posição em que estava"
+                    ));
+                    if let Some(m) = mesclados.get_mut(i) {
+                        *m = CorteGravado {
+                            insercao: m.insercao,
+                            ..gravado
+                        };
+                    }
+                }
+                None => {
+                    mesclados.push(gravado);
+                    criados.push(nome.clone());
+                }
+            }
+            trocados.push(nome);
+        }
+    }
+    let aco_antes = aco_das_pranchas(
+        &registro_atual,
+        &gravados,
+        &lista,
+        &mapa_das_pecas_com(&leitura, &registro_atual, &lista, &[], &mut Vec::new())?,
+    )?;
+    let da_peca = mapa_das_pecas_com(&leitura, &registro_novo, &lista, alvos, &mut avisos)?;
+    // O aço não depende da escala nem da folha: a conta da escolha é a final.
+    let aco = aco_das_pranchas(&registro_novo, &mesclados, &lista, &da_peca)?;
+    let mut caixas_por_nome: Vec<(String, [f64; 4])> = Vec::new();
+    for alvo in alvos {
+        let automatico = pedido.automatico.contains(alvo);
+        let eh_nova = pedido.nova.as_ref().is_some_and(|n| n.prancha == *alvo);
+        // Opções da janela da peça (fixa ou Automática): a frase do erro fala da janela (m4).
+        let pela_janela = eh_nova;
+        if !automatico && !eh_nova {
+            continue;
+        }
+        let Some((idx, prancha_alvo)) = registro_novo
+            .pranchas
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.nome == *alvo)
+        else {
+            return Err(format!("a prancha {alvo} não existe"));
+        };
+        let nomes: Vec<String> = prancha_alvo.cortes.clone();
+        let mut com_opcoes: Vec<CorteComOpcoes> = Vec::new();
+        for nome in &nomes {
+            let Some(corte) = mesclados.iter().find(|m| m.nome == *nome).cloned() else {
+                return Err(format!("o corte {nome} não existe"));
+            };
+            // I4: corte que este pedido não refaz sai como está no desenho: a única opção é a caixa dele.
+            if !(pedido.refazer_cortes || trocados.contains(nome)) {
+                let base = base_do_corte(host, &corte, &lista, &pecas, false, &mut Vec::new())?;
+                com_opcoes.push(CorteComOpcoes {
+                    corte: base.corte,
+                    opcoes: vec![OpcaoDoCorte {
+                        escala: corte.escala,
+                        caixa_desenho: base.caixa,
+                        origem_caixa: base.origem,
+                    }],
+                });
+                continue;
+            }
+            let escalas: Vec<f64> = match &pedido.nova {
+                Some(n) if eh_nova && trocados.contains(nome) => {
+                    n.escala.map_or_else(|| ESCALAS.to_vec(), |e| vec![e])
+                }
+                _ => vec![corte.escala],
+            };
+            // Medido como o refazer desenha o corte: inserção real e textos movidos (posições absolutas).
+            let (real, movidas, _) = insercao_e_movidas(host, &corte)?;
+            com_opcoes.push(opcoes_do_corte_movidas(
+                &real, &escalas, &lista, &pecas, &movidas,
+            )?);
+        }
+        let formatos: Vec<FormatoFolha> = if automatico {
+            FORMATOS_AUTOMATICOS.to_vec()
+        } else {
+            vec![prancha_alvo.formato]
+        };
+        let escolhida = escolher_folha_com(
+            &registro_novo,
+            idx,
+            &formatos,
+            &com_opcoes,
+            &lista,
+            &aco,
+            da_peca.get(alvo).map(Vec::as_slice),
+            PERDA_PADRAO,
+            pela_janela,
+        )?;
+        for ((nome, opcoes), escala) in nomes.iter().zip(&com_opcoes).zip(&escolhida.escalas) {
+            if !(eh_nova && trocados.contains(nome)) {
+                continue;
+            }
+            if let Some(m) = mesclados.iter_mut().find(|m| m.nome == *nome) {
+                m.escala = seis_casas(*escala);
+            }
+            if let Some(caixa) = caixa_da_escala(opcoes, *escala) {
+                caixas_por_nome.push((nome.clone(), caixa));
+            }
+        }
+        if let Some(prancha) = registro_novo.pranchas.get_mut(idx) {
+            prancha.formato = escolhida.formato;
+        }
+    }
+    // Cortes criados da prancha nova: em fila a partir do canto livre (com a base da peça). Os reusados ficam onde
+    // estavam.
+    let canto = match &pedido.nova {
+        Some(n) => {
+            let indices = conjuntos_da_peca(reg_conj, &lista, &n.peca.dados);
+            canto_da_peca(host, &n.peca, &lista, &indices)
+        }
+        None => canto_livre(host),
+    };
+    let mut posicoes: Vec<usize> = Vec::new();
+    let mut copias: Vec<CorteGravado> = Vec::new();
+    let mut caixas: Vec<[f64; 4]> = Vec::new();
+    for nome in &criados {
+        let Some(i) = mesclados.iter().position(|m| m.nome == *nome) else {
+            continue;
+        };
+        let Some((_, caixa)) = caixas_por_nome.iter().find(|(n, _)| n == nome) else {
+            continue;
+        };
+        let Some(atual) = mesclados.get(i).cloned() else {
+            continue;
+        };
+        posicoes.push(i);
+        copias.push(atual);
+        caixas.push(*caixa);
+    }
+    por_em_fila(&mut copias, &caixas, canto);
+    for (i, copia) in posicoes.into_iter().zip(copias) {
+        if let Some(m) = mesclados.get_mut(i) {
+            m.insercao = copia.insercao;
+        }
+    }
     if let Some(camada) = camada_da_prancha_travada(host) {
         return Err(format!("camada {camada} travada; destrave e refaça"));
     }
-    // O aço não muda com a inserção do corte (o plano de corte só usa a geometria dele): vale o gravado agora.
-    let aco_antes = aco_das_pranchas(&registro_atual, &cortes_gravados, &lista)?;
-    let aco = aco_das_pranchas(registro_novo, &cortes_gravados, &lista)?;
+    let nomes_cortes = nomes_dos_cortes(&registro_novo, alvos);
+    let cortes_alvo: Vec<CorteGravado> = nomes_cortes
+        .iter()
+        .filter_map(|n| mesclados.iter().find(|c| c.nome == *n).cloned())
+        .collect();
+    confere_desencontro(host, &cortes_alvo)?;
     let mut bases: Vec<CorteBase> = Vec::new();
     for nome in &nomes_cortes {
-        if let Some(corte) = cortes_gravados.iter().find(|c| c.nome == *nome) {
-            bases.push(base_do_corte(
-                host,
-                corte,
-                &lista,
-                &pecas,
-                refazer_cortes,
-                &mut avisos,
-            )?);
+        if let Some(corte) = mesclados.iter().find(|c| c.nome == *nome) {
+            let refazer = pedido.refazer_cortes || trocados.contains(nome);
+            let base = base_do_corte(host, corte, &lista, &pecas, refazer, &mut avisos);
+            // Corte refeito que sai vazio: a peça mudou e não o pede mais; refazer os cortes não resolve.
+            let da_peca = registro_novo
+                .pranchas
+                .iter()
+                .find(|p| p.peca.is_some() && p.cortes.contains(nome));
+            bases.push(base.map_err(|motivo| match da_peca {
+                Some(p) if refazer && motivo == sem_desenho(nome) => format!(
+                    "o corte {nome} ficou sem desenho, porque a peça mudou; apague a prancha {} com {} e crie de novo",
+                    p.nome,
+                    crate::prancha_comando::COMANDO_APAGAR
+                ),
+                _ => motivo,
+            })?);
         }
     }
     let mut montadas: Vec<Montada> = Vec::new();
@@ -911,7 +1542,15 @@ fn planejar(
             movidas.clear();
         }
         let cortes_p = cortes_da_prancha(&bases, &prancha.cortes, &movidas);
-        let montagem = montar_prancha(registro_novo, idx, &cortes_p, &lista, &aco, PERDA_PADRAO)?;
+        let montagem = montar_prancha_com(
+            &registro_novo,
+            idx,
+            &cortes_p,
+            &lista,
+            &aco,
+            PERDA_PADRAO,
+            da_peca.get(alvo).map(Vec::as_slice),
+        )?;
         conferir_folhas_livres(host, &registro_atual, alvo, montagem.folhas.len())?;
         avisos.extend(montagem.avisos.iter().cloned());
         montadas.push(Montada {
@@ -920,30 +1559,38 @@ fn planejar(
             movidas,
         });
     }
+    avisa_desenho_na_area(host, &bases, &pecas, &mut avisos);
+    let cortes_mudaram = mesclados != gravados;
+    let mut a_refazer: Vec<CorteGravado> = if pedido.refazer_cortes {
+        cortes_alvo.clone()
+    } else {
+        Vec::new()
+    };
+    for nome in &trocados {
+        if !a_refazer.iter().any(|c| c.nome == *nome)
+            && let Some(c) = mesclados.iter().find(|c| c.nome == *nome)
+        {
+            a_refazer.push(c.clone());
+        }
+    }
     Ok(Plano {
         avisos,
         lista,
         pecas,
-        refazer_cortes,
-        cortes_alvo,
-        registro_novo: registro_novo.clone(),
+        cortes_alvo: a_refazer,
+        cortes_mesclados: mesclados,
+        cortes_mudaram,
+        registro_novo,
         montadas,
         aco,
         aco_antes,
     })
 }
 
-/// Desenha as pranchas `alvos` de `registro_novo`. Planeja antes; depois, tudo no grupo de desfazer.
+/// Desenha as pranchas de um pedido. Planeja antes; depois, tudo no grupo de desfazer.
 /// Mensagens: avisos, o que mudou em outras pranchas, o que sobra, uma linha por prancha e o erro do PDF.
-pub(crate) fn executar_pranchas(
-    host: &mut dyn HostApi,
-    comando: &str,
-    registro_novo: &RegistroPranchas,
-    alvos: &[String],
-    refazer_cortes: bool,
-    pdf: bool,
-) {
-    let plano = match planejar(host, registro_novo, alvos, refazer_cortes) {
+pub(crate) fn executar_pedido(host: &mut dyn HostApi, comando: &str, pedido: &PedidoDesenho) {
+    let plano = match planejar(host, pedido) {
         Ok(p) => p,
         Err(motivo) => {
             host.push_error(&format!("{comando}: {motivo}"));
@@ -953,7 +1600,7 @@ pub(crate) fn executar_pranchas(
     let mut avisos: Vec<String> = plano.avisos.clone();
     let mut mudou = false;
     host.begin_undo_group(ROTULO_DESFAZER);
-    let feito = desenhar(host, comando, &plano, pdf, &mut mudou, &mut avisos);
+    let feito = desenhar(host, comando, &plano, pedido.pdf, &mut mudou, &mut avisos);
     host.end_undo_group();
     if mudou {
         host.set_dirty();
@@ -969,7 +1616,7 @@ pub(crate) fn executar_pranchas(
             host.push_error(&format!("{comando}: {motivo}{sufixo}"));
         }
         Ok(saida) => {
-            let outras = outras_que_mudam(&plano.aco_antes, &saida.aco, alvos);
+            let outras = outras_que_mudam(&plano.aco_antes, &saida.aco, &pedido.alvos);
             if !outras.is_empty() {
                 host.push_info(&format!(
                     "aviso: {}; rode TRS_ARMADURAPRANCHAREFAZER",
@@ -983,9 +1630,10 @@ pub(crate) fn executar_pranchas(
             } else {
                 "desenhada"
             };
-            for (nome, folhas, cortes) in &saida.linhas {
+            for (nome, folhas, cortes, formato) in &saida.linhas {
                 host.push_info(&format!(
-                    "{comando}: prancha {nome} {verbo}: {folhas} folha(s), {cortes} corte(s)"
+                    "{comando}: prancha {nome} {verbo}: {folhas} folha(s) {}, {cortes} corte(s)",
+                    texto_formato(*formato)
                 ));
             }
             if let Some(erro) = saida.erro_pdf {
@@ -993,6 +1641,27 @@ pub(crate) fn executar_pranchas(
             }
         }
     }
+}
+
+/// Desenha as pranchas `alvos` de `registro_novo` sem as opções de B2 (automático, peça nova). Só testes usam.
+#[cfg(test)]
+pub(crate) fn executar_pranchas(
+    host: &mut dyn HostApi,
+    comando: &str,
+    registro_novo: &RegistroPranchas,
+    alvos: &[String],
+    refazer_cortes: bool,
+    pdf: bool,
+) {
+    let pedido = PedidoDesenho {
+        registro: registro_novo.clone(),
+        alvos: alvos.to_vec(),
+        refazer_cortes,
+        pdf,
+        automatico: Vec::new(),
+        nova: None,
+    };
+    executar_pedido(host, comando, &pedido);
 }
 
 /// O que muda o desenho, a partir do plano: refazer dos cortes, registro, camadas e estilos, folhas de cada prancha
@@ -1006,12 +1675,14 @@ fn desenhar(
     mudou: &mut bool,
     avisos: &mut Vec<String>,
 ) -> Result<Saida, String> {
-    if plano.refazer_cortes {
-        // Antes de cada refazer: o plano já conferiu as mesmas condições dele (camadas, barras, conta).
-        for corte in &plano.cortes_alvo {
-            *mudou = true;
-            refazer_um_com_concreto(host, corte, &plano.lista, &plano.pecas)?;
-        }
+    if plano.cortes_mudaram {
+        gravar_cortes(host, &plano.cortes_mesclados)?;
+        *mudou = true;
+    }
+    // Antes de cada refazer: o plano já conferiu as mesmas condições dele (camadas, barras, conta).
+    for corte in &plano.cortes_alvo {
+        *mudou = true;
+        refazer_um_com_concreto(host, corte, &plano.lista, &plano.pecas)?;
     }
     gravar_registro(host, &plano.registro_novo)?;
     // Só depois da primeira gravação que deu certo: se ela falha, nada mudou e «desfaça com U» não cabe.
@@ -1019,7 +1690,7 @@ fn desenhar(
     garantir_camadas(host);
     garantir_estilos(host)?;
 
-    let mut linhas: Vec<(String, usize, usize)> = Vec::new();
+    let mut linhas: Vec<(String, usize, usize, FormatoFolha)> = Vec::new();
     let mut pdfs: Vec<(String, Vec<String>)> = Vec::new();
     for m in &plano.montadas {
         let nome = m.prancha.nome.as_str();
@@ -1046,7 +1717,7 @@ fn desenhar(
             };
             host.table_operation(TableOperation::LayoutSetPage {
                 name: layout.clone(),
-                paper_size: Some(papel(m.prancha.formato)),
+                paper_size: Some(m.prancha.formato.papel_mm()),
                 rotation: Some(0),
                 scale: Some([1.0, 1.0]),
             })
@@ -1099,7 +1770,7 @@ fn desenhar(
             .flat_map(|f| f.janelas.iter().map(|j| j.corte.clone()))
             .collect::<BTreeSet<String>>()
             .len();
-        linhas.push((nome.to_owned(), n, cortes_com_folha));
+        linhas.push((nome.to_owned(), n, cortes_com_folha, m.prancha.formato));
         pdfs.push((nome.to_owned(), nomes_layouts));
     }
 
@@ -1206,10 +1877,21 @@ fn outras_da_exclusao(
     depois: &RegistroPranchas,
     nome: &str,
 ) -> Result<Vec<String>, String> {
-    let lista = ler_lista_completa(host, crate::armaduras::COMANDO_IFC)?;
+    let lista = lista_do_plano(host, antes)?;
     let cortes = ler_cortes(host)?;
-    let a = aco_das_pranchas(antes, &cortes, &lista)?;
-    let d = aco_das_pranchas(depois, &cortes, &lista)?;
+    let leitura = Leitura::new(host);
+    let a = aco_das_pranchas(
+        antes,
+        &cortes,
+        &lista,
+        &mapa_das_pecas_com(&leitura, antes, &lista, &[], &mut Vec::new())?,
+    )?;
+    let d = aco_das_pranchas(
+        depois,
+        &cortes,
+        &lista,
+        &mapa_das_pecas_com(&leitura, depois, &lista, &[], &mut Vec::new())?,
+    )?;
     Ok(outras_que_mudam(&a, &d, &[nome.to_owned()]))
 }
 

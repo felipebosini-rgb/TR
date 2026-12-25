@@ -94,6 +94,18 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Comprimento da folha | `FOLHA_MM` | 1e-3 mm (1 µm) | caixas, cotas e pontos iguais no arranjo da folha de armação; grade `q(x)` (`aco_lista::folha`) |
 | Segmento degenerado da folha | `DEGENERADO_FOLHA_MM` | 1e-9 (mm de papel; cm no croqui de entrada) | segmento ou lado nulo: não há direção; croqui recusado (`aco_lista::folha`) |
 | Passo de arco da folha | `PASSO_ARCO_FOLHA` | 1e-6 (adimensional) | contagem de trechos de arco do croqui esquemático, em cima de número inteiro (`aco_lista::folha::celula`) |
+| Janela do corte de peça | `JANELA_CORTE_PECA` | 0,15 m | folga da janela da vista e das seções em volta das barras (`aco_lista::cortes_da_peca`) |
+| Folga do plano de peça | `FOLGA_CORTE_PECA` | 0,005 m | plano de corte a `Ø/2` mais isto do eixo da barra (`aco_lista::cortes_da_peca`) |
+| Trecho mínimo da direção | `COMPRIMENTO_MIN_DIRECAO_CORTE_PECA` | 0,01 m | trecho mais curto não define a direção da peça (`aco_lista::cortes_da_peca`) |
+| Grade da direção | `QUANTUM_DIRECAO_CORTE_PECA` | 1e-3 m (1 mm) | empate de comprimento na escolha da direção da peça (`aco_lista::cortes_da_peca`) |
+| Passo angular da direção | `PASSO_ANGULO_CORTE_PECA` | 1e-6 rad | empate de ângulo na escolha da direção da peça (`aco_lista::cortes_da_peca`) |
+| Profundidade sem transversal | `PROFUNDIDADE_SEM_TRANSVERSAL_CORTE_PECA` | 0,05 m | seção sem barra transversal para mirar (`aco_lista::cortes_da_peca`) |
+| Faixa da seção | `FAIXA_CORTE_PECA` | 1e-6 m | barra transversal conta como cortada pela seção (grade do corte) (`aco_lista::cortes_da_peca`) |
+| Vão da camada na seção | `VAO_CAMADA_CORTE_PECA` | 0,35 m | maior distância até a próxima barra da mesma camada para a seção da laje ir até ela (`aco_lista::cortes_da_peca`) |
+| Horizontal da camada | `HORIZONTAL_CORTE_PECA` | 0,01 (adimensional) | trecho horizontal para achar a camada de laje, sapata ou muro (`aco_lista::cortes_da_peca`) |
+| Empate de lado da elevação | `EMPATE_LADO_CORTE_PECA` | 1e-9 (adimensional) | componente X ou Y de vetor unitário que empata no nome do lado da elevação (`aco_lista::cortes_da_peca`) |
+| Grade do espaçamento de corte | `QUANTUM_ESPACAMENTO_CM` | 1e-3 cm | espaçamento de barras na assinatura de uma seção (`aco_lista::cortes_da_peca`) |
+| Área do aviso de outro desenho | `FOLGA_AREA_AVISO_M` | 1e-3 m (1 mm) | entidade do Model que entra mais de 1 mm na caixa de um corte da prancha avisa «há outro desenho na área do corte X» (`trsul_civil_plugin::prancha_desenho`; linha de espessura zero toca a caixa encolhida 1 mm) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

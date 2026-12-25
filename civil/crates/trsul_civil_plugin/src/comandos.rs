@@ -587,6 +587,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         prancha_comando::executar(host);
         return true;
     }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_PECA) {
+        prancha_comando::despachar_peca(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_CORTES) {
+        prancha_comando::despachar_cortes(host);
+        return true;
+    }
     if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER) {
         prancha_comando::despachar_refazer(host);
         return true;

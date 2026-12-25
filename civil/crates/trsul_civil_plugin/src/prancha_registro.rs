@@ -4,8 +4,10 @@
 //! `ARMADURA_PRANCHAS` (dicionário `TRSUL_CIVIL`) usam o host. Regras:
 //! - Esquema 1 (código 70). Depois, código 1, uma linha por vez, nesta ordem:
 //!   `S|cliente|obra|projeto|responsavel|registro|projetista|visto|desenhista` (logo após o esquema);
-//!   por prancha, `P|nome|A1 ou A3|S ou N|titulo|desenho|data|observacoes`, seguida de uma
-//!   `C|corte` por corte e uma `R|numero|data|descricao|autor` por revisão.
+//!   por prancha, `P|nome|A1, A2 ou A3|S ou N|titulo|desenho|data|observacoes`, seguida, se a prancha é de
+//!   uma peça, de `E|armacao|B:id ou I:texto|nome|forma` (zero ou uma, logo depois do `P`; `nome` e `forma` são o
+//!   `_nome` e a `_forma` da armação do Revit, vazios no BIM), de uma `C|corte` por corte e de
+//!   uma `R|numero|data|descricao|autor` por revisão.
 //! - Na gravação, `|` vira `/` e quebra de linha vira espaço (`limpar_campo`).
 //! - Na leitura nada é descartado calado: esquema diferente de 1, linha que não lê (campos a mais ou a
 //!   menos, tipo desconhecido, `C` ou `R` antes do primeiro `P`, formato desconhecido) é erro com o número
@@ -22,6 +24,8 @@ use ocs_plugin_api::host::{HostApi, XRecordEntry, XRecordValue};
 
 use crate::armadura_concreto::limpar_campo;
 use crate::armadura_corte::sem_acento_minusculo;
+use crate::armar_dwg::{OrigemPeca, ler_origem};
+use crate::armar_ifc::Assinatura;
 
 /// Dicionário do XRecord de pranchas (o mesmo do projeto).
 pub(crate) const DICIONARIO: &[&str] = crate::projeto_dwg::DICIONARIO;
@@ -58,6 +62,19 @@ pub(crate) struct Revisao {
     pub autor: String,
 }
 
+/// Peça armada de uma prancha de peça: a armação (número no desenho), a origem da peça (id BIM ou texto do IFC)
+/// e o nome do Revit guardado na armação (`_nome`; vazio no BIM e em armação sem nome). O número sozinho não basta:
+/// ele é reaproveitado depois de apagar a última armação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PecaDaPrancha {
+    pub armacao: u32,
+    pub origem: OrigemPeca,
+    pub nome: String,
+    /// Forma da peça (`_forma` da armação, o texto de `Assinatura::para_texto`); vazia no BIM. É o que acha a peça
+    /// depois que o Revit renumera o IFC (I1).
+    pub forma: String,
+}
+
 /// Uma prancha gravada: nome, formato, cortes que ela mostra e os campos do selo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PranchaGravada {
@@ -72,6 +89,8 @@ pub(crate) struct PranchaGravada {
     pub data: String,
     pub observacoes: String,
     pub revisoes: Vec<Revisao>,
+    /// Peça armada de que a prancha é (só as de peça); `None` nas pranchas comuns.
+    pub peca: Option<PecaDaPrancha>,
 }
 
 /// Tudo o que o XRecord de pranchas guarda: o selo da obra e as pranchas, na ordem.
@@ -110,6 +129,22 @@ pub(crate) fn registro_para_entradas(registro: &RegistroPranchas) -> Vec<XRecord
             p.observacoes.as_str(),
         ];
         entradas.push(XRecordEntry::string(1, montar_linha("P", &campos)));
+        if let Some(peca) = &p.peca {
+            let armacao = peca.armacao.to_string();
+            let origem = peca.origem.para_texto();
+            entradas.push(XRecordEntry::string(
+                1,
+                montar_linha(
+                    "E",
+                    &[
+                        armacao.as_str(),
+                        origem.as_str(),
+                        peca.nome.as_str(),
+                        peca.forma.as_str(),
+                    ],
+                ),
+            ));
+        }
         for c in &p.cortes {
             entradas.push(XRecordEntry::string(1, montar_linha("C", &[c.as_str()])));
         }
@@ -140,6 +175,7 @@ fn montar_linha(tipo: &str, campos: &[&str]) -> String {
 fn nome_formato(formato: FormatoFolha) -> &'static str {
     match formato {
         FormatoFolha::A1 => "A1",
+        FormatoFolha::A2 => "A2",
         FormatoFolha::A3 => "A3",
     }
 }
@@ -234,10 +270,11 @@ pub(crate) fn entradas_para_registro(
                 };
                 let formato = match *formato {
                     "A1" => FormatoFolha::A1,
+                    "A2" => FormatoFolha::A2,
                     "A3" => FormatoFolha::A3,
                     outro => {
                         return Err(format!(
-                            "linha {numero}: formato «{outro}» desconhecido (A1 ou A3)"
+                            "linha {numero}: formato «{outro}» desconhecido (A1, A2 ou A3)"
                         ));
                     }
                 };
@@ -260,6 +297,39 @@ pub(crate) fn entradas_para_registro(
                     data: (*data).to_owned(),
                     observacoes: (*observacoes).to_owned(),
                     revisoes: Vec::new(),
+                    peca: None,
+                });
+            }
+            "E" => {
+                let [_, armacao, origem, nome, forma] = partes.as_slice() else {
+                    return Err(format!(
+                        "linha {numero}: E com {} campos (esperado 4)",
+                        partes.len().saturating_sub(1)
+                    ));
+                };
+                let Some(prancha) = registro.pranchas.last_mut() else {
+                    return Err(format!("linha {numero}: E antes do primeiro P"));
+                };
+                if prancha.peca.is_some() {
+                    return Err(format!("linha {numero}: segunda linha E na mesma prancha"));
+                }
+                if !prancha.cortes.is_empty() || !prancha.revisoes.is_empty() {
+                    return Err(format!(
+                        "linha {numero}: E depois de um C ou R (a linha E vem logo depois do P)"
+                    ));
+                }
+                let armacao: u32 = armacao
+                    .parse()
+                    .map_err(|_| format!("linha {numero}: armação «{armacao}» não é número"))?;
+                let origem = ler_origem(origem).map_err(|e| format!("linha {numero}: {e}"))?;
+                if !forma.is_empty() && Assinatura::de_texto(forma).is_none() {
+                    return Err(format!("linha {numero}: forma da peça não se lê"));
+                }
+                prancha.peca = Some(PecaDaPrancha {
+                    armacao,
+                    origem,
+                    nome: (*nome).to_owned(),
+                    forma: (*forma).to_owned(),
                 });
             }
             "C" => {
@@ -310,6 +380,34 @@ pub(crate) fn ler_registro(host: &dyn HostApi) -> Result<RegistroPranchas, Strin
     match host.read_xrecord(DICIONARIO, NOME_PRANCHAS) {
         Ok(entradas) => entradas_para_registro(&entradas),
         Err(_) => Ok(RegistroPranchas::default()),
+    }
+}
+
+/// Maior número de armação citado por uma linha `E` do XRecord de pranchas (0 sem XRecord). Lê as entradas cruas,
+/// linha a linha: uma linha que não se lê não conta, e um registro que não se lê inteiro não impede a conta (nunca
+/// erro). Por isso o número de uma armação citada por prancha nunca volta (`armar_dwg::proximo_id_com`).
+#[must_use]
+pub(crate) fn maior_armacao_citada(host: &dyn HostApi) -> u32 {
+    let Ok(entradas) = host.read_xrecord(DICIONARIO, NOME_PRANCHAS) else {
+        return 0;
+    };
+    entradas
+        .iter()
+        .filter(|e| e.code == 1)
+        .filter_map(|e| match &e.value {
+            XRecordValue::String(linha) => numero_da_linha_e(linha),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Número de armação de uma linha `E` que se lê (cinco campos, e o número é inteiro sem sinal).
+fn numero_da_linha_e(linha: &str) -> Option<u32> {
+    let partes: Vec<&str> = linha.split('|').collect();
+    match partes.as_slice() {
+        ["E", armacao, _, _, _] => armacao.parse().ok(),
+        _ => None,
     }
 }
 

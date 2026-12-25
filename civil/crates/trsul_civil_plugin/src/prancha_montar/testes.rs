@@ -86,6 +86,7 @@ fn registro(cortes: &[&str], formato: FormatoFolha) -> RegistroPranchas {
             data: "24/12/2026".into(),
             observacoes: String::new(),
             revisoes: Vec::new(),
+            peca: None,
         }],
     }
 }
@@ -437,7 +438,7 @@ fn corte_que_nao_cabe_diz_o_nome_a_escala_e_a_folha() {
         erro.contains("o corte A não cabe na folha A3 em 1:50"),
         "{erro}"
     );
-    assert!(erro.contains("use a folha A1"), "{erro}");
+    assert!(erro.contains("use a folha A2 ou A1"), "{erro}");
 }
 
 #[test]
@@ -694,4 +695,332 @@ fn legenda_do_corte_ganha_2_mm_de_folga_em_x() {
         })
         .expect("legenda");
     assert!(perto(ponto[0], 12.0) && perto(ponto[1], 5.0), "{ponto:?}");
+}
+
+/// Lista com duas posições de uma barra cada (conjuntos 0 e 1), as duas no plano do corte `corte("A")`.
+fn lista_com_duas_pecas() -> ListaDeFerros {
+    let mut segunda = posicao_com_barra(2);
+    segunda.conjuntos = vec![2];
+    ListaDeFerros {
+        posicoes: vec![posicao_com_barra(1), segunda],
+        avisos: Vec::new(),
+    }
+}
+
+/// Corte da escolha: `corte(nome)` com as opções de escala dadas, todas na mesma caixa de desenho (em metros).
+fn com_opcoes(nome: &str, caixa: [f64; 4], escalas: &[f64]) -> CorteComOpcoes {
+    CorteComOpcoes {
+        corte: corte(nome),
+        opcoes: escalas
+            .iter()
+            .map(|e| OpcaoDoCorte {
+                escala: *e,
+                caixa_desenho: caixa,
+                origem_caixa: [0.0, 0.0],
+            })
+            .collect(),
+    }
+}
+
+const TRES_FORMATOS: [FormatoFolha; 3] = [FormatoFolha::A3, FormatoFolha::A2, FormatoFolha::A1];
+
+#[test]
+fn pedidos_com_pecas_so_a_prancha_da_peca_conta_o_seu_aco() {
+    let lista = lista_com_barra();
+    let gravados = vec![corte("A")];
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let mut da_peca: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    da_peca.insert("ARM-01".to_owned(), vec![0]);
+    let (com, avisos) = pedidos_com_pecas(&reg, &gravados, &lista, &da_peca);
+    assert!(avisos.is_empty());
+    assert_eq!(com[0].contam, Some(vec![0]));
+    let (sem, _) = pedidos_com_pecas(&reg, &gravados, &lista, &BTreeMap::new());
+    assert_eq!(sem[0].contam, None);
+    assert_eq!(com[0].mostrados, sem[0].mostrados);
+}
+
+#[test]
+fn pedidos_com_pecas_barra_vizinha_mostrada_no_corte_nao_conta() {
+    let lista = lista_com_duas_pecas();
+    let gravados = vec![corte("A")];
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let mut da_peca: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    da_peca.insert("ARM-01".to_owned(), vec![0]);
+    let (pedido, avisos) = pedidos_com_pecas(&reg, &gravados, &lista, &da_peca);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert_eq!(
+        pedido[0].mostrados,
+        vec![0, 1],
+        "as duas barras aparecem no corte"
+    );
+    let aco = distribuir_aco(&lista, &pedido).expect("aco");
+    let linhas = &aco.pranchas[0].linhas;
+    let da_peca_1 = linhas.iter().find(|l| l.pos == 1).expect("pos 1");
+    let vizinha = linhas.iter().find(|l| l.pos == 2).expect("pos 2");
+    assert_eq!(da_peca_1.quantidade, 1);
+    assert_eq!(vizinha.quantidade, 0, "a vizinha não é desta prancha");
+    assert_eq!(vizinha.barras_sem_prancha, 1);
+}
+
+#[test]
+fn detalhes_da_peca_so_os_conjuntos_dela() {
+    let lista = lista_com_duas_pecas();
+    let conjuntos = conjuntos_da_lista(&lista);
+    let todos = detalhes_com_pos(&corte("A"), &lista, &conjuntos).expect("todos");
+    assert_eq!(
+        todos.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let so_um =
+        detalhes_com_pos_da_peca(&corte("A"), &lista, &conjuntos, Some(&[0])).expect("so a peça");
+    assert_eq!(so_um.iter().map(|(p, _)| *p).collect::<Vec<_>>(), vec![1]);
+    let so_dois = detalhes_com_pos_da_peca(&corte("A"), &lista, &conjuntos, Some(&[1]))
+        .expect("so o vizinho");
+    assert_eq!(so_dois.iter().map(|(p, _)| *p).collect::<Vec<_>>(), vec![2]);
+}
+
+#[test]
+fn escolher_folha_corte_pequeno_sai_na_primeira_folha_com_a_escala_maior() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 2.0, 1.0], &[20.0, 25.0, 50.0])];
+    let e =
+        escolher_folha(&reg, 0, &TRES_FORMATOS, &cortes, &lista, &aco, None, 0.1).expect("escolhe");
+    assert_eq!(e.formato, FormatoFolha::A3);
+    assert_eq!(e.escalas, vec![20.0]);
+}
+
+#[test]
+fn escolher_folha_medio_que_nao_serve_na_a3_em_1_75_sai_na_a2_em_1_20() {
+    // Sem aço, a prancha não tem a coluna das tabelas, que diminuiria a área do corte.
+    let lista = ListaDeFerros::default();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    // 11 m: em 1:20, 550 mm, e em 1:25, 440 mm; a A3 tem 385 mm úteis, então só cabe 1:75 (que não serve).
+    // A A2 (559 mm úteis) leva 1:20.
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 11.0, 2.0], &[20.0, 25.0, 75.0])];
+    let e =
+        escolher_folha(&reg, 0, &TRES_FORMATOS, &cortes, &lista, &aco, None, 0.1).expect("escolhe");
+    assert_eq!(e.formato, FormatoFolha::A2);
+    assert_eq!(e.escalas, vec![20.0]);
+}
+
+#[test]
+fn escolher_folha_que_so_serve_na_a1_em_1_50() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    // 40 m: em 1:100 são 400 mm (não cabe na A3); em 1:75, 533 mm (A2 cabe, mas 1:75 não serve); em 1:50, 800 mm (A1).
+    let cortes = vec![com_opcoes(
+        "A",
+        [0.0, 0.0, 40.0, 2.0],
+        &[20.0, 25.0, 50.0, 75.0, 100.0],
+    )];
+    let e =
+        escolher_folha(&reg, 0, &TRES_FORMATOS, &cortes, &lista, &aco, None, 0.1).expect("escolhe");
+    assert_eq!(e.formato, FormatoFolha::A1);
+    assert_eq!(e.escalas, vec![50.0]);
+}
+
+#[test]
+fn escolher_folha_sem_formato_que_sirva_fica_com_o_ultimo_da_lista() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    // Só 1:75 e 1:100: nenhum formato serve (a escala passa de 1:50), e o último da lista é a A1 em 1:75.
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 40.0, 2.0], &[75.0, 100.0])];
+    let e =
+        escolher_folha(&reg, 0, &TRES_FORMATOS, &cortes, &lista, &aco, None, 0.1).expect("escolhe");
+    assert_eq!(e.formato, FormatoFolha::A1);
+    assert_eq!(e.escalas, vec![75.0]);
+}
+
+#[test]
+fn escolher_folha_com_lista_de_um_formato_vale_se_arranja() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 2.0, 1.0], &[20.0])];
+    let e = escolher_folha(
+        &reg,
+        0,
+        &[FormatoFolha::A3],
+        &cortes,
+        &lista,
+        &aco,
+        None,
+        0.1,
+    )
+    .expect("escolhe");
+    assert_eq!(e.formato, FormatoFolha::A3);
+    assert_eq!(e.escalas, vec![20.0]);
+}
+
+#[test]
+fn escolher_folha_corte_que_nao_cabe_pede_folha_maior_com_a_menor_escala() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 400.0, 2.0], &[20.0, 100.0])];
+    let erro = escolher_folha_com(
+        &reg,
+        0,
+        &[FormatoFolha::A3],
+        &cortes,
+        &lista,
+        &aco,
+        None,
+        0.1,
+        true,
+    )
+    .expect_err("não cabe");
+    assert_eq!(
+        erro,
+        "o corte A não cabe na folha A3 nem em 1:100; escolha uma folha maior"
+    );
+}
+
+#[test]
+fn escolher_folha_prancha_inexistente_e_lista_vazia_erram() {
+    let lista = lista_com_barra();
+    let reg = registro(&["A"], FormatoFolha::A3);
+    let aco = aco_de(&reg, &[corte("A")], &lista);
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 2.0, 1.0], &[20.0])];
+    let fora = escolher_folha(&reg, 3, &TRES_FORMATOS, &cortes, &lista, &aco, None, 0.1);
+    assert_eq!(fora.expect_err("sem prancha"), "prancha 3 não existe");
+    let vazia = escolher_folha(&reg, 0, &[], &cortes, &lista, &aco, None, 0.1);
+    assert_eq!(
+        vazia.expect_err("sem formato"),
+        "nenhum formato de folha para escolher"
+    );
+}
+
+#[test]
+fn montar_prancha_a2_que_nao_cabe_sugere_a_a1() {
+    let lista = ListaDeFerros::default();
+    let gravados = vec![corte("A")];
+    let reg = registro(&["A"], FormatoFolha::A2);
+    let aco = aco_de(&reg, &gravados, &lista);
+    let cortes = vec![no_desenho(corte("A"), [0.0, 0.0, 100.0, 100.0])];
+    let erro = montar_prancha(&reg, 0, &cortes, &lista, &aco, 0.1).expect_err("não cabe");
+    assert!(
+        erro.contains("o corte A não cabe na folha A2 em 1:50") && erro.contains("use a folha A1"),
+        "{erro}"
+    );
+}
+
+/// m1: a mensagem do corte que não cabe depende da escala (fixa ou automática) e do formato da folha.
+#[test]
+fn erro_de_corte_que_nao_cabe_diz_a_saida_certa_por_escala_e_formato() {
+    let opcao = |escala: f64| OpcaoDoCorte {
+        escala,
+        caixa_desenho: [0.0, 0.0, 1.0, 1.0],
+        origem_caixa: [0.0, 0.0],
+    };
+    let nao_cabe = ErroFolha::NaoCabe {
+        corte: 0,
+        largura_mm: 900.0,
+        altura_mm: 900.0,
+    };
+    let fixa = vec![CorteComOpcoes {
+        corte: corte("A"),
+        opcoes: vec![opcao(50.0)],
+    }];
+    // m4: escala fixa da janela, formato menor que A1: escala menor, folha maior ou Automático.
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &fixa, FormatoFolha::A3, true),
+        "o corte A não cabe na folha A3 em 1:50; escolha uma escala menor, uma folha maior ou Automático"
+    );
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &fixa, FormatoFolha::A1, true),
+        "o corte A não cabe na folha A1 em 1:50; escolha uma escala menor ou Automática"
+    );
+    // m4: em 1:100 na A1 não há saída na janela: fazer à mão.
+    let em_cem = vec![CorteComOpcoes {
+        corte: corte("A"),
+        opcoes: vec![opcao(100.0)],
+    }];
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &em_cem, FormatoFolha::A1, true),
+        "o corte A não cabe nem em 1:100 na folha A1; faça os cortes à mão com TRS_ARMADURACORTE"
+    );
+    // m4: pelos cortes a escala é a do corte: a frase é a de ErroFolha (escala menor, folha maior quando há).
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &fixa, FormatoFolha::A3, false),
+        "o corte A não cabe na folha A3 em 1:50 (precisa de 900 × 900 mm); faça outro corte com escala menor ou use a folha A2 ou A1"
+    );
+    let automatica = vec![CorteComOpcoes {
+        corte: corte("A"),
+        opcoes: vec![opcao(100.0), opcao(50.0)],
+    }];
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &automatica, FormatoFolha::A1, true),
+        "o corte A não cabe nem em 1:100 na folha A1; faça os cortes à mão com TRS_ARMADURACORTE"
+    );
+    assert_eq!(
+        erro_da_escolha(&nao_cabe, &automatica, FormatoFolha::A3, true),
+        "o corte A não cabe na folha A3 nem em 1:100; escolha uma folha maior"
+    );
+}
+
+/// Corte posto numa folha com 10 mm de caixa e o detalhe `fora` (índices dos detalhes que não couberam).
+fn corte_posto(corte: usize, fora: Vec<usize>) -> CorteNaFolha {
+    CorteNaFolha {
+        corte,
+        denominador: 50.0,
+        bloco_mm: [0.0, 0.0, 10.0, 10.0],
+        janela_mm: [0.0, 0.0, 10.0, 10.0],
+        centro_uv_m: [0.0, 0.0],
+        legenda: TextoFolha {
+            texto: "ESC. 1:50".into(),
+            ponto: [0.0, 0.0],
+            altura_mm: 2.0,
+            angulo_rad: 0.0,
+            ancora: AncoraTexto::Centro,
+        },
+        detalhes: Vec::new(),
+        detalhes_fora: fora,
+    }
+}
+
+/// R-L (7D2e): o arranjo de uma folha só com detalhe de fora não serve; sem detalhe de fora, serve.
+#[test]
+fn serve_recusa_uma_folha_com_detalhe_de_fora() {
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 10.0, 2.0], &[50.0])];
+    let com_fora = vec![Folha {
+        cortes: vec![corte_posto(0, vec![0])],
+        tabelas: Vec::new(),
+    }];
+    assert!(
+        !serve(&com_fora, &cortes),
+        "detalhe de fora: a folha não serve"
+    );
+    let sem_fora = vec![Folha {
+        cortes: vec![corte_posto(0, Vec::new())],
+        tabelas: Vec::new(),
+    }];
+    assert!(serve(&sem_fora, &cortes), "sem detalhe de fora serve");
+}
+
+/// R-N (7D2e): duas folhas não servem, mesmo com todos os cortes na primeira; uma folha com todos, serve.
+#[test]
+fn serve_recusa_duas_folhas_mesmo_com_todos_os_cortes_na_primeira() {
+    let cortes = vec![com_opcoes("A", [0.0, 0.0, 10.0, 2.0], &[50.0])];
+    let duas = vec![
+        Folha {
+            cortes: vec![corte_posto(0, Vec::new())],
+            tabelas: Vec::new(),
+        },
+        Folha {
+            cortes: Vec::new(),
+            tabelas: Vec::new(),
+        },
+    ];
+    assert!(!serve(&duas, &cortes), "duas folhas: não serve");
+    let uma = vec![Folha {
+        cortes: vec![corte_posto(0, Vec::new())],
+        tabelas: Vec::new(),
+    }];
+    assert!(serve(&uma, &cortes), "uma folha com o corte serve");
 }

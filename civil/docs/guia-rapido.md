@@ -79,7 +79,11 @@ Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 ## Prancha de armação (`TRS_ARMADURAPRANCHA`)
 
 - Botões «Prancha», «Refazer prancha» e «Apagar prancha» no grupo Armaduras, depois de «Refazer corte».
-- Crie a prancha com os cortes que quiser (vêm marcados os que ainda não estão em prancha), nome P1, P2… (não pode repetir), formato A1 ou A3, e o PDF (ligado se o desenho já foi salvo). Ela vira layouts `TRS-ARM-…`, um viewport por corte.
+- Pela peça: clique na peça armada (pilar, viga…) e a janela «prancha da peça» abre com o nome da peça, formato Automático (a menor folha, A3, A2 ou A1, que serve a todos os cortes; a mensagem diz qual), escala e PDF. Os cortes são os que a armação pede. Enter na pergunta do clique leva ao modo antigo, pelos cortes já feitos.
+- Crie a prancha com os cortes que quiser (vêm marcados os que ainda não estão em prancha), nome P1, P2… (não pode repetir), formato Automático, A1, A2 ou A3, e o PDF (ligado se o desenho já foi salvo). Ela vira layouts `TRS-ARM-…`, um viewport por corte.
+- Se outro desenho (linha, bloco, peça) cai na área de um corte, sai o aviso «há outro desenho na área do corte X; ele sai na prancha»: ele vai para a folha junto com o corte.
+- Peça do Revit: a prancha segue a peça pelo número da armação (ele nunca se repete depois de citado por uma prancha) e pela forma dela no modelo. O `#id` do IFC muda a cada exportação do Revit e não prova nada. Se a peça mudou no modelo, a prancha passa a seguir a peça de hoje e avisa; se a peça mudou desde a armação, o aviso diz «a peça X mudou desde a armação (prancha P1); rode TRS_ARMAR nela». Peça desarmada, mudada no modelo e armada de novo sai «não está mais armada»: refaça a prancha (apague e crie de novo).
+- Corte que não cabe na folha: com escala fixa, escolha uma escala menor, uma folha maior ou Automático (na A1, uma escala menor ou Automático); em 1:100 na A1 ele é grande demais e precisa ser feito à mão, com TRS_ARMADURACORTE.
 - Salve o desenho antes de criar a prancha se quiser o PDF: ele fica ao lado do .dwg, com o nome da prancha.
 - Mexeu no corte? Rode «Refazer corte» e depois «Refazer prancha» (ou `TRS_ARMADURAPRANCHAREFAZER` com «Todas»): só o «Refazer corte» não atualiza a prancha. Viewport que você moveu continua no lugar novo.
 - «Apagar prancha» tira os layouts e os viewports, e deixa os cortes.

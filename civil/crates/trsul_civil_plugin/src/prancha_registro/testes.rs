@@ -1,6 +1,7 @@
 use super::*;
+use crate::armar_dwg::OrigemPeca;
 use crate::teste_host::FakeHost;
-use ocs_plugin_api::host::XRecordEntry;
+use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
 
 fn obra() -> SeloObra {
     SeloObra {
@@ -38,6 +39,7 @@ fn registro_exemplo() -> RegistroPranchas {
                 data: "24/12/2026".into(),
                 observacoes: "Sem observação".into(),
                 revisoes: vec![revisao("R0"), revisao("R1")],
+                peca: None,
             },
             PranchaGravada {
                 nome: "Vigas".into(),
@@ -49,6 +51,7 @@ fn registro_exemplo() -> RegistroPranchas {
                 data: String::new(),
                 observacoes: String::new(),
                 revisoes: Vec::new(),
+                peca: None,
             },
         ],
     }
@@ -115,10 +118,10 @@ fn leitura_recusa_c_antes_do_primeiro_p() {
 }
 
 #[test]
-fn leitura_recusa_formato_a2_e_tipo_desconhecido() {
-    let motivo = erro(&xrec(&[S_OK, "P|A|A2|S|t|d|dt|obs"]));
+fn leitura_recusa_formato_a4_e_tipo_desconhecido() {
+    let motivo = erro(&xrec(&[S_OK, "P|A|A4|S|t|d|dt|obs"]));
     assert!(
-        motivo.contains("linha 3") && motivo.contains("A2"),
+        motivo.contains("linha 3") && motivo.contains("A4"),
         "{motivo}"
     );
     let motivo = erro(&xrec(&[S_OK, "X|algo"]));
@@ -221,4 +224,200 @@ fn nome_comprido_demais_e_recusado_a_partir_de_61_letras() {
     assert!(nome_valido(&"A".repeat(60)).is_ok());
     let e = nome_valido(&"A".repeat(61)).expect_err("61 letras");
     assert_eq!(e, "nome comprido demais (até 60 letras)");
+}
+
+fn peca_bim(id: &str, armacao: u32) -> PecaDaPrancha {
+    PecaDaPrancha {
+        armacao,
+        origem: OrigemPeca::Bim(id.into()),
+        nome: String::new(),
+        forma: String::new(),
+    }
+}
+
+#[test]
+fn peca_com_b_e_id_com_dois_pontos_vai_e_volta() {
+    let mut r = registro_exemplo();
+    r.pranchas[0].peca = Some(peca_bim("ID:COM:DOIS", 7));
+    let entradas = registro_para_entradas(&r);
+    let texto: Vec<String> = entradas
+        .iter()
+        .filter_map(|e| match &e.value {
+            XRecordValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let pos = texto
+        .iter()
+        .position(|l| l.starts_with("E|"))
+        .expect("linha E");
+    assert_eq!(texto[pos], "E|7|B:ID:COM:DOIS||");
+    assert!(
+        texto[pos - 1].starts_with("P|"),
+        "a linha E vem logo depois do P"
+    );
+    assert!(texto[pos + 1].starts_with("C|"), "e antes do primeiro C");
+    assert_eq!(entradas_para_registro(&entradas).expect("lê"), r);
+}
+
+#[test]
+fn peca_ifc_vai_e_volta_pelo_numero_e_pelo_texto() {
+    let mut r = registro_exemplo();
+    r.pranchas[1].peca = Some(PecaDaPrancha {
+        armacao: 3,
+        origem: OrigemPeca::Ifc("#12.0".into()),
+        nome: "Pilar 1:12".into(),
+        forma: "1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0".into(),
+    });
+    let entradas = registro_para_entradas(&r);
+    assert!(
+        entradas
+            .iter()
+            .any(|e| matches!(&e.value, XRecordValue::String(s) if s == "E|3|I:#12.0|Pilar 1:12|1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0"))
+    );
+    assert_eq!(entradas_para_registro(&entradas).expect("lê"), r);
+}
+
+#[test]
+fn prancha_sem_peca_grava_as_linhas_de_hoje() {
+    let r = registro_exemplo();
+    let texto: Vec<String> = registro_para_entradas(&r)
+        .iter()
+        .filter_map(|e| match &e.value {
+            XRecordValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texto.iter().all(|l| !l.starts_with("E|")));
+    assert_eq!(
+        texto[0],
+        "S|Cliente de teste|Obra de teste|Projeto de teste|Responsável de teste|REG-TESTE|Projetista de teste|Visto de teste|Desenhista de teste"
+    );
+    assert_eq!(
+        texto[1],
+        "P|ARM-01|A1|S|Pilar P1|AAA.PB.DG-000_R00|24/12/2026|Sem observação"
+    );
+    assert_eq!(texto[2], "C|A");
+    assert_eq!(texto[3], "C|B");
+    assert_eq!(texto[4], "R|R0|01/12/2026|Emissão|Autor de teste");
+}
+
+#[test]
+fn formato_a2_vai_e_volta() {
+    let mut r = registro_exemplo();
+    r.pranchas[1].formato = FormatoFolha::A2;
+    let entradas = registro_para_entradas(&r);
+    assert!(
+        entradas
+            .iter()
+            .any(|e| matches!(&e.value, XRecordValue::String(s) if s.starts_with("P|Vigas|A2|")))
+    );
+    assert_eq!(entradas_para_registro(&entradas).expect("lê"), r);
+}
+
+#[test]
+fn leitura_recusa_cada_erro_da_linha_e() {
+    let antes_do_p = erro(&xrec(&[S_OK, "E|1|B:x||"]));
+    assert!(
+        antes_do_p.contains("linha 3") && antes_do_p.contains("E antes do primeiro P"),
+        "{antes_do_p}"
+    );
+    let duas = erro(&xrec(&[
+        S_OK,
+        "P|A|A1|N|t|d|dt|obs",
+        "E|1|B:x||",
+        "E|2|B:y||",
+    ]));
+    assert!(
+        duas.contains("linha 5") && duas.contains("segunda linha E"),
+        "{duas}"
+    );
+    let depois_de_c = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "C|A", "E|1|B:x||"]));
+    assert!(
+        depois_de_c.contains("linha 5") && depois_de_c.contains("depois de um C ou R"),
+        "{depois_de_c}"
+    );
+    let depois_de_r = erro(&xrec(&[
+        S_OK,
+        "P|A|A1|N|t|d|dt|obs",
+        "R|1|d|x|a",
+        "E|1|B:x||",
+    ]));
+    assert!(depois_de_r.contains("depois de um C ou R"), "{depois_de_r}");
+    let campos = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|1"]));
+    assert!(
+        campos.contains("linha 4") && campos.contains("E com 1 campos (esperado 4)"),
+        "{campos}"
+    );
+    let id = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|x|B:a||"]));
+    assert!(id.contains("armação «x» não é número"), "{id}");
+    let origem = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|1|Z:a||"]));
+    assert!(origem.contains("origem desconhecida «Z»"), "{origem}");
+    let sem_dois = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|1|Bx||"]));
+    assert!(sem_dois.contains("origem sem «:»"), "{sem_dois}");
+    let vazia = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|1|B:||"]));
+    assert!(vazia.contains("origem sem texto"), "{vazia}");
+    let forma = erro(&xrec(&[S_OK, "P|A|A1|N|t|d|dt|obs", "E|1|I:x|Pilar|1 2"]));
+    assert!(forma.contains("forma da peça não se lê"), "{forma}");
+}
+
+#[test]
+fn leitura_com_e_e_formato_novo_so_as_mensagens_pedidas() {
+    let motivo = erro(&xrec(&[S_OK, "P|A|A4|S|t|d|dt|obs"]));
+    assert!(motivo.contains("(A1, A2 ou A3)"), "{motivo}");
+    let ok =
+        entradas_para_registro(&xrec(&[S_OK, "P|A|A2|N|t|d|dt|obs", "E|5|B:P1||"])).expect("lê");
+    assert_eq!(ok.pranchas[0].formato, FormatoFolha::A2);
+    assert_eq!(ok.pranchas[0].peca, Some(peca_bim("P1", 5)));
+}
+
+#[test]
+fn maior_armacao_citada_sem_xrecord_e_zero() {
+    assert_eq!(maior_armacao_citada(&FakeHost::default()), 0);
+}
+
+#[test]
+fn maior_armacao_citada_pega_o_maior_e_ignora_a_linha_que_nao_se_le() {
+    let mut host = FakeHost::default();
+    host.xrecords.insert(
+        NOME_PRANCHAS.to_owned(),
+        vec![
+            XRecordEntry::int16(70, 1),
+            XRecordEntry::string(1, "S|a|b|c|d|e|f|g|h"),
+            XRecordEntry::string(1, "P|P1|A1|N|t|d|data|obs"),
+            XRecordEntry::string(1, "E|7|B:P1||"),
+            XRecordEntry::string(1, "E|x|B:P2||"),
+            XRecordEntry::string(1, "P|P2|A1|N|t|d|data|obs"),
+            XRecordEntry::string(1, "E|12|I:#9.0|Pilar P1:9|"),
+            XRecordEntry::string(1, "E|30|B:P3|"),
+            XRecordEntry::string(2, "E|99|B:P4||"),
+        ],
+    );
+    // 30 não conta (quatro campos, a linha não se lê); 99 não conta (código 2); x não é número.
+    assert_eq!(maior_armacao_citada(&host), 12);
+    assert!(
+        ler_registro(&host).is_err(),
+        "o registro tem linhas que não se leem"
+    );
+}
+
+#[test]
+fn maior_armacao_citada_vale_com_o_registro_que_nao_se_le_inteiro() {
+    let mut host = FakeHost::default();
+    host.xrecords.insert(
+        NOME_PRANCHAS.to_owned(),
+        vec![
+            XRecordEntry::int16(70, 1),
+            // Sem a linha S e com um C antes do primeiro P: o registro não se lê, mas a conta vale.
+            XRecordEntry::string(1, "C|P1 seção"),
+            XRecordEntry::string(1, "P|P1|A1|N|t|d|data|obs"),
+            XRecordEntry::string(1, "E|41|B:P1||"),
+            XRecordEntry::string(1, "Z|1|2"),
+        ],
+    );
+    assert!(
+        ler_registro(&host).is_err(),
+        "o cenário pede um registro que não se lê"
+    );
+    assert_eq!(maior_armacao_citada(&host), 41);
 }

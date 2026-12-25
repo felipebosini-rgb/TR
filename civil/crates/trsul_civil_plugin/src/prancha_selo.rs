@@ -1,10 +1,12 @@
 //! Peças de papel do selo da prancha (Parte 7C1): linhas, polilinhas e textos em mm, sem host.
 //!
 //! As medidas são as do DWG da empresa (`selo-empresa.md`), no A3 e em mm de papel, origem no canto inferior
-//! esquerdo da folha. No A1 o selo anda `DX_A1` (421) para a direita, encostado na margem direita; a margem
-//! verde e a cyan são as da folha inteira, cada uma com a sua medida. Regras:
+//! esquerdo da folha. Nas folhas mais largas que o A3 o selo anda `largura − 420` mm para a direita (A1 421,
+//! A2 174), encostado na margem direita; a margem verde e a cyan são as da folha inteira, cada uma com a sua
+//! medida. Regras:
 //! - Camadas em `CAMADAS` (nome, cor ACI, espessura em centésimos de mm, se plota). `ARM_PRANCHA_JANELA` não plota.
-//! - Marcas de dobra (cyan) só no A3. A1 tem a vertical da faixa do selo (verde) em x = 446.
+//! - Marcas de dobra (cyan) só no A3. Nas folhas mais largas, a vertical da faixa do selo (verde) fica em
+//!   `25 + dx` (A1 em x = 446, A2 em x = 199).
 //! - Rótulos em `SELO-01` (1,0 mm, base à esquerda); valores em `SELO-02` (base ao centro, salvo dito).
 //! - Campo vazio não gera texto. Campo de uma linha que não cabe na caixa (largura menos 2 mm) reduz a altura
 //!   até caber, com piso de 60% da nominal; se nem assim, corta com «…» e avisa com o nome do campo e o texto
@@ -18,8 +20,8 @@ use aco_lista::folha::FormatoFolha;
 
 use crate::prancha_registro::{PranchaGravada, SeloObra};
 
-/// Deslocamento do selo no A1 (841 − 420), em mm.
-const DX_A1: f64 = 421.0;
+/// Largura do A3, em mm: o selo fica encostado na margem direita, e o deslocamento é a largura da folha menos esta.
+const LARGURA_SELO_MM: f64 = 420.0;
 /// Largura estimada de uma letra, em alturas de texto.
 const FATOR_LETRA: f64 = 0.9;
 /// Menor altura de um campo reduzido, em relação à nominal.
@@ -195,7 +197,7 @@ pub(crate) struct DadosSelo<'a> {
     pub total: usize,
 }
 
-/// Acumula as peças e os avisos de um selo; `dx` é o deslocamento de tudo que é do selo (0 no A3).
+/// Acumula as peças e os avisos de um selo; `dx` é o deslocamento de tudo que é do selo (`largura − 420`).
 struct Saida {
     pecas: Vec<PecaPapel>,
     avisos: Vec<String>,
@@ -208,14 +210,14 @@ struct Saida {
 pub(crate) fn desenhar_selo(d: &DadosSelo) -> (Vec<PecaPapel>, Vec<String>) {
     let formato = d.prancha.formato;
     let [l, a] = formato.papel_mm();
-    let a1 = formato == FormatoFolha::A1;
-    let dx = if a1 { DX_A1 } else { 0.0 };
+    let com_marcas_de_dobra = formato == FormatoFolha::A3;
+    let dx = l - LARGURA_SELO_MM;
     let mut s = Saida {
         pecas: Vec::new(),
         avisos: Vec::new(),
         dx,
     };
-    s.margens(l, a, a1);
+    s.margens(l, a, com_marcas_de_dobra);
     s.linhas_do_selo();
     s.rotulos();
     s.revisoes(&d.prancha.revisoes);
@@ -270,10 +272,10 @@ impl Saida {
         });
     }
 
-    /// Margens da folha (cyan), quadro (verde) e a faixa do selo no A1.
-    fn margens(&mut self, l: f64, a: f64, a1: bool) {
+    /// Margens da folha (cyan), quadro (verde) e a faixa do selo nas folhas mais largas que o A3.
+    fn margens(&mut self, l: f64, a: f64, com_marcas_de_dobra: bool) {
         self.polilinha(C_CYAN, vec![[0.0, 0.0], [l, 0.0], [l, a], [0.0, a]], true);
-        if !a1 {
+        if com_marcas_de_dobra {
             for x in [130.0, 235.0] {
                 self.linha(C_CYAN, [x, 0.0], [x, 10.0]);
                 self.linha(C_CYAN, [x, a - 10.0], [x, a]);
@@ -291,7 +293,7 @@ impl Saida {
         );
         let dx = self.dx;
         self.linha(C_VERDE, [25.0 + dx, 45.0], [l - 10.0, 45.0]);
-        if a1 {
+        if !com_marcas_de_dobra {
             self.linha(C_VERDE, [25.0 + dx, 10.0], [25.0 + dx, 45.0]);
         }
     }

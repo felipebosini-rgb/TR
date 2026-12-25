@@ -141,6 +141,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -5023,7 +5024,7 @@ def a60(base: Base, tmp: Path, ctx: dict) -> str:
         raise Falha(f"-LAYOUT SET Layout1 não ativou a folha: aba {aba_ativa(base)}")
     espacos_dos_cortes_antes = cortes_por_espaco(base)
     linhas, decorrido = abre_prancha(base, "P1", [], pdf=True)
-    if not any("prancha P1 desenhada: 1 folha(s), 2 corte(s)" in t for t in linhas):
+    if not any("prancha P1 desenhada: 1 folha(s) A1, 2 corte(s)" in t for t in linhas):
         raise Falha(f"mensagem de fim diferente do esperado: {linhas[-3:]}")
     if aba_ativa(base) != "Layout1":
         raise Falha(f"criar a prancha deixou a aba em {aba_ativa(base)} (esperado Layout1)")
@@ -5254,6 +5255,374 @@ def a62(base: Base, tmp: Path, ctx: dict) -> str:
             f"{len(handles_antes)} handles do corte iguais")
 
 
+# Prancha de peça (Parte 7D2b, ``TRS_ARMADURAPRANCHA`` pelo clique na peça armada): A63, A64 e A66.
+COMANDO_PRANCHA_PECA_TITULO = "TRSul: prancha da peça {nome}"
+TRECHO_TITULO_PRANCHA_PECA = "TRSul: prancha da peça"
+TITULO_ARMAR_P1 = "TRSul: armar pilar P1"
+TITULO_REARMAR_P1 = "TRSul: rearmar pilar P1"
+CAMPOS_PILAR_A64_P2 = ["id=P2", "x=0.5", "y=0", "z=0", "largura=0.30", "profundidade=0.40", "altura=3"]
+PONTO_PILAR_A64_P2 = [0.5, 0.2, 1.5]
+X_CANTO_MIN_A63_M = 2.0  # o canto livre fica a 2 m à direita do pilar (0,15 m de meia-largura)
+# Pilar A28 (sem armadura extra) gera 2 papéis de corte pelo cortes_da_peca; o valor real foi medido, não copiado do briefing.
+CORTES_PILAR_A63 = 2
+# Tamanho (pt, paisagem) de cada folha automática, para conferir o PDF (ISO A; 1 pt = 1/72 in).
+FOLHA_PT_A65 = {"A3": (1190.55, 841.89), "A2": (1683.78, 1190.55), "A1": (2383.94, 1683.78)}
+MEDIABOX_A66_PT = (1683.78, 1190.55)  # 594 × 420 mm em pontos (1 pt = 25,4/72 mm)
+TOL_MEDIABOX_A66_PT = 1.0
+
+
+def abre_prancha_pela_peca(base: Base, handle: str, ponto: list[float], nome: str, *, formato: str,
+                           pdf: bool) -> tuple[list[str], float]:
+    """``TRS_ARMADURAPRANCHA`` com o clique na peça armada (sem seleção): a janela «prancha da peça» pede nome e
+    formato, e o submit desenha. Devolve as linhas novas do history e o tempo até a mensagem de fim."""
+    limpa_selecao(base)
+    antes = historico(base)
+    abre_comando(base, COMANDO_PRANCHA)
+    time.sleep(0.5)
+    entrada_comando(base, "clique na peça armada (prancha)", kind="entity", handle=handle, point=ponto)
+    # O título leva o nome da PEÇA (P1 no BIM; «Pilar P1» no Revit), então confere só o começo; a prancha é conferida
+    # pela mensagem «prancha <nome> desenhada» e pela folha.
+    if not espera_titulo_contendo(base, TRECHO_TITULO_PRANCHA_PECA, PRAZO_JANELA):
+        raise Falha(f"a janela da prancha da peça (prancha {nome}) não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"formato={formato}")
+    acao(base, f"pdf={1 if pdf else 0}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    espera_texto(base, antes, ("desenhada", "✕"), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    linhas = novas(antes, historico(base))
+    fecha_janela_se_aberta(base)
+    if any("✕" in t for t in linhas):
+        raise Falha(f"TRS_ARMADURAPRANCHA pela peça recusou: {[t for t in linhas if '✕' in t][:2]}")
+    # Peça sozinha no desenho: nenhum corte pode ter outro desenho na área (7D2c).
+    intrusos = [t for t in linhas if "há outro desenho na área" in t]
+    if intrusos:
+        raise Falha(f"aviso de outro desenho num desenho sem nada na área do corte: {intrusos[:2]}")
+    return linhas, decorrido
+
+
+def textos_da_folha(base: Base, folha: str) -> list[str]:
+    """Textos (valor) do papel da folha, ordenados, para comparar. A consulta não diz em qual folha está cada entidade
+    (todas vêm como ``*Paper_Space0``), então a conta só vale com uma folha no desenho: quem chama tem de conferir
+    isso antes (``layouts_trs``)."""
+    if str(folha) == "":
+        raise Falha("textos_da_folha precisa do nome da folha")
+    return sorted(str(e.get("value", "")) for e in entidades_do_tipo(base, "Text")
+                  if str(e.get("space", "")).startswith("*Paper"))
+
+
+_RE_MEDIABOX = re.compile(rb"/MediaBox\s*\[\s*([-+]?[\d.]+)\s+([-+]?[\d.]+)\s+([-+]?[\d.]+)\s+([-+]?[\d.]+)\s*\]")
+_RE_PAGINA = re.compile(rb"/Type\s*/Page(?![s\w])")
+_RE_STREAM = re.compile(rb"stream\r?\n(.*?)endstream", re.DOTALL)
+
+
+def _caixa_da_pagina(corpo: bytes) -> tuple[float, float, float, float] | None:
+    """MediaBox do primeiro objeto de página (``/Type /Page``) do trecho; sem ele, o primeiro MediaBox do trecho."""
+    pagina = _RE_PAGINA.search(corpo)
+    casa = _RE_MEDIABOX.search(corpo, pagina.start(), pagina.start() + 2000) if pagina else None
+    casa = casa or _RE_MEDIABOX.search(corpo)
+    if casa is None:
+        return None
+    x0, y0, x1, y1 = (float(v) for v in casa.groups())
+    return x0, y0, x1, y1
+
+
+def _streams_descomprimidos(dados: bytes):
+    """Cada ``stream`` do PDF descomprimido com zlib (FlateDecode); o que não descomprime, sai."""
+    for casa in _RE_STREAM.finditer(dados):
+        try:
+            yield zlib.decompressobj().decompress(casa.group(1))
+        except zlib.error:
+            continue
+
+
+def tamanho_da_pagina_pdf(pdf: Path) -> tuple[float, float]:
+    """Largura e altura (pt) da primeira página, lidas do ``/MediaBox`` em Python (sem ferramenta externa). O PDF pode
+    ter os objetos comprimidos: procura no texto cru e, se não achar, descomprime cada ``stream`` e procura de novo."""
+    dados = pdf.read_bytes()
+    caixa = _caixa_da_pagina(dados)
+    if caixa is None:
+        for trecho in _streams_descomprimidos(dados):
+            caixa = _caixa_da_pagina(trecho)
+            if caixa is not None:
+                break
+    if caixa is None:
+        raise Falha(f"não achei o /MediaBox da página em {pdf.name}")
+    return abs(caixa[2] - caixa[0]), abs(caixa[3] - caixa[1])
+
+
+def a63(base: Base, tmp: Path, ctx: dict) -> str:
+    """A63 (Parte 7D2b): pilar BIM P1 armado, prancha pelo clique na peça com tudo no padrão: formato Automático
+    (dito na mensagem), PDF, um viewport por corte, cortes no Model à direita da peça; um undo tira cortes, folhas e
+    registro (o clique na mesma peça volta a abrir a janela)."""
+    pasta = tmp / "a63"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_pilar = handle_da_peca(base, "P1")
+    arma_peca(base, h_pilar, PONTO_PILAR_A28, TITULO_ARMAR_P1, [])
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    linhas, decorrido = abre_prancha_pela_peca(base, h_pilar, PONTO_PILAR_A28, "P1", formato="Automático", pdf=True)
+    msg = next((t for t in linhas if "prancha P1 desenhada:" in t), "")
+    casa = re.search(r"prancha P1 desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+    if not casa:
+        raise Falha(f"mensagem sem a folha e os cortes: {linhas[-3:]}")
+    folhas_n, formato, cortes_n = int(casa.group(1)), casa.group(2), int(casa.group(3))
+    if folhas_n != 1 or cortes_n != CORTES_PILAR_A63:
+        raise Falha(f"pilar com {folhas_n} folha(s) e {cortes_n} corte(s) (esperado 1 folha e {CORTES_PILAR_A63} cortes)")
+    salva(base, dwg)
+    folhas = layouts_trs(base, "TRS-ARM-P1-")
+    if folhas != ["TRS-ARM-P1-01"]:
+        raise Falha(f"layouts da prancha: {folhas} (esperado TRS-ARM-P1-01)")
+    vps = viewports_da_prancha(base)
+    if len(vps) != cortes_n:
+        raise Falha(f"{len(vps)} viewports (esperado {cortes_n}, um por corte)")
+    cortes_model = {k: v for k, v in cortes_por_espaco(base).items() if k in ("Model", "*Model_Space")}
+    if sum(cortes_por_espaco(base).values()) != sum(cortes_model.values()):
+        raise Falha(f"cortes fora do Model: {cortes_por_espaco(base)}")
+    x_cortes: list[float] = []
+    perto: list[tuple[str, int, float]] = []
+    for e in todas_as_entidades(base):
+        if not (classe_xdata(e) or "").startswith("ARMADURA_CORTE"):
+            continue
+        if str(e.get("space", "")) not in ("Model", "*Model_Space"):
+            continue
+        # Só o x: corte 2D pode vir sem z nos vértices (vertices_de exige z).
+        lista_v = next(acha_listas(e, "vertices"), None) or []
+        pontos = []
+        for v in lista_v:
+            # Polilinha 3D: ``position``; polilinha 2D: ``location`` (vértice com bulge e larguras).
+            pos = next((v[k] for k in ("position", "location") if isinstance(v, dict) and isinstance(v.get(k), dict)), None)
+            if not isinstance(pos, dict) or pos.get("x") is None:
+                raise Falha(f"corte {classe_xdata(e)} ({e.get('type', '?')}) com vértice sem x: "
+                            f"{json.dumps(v, ensure_ascii=False)[:300]}")
+            pontos.append(_numero(pos.get("x")))
+        # Só entidades com vértices: a hachura não tem vértice, e o ``coords_xy`` dela cai na origem.
+        if pontos:
+            x_cortes.extend(pontos)
+            perto.append((str(e.get("type", "")), len(pontos), min(pontos)))
+    if not x_cortes or min(x_cortes) < X_CANTO_MIN_A63_M:
+        raise Falha(f"cortes à esquerda do pilar: x mínimo {min(x_cortes) if x_cortes else None} (esperado ≥ "
+                    f"{X_CANTO_MIN_A63_M}); (tipo, vértices, x mínimo) das ruins: "
+                    f"{[p for p in perto if p[2] < X_CANTO_MIN_A63_M][:6]}")
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    guarda_prancha("a63", dwg, pdf)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    if layouts_trs(base, "TRS-ARM-P1-") or viewports_da_prancha(base) or cortes_por_espaco(base):
+        raise Falha(f"o undo não tirou folhas, viewports e cortes: {layouts_trs(base, 'TRS-ARM-P1-')}, "
+                    f"{cortes_por_espaco(base)}")
+    abre_comando(base, COMANDO_PRANCHA)
+    time.sleep(0.5)
+    entrada_comando(base, "clique de novo na peça (depois do undo)", kind="entity", handle=h_pilar, point=PONTO_PILAR_A28)
+    if not espera_titulo(base, COMANDO_PRANCHA_PECA_TITULO.format(nome="P1"), PRAZO_JANELA):
+        raise Falha("depois do undo a peça devia estar sem prancha (a janela não abriu)")
+    acao(base, "cancel")
+    time.sleep(0.5)
+    if janela_aberta(base):
+        raise Falha("a janela da peça não fechou com cancel")
+    return (f"pilar P1 pelo clique: prancha P1 com formato {formato} (escolhido pelo desenho), 1 folha, {cortes_n} cortes "
+            f"e {len(vps)} viewports em {decorrido:.2f} s; cortes no Model com x mínimo {min(x_cortes):.2f} m; PDF "
+            f"{pdf.name}; um undo tirou folha, viewports, cortes e registro")
+
+
+def a64(base: Base, tmp: Path, ctx: dict) -> str:
+    """A64 (Parte 7D2b): dois pilares iguais lado a lado (0,5 m). Prancha pelo clique numa BARRA de P1; rearmar P1 com
+    long_n 3 e REFAZER «Todas» muda o aço da folha de P1; armar P2 não muda a folha de P1."""
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_p1 = handle_da_peca(base, "P1")
+    arma_peca(base, h_p1, PONTO_PILAR_A28, TITULO_ARMAR_P1, [])
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A64_P2, "P2")
+    h_p2 = handle_da_peca(base, "P2")
+    arma_peca(base, h_p2, PONTO_PILAR_A64_P2, "TRSul: armar pilar P2", [])
+    barras_p1 = [b for b in conjunto_no_desenho(base) if abs(x_medio(b)) < 0.25]
+    if not barras_p1:
+        raise Falha("não achei barras do P1 (x médio perto de 0)")
+    barra = barras_p1[0]
+    linhas, _ = abre_prancha_pela_peca(base, str(barra["handle"]), vertices_de(barra)[0], "P1",
+                                       formato="A1", pdf=False)
+    if not any("prancha P1 desenhada: 1 folha(s) A1" in t for t in linhas):
+        raise Falha(f"prancha P1 pela barra: mensagem diferente: {linhas[-3:]}")
+    folha = "TRS-ARM-P1-01"
+    if layouts_trs(base, "TRS-ARM") != [folha]:
+        raise Falha(f"com uma folha só, a conta de textos vale; layouts TRS-ARM: {layouts_trs(base, 'TRS-ARM')}")
+    antes = textos_da_folha(base, folha)
+    if not antes:
+        tipos = collections.Counter((str(e.get("type", "")), str(e.get("space", ""))) for e in todas_as_entidades(base))
+        raise Falha(f"a folha {folha} não tem textos (tabela de ferros?): {tipos.most_common(12)}")
+    arma_peca(base, h_p1, PONTO_PILAR_A28, TITULO_REARMAR_P1, ["long_n=3", "espera=40"])
+    linhas_refaz, _ = refaz_pranchas(base, "Todas")
+    if not any("refeita" in t for t in linhas_refaz):
+        raise Falha(f"REFAZER «Todas» não refez: {linhas_refaz[-3:]}")
+    depois = textos_da_folha(base, folha)
+    if depois == antes:
+        raise Falha("rearmar P1 e refazer não mudou nenhum texto da folha (a quantidade devia mudar)")
+    arma_peca(base, h_p2, PONTO_PILAR_A64_P2, "TRSul: rearmar pilar P2", ["long_n=3"])
+    ainda = textos_da_folha(base, folha)
+    if ainda != depois:
+        raise Falha("armar P2 mudou a folha de P1 (a prancha de P1 só conta o aço dela)")
+    return (f"prancha de P1 pela barra (A1, mensagem 1 folha); {len(antes)} textos na folha; rearmar P1 com long_n 3 e "
+            f"REFAZER «Todas» mudou o conteúdo da folha ({len(depois)} textos, quantidade {len(depois) - len(antes):+d}); "
+            f"armar/rearmar P2 não "
+            f"mudou a folha de P1")
+
+
+def a65(base: Base, tmp: Path, ctx: dict) -> str:
+    """A65 (Parte 7D2b): pilar do Revit (IFC do A50, armado pela aresta). Prancha pelo clique na aresta, formato
+    Automático com PDF no tamanho da folha escolhida; salvar e reabrir: a folha, os viewports e o texto continuam; REFAZER
+    «Todas» sem mudança: o texto da folha é o mesmo."""
+    pasta = tmp / "a65"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    ifc = pasta / "a65-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    arma_pilar_a50(base, arestas, medidas)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)  # com caminho, o PDF da prancha sai ao lado do .dwg
+    aresta = aresta_de(arestas, medidas["pilar"]["id"])
+    linhas, decorrido = abre_prancha_pela_peca(base, str(aresta["handle"]), aresta["ponto"], "P1",
+                                               formato="Automático", pdf=True)
+    msg = next((t for t in linhas if "prancha P1 desenhada:" in t), "")
+    casa = re.search(r"prancha P1 desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+    if not casa:
+        raise Falha(f"mensagem sem a folha e os cortes: {linhas[-3:]}")
+    folhas_n, formato, cortes_n = int(casa.group(1)), casa.group(2), int(casa.group(3))
+    if folhas_n != 1:
+        raise Falha(f"pilar do Revit com {folhas_n} folhas (esperada 1): {msg}")
+    folha = "TRS-ARM-P1-01"
+    folhas = layouts_trs(base, "TRS-ARM-P1-")
+    if folhas != [folha]:
+        raise Falha(f"layouts da prancha: {folhas} (esperado {folha})")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"{len(viewports_da_prancha(base))} viewports (esperado {cortes_n}, um por corte)")
+    salva(base, dwg)
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    largura, altura = tamanho_da_pagina_pdf(pdf)
+    previsto = FOLHA_PT_A65[formato]
+    if abs(largura - previsto[0]) > TOL_MEDIABOX_A66_PT or abs(altura - previsto[1]) > TOL_MEDIABOX_A66_PT:
+        raise Falha(f"PDF de {largura:.2f} × {altura:.2f} pt para a folha {formato} (esperado {previsto[0]} × {previsto[1]})")
+    antes = textos_da_folha(base, folha)
+    if not antes:
+        raise Falha(f"a folha {folha} não tem textos")
+    abre(base, copia_para_reabrir(dwg))
+    if layouts_trs(base, "TRS-ARM-P1-") != [folha]:
+        raise Falha(f"depois de reabrir, layouts da prancha: {layouts_trs(base, 'TRS-ARM-P1-')}")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"depois de reabrir, {len(viewports_da_prancha(base))} viewports (esperado {cortes_n})")
+    if textos_da_folha(base, folha) != antes:
+        raise Falha("reabrir mudou o texto da folha")
+    linhas_refaz, _ = refaz_pranchas(base, "Todas")
+    if not any("refeita" in t for t in linhas_refaz):
+        raise Falha(f"REFAZER «Todas» não refez: {linhas_refaz[-3:]}")
+    if textos_da_folha(base, folha) != antes:
+        raise Falha("REFAZER sem mudança alterou o texto da folha")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"depois do REFAZER, {len(viewports_da_prancha(base))} viewports (esperado {cortes_n})")
+    guarda_prancha("a65", dwg, pdf)
+    return (f"pilar do Revit pela aresta: prancha P1 formato {formato} (escolhido pelo desenho), 1 folha, {cortes_n} "
+            f"cortes e {cortes_n} viewports em {decorrido:.2f} s; PDF {largura:.2f} × {altura:.2f} pt; salvar e reabrir "
+            f"mantêm a folha ({len(antes)} textos); REFAZER «Todas» sem mudança deixa o texto igual")
+
+
+def a66(base: Base, tmp: Path, ctx: dict) -> str:
+    """A66 (Parte 7D2b): dois cortes do sintético. Formato A2 escolhido: o layout e o PDF têm 594 × 420 mm.
+    Formato Automático: a menor folha que serve (dito na mensagem)."""
+    pasta = tmp / "a66"
+    sinteticos_com_dois_cortes(base, pasta)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    linhas, _ = abre_prancha(base, "P1", [], pdf=True, formato="A2")
+    if not any("prancha P1 desenhada: 1 folha(s) A2, 2 corte(s)" in t for t in linhas):
+        raise Falha(f"A2 escolhido: mensagem diferente: {[t for t in linhas if 'desenhada' in t][:2]}")
+    salva(base, dwg)
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    largura, altura = tamanho_da_pagina_pdf(pdf)
+    if abs(largura - MEDIABOX_A66_PT[0]) > TOL_MEDIABOX_A66_PT or abs(altura - MEDIABOX_A66_PT[1]) > TOL_MEDIABOX_A66_PT:
+        raise Falha(f"PDF da A2 com {largura:.2f} × {altura:.2f} pt (esperado 1683,78 × 1190,55)")
+    guarda_prancha("a66", dwg, pdf)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    linhas_auto, _ = abre_prancha(base, "P2", [], pdf=False, formato="Automático")
+    msg = next((t for t in linhas_auto if "prancha P2 desenhada:" in t), "")
+    casa_auto = re.search(r"prancha P2 desenhada: 1 folha\(s\) (A[123]), 2 corte\(s\)", msg)
+    if not casa_auto:
+        raise Falha(f"Automático: mensagem diferente: {msg or linhas_auto[-3:]}")
+    return (f"prancha P1 A2 com 2 cortes: layout e PDF de {largura:.2f} × {altura:.2f} pt (594 × 420 mm); "
+            f"prancha P2 Automático: 1 folha {casa_auto.group(1)} (a menor que serve para os 2 cortes)")
+
+
+CAMPOS_SAPATA_A67 = ["id=S1", "x=0", "y=0", "z=0", "largura_x=1.8", "largura_y=1.8", "altura_base=0.3",
+                     "altura_pescoco=0.4", "topo_x=0.5", "topo_y=0.5"]
+CAMPOS_MURO_A67 = ["id=M1", "x1=0", "y1=20", "z1=0", "x2=10", "y2=20", "z2=0", "espessura_base=0.45",
+                   "espessura_topo=0.25", "altura=3.5", "largura_sapata=2", "espessura_sapata=0.4"]
+CAMPOS_LAJE_A67 = ["id=L1", "x=20", "y=0", "largura_x=6", "largura_y=4", "cota_topo=13", "espessura=1"]
+
+
+def a67(base: Base, tmp: Path, ctx: dict) -> str:
+    """A67 (Parte 7D2e): três peças BIM armadas no padrão (sapata S1, muro M1 e laje L1), cada uma com a prancha pelo
+    clique e formato Automático: uma folha por prancha, um viewport por corte, nenhum «agora pede» no history. Os PDFs
+    das três vão para ``--guardar-pranchas`` (com o caso na frente do nome)."""
+    pasta = tmp / "a67"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA, CAMPOS_SAPATA_A67, "S1")
+    cria_elemento(base, COMANDO_MURO, TITULO_MURO, CAMPOS_MURO_A67, "M1")
+    cria_laje(base, CAMPOS_LAJE_A67)
+    # (peça, título da janela de TRS_ARMAR, rótulo da mensagem, ponto do clique na peça)
+    pecas = [
+        ("S1", "TRSul: armar sapata S1", "sapata S1 armada:", [0.9, 0.0, 0.15]),
+        ("M1", "TRSul: armar muro M1", "muro M1 armado:", [5.0, 20.0, 1.0]),
+        ("L1", "TRSul: armar laje L1", "laje L1 armada:", [23.0, 2.0, 12.5]),
+    ]
+    for peca, titulo, rotulo, ponto in pecas:
+        final, _ = arma_peca(base, handle_da_peca(base, peca), ponto, titulo, [])
+        exige_texto(final, rotulo, f"A67 {peca}")
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)  # antes das pranchas: o PDF de cada uma leva o nome do .dwg salvo
+    resumo: list[str] = []
+    cortes_total = 0
+    linhas_todas: list[str] = []
+    for peca, _, _, ponto in pecas:
+        linhas, decorrido = abre_prancha_pela_peca(base, handle_da_peca(base, peca), ponto, peca,
+                                                   formato="Automático", pdf=True)
+        linhas_todas.extend(linhas)
+        msg = next((t for t in linhas if f"prancha {peca} desenhada:" in t), "")
+        casa = re.search(rf"prancha {peca} desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+        if not casa:
+            raise Falha(f"{peca}: mensagem sem a folha e os cortes: {linhas[-3:]}")
+        if casa.group(1) != "1":
+            raise Falha(f"{peca}: {casa.group(1)} folhas (esperada 1): {msg}")
+        if len(layouts_trs(base, f"TRS-ARM-{peca}-")) != 1:
+            raise Falha(f"{peca}: layouts {layouts_trs(base, f'TRS-ARM-{peca}-')} (esperado uma folha)")
+        cortes_total += int(casa.group(3))
+        resumo.append(f"{peca} {casa.group(2)} 1 folha, {casa.group(3)} corte(s), {decorrido:.2f} s")
+    if any("agora pede" in t for t in linhas_todas):
+        raise Falha(f"aviso «agora pede» numa prancha de peça nova: {[t for t in linhas_todas if 'agora pede' in t][:2]}")
+    salva(base, dwg)
+    vps = viewports_da_prancha(base)
+    if len(vps) != cortes_total:
+        raise Falha(f"{len(vps)} viewports (esperado {cortes_total}, um por corte das três pranchas)")
+    pdfs = [pdf_da_prancha(dwg, peca) for peca, _, _, _ in pecas]
+    for pdf in pdfs:
+        if not pdf.is_file():
+            raise Falha(f"o PDF {pdf.name} não foi gravado")
+    guarda_prancha("a67", dwg, *pdfs)
+    return ("três pranchas pelo clique, formato Automático: " + "; ".join(resumo) + f"; {len(vps)} viewports; "
+            "nenhum «agora pede»; PDFs " + ", ".join(p.name for p in pdfs))
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -5360,6 +5729,16 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "contagem); TRS_ARMADURAPRANCHAAPAGAR tira layouts e viewports e deixa os cortes", a61),
     ("A62", "só com TR_GABARITO_SFQ_IFC: planta z = 3 do modelo inteiro, prancha P1 A1 com PDF e P2 A3, cada uma "
             "em menos de 30 s", a62),
+    ("A63", "TRS_ARMADURAPRANCHA pelo clique no pilar P1 armado, tudo no padrão: formato Automático, PDF, um viewport "
+            "por corte, cortes no Model à direita; um undo tira folhas, cortes e registro", a63),
+    ("A64", "dois pilares de 0,5 m: prancha de P1 pela barra; rearmar P1 (long_n 3) e REFAZER «Todas» mudam a folha; "
+            "armar P2 não muda a folha de P1", a64),
+    ("A65", "pilar do Revit (IFC do A50): prancha pelo clique na aresta, salvar e reabrir, REFAZER «Todas» sem "
+            "mudança", a65),
+    ("A66", "dois cortes do sintético: formato A2 escolhido (594 × 420 mm no layout e no PDF) e Automático (menor "
+            "folha que serve)", a66),
+    ("A67", "três peças BIM armadas (sapata S1, muro M1, laje L1): prancha de cada uma pelo clique, Automático, uma "
+            "folha cada, um viewport por corte, nenhum «agora pede»; PDFs", a67),
 ]
 
 

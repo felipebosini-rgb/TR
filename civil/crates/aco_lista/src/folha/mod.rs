@@ -1,4 +1,4 @@
-//! Folha da prancha de armação (A1 ou A3): cortes em escala, detalhes e tabelas, em milímetros de papel.
+//! Folha da prancha de armação (A1, A2 ou A3): cortes em escala, detalhes e tabelas, em milímetros de papel.
 //!
 //! Espelha `prototipo/folha.py` função por função, na mesma ordem de operações. Módulos:
 //! `texto` (caixas e textos), `celula` (croqui da tabela de dobra e cotas), `tabelas` (tabelas e
@@ -6,7 +6,8 @@
 //!
 //! Regras:
 //! - Coordenadas em mm de papel, y para cima, origem no canto inferior esquerdo da FOLHA. Área útil:
-//!   A1 `[25, 45, 831, 584]`, A3 `[25, 45, 410, 287]` (margens 25/10/10/10 e faixa do selo de 35).
+//!   A1 `[25, 45, 831, 584]`, A2 `[25, 45, 584, 410]`, A3 `[25, 45, 410, 287]` (margens 25/10/10/10 e faixa do
+//!   selo de 35).
 //! - Coordenadas dos detalhes (`pontos`, `textos`, `caixa_mm`): mm na escala, medidos da origem (u, v)
 //!   do CORTE, não da folha. `deslocamento_mm` é o quanto o detalhe foi empurrado no corte.
 //! - Escala: o corte fica na maior escala em que cabe com todos os detalhes (ao lado da coluna de
@@ -78,6 +79,8 @@ const FOLHAS_MAX: usize = 200;
 pub enum FormatoFolha {
     /// A1: 841 × 594 mm.
     A1,
+    /// A2: 594 × 420 mm.
+    A2,
     /// A3: 420 × 297 mm.
     A3,
 }
@@ -88,6 +91,7 @@ impl FormatoFolha {
     pub const fn papel_mm(self) -> [f64; 2] {
         match self {
             Self::A1 => [841.0, 594.0],
+            Self::A2 => [594.0, 420.0],
             Self::A3 => [420.0, 297.0],
         }
     }
