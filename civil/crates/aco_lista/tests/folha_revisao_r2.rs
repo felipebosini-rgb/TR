@@ -175,7 +175,8 @@ fn colunas_de_tabela_vao_da_esquerda_para_a_direita_e_encostam_na_margem_direita
 
 #[test]
 fn i2_escolhe_a_escala_com_menos_detalhes_fora_e_nao_a_maior() {
-    // A3, corte de 5 × 3 m, 20 barras de 4,80 m (Ø8). Protótipo v2: 1:100 com 2 de 20 fora.
+    // A3, corte de 5 × 3 m, 20 barras de 4,80 m (Ø8). Protótipo: 1:100 com 4 de 20 fora.
+    // Cada etiqueta deitada fica 1 mm mais alta, com a folga de 2 mm.
     let detalhes: Vec<DetalheDoCorte> = (0..20)
         .map(|k| DetalheDoCorte {
             croqui: barra_reta(480.0),
@@ -198,8 +199,8 @@ fn i2_escolhe_a_escala_com_menos_detalhes_fora_e_nao_a_maior() {
     assert_eq!(folhas.len(), 1, "uma folha");
     let corte_na_folha = &folhas[0].cortes[0];
     assert!(exato(corte_na_folha.denominador, 100.0));
-    assert_eq!(corte_na_folha.detalhes_fora.len(), 2, "fora");
-    assert_eq!(corte_na_folha.detalhes.len(), 18, "no desenho");
+    assert_eq!(corte_na_folha.detalhes_fora.len(), 4, "fora");
+    assert_eq!(corte_na_folha.detalhes.len(), 16, "no desenho");
 }
 
 #[test]

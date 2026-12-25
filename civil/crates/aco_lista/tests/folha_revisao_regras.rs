@@ -107,5 +107,5 @@ fn escala_com_detalhes_de_fora_e_a_que_deixa_menos() {
     .expect("arranjo");
     let c = &folhas[0].cortes[0];
     assert!((c.denominador - 100.0).abs() < 1e-9, "1:{}", c.denominador);
-    assert_eq!(c.detalhes_fora.len(), 2);
+    assert_eq!(c.detalhes_fora.len(), 4);
 }

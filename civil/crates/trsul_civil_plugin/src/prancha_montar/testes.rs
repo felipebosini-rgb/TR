@@ -632,6 +632,31 @@ fn janela_movida_reserva_a_area_e_o_corte_fixo_sai_do_caminho() {
     );
 }
 
+/// A área reservada do corte movido inclui a faixa da legenda (5,5 mm abaixo do viewport): o corte fixo que vai
+/// para baixo dele fica a 8 mm da faixa, não do viewport.
+#[test]
+fn janela_movida_reserva_tambem_a_faixa_da_legenda() {
+    let lista = ListaDeFerros::default();
+    // 10 m a 1:50 são 200 mm: na A3 (385 mm) os dois não cabem lado a lado.
+    let caixa = [0.0, 0.0, 10.0, 1.0];
+    let reg = registro(&["A", "B"], FormatoFolha::A3);
+    let gravados = vec![corte("A"), corte("B")];
+    let aco = aco_de(&reg, &gravados, &lista);
+    let mut a = no_desenho(corte("A"), caixa);
+    a.janela_movida = Some(JanelaMovida {
+        folha: 0,
+        centro_mm: [127.0, 275.0],
+    });
+    let b = no_desenho(corte("B"), caixa);
+    let m = montar_prancha(&reg, 0, &[a, b], &lista, &aco, 0.1).expect("monta");
+    let base_a = janela_do(&m, "A").centro_mm[1] - janela_do(&m, "A").tamanho_mm[1] / 2.0;
+    let topo_b = janela_do(&m, "B").centro_mm[1] + janela_do(&m, "B").tamanho_mm[1] / 2.0;
+    assert!(
+        perto(base_a - topo_b, 5.5 + 8.0),
+        "base de A {base_a}, topo de B {topo_b}"
+    );
+}
+
 #[test]
 fn texto_centralizado_no_papel_fica_com_ancora_no_centro() {
     let lista = lista_com_barra();
@@ -660,7 +685,7 @@ fn texto_centralizado_no_papel_fica_com_ancora_no_centro() {
 }
 
 #[test]
-fn legenda_do_corte_ganha_2_mm_de_folga_em_x() {
+fn legenda_do_corte_fica_onde_a_folha_pos() {
     let lista = lista_com_barra();
     let conjuntos = conjuntos_da_lista(&lista);
     let p = preparar(
@@ -694,7 +719,7 @@ fn legenda_do_corte_ganha_2_mm_de_folga_em_x() {
             _ => None,
         })
         .expect("legenda");
-    assert!(perto(ponto[0], 12.0) && perto(ponto[1], 5.0), "{ponto:?}");
+    assert!(perto(ponto[0], 10.0) && perto(ponto[1], 5.0), "{ponto:?}");
 }
 
 /// Lista com duas posições de uma barra cada (conjuntos 0 e 1), as duas no plano do corte `corte("A")`.

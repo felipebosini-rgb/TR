@@ -17,9 +17,9 @@ use std::f64::consts::{PI, TAU};
 
 use aco_lista::croqui::{Croqui, LadoCroqui};
 use aco_lista::folha::{
-    AreaOcupada, CorteParaFolha, DetalheDoCorte, ErroFolha, Folha, FormatoFolha, ItemDobra,
-    OpcaoEscala, PedidoFolha, Tabela, TextoFolha, arranjar_folhas, mm_para_corte_m,
-    quadro_de_ferros, quadro_resumo, tabela_de_dobra, tabelas_da_prancha,
+    AreaOcupada, CorteNaFolha, CorteParaFolha, DetalheDoCorte, DetalhePosto, ErroFolha, Folha,
+    FormatoFolha, ItemDobra, OpcaoEscala, PedidoFolha, Tabela, TextoFolha, arranjar_folhas,
+    mm_para_corte_m, quadro_de_ferros, quadro_resumo, tabela_de_dobra, tabelas_da_prancha,
 };
 
 use aco_lista::prancha::{AcoDaPrancha, AcoDasPranchas, LinhaPrancha};
@@ -541,6 +541,172 @@ fn dobra_com_barra_sem_desenho_escreve_o_motivo() {
 /// Igualdade exata de floats (sem `==`): só admite a mesma medida.
 fn exato(a: f64, b: f64) -> bool {
     (a - b).abs() < f64::MIN_POSITIVE
+}
+
+/// Igualdade de medidas de papel com 1 µm de folga (sem `==`).
+fn mm_iguais(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Um corte 1:50 de caixa 5 × 3 m, com os detalhes dados, posto na folha A1 (o primeiro corte da primeira folha).
+fn corte_1_50(detalhes: Vec<DetalheDoCorte>) -> CorteNaFolha {
+    let p = pedido(
+        FormatoFolha::A1,
+        vec![corte("", &[(50.0, [0.0, 0.0, 5.0, 3.0])], detalhes)],
+        Vec::new(),
+    );
+    let mut folhas = arranjar_folhas(&p).expect("arranjo");
+    folhas.remove(0).cortes.remove(0)
+}
+
+/// Barra de 1,25 cm de diâmetro com uma etiqueta curta, em 1:50.
+fn barra_com_etiqueta(c: Croqui, etiqueta: &str) -> DetalheDoCorte {
+    DetalheDoCorte {
+        croqui: c,
+        diametro_cm: 1.25,
+        etiqueta: etiqueta.to_string(),
+    }
+}
+
+/// Caixa (mm, do corte) do detalhe sem a etiqueta: os pontos com meio diâmetro e os textos que não são a etiqueta.
+fn caixa_sem_etiqueta(d: &DetalhePosto, etiqueta: &str) -> [f64; 4] {
+    let meia = 1.25 * 10.0 / 50.0 / 2.0;
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut junta = |x: f64, y: f64| {
+        b[0] = b[0].min(x);
+        b[1] = b[1].min(y);
+        b[2] = b[2].max(x);
+        b[3] = b[3].max(y);
+    };
+    for p in &d.pontos {
+        junta(p[0] - meia, p[1] - meia);
+        junta(p[0] + meia, p[1] + meia);
+    }
+    for t in d.textos.iter().filter(|t| t.texto != etiqueta) {
+        for c in t.cantos(0.0) {
+            junta(c[0], c[1]);
+        }
+    }
+    b
+}
+
+#[test]
+fn legenda_perto_do_corte_com_detalhes_embaixo() {
+    // Duas barras deitadas embaixo; a de x negativo faz o desenho sair da caixa à esquerda.
+    let detalhes = vec![
+        barra_com_etiqueta(barra_reta(-100.0, 50.0, 300.0, 50.0), "N1"),
+        barra_com_etiqueta(barra_reta(200.0, 150.0, 400.0, 150.0), "N2"),
+    ];
+    let c = corte_1_50(detalhes);
+    let d0 = c.detalhes.iter().map(|d| d.caixa_mm[0]).fold(0.0, f64::min);
+    let d1 = c
+        .detalhes
+        .iter()
+        .map(|d| d.caixa_mm[1])
+        .fold(-5.5, f64::min);
+    let j = c.janela_mm;
+    // Centro da legenda: 2 mm (margem) + 1 mm (folga) + 3,5/2 mm abaixo da base da caixa, e a borda
+    // esquerda da caixa (2 mm de margem da janela).
+    assert!(
+        mm_iguais(c.legenda.ponto[1], j[1] + 2.0 + (-4.75 - d1)),
+        "y {} d1 {d1}",
+        c.legenda.ponto[1]
+    );
+    assert!(
+        mm_iguais(c.legenda.ponto[0], j[0] + 2.0 - d0),
+        "x {} d0 {d0}",
+        c.legenda.ponto[0]
+    );
+}
+
+#[test]
+fn primeiro_detalhe_embaixo_desvia_da_legenda() {
+    // Barra deitada com x sobre a legenda (0 a 25,2 mm): a faixa da legenda a desvia, 4 mm abaixo dela.
+    let c = corte_1_50(vec![barra_com_etiqueta(
+        barra_reta(20.0, 50.0, 200.0, 50.0),
+        "N1",
+    )]);
+    let d = &c.detalhes[0];
+    assert!(
+        mm_iguais(d.caixa_mm[3], -9.5),
+        "topo {} (esperado -9,5)",
+        d.caixa_mm[3]
+    );
+}
+
+#[test]
+fn detalhe_embaixo_fora_do_x_da_legenda_fica_4_mm_abaixo_da_base() {
+    // Barra a mais de 4 mm à direita do fim da legenda: só a caixa desenhada desvia.
+    let c = corte_1_50(vec![barra_com_etiqueta(
+        barra_reta(200.0, 50.0, 300.0, 50.0),
+        "N1",
+    )]);
+    let d = &c.detalhes[0];
+    assert!(
+        mm_iguais(d.caixa_mm[3], -4.0),
+        "topo {} (esperado -4)",
+        d.caixa_mm[3]
+    );
+}
+
+#[test]
+fn altura_do_bloco_sem_detalhe_e_69_5_mm() {
+    // Caixa 5 × 3 m a 1:50: 60 mm de desenho, 4 mm de janela e 5,5 mm da faixa da legenda.
+    let c = corte_1_50(Vec::new());
+    let b = c.bloco_mm;
+    assert!(mm_iguais(b[3] - b[1], 69.5), "altura {}", b[3] - b[1]);
+    assert_eq!(c.janela_mm, b, "a janela é o bloco");
+}
+
+#[test]
+fn a_faixa_da_legenda_conta_para_caber_na_escala() {
+    // A3 (242 mm de altura útil). Em 1:50 a caixa tem 235 mm: com a janela dá 239 mm e caberia, mas a faixa da
+    // legenda (5,5 mm) leva a 244,5 mm. Vale 1:100 (117,5 + 9,5 = 127 mm).
+    let p = pedido(
+        FormatoFolha::A3,
+        vec![corte(
+            "",
+            &[
+                (50.0, [0.0, 0.0, 5.0, 11.75]),
+                (100.0, [0.0, 0.0, 5.0, 11.75]),
+            ],
+            Vec::new(),
+        )],
+        Vec::new(),
+    );
+    let folhas = arranjar_folhas(&p).expect("arranjo");
+    let c = &folhas[0].cortes[0];
+    assert!(exato(c.denominador, 100.0), "1:{}", c.denominador);
+    let b = c.bloco_mm;
+    assert!(mm_iguais(b[3] - b[1], 127.0), "altura {}", b[3] - b[1]);
+}
+
+#[test]
+fn etiqueta_de_barra_de_pe_fica_2_mm_da_caixa() {
+    // Barra de pé (mais alta que larga): a etiqueta sai à direita, 2 mm depois da caixa do que vem antes.
+    let c = corte_1_50(vec![barra_com_etiqueta(
+        barra_reta(300.0, 50.0, 300.0, 250.0),
+        "N1",
+    )]);
+    let d = &c.detalhes[0];
+    let et = d.textos.iter().find(|t| t.texto == "N1").expect("etiqueta");
+    let esq = et.cantos(0.0).iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+    let antes = caixa_sem_etiqueta(d, "N1");
+    assert!(mm_iguais(esq - antes[2], 2.0), "folga {}", esq - antes[2]);
+}
+
+#[test]
+fn etiqueta_de_barra_deitada_fica_2_mm_da_caixa() {
+    // Barra deitada: a etiqueta sai embaixo, 2 mm abaixo da caixa do que vem antes.
+    let c = corte_1_50(vec![barra_com_etiqueta(
+        barra_reta(200.0, 50.0, 300.0, 50.0),
+        "N1",
+    )]);
+    let d = &c.detalhes[0];
+    let et = d.textos.iter().find(|t| t.texto == "N1").expect("etiqueta");
+    let topo = et.cantos(0.0).iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+    let antes = caixa_sem_etiqueta(d, "N1");
+    assert!(mm_iguais(antes[1] - topo, 2.0), "folga {}", antes[1] - topo);
 }
 
 // ----------------------------------------------------------------------------------------------

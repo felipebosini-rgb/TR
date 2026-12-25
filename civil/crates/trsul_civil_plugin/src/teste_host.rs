@@ -143,6 +143,8 @@ pub(crate) struct FakeHost {
     pub(crate) trocas_de_aba: Vec<String>,
     /// `LayoutSetCurrent` para este nome é recusado (ex.: `Model`, ou a folha de antes).
     pub(crate) recusa_troca_para: Option<String>,
+    /// `CTAB` não existe para o host (`system_variable` devolve `None`), como um host que não diz a aba.
+    pub(crate) sem_ctab: bool,
 }
 
 /// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
@@ -310,7 +312,7 @@ impl HostApi for FakeHost {
     fn bump_geometry(&mut self) {}
 
     fn system_variable(&self, name: &str) -> Option<HostSettingValue> {
-        (name == "CTAB").then(|| {
+        (name == "CTAB" && !self.sem_ctab).then(|| {
             HostSettingValue::Text(self.aba_ativa.clone().unwrap_or_else(|| "Model".to_owned()))
         })
     }

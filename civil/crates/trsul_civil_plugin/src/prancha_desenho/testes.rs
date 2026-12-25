@@ -2499,20 +2499,15 @@ fn previsao_do_refazer_e_o_desenho_que_ele_deixa_batem() {
     }
 }
 
-/// I10: a quantidade ajustada de uma posição dividida entre a prancha e a sobra dá o seu aviso uma vez só.
-#[test]
-fn quantidade_ajustada_dividida_com_sobra_avisa_uma_vez_so() {
-    let mut h = com_dois_cortes();
+/// Lista sintética com uma posição dividida entre a prancha e a sobra: a posição com duas barras ganha uma
+/// cópia deslocada delas, num segundo conjunto. Essa parte vai para a sobra e a posição fica dividida.
+fn lista_com_posicao_dividida() -> aco_lista::ListaDeFerros {
     let mut lista = lista_sintetica();
-    let reg = registro(vec![prancha("P1", &["A"])]);
-    // O sintético não divide posição nenhuma entre a prancha e a sobra. A posição com duas barras ganha uma cópia
-    // deslocada delas, num segundo conjunto: essa parte vai para a sobra e a posição fica dividida.
     let i = lista
         .posicoes
         .iter()
         .position(|p| p.eixos.len() > 1)
         .expect("posição com duas barras");
-    let pos = lista.posicoes[i].pos;
     let n = u32::try_from(lista.posicoes[i].eixos.len()).unwrap_or(0);
     let fora: Vec<Vec<[f64; 3]>> = lista.posicoes[i]
         .eixos
@@ -2523,24 +2518,56 @@ fn quantidade_ajustada_dividida_com_sobra_avisa_uma_vez_so() {
     lista.posicoes[i].conjuntos.push(n);
     // 999 nunca é o total de barras: o aviso da quantidade ajustada sai.
     lista.posicoes[i].quantidade = 999;
-    h.xrecords
-        .insert(NOME_XRECORD.to_owned(), lista_para_entradas(&lista));
-    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
-    assert!(h.erros.is_empty(), "{:?}", h.erros);
-    let aviso = "a quantidade ajustada (999) só vale".to_owned();
-    let quantos = h.infos.iter().filter(|i| i.contains(&aviso)).count();
-    assert_eq!(quantos, 1, "N{pos}: {:?}", h.infos);
+    lista
 }
 
-/// m18: ida ao Model recusada no refazer de um corte deixa o corte e o registro como estavam, e a aba volta.
+/// I10: a quantidade ajustada de uma posição dividida entre a prancha e a sobra dá o seu aviso uma vez só.
+/// Caso novo: P1 (corte A) e P2 (corte B) juntas, com a mesma posição dividida, também avisam uma vez só.
+#[test]
+fn quantidade_ajustada_dividida_com_sobra_avisa_uma_vez_so() {
+    let aviso = "a quantidade ajustada (999) só vale".to_owned();
+    let mut h = com_dois_cortes();
+    h.xrecords.insert(
+        NOME_XRECORD.to_owned(),
+        lista_para_entradas(&lista_com_posicao_dividida()),
+    );
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let quantos = h.infos.iter().filter(|i| i.contains(&aviso)).count();
+    assert_eq!(quantos, 1, "uma prancha: {:?}", h.infos);
+
+    let mut h = com_dois_cortes();
+    h.xrecords.insert(
+        NOME_XRECORD.to_owned(),
+        lista_para_entradas(&lista_com_posicao_dividida()),
+    );
+    let reg = registro(vec![prancha("P1", &["A"]), prancha("P2", &["B"])]);
+    executar_pranchas(
+        &mut h,
+        COMANDO_TESTE,
+        &reg,
+        &nomes(&["P1", "P2"]),
+        false,
+        false,
+    );
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let quantos = h.infos.iter().filter(|i| i.contains(&aviso)).count();
+    assert_eq!(quantos, 1, "duas pranchas: {:?}", h.infos);
+}
+
+/// m22: ida ao Model recusada no refazer de um corte deixa o corte e o registro como estavam, e a aba volta.
 #[test]
 fn ida_ao_model_recusada_no_refazer_deixa_o_corte_e_o_registro() {
     let mut h = com_dois_cortes();
     let reg = registro(vec![prancha("P1", &["A"])]);
     executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
     ativar_folha(&mut h, "TRS-ARM-P1-01");
+    // Corte A inteiro fora do lugar: o refazer grava a inserção nova, e a ida ao Model é recusada antes disso.
+    mover_corte(&mut h, "A", 1.0, 0.5);
     h.recusa_troca_para = Some("Model".into());
     let cortes_antes = handles_do_corte_7c3(&h, "A");
+    let gravados_antes = crate::armadura_corte_comando::ler_cortes(&h).expect("cortes gravados");
     let registro_antes = ler_registro(&h).expect("registro");
     executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), true, false);
     assert!(
@@ -2549,6 +2576,10 @@ fn ida_ao_model_recusada_no_refazer_deixa_o_corte_e_o_registro() {
         h.erros
     );
     assert_eq!(handles_do_corte_7c3(&h, "A"), cortes_antes);
+    assert_eq!(
+        crate::armadura_corte_comando::ler_cortes(&h).expect("cortes gravados"),
+        gravados_antes
+    );
     assert_eq!(ler_registro(&h).expect("registro"), registro_antes);
     assert_eq!(aba_de(&h), "TRS-ARM-P1-01");
 }

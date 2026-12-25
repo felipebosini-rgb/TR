@@ -5623,6 +5623,35 @@ def a67(base: Base, tmp: Path, ctx: dict) -> str:
             "nenhum «agora pede»; PDFs " + ", ".join(p.name for p in pdfs))
 
 
+def a68(base: Base, tmp: Path, ctx: dict) -> str:
+    """A68 (Parte 7E): com a folha ``Layout1`` ativa, ``TRS_ARMADURACORTE`` recusa no início, com o nome da folha, e
+    não muda o desenho; de volta ao Model, o mesmo corte sai."""
+    pasta = tmp / "a68"
+    sinteticos_com_dois_cortes(base, pasta)
+    base.pede("-LAYOUT SET Layout1", {"op": "run", "cmd": "-LAYOUT SET Layout1"})
+    time.sleep(0.5)
+    if aba_ativa(base) != "Layout1":
+        raise Falha(f"-LAYOUT SET Layout1 não ativou a folha: aba {aba_ativa(base)}")
+    entidades_antes = mapa_de_entidades(base)
+    antes = historico(base)
+    abre_comando(base, COMANDO_CORTE)
+    recusa = espera_texto(base, antes, ("está ativa",), PRAZO_COMANDO)
+    if "Layout1" not in recusa or "vá para a aba Model" not in recusa:
+        raise Falha(f"mensagem da recusa diferente do esperado: {recusa[:300]}")
+    limpa_comando(base)
+    if mapa_de_entidades(base) != entidades_antes:
+        raise Falha("a recusa com a folha ativa mudou o desenho")
+    base.pede("-LAYOUT SET Model", {"op": "run", "cmd": "-LAYOUT SET Model"})
+    time.sleep(0.5)
+    final, _, _ = monta_corte(base, "C3", A_SINTETICO, B_SINTETICO, [80.0, 0.0, 0.0])
+    if "desenhado:" not in final:
+        raise Falha(f"de volta ao Model, o corte não saiu: {final[:300]}")
+    espacos = cortes_por_espaco(base)
+    if [k for k in espacos if k not in ("Model", "*Model_Space")]:
+        raise Falha(f"cortes fora do modelo: {espacos}")
+    return f"recusa «{recusa[:120]}», desenho igual; no Model o corte C3 saiu ({espacos})"
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -5739,6 +5768,7 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
             "folha que serve)", a66),
     ("A67", "três peças BIM armadas (sapata S1, muro M1, laje L1): prancha de cada uma pelo clique, Automático, uma "
             "folha cada, um viewport por corte, nenhum «agora pede»; PDFs", a67),
+    ("A68", "com a folha Layout1 ativa, TRS_ARMADURACORTE recusa e não muda o desenho; no Model o corte sai", a68),
 ]
 
 

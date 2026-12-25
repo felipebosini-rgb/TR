@@ -18,7 +18,8 @@
 //! - Bloco largo demais para a região estreita procura primeiro nas folhas já abertas, e só então
 //!   abre folha nova (na região inteira).
 //! - Detalhe ao lado (mais alto que largo) ou embaixo; 4 mm entre detalhes; 8 mm entre blocos; 5 mm
-//!   das tabelas; janela = desenho + 2 mm de margem; legenda sob a janela.
+//!   das tabelas; janela = desenho + 2 mm de margem; legenda logo abaixo do corte, a 3 mm da caixa
+//!   (2 mm de margem da janela + 1 mm de folga); os detalhes desviam da legenda.
 //! - Título do corte: cortado com «…» para a legenda nunca ficar abaixo de 2 mm; «ESC. 1:…» nunca é
 //!   cortado.
 //! - Colunas de tabela: lidas da esquerda para a direita, encostadas à margem direita; coluna que não
@@ -73,6 +74,10 @@ const JAN: f64 = 2.0;
 const ESCALA_JUNTA: f64 = 50.0;
 /// Número de folhas fora do alcance (folha ≥ este valor é inválida).
 const FOLHAS_MAX: usize = 200;
+/// Folga entre a caixa do que vem antes e a etiqueta do detalhe de dobra, em mm. A etiqueta em pé fica
+/// AO LADO do detalhe, e a deitada, EMBAIXO. Vale também entre as linhas da etiqueta. Não é a folga de
+/// `cotar` nem das tabelas.
+const FOLGA_ETIQUETA_MM: f64 = 2.0;
 
 /// Formato da folha de papel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,13 +185,13 @@ pub struct CorteNaFolha {
     pub corte: usize,
     /// Denominador da escala escolhida.
     pub denominador: f64,
-    /// Caixa do bloco (janela, legenda e folgas) na folha, em mm de papel.
+    /// Caixa do bloco (igual à janela), em mm de papel.
     pub bloco_mm: Caixa,
-    /// Janela do desenho na folha, em mm de papel.
+    /// Janela do desenho na folha, em mm de papel (igual à caixa do bloco; legenda e detalhes ficam dentro).
     pub janela_mm: Caixa,
     /// Centro do desenho do corte, em (u, v), em metros.
     pub centro_uv_m: [f64; 2],
-    /// Legenda do corte, em mm de papel.
+    /// Legenda do corte, logo abaixo do corte, dentro da janela, em mm de papel.
     pub legenda: TextoFolha,
     /// Detalhes postos no corte.
     pub detalhes: Vec<DetalhePosto>,
@@ -327,7 +332,9 @@ struct DetalheMm {
     desl: [f64; 2],
 }
 
-/// Corte em uma escala, com os detalhes que couberam.
+/// Corte em uma escala, com os detalhes que couberam. `desenho` inclui a faixa da legenda, abaixo da
+/// caixa do corte. `ponto_leg` é o meio da borda ESQUERDA da legenda, em coordenadas do corte (medidas
+/// da origem do corte).
 #[derive(Debug, Clone, PartialEq)]
 struct Bloco {
     /// Opção de escala de onde saiu o bloco (escala e caixa).
@@ -340,6 +347,7 @@ struct Bloco {
     fora: Vec<usize>,
     legenda: String,
     h_leg: f64,
+    ponto_leg: [f64; 2],
 }
 
 /// Os primeiros `k` caracteres de `s`, como o fatiamento `s[:k]` do protótipo: `k` negativo conta do
@@ -377,7 +385,10 @@ fn detalhe(c: &DetalheDoCorte, escala: f64) -> DetalheMm {
         let x = if lado {
             texto(
                 t,
-                [b[2] + FOLGA_MM + ALTURA_TEXTO_MM / 2.0, (b[1] + b[3]) / 2.0],
+                [
+                    b[2] + FOLGA_ETIQUETA_MM + ALTURA_TEXTO_MM / 2.0,
+                    (b[1] + b[3]) / 2.0,
+                ],
                 ALTURA_TEXTO_MM,
                 std::f64::consts::FRAC_PI_2,
                 AncoraTexto::Centro,
@@ -385,7 +396,10 @@ fn detalhe(c: &DetalheDoCorte, escala: f64) -> DetalheMm {
         } else {
             texto(
                 t,
-                [(b[0] + b[2]) / 2.0, b[1] - FOLGA_MM - ALTURA_TEXTO_MM / 2.0],
+                [
+                    (b[0] + b[2]) / 2.0,
+                    b[1] - FOLGA_ETIQUETA_MM - ALTURA_TEXTO_MM / 2.0,
+                ],
                 ALTURA_TEXTO_MM,
                 0.0,
                 AncoraTexto::Centro,
@@ -430,8 +444,6 @@ fn bloco(corte: &CorteParaFolha, opcao: &OpcaoEscala, maximo: Option<[f64; 2]>) 
     let f = 1000.0 / e;
     let cx = opcao.caixa_m;
     let base: Caixa = [cx[0] * f, cx[1] * f, cx[2] * f, cx[3] * f];
-    let mut postos: Vec<Caixa> = vec![base];
-    let mut total = base;
     let mut det: Vec<(usize, DetalheMm)> = Vec::new();
     let mut fora: Vec<usize> = Vec::new();
     let esc = format!(" ESC. 1:{}", num(e));
@@ -446,12 +458,18 @@ fn bloco(corte: &CorteParaFolha, opcao: &OpcaoEscala, maximo: Option<[f64; 2]>) 
     };
     let leg = format!("{tit}{esc}").trim().to_string();
     let hl = caber(&leg, LARG, ALTURA_LEGENDA_MM);
-    let medida = |b: &Caixa| -> (f64, f64) {
-        (
-            (b[2] - b[0] + 2.0 * JAN).max(larg(&leg, hl)),
-            b[3] - b[1] + 2.0 * JAN + ALTURA_LEGENDA_MM + 2.0 * FOLGA_MM,
-        )
-    };
+    // Faixa da legenda: logo abaixo da caixa do corte; os detalhes desviam dela.
+    // Ela tem 5,5 mm; o texto de 3,5 mm vai de 3 a 6,5 mm abaixo da base e entra 1 mm na margem da janela, então
+    // sobram 3 mm (e não 4) entre a legenda e o detalhe que fica embaixo dela.
+    let faixa: Caixa = [
+        base[0],
+        base[1] - ALTURA_LEGENDA_MM - 2.0 * FOLGA_MM,
+        base[0] + larg(&leg, hl),
+        base[1],
+    ];
+    let mut postos: Vec<Caixa> = vec![base, faixa];
+    let mut total = unir(base, faixa);
+    let medida = |b: &Caixa| -> (f64, f64) { (b[2] - b[0] + 2.0 * JAN, b[3] - b[1] + 2.0 * JAN) };
     let cabe = |b: &Caixa| -> bool {
         match maximo {
             None => true,
@@ -461,7 +479,7 @@ fn bloco(corte: &CorteParaFolha, opcao: &OpcaoEscala, maximo: Option<[f64; 2]>) 
             }
         }
     };
-    if !cabe(&base) {
+    if !cabe(&total) {
         return None;
     }
     for (i, d) in corte.detalhes.iter().enumerate() {
@@ -508,6 +526,9 @@ fn bloco(corte: &CorteParaFolha, opcao: &OpcaoEscala, maximo: Option<[f64; 2]>) 
         fora,
         legenda: leg,
         h_leg: hl,
+        // Meio da borda esquerda da legenda (x = esquerda da caixa; y = 2 mm de margem da janela, 1 mm de
+        // folga e meia altura da legenda, abaixo da base).
+        ponto_leg: [base[0], base[1] - JAN - FOLGA_MM - ALTURA_LEGENDA_MM / 2.0],
     })
 }
 
@@ -808,7 +829,10 @@ pub fn arranjar_folhas(pedido: &PedidoFolha) -> Result<Vec<Folha>, ErroFolha> {
         let centro = [(d[0] + d[2]) / 2.0 * fe, (d[1] + d[3]) / 2.0 * fe];
         let legenda = texto(
             &b.legenda,
-            [c[0], jan[1] - FOLGA_MM - ALTURA_LEGENDA_MM / 2.0],
+            [
+                jan[0] + JAN + b.ponto_leg[0] - d[0],
+                jan[1] + JAN + b.ponto_leg[1] - d[1],
+            ],
             b.h_leg,
             0.0,
             AncoraTexto::Esquerda,

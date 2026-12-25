@@ -40,8 +40,6 @@ use crate::prancha_selo::{
 
 /// Folga da janela em volta do desenho do corte, em mm (a mesma da folha).
 const MARGEM_JANELA_MM: f64 = 2.0;
-/// A legenda («ESC. 1:N») anda este tanto em x, para não encostar na linha da margem esquerda.
-const FOLGA_LEGENDA_MM: f64 = 2.0;
 /// Altura de uma letra do texto de um `Text`, em alturas (largura estimada = 0,9 · altura · letras).
 const FATOR_LETRA_TEXTO: f64 = 0.9;
 /// O `Text` começa 0,3 altura abaixo da inserção (descida) e vai até uma altura acima.
@@ -447,10 +445,7 @@ fn posto(cn: &CorteNaFolha, p: &Preparado, d: [f64; 2]) -> Posto {
     let mut pecas: Vec<PecaPapel> = Vec::new();
     pecas.push(texto_papel(
         &cn.legenda,
-        [
-            cn.legenda.ponto[0] + d[0] + FOLGA_LEGENDA_MM,
-            cn.legenda.ponto[1] + d[1],
-        ],
+        [cn.legenda.ponto[0] + d[0], cn.legenda.ponto[1] + d[1]],
         C_TEXTO,
     ));
     for dp in &cn.detalhes {

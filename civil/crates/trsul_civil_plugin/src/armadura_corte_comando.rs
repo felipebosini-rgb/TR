@@ -166,6 +166,10 @@ impl InteractiveCommand for PontosCorte {
 
 /// Abre `TRS_ARMADURACORTE`. Sem a lista `ARMADURAS` e sem peça de concreto no desenho, só dá a mensagem.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
+        return;
+    }
     let lido = armadura_concreto::pecas_do_desenho(host).and_then(|(pecas, avisos)| {
         ler_lista_ou_vazia(host, !pecas.is_empty()).map_err(|m| com_avisos_do_concreto(m, &avisos))
     });
@@ -187,6 +191,10 @@ fn despachar_janela_em(host: &mut dyn HostApi, agora: Instant) {
         host.push_error(&format!("{COMANDO_JANELA} é interno; use {COMANDO}"));
         return;
     };
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
+        return;
+    }
     let cortes = match ler_cortes(host) {
         Ok(c) => c,
         Err(motivo) => {
@@ -343,7 +351,10 @@ pub(crate) fn despachar_inserir(host: &mut dyn HostApi) {
 /// Corpo de `despachar_inserir`, com a hora de quem pede.
 fn despachar_inserir_em(host: &mut dyn HostApi, agora: Instant) {
     if pedido_digitado_em(agora).is_some_and(|p| p.campos.is_some()) {
-        host.start_interactive(Box::new(InserirCorte));
+        match fora_do_model(host) {
+            Some(motivo) => host.push_error(&motivo),
+            None => host.start_interactive(Box::new(InserirCorte)),
+        }
     } else {
         host.push_error(&format!("{COMANDO_INSERIR} é interno; use {COMANDO}"));
     }
@@ -361,6 +372,10 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         host.push_error(&format!(
             "{COMANDO}: o pedido venceu; use {COMANDO} de novo"
         ));
+        return;
+    }
+    if let Some(motivo) = fora_do_model(host) {
+        host.push_error(&motivo);
         return;
     }
     executar_corte_com(host, &pedido);
@@ -906,6 +921,18 @@ fn refazer_um_no_model(
         ));
     }
     Ok(())
+}
+
+/// Recusa o corte com uma folha ativa: os pontos e o desenho seriam do papel, e o corte sairia no papel
+/// sem aviso. `None` se a aba é o Model (sem diferenciar maiúsculas) ou se o host não diz a aba.
+fn fora_do_model(host: &dyn HostApi) -> Option<String> {
+    let aba = aba_ativa(host)?;
+    if aba.eq_ignore_ascii_case("Model") {
+        return None;
+    }
+    Some(format!(
+        "{COMANDO}: a folha {aba} está ativa; vá para a aba Model e rode o comando de novo"
+    ))
 }
 
 /// Nome da aba ativa do desenho (`CTAB`): `Model` ou o nome da folha. `None` se o host não diz.
@@ -1600,6 +1627,134 @@ mod testes {
             "chamada curta"
         );
         assert!(host.sujo);
+    }
+
+    /// Host com uma folha ativa (`aba_ativa`), com o pedido guardado de um corte vertical `A`.
+    fn host_em_folha(nome: &str) -> FakeHost {
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.aba_ativa = Some(nome.to_owned());
+        guardar(pedido_vertical("A"));
+        host
+    }
+
+    #[test]
+    fn folha_ativa_recusa_o_inicio_sem_abrir_janela() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert!(host.erros[0].contains("vá para a aba Model"));
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_janela_de_campos() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar_janela(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_insercao() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        despachar_inserir(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.janelas, 0);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn folha_ativa_recusa_a_execucao_sem_criar_nada() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        executar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+        assert_eq!(host.doc.entities().count(), 0);
+        assert!(!host.xrecords.contains_key("ARMADURA_CORTES"));
+        assert!(host.sequencia.is_empty(), "{:?}", host.sequencia);
+        assert!(!host.sujo);
+    }
+
+    #[test]
+    fn folha_com_nome_que_comeca_por_model_tambem_recusa() {
+        let _t = trava();
+        for nome in ["Modelo", "Model 2"] {
+            let mut host = host_em_folha(nome);
+            despachar(&mut host);
+            assert_eq!(host.erros.len(), 1, "{nome}: {:?}", host.erros);
+            assert!(host.erros[0].contains(nome), "{:?}", host.erros);
+            assert_eq!(host.janelas, 0);
+        }
+    }
+
+    #[test]
+    fn folha_ativa_recusa_o_inicio_antes_de_ler_o_desenho() {
+        let _t = trava();
+        // Sem lista nem concreto: a mensagem é a da folha, não a da lista que falta.
+        let mut host = FakeHost {
+            aba_ativa: Some("Layout1".to_owned()),
+            ..FakeHost::default()
+        };
+        despachar(&mut host);
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.erros[0].contains("Layout1"), "{:?}", host.erros);
+    }
+
+    #[test]
+    fn folha_ativa_sem_pedido_os_passos_internos_dizem_que_sao_internos() {
+        let _t = trava();
+        for passo in [despachar_janela, despachar_inserir, executar] {
+            let mut host = host_em_folha("Layout1");
+            if let Ok(mut guarda) = PENDENTE.lock() {
+                *guarda = None;
+            }
+            passo(&mut host);
+            assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+            assert!(host.erros[0].contains("é interno"), "{:?}", host.erros);
+        }
+    }
+
+    #[test]
+    fn folha_ativa_na_execucao_consome_o_pedido() {
+        let _t = trava();
+        let mut host = host_em_folha("Layout1");
+        executar(&mut host);
+        host.aba_ativa = None;
+        executar(&mut host);
+        assert_eq!(host.erros.len(), 2, "{:?}", host.erros);
+        assert!(host.erros[1].contains("é interno"), "{:?}", host.erros);
+        assert_eq!(host.doc.entities().count(), 0);
+    }
+
+    #[test]
+    fn model_em_maiusculas_segue_como_antes() {
+        let _t = trava();
+        let mut host = host_em_folha("MODEL");
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
+    }
+
+    #[test]
+    fn sem_ctab_o_corte_segue_como_antes() {
+        let _t = trava();
+        let lista = lista_sintetica();
+        let mut host = host_com(&lista);
+        host.sem_ctab = true;
+        guardar(pedido_vertical("A"));
+        despachar(&mut host);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(host.janelas, 1);
     }
 
     #[test]

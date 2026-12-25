@@ -848,6 +848,8 @@ arco; terceira tolerância, acrescentada porque o `src` não aceita literal com 
   - Escala: primeiro as escalas até 1:50 (na região estreita e depois na inteira); no empate de detalhes de fora, a 1ª.
   - Corte sem todos os detalhes: vale a escala que deixa menos detalhes de fora (no empate, a maior).
   - Bloco largo demais para a região estreita procura nas folhas já abertas antes de abrir folha nova.
+  - Legenda «ESC. 1:…» logo abaixo do corte, a 3 mm da caixa (2 mm de margem da janela e 1 mm de folga); os detalhes de dobra desviam dela.
+  - Etiqueta do detalhe de dobra a 2 mm da cota: em pé, ao lado do detalhe; deitada, embaixo.
   - Título cortado com «…» para a legenda não ficar abaixo de 2 mm; «ESC. 1:…» nunca é cortado.
   - OBS do quadro: «N barras sem prancha» antes do «ver prancha …».
   - Colunas de tabela da esquerda para a direita, encostadas à margem direita; folha nova sem coluna é `TabelaNaoCabe`.

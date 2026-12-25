@@ -424,11 +424,17 @@ fn i3_refazer_avisa_que_a_peca_do_revit_mudou() {
     );
 }
 
-/// I7 (7D2e): texto movido 4 m e 9 m com Automático sai em uma folha A2 ou A1, nunca em duas A3.
+/// I7 (7D2e): texto movido com Automático sai em uma folha só. Com 4 m, os dois cortes cabem em UMA A3: a
+/// etiqueta em pé do detalhe ao lado deixa a legenda da seção ao lado dela, e o bloco perde 3,78 mm. Com 9 m,
+/// a seção é larga demais para A3 e sai em A2 ou A1. Nunca em duas A3.
 #[test]
-fn i7_automatico_com_texto_movido_4_e_9_m_sai_em_a2_ou_a1() {
+fn i7_automatico_com_texto_movido_sai_em_uma_folha_so() {
     let _t = trava();
-    for dx in [4.0, 9.0] {
+    let esperados: [(f64, &[&str]); 2] = [
+        (4.0, &["1 folha(s) A3, 2 corte(s)"]),
+        (9.0, &["1 folha(s) A2", "1 folha(s) A1"]),
+    ];
+    for (dx, esperado) in esperados {
         let mut h = FakeHost::default();
         let p1 = cria_armada(&mut h, pilar("P1", [10.0, 20.0, 0.0]));
         prancha_de(&mut h, p1, &[]);
@@ -446,7 +452,7 @@ fn i7_automatico_com_texto_movido_4_e_9_m_sai_em_a2_ou_a1() {
         assert!(h.erros.is_empty(), "texto movido {dx} m: {:?}", h.erros);
         let msg = format!("{:?}", h.infos);
         assert!(
-            msg.contains("1 folha(s) A2") || msg.contains("1 folha(s) A1"),
+            esperado.iter().any(|e| msg.contains(e)),
             "texto movido {dx} m: {msg}"
         );
     }

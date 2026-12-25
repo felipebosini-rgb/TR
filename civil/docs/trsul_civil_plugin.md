@@ -800,6 +800,7 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   refazer usam os números arredondados a 6 casas, os mesmos que o XRecord grava.
 - XRecord: `ARMADURA_CORTES` é gravado antes das entidades. Se o desenho recusar parte delas, o XRecord volta
   à lista anterior, e a mensagem diz quantas foram recusadas.
+- Com uma folha (layout) ativa, `TRS_ARMADURACORTE` recusa em todos os passos, com erro que cita a folha: «vá para a aba Model e rode o comando de novo». Nada muda no desenho. A aba Model em qualquer grafia segue normal.
 - Passos internos (`TRS_ARMADURACORTE_JANELA`, `_INSERIR`, `_EXECUTAR`) só valem encadeados pelo comando:
   digitados à mão sem pedido válido, dão «use TRS_ARMADURACORTE» e nada mais. O pedido vale 5 min nos passos
   `_JANELA` e `_INSERIR` e 10 s no `_EXECUTAR`; é consumido ao usar. (O passo interno do refazer tem mensagem
