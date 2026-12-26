@@ -325,9 +325,11 @@ fn limpar(barra: &[[f64; 3]]) -> Result<Vec<P3>, SemCroqui> {
 
 /// Reta do eixo: pontos `i0` e `i1` do eixo limpo e as coordenadas das pontas.
 #[derive(Debug, Clone, Copy)]
-struct Reta {
-    i0: usize,
-    i1: usize,
+pub(crate) struct Reta {
+    /// Índice do 1º ponto da reta no eixo limpo.
+    pub(crate) i0: usize,
+    /// Índice do último ponto da reta no eixo limpo.
+    pub(crate) i1: usize,
     ini: P3,
     fim: P3,
 }
@@ -419,7 +421,7 @@ fn cordas(p: &[P3], d: f64) -> Vec<bool> {
 
 /// Agrupa os segmentos em retas. Segmento até um diâmetro é corda e some; retas vizinhas na mesma
 /// direção (menos de 0,5°) se juntam. Eixo que não começa na 1ª ponta ou não termina na última é curva.
-fn retas(p: &[P3], d: f64) -> Result<Vec<Reta>, SemCroqui> {
+pub(crate) fn retas(p: &[P3], d: f64) -> Result<Vec<Reta>, SemCroqui> {
     let mut g: Vec<Reta> = Vec::new();
     let corda = cordas(p, d);
     if let [a, b] = p

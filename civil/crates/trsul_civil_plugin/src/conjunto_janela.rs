@@ -40,10 +40,12 @@ pub(crate) enum CampoJanela {
 }
 
 /// Onde o lançamento foi feito: o ponto de inserção (por cotas) ou o lado clicado da polilinha, com o ponto do clique.
+/// `Registro` (`R`, Parte C2): conjunto convertido do Revit, sem lugar clicado; a pose é a do registro.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Alvo {
     Ponto([f64; 3]),
     Lado { handle: Handle, clique: [f64; 3] },
+    Registro,
 }
 
 /// Âncora do lançamento no contorno, medida no contorno limpo: o lado de referência (o mais perto do clique), se o
@@ -191,12 +193,14 @@ fn escreve_alvo(alvo: Alvo) -> Result<String, String> {
         Alvo::Lado { handle, clique } => {
             Ok(format!("L,{:X},{}", handle.value(), escreve_ponto(clique)?))
         }
+        Alvo::Registro => Ok("R".to_owned()),
     }
 }
 
 fn ler_alvo(texto: &str) -> Result<Alvo, String> {
     let partes: Vec<&str> = texto.split(',').collect();
     match partes.as_slice() {
+        ["R"] => Ok(Alvo::Registro),
         ["P", x, y, z] => Ok(Alvo::Ponto(ler_ponto(x, y, z)?)),
         ["L", handle, x, y, z] => {
             let valor = u64::from_str_radix(handle, 16)
@@ -345,13 +349,18 @@ impl DadosJanela {
         match (alvo, ancora) {
             (Alvo::Lado { .. }, None) => return Err("lado clicado sem âncora".to_owned()),
             (Alvo::Ponto(_), Some(_)) => return Err("âncora num alvo por cotas".to_owned()),
+            (Alvo::Registro, Some(_)) => return Err("âncora num alvo do registro".to_owned()),
             _ => {}
+        }
+        let referencia = ler_referencia(referencia)?;
+        if matches!(alvo, Alvo::Registro) && referencia.is_some() {
+            return Err("referência num alvo do registro".to_owned());
         }
         Ok(Self {
             id,
             campos,
             alvo,
-            referencia: ler_referencia(referencia)?,
+            referencia,
             ancora,
         })
     }
@@ -615,7 +624,7 @@ mod testes {
                 vertice: 0,
                 anti_horario: true,
             }),
-            Alvo::Ponto(_) => None,
+            Alvo::Ponto(_) | Alvo::Registro => None,
         };
         DadosJanela {
             id,
@@ -1105,5 +1114,37 @@ mod testes {
         );
         let depois = atualizar(&mut host, &registro_com(0), None).expect("atualizar");
         assert_eq!(depois, 1);
+    }
+
+    #[test]
+    fn linha_do_convertido_vai_e_volta_com_alvo_r() {
+        // O conjunto convertido não tem lugar clicado; o alvo é `R`, com `-` na âncora e na referência.
+        let d = DadosJanela {
+            id: 9,
+            campos: vec![
+                ("modo".to_owned(), CampoJanela::Indice(1)),
+                ("a".to_owned(), CampoJanela::Texto("300".to_owned())),
+                ("peca".to_owned(), CampoJanela::Texto("3,0123".to_owned())),
+            ],
+            alvo: Alvo::Registro,
+            referencia: None,
+            ancora: None,
+        };
+        assert_eq!(
+            d.para_linha(),
+            Ok("W|9|modo=i:1;a=t:300;peca=t:3,0123|R|-|-".to_owned())
+        );
+        assert_eq!(
+            DadosJanela::de_linha("W|9|modo=i:1;a=t:300;peca=t:3,0123|R|-|-"),
+            Ok(d)
+        );
+        assert!(
+            DadosJanela::de_linha("W|9|modo=i:1|R|0,0,1,0,0,1,0|-").is_err(),
+            "referência num alvo do registro"
+        );
+        assert!(
+            DadosJanela::de_linha("W|9|modo=i:1|R|-|0,1,4,0,1").is_err(),
+            "âncora num alvo do registro"
+        );
     }
 }

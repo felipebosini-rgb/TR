@@ -28,6 +28,7 @@ use crate::armar_dwg;
 use crate::barra::{self, Escolhas, Formato, Modo, Planejado, Plano};
 use crate::barra_contorno;
 use crate::conjunto_dwg::{self, Remocao};
+use crate::conjunto_editar_registro;
 use crate::conjunto_janela::{self, Alvo, DadosJanela};
 use crate::malha_dwg;
 use crate::projeto::vencido;
@@ -241,7 +242,7 @@ fn executar_com(host: &mut dyn HostApi, guardado: Option<(Instant, Edicao)>, ago
 
 /// Refaz o conjunto com a janela editada: conta, troca no registro e no desenho, e guarda os dados da janela. Erro
 /// antes de qualquer troca não muda nada; erro depois da troca vem com o que ficou e com o aviso de desfazer.
-fn editar(
+pub(crate) fn editar(
     host: &mut dyn HostApi,
     dados: &DadosJanela,
     mapa: &HashMap<String, DialogValue>,
@@ -249,7 +250,7 @@ fn editar(
     // Nome da peça conferido antes de qualquer troca (o campo vem da janela, como no lançamento).
     conjunto_janela::validar_nome_nos_campos(&conjunto_janela::campos_do_mapa(mapa), COMANDO)?;
     let e = barra::escolhas_de_edicao(mapa, dados.referencia.is_some());
-    let planejado = planejar(host, dados, &e)?;
+    let planejado = planejar(host, dados, mapa, &e)?;
     let lista = conjunto_dwg::lista_do_desenho(host).map_err(|motivo| sem_troca(&motivo))?;
     let mut registro = conjunto_dwg::ler_registro(host).map_err(|motivo| sem_troca(&motivo))?;
     let novo = NovoConjunto {
@@ -272,9 +273,14 @@ fn editar(
         .find(|c| c.id == dados.id)
         .ok_or_else(|| format!("{COMANDO}: conjunto {} não está no registro", dados.id))?;
     let entidades = barra::entidades_do_conjunto(conjunto).map_err(com_prefixo)?;
+    let confirmados = conjunto_janela::campos_do_mapa(mapa);
     let novos = DadosJanela {
         id: dados.id,
-        campos: conjunto_janela::campos_do_mapa(mapa),
+        campos: match dados.alvo {
+            // Conjunto convertido do Revit: a linha da janela é a da conversão, com o nome digitado.
+            Alvo::Registro => conjunto_editar_registro::campos_da_janela(conjunto, &confirmados),
+            _ => confirmados,
+        },
         alvo: dados.alvo,
         referencia: planejado.referencia,
         ancora: planejado.ancora,
@@ -300,12 +306,47 @@ fn sem_troca(motivo: &str) -> String {
     format!("{COMANDO}: {motivo}; nada mudou")
 }
 
+/// Conta do conjunto convertido do Revit (Parte C3): o registro dele e a regra de `conjunto_editar_registro`.
+fn planejar_registro(
+    host: &dyn HostApi,
+    dados: &DadosJanela,
+    mapa: &HashMap<String, DialogValue>,
+    e: &Escolhas,
+) -> Result<Planejado, String> {
+    let registro =
+        conjunto_dwg::ler_registro(host).map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
+    let conjunto = registro
+        .conjuntos
+        .iter()
+        .find(|c| c.id == dados.id)
+        .ok_or_else(|| format!("{COMANDO}: o conjunto {} não está no registro", dados.id))?;
+    conjunto_editar_registro::planejar(
+        conjunto,
+        &dados.campos,
+        &conjunto_janela::campos_do_mapa(mapa),
+        e,
+    )
+    .map_err(|motivo| {
+        if motivo.starts_with(PREFIXO_BARRA) {
+            com_prefixo(motivo)
+        } else {
+            motivo
+        }
+    })
+}
+
 /// Conta do conjunto editado, sem desenhar. A troca de modo ou de família de plano (no lugar × corte vertical) não é
 /// feita aqui: sai o erro. No contorno, o contorno é lido de novo pelo handle e servido pela âncora guardada.
-fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Planejado, String> {
+fn planejar(
+    host: &dyn HostApi,
+    dados: &DadosJanela,
+    mapa: &HashMap<String, DialogValue>,
+    e: &Escolhas,
+) -> Result<Planejado, String> {
     let modo_do_lancamento = match dados.alvo {
         Alvo::Ponto(_) => Modo::PorCotas,
         Alvo::Lado { .. } => Modo::NoContorno,
+        Alvo::Registro => return planejar_registro(host, dados, mapa, e),
     };
     let mesma_familia = (e.plano == Plano::NoLugar) == dados.referencia.is_none();
     if e.modo != modo_do_lancamento || !mesma_familia {
@@ -333,6 +374,7 @@ fn planejar(host: &dyn HostApi, dados: &DadosJanela, e: &Escolhas) -> Result<Pla
             )
             .map_err(com_prefixo)
         }
+        Alvo::Registro => planejar_registro(host, dados, mapa, e),
     }
 }
 
@@ -442,6 +484,48 @@ mod testes {
     use ocs_plugin_api::host::document::entities::LwPolyline;
     use ocs_plugin_api::host::document::types::Vector2;
     use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
+
+    #[test]
+    fn conjunto_convertido_modo_trocado_da_erro_e_nada_muda() {
+        let mut host = FakeHost::default();
+        let mut registro = RegistroConjuntos::default();
+        let novo = NovoConjunto {
+            aco: Aco::CA50,
+            bitola: Bitola::D10,
+            uso: UsoDobra::Barra,
+            receita: Receita::reta(300.0),
+            origem_m: [0.0; 3],
+            eixo_x: [1.0, 0.0, 0.0],
+            eixo_y: [0.0, 1.0, 0.0],
+            distribuicao: Distribuicao::unica(),
+            cobrimento_cm: 0.0,
+        };
+        registro
+            .inserir(&ListaDeFerros::default(), novo)
+            .expect("inserir");
+        conjunto_dwg::gravar_registro(&mut host, &registro).expect("gravar");
+        let dados = DadosJanela {
+            id: 1,
+            campos: Vec::new(),
+            alvo: Alvo::Registro,
+            referencia: None,
+            ancora: None,
+        };
+        for modo in [0, 1] {
+            let index = DialogValue::Choice {
+                index: modo,
+                text: String::new(),
+            };
+            assert_eq!(
+                editar(&mut host, &dados, &mapa_u(&[("modo", index)])),
+                Err(
+                    "TRS_CONJUNTOEDITAR: o lançamento (modo e plano) não se troca na edição; apague e lance de novo"
+                        .to_owned()
+                )
+            );
+        }
+        assert_eq!(ler_registro(&host), Ok(registro));
+    }
 
     /// Mapa como a janela devolve: U (índice 2), CA-50, Ø12,5 (índice 4), cotas 56/_/56, sem ganchos, cobrimento 5,
     /// peça 3 m, espaçamento 15, quantidade vazia, no contorno e no lugar. `pares` troca ou acrescenta campos.

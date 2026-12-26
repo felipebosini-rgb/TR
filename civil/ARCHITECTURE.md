@@ -107,6 +107,13 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Grade do espaçamento de corte | `QUANTUM_ESPACAMENTO_CM` | 1e-3 cm | espaçamento de barras na assinatura de uma seção (`aco_lista::cortes_da_peca`) |
 | Empate do décimo de mm | `EMPATE_DECIMO_MM` | 1e-3 décimo de mm (1e-5 cm) | folga somada antes de arredondar uma cota de barra em décimos de mm: meio décimo com ruído sobe sempre (`aco_lista::conjunto`, chave e N) |
 | Área do aviso de outro desenho | `FOLGA_AREA_AVISO_M` | 1e-3 m (1 mm) | entidade do Model que entra mais de 1 mm na caixa de um corte da prancha avisa «há outro desenho na área do corte X» (`trsul_civil_plugin::prancha_desenho`; linha de espessura zero toca a caixa encolhida 1 mm) |
+| Ruído da conversão do Revit | `RUIDO_CONVERSAO_CM` | 0,02 cm | folga de 4 casas em metro no eixo lido do Revit; base do «mesmo lugar», do passo mínimo e do encaixe do desvio em múltiplo de 45° (`aco_lista::converter`) |
+| Forma da conversão | `FORMA_CONVERSAO_CM` | 0,05 cm | cotas do mesmo grupo e cada barra contra a barra média do conjunto (`aco_lista::converter`) |
+| Passo da conversão | `PASSO_CONVERSAO_CM` | 0,03 cm | barra fora do passo regular de um trecho (`aco_lista::converter`) |
+| Desvio da conversão | `DESVIO_CONVERSAO_CM` | 0,1 cm | desvio máximo, barra a barra, do eixo refeito contra o do Revit, e planicidade da barra média (`aco_lista::converter`) |
+| Ângulo da conversão | `ANGULO_CONVERSAO` | 0,1° | desvio de canto de barras do mesmo grupo de conversão (`aco_lista::converter`) |
+| Marca da conversão | `CAIXA_CONVERSAO_M` | 1e-3 m (1 mm) | cada número da caixa envolvente, do centro, do espalhamento e de cada ponta que casa um conjunto do Revit com a lista (`aco_lista::converter`, `tirar_convertidos`) |
+| Regularização da conversão | `REGULARIZACAO_AJUSTE_CONVERSAO` | 1e-9 (fração do traço) | sistema 3×3 do ajuste rígido: barra reta tem giro livre em torno do próprio eixo (`aco_lista::converter`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

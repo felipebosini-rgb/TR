@@ -185,6 +185,28 @@ pub const QUANTUM_ESPACAMENTO_CM: f64 = 1e-3;
 /// diferentes.
 pub const EMPATE_DECIMO_MM: f64 = 1e-3;
 
+/// Ruído do eixo do Revit ao converter (`aco_lista::converter`), em cm. A lista grava cada eixo com 4 casas em
+/// metro (até 0,005 cm por coordenada), e a diferença de dois pontos em 3D cabe em 0,02 cm.
+pub const RUIDO_CONVERSAO_CM: f64 = 0.02;
+/// Cotas (e desvios, por `ANGULO_CONVERSAO`) de barras do mesmo grupo de conversão valem até isto, em cm
+/// (`aco_lista::converter`).
+pub const FORMA_CONVERSAO_CM: f64 = 0.05;
+/// Barra fora do passo regular de um trecho, em cm (`aco_lista::converter`): o cone de passos tem esta folga
+/// em relação à 1ª barra.
+pub const PASSO_CONVERSAO_CM: f64 = 0.03;
+/// Desvio máximo, barra a barra, entre o eixo refeito pelo modelo e o do Revit, em cm
+/// (`aco_lista::converter`).
+pub const DESVIO_CONVERSAO_CM: f64 = 0.1;
+/// Desvio de canto de barras do mesmo grupo de conversão, em graus (`aco_lista::converter`). Vale também
+/// para o desvio das barras de um grupo contra o do 1º conjunto.
+pub const ANGULO_CONVERSAO: f64 = 0.1;
+/// Marca de um conjunto do Revit contra um conjunto da lista, em metros: cada número da caixa envolvente, do
+/// centro e de cada ponta vale até 1 mm (`aco_lista::converter`, `tirar_convertidos`).
+pub const CAIXA_CONVERSAO_M: f64 = 1e-3;
+/// Regularização relativa (fração do traço) do sistema 3×3 do ajuste rígido da conversão, para o caso de
+/// uma barra reta, que deixa o giro em torno do próprio eixo sem restrição (`aco_lista::converter`).
+pub const REGULARIZACAO_AJUSTE_CONVERSAO: f64 = 1e-9;
+
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
 }

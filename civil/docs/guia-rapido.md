@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 55 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -22,7 +22,7 @@ Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
 | **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
-| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Concreto 3D (`TRS_CONCRETO3D`)<br>7. Corte (`TRS_ARMADURACORTE`)<br>8. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>9. Prancha (`TRS_ARMADURAPRANCHA`)<br>10. Refazer prancha (`TRS_ARMADURAPRANCHAREFAZER`)<br>11. Apagar prancha (`TRS_ARMADURAPRANCHAAPAGAR`)<br>12. Barra (`TRS_BARRA`)<br>13. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>14. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>15. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>16. Malha (`TRS_MALHA`)<br>17. Editar malha (`TRS_MALHAEDITAR`)<br>18. Apagar malha (`TRS_MALHAAPAGAR`)<br>19. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>20. Apagar armação (`TRS_ARMARAPAGAR`) |
+| **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Converter do Revit (`TRS_ARMADURACONVERTER`)<br>7. Concreto 3D (`TRS_CONCRETO3D`)<br>8. Corte (`TRS_ARMADURACORTE`)<br>9. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>10. Prancha (`TRS_ARMADURAPRANCHA`)<br>11. Refazer prancha (`TRS_ARMADURAPRANCHAREFAZER`)<br>12. Apagar prancha (`TRS_ARMADURAPRANCHAAPAGAR`)<br>13. Barra (`TRS_BARRA`)<br>14. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>15. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>16. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>17. Malha (`TRS_MALHA`)<br>18. Editar malha (`TRS_MALHAEDITAR`)<br>19. Apagar malha (`TRS_MALHAAPAGAR`)<br>20. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>21. Apagar armação (`TRS_ARMARAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
 
@@ -103,6 +103,7 @@ Os 54 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
   TRS_BARRA (um conjunto de barras iguais por lançamento, na lista de ferros)».
 - Peça de concreto no IFC: o campo «Peça de concreto no IFC» põe a barra na peça BIM com esse nome (até 60 caracteres,
   sem `|`, `;`, `=`). Vazio: o IFC acha a peça pela posição da barra.
+- Barras lidas do Revit: `TRS_ARMADURACONVERTER` (botão «Converter do Revit») transforma em conjuntos do TRSul as posições que convertem; as que não convertem ficam como barra do Revit, e um undo volta tudo. Um conjunto convertido se edita com «Editar conjunto», como os outros.
 
 ## Exportar IFC (`TRS_EXPORTARIFC`)
 
