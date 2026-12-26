@@ -17,6 +17,7 @@ use crate::barragem_volumes;
 use crate::bim;
 use crate::bim_prancha;
 use crate::canal;
+use crate::canal_completo;
 use crate::cava;
 use crate::cava_janela;
 use crate::cava_secao;
@@ -55,6 +56,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     importar_landxml::COMANDO,
     exportar_landxml::COMANDO,
     canal::COMANDO,
+    canal_completo::COMANDO,
     secoes::COMANDO,
     volumes::COMANDO,
     hidraulica::COMANDO,
@@ -147,6 +149,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(canal::COMANDO) {
         canal::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO) {
+        canal_completo::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO_LER) {
+        canal_completo::ler(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO_EXECUTAR) {
+        canal_completo::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(secoes::COMANDO) {

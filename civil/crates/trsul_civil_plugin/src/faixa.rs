@@ -123,10 +123,17 @@ const GRUPOS: &[GrupoDef] = &[
         titulo: "Desvio",
         botoes: &[
             BotaoDef {
+                id: "TRS_BTN_CANALCOMPLETO",
+                rotulo: "Canal completo",
+                comando: "TRS_CANALCOMPLETO",
+                grande: true,
+                icone: include_bytes!("../icones/canal_completo.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_SECAOTIPO",
                 rotulo: "Seção-tipo",
                 comando: "TRS_SECAOTIPO",
-                grande: true,
+                grande: false,
                 icone: include_bytes!("../icones/secao_tipo.svg"),
             },
             BotaoDef {
@@ -589,8 +596,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 21]);
-        assert_eq!(contagens.iter().sum::<usize>(), 55);
+        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 4, 21]);
+        assert_eq!(contagens.iter().sum::<usize>(), 56);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -631,6 +638,7 @@ mod tests {
             (
                 "Desvio",
                 &[
+                    ("Canal completo", "TRS_CANALCOMPLETO"),
                     ("Seção-tipo", "TRS_SECAOTIPO"),
                     ("Canal de desvio", "TRS_CANALDESVIO"),
                     ("Seções", "TRS_SECOES"),

@@ -8,13 +8,13 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 55 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 56 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
 | **Terreno** | 1. **Importar pontos** (`IMPORTPOINTS`, base)<br>2. Criar superfície (`CREATESURFACE`, base)<br>3. Importar LandXML (`TRS_IMPORTARLANDXML`)<br>4. Usar desenho (`TRS_USARDESENHO`) |
 | **Eixo e perfil** | 1. **Criar eixo** (`CREATEALIGNMENT`, base)<br>2. Perfil do terreno (`CREATESURFACEPROFILE`, base)<br>3. Criar perfil (`CREATEPROFILE`, base)<br>4. Vista de perfil (`CREATEPROFILEVIEW`, base) |
-| **Desvio** | 1. **Seção-tipo** (`TRS_SECAOTIPO`)<br>2. Canal de desvio (`TRS_CANALDESVIO`)<br>3. Seções (`TRS_SECOES`)<br>4. Ensecadeira (`TRS_ENSECADEIRA`)<br>5. Seções Ensec. (`TRS_ENSECADEIRASECOES`)<br>6. Vol. Ensec. (`TRS_ENSECADEIRAVOLUMES`)<br>7. Ensecadeira 3D (`TRS_ENSECADEIRA3D`) |
+| **Desvio** | 1. **Canal completo** (`TRS_CANALCOMPLETO`)<br>2. Seção-tipo (`TRS_SECAOTIPO`)<br>3. Canal de desvio (`TRS_CANALDESVIO`)<br>4. Seções (`TRS_SECOES`)<br>5. Ensecadeira (`TRS_ENSECADEIRA`)<br>6. Seções Ensec. (`TRS_ENSECADEIRASECOES`)<br>7. Vol. Ensec. (`TRS_ENSECADEIRAVOLUMES`)<br>8. Ensecadeira 3D (`TRS_ENSECADEIRA3D`) |
 | **Resultados** | 1. **Volumes** (`TRS_VOLUMES`)<br>2. Hidráulica (`TRS_HIDRAULICA`) |
 | **Projeto** | 1. **Projeto** (`TRS_PROJETO`)<br>2. Exportar LandXML (`TRS_EXPORTARLANDXML`) |
 | **Pranchas** | 1. **Pranchas** (`TRS_PRANCHAS`) |
@@ -26,11 +26,14 @@ Os 55 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 
 ### Fluxo típico de canal de desvio
 
-1. **Importar LandXML** (ou **Projeto** → importar `projeto.txt`) para carregar terreno, rocha, eixo e perfil.
-2. **Seção-tipo** para definir largura de fundo, taludes, bermas e revestimento.
-3. **Canal de desvio** e **Seções** para gerar o corredor em planta, a malha de escavação, o terreno final e as seções transversais.
-4. **Volumes** e **Hidráulica** para abrir os painéis laterais e gravar os CSVs ao lado do DWG.
-5. **Exportar LandXML** para gerar o LandXML final e a ficha da seção-tipo.
+1. **Canal completo** (um passo): escolha o LandXML (ou os objetos deste desenho), confira terreno, rocha,
+   eixo e perfil e a seção-tipo na segunda janela. Sai o canal desenhado com os volumes. Um **desfazer**
+   tira o canal e os dados do projeto; o CSV e o painel de volumes ficam.
+2. Salve o desenho para guardar.
+
+Alternativa, com os botões separados: **Importar LandXML** (ou **Usar desenho**; ou **Projeto** → importar
+`projeto.txt`), **Seção-tipo**, **Canal de desvio** e **Volumes**. Os passos abaixo são opcionais: **Seções** (seções transversais), **Hidráulica**,
+**Pranchas** e **Exportar LandXML** (LandXML final e a ficha da seção-tipo).
 
 ### Fluxo típico da cava
 
