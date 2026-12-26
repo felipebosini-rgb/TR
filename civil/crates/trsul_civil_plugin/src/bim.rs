@@ -38,6 +38,8 @@ use ocs_plugin_api::host::{
 
 use crate::armaduras;
 use crate::bim_prancha::CLASSE_BIM_PRANCHA;
+use crate::concreto_comando;
+use crate::concreto_registro;
 use crate::conjunto_dwg;
 use crate::conjuntos_ifc;
 use crate::csv_saida::{caminho_do_desenho, gravar_ao_lado, gravar_xlsx_ao_lado, nome_do_desenho};
@@ -96,7 +98,8 @@ static PENDENTE_SO_TRSUL: Mutex<bool> = Mutex::new(false);
 const MSG_SEM_TRSUL: &str = "nenhum conjunto lançado no TRSul neste desenho; escolha «Todas» para exportar a lista importada";
 /// Mensagem de desenho sem peça BIM e sem armadura.
 const MSG_SEM_NADA: &str = "desenho sem elementos BIM nem armaduras; crie elementos com TRS_PILAR, \
-     TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO, ou lance armaduras com TRS_BARRA";
+     TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO, marque um sólido com TRS_CONCRETO, ou \
+     lance armaduras com TRS_BARRA";
 
 fn guardar_elemento(res: Result<ElementoBim, String>) {
     if let Ok(mut g) = PENDENTE_ELEMENTO.lock() {
@@ -173,12 +176,14 @@ pub(crate) fn despachar_bim(host: &mut dyn HostApi) {
 
 /// Próximo id livre do prefixo (`P1`, `P2`, …) segundo o projeto do XRecord `TRS_BIM_PROJETO`.
 /// Sem projeto, ou com projeto ilegível, devolve o primeiro (`P1`).
-fn proximo_id_livre(host: &dyn HostApi, prefixo: char) -> String {
-    let existentes: BTreeSet<String> = ler_projeto_xrecord(host)
+pub(crate) fn proximo_id_livre(host: &dyn HostApi, prefixo: char) -> String {
+    let mut existentes: BTreeSet<String> = ler_projeto_xrecord(host)
         .ok()
         .flatten()
         .map(|p| p.elementos.iter().map(|e| e.id().to_owned()).collect())
         .unwrap_or_default();
+    // Concreto de sólido livre também tem id: o próximo `P`/`V`/… não pode repetir um dele.
+    existentes.extend(concreto_registro::ids_livres(host));
     (1u32..)
         .map(|n| format!("{prefixo}{n}"))
         .find(|candidato| !existentes.contains(candidato))
@@ -356,6 +361,13 @@ pub(crate) fn criar_elemento(
     if elemento.id() == CLASSE_BIM_PRANCHA {
         return Err(format!(
             "o id `{CLASSE_BIM_PRANCHA}` é reservado para a prancha BIM; escolha outro id"
+        ));
+    }
+    // Id de concreto de sólido livre: recusa antes de abrir o grupo de desfazer ou mexer no XRecord.
+    if concreto_registro::ids_livres(host).contains(elemento.id()) {
+        return Err(format!(
+            "o id `{}` já é de um concreto de sólido livre; escolha outro id",
+            elemento.id()
         ));
     }
     elemento.validar().map_err(|e| e.to_string())?;
@@ -564,7 +576,10 @@ fn malha_para_polyface(malha: &MalhaBim) -> Result<EntityType, String> {
     Ok(EntityType::PolyfaceMesh(mesh))
 }
 
-fn montar_carimbo_bim(elem: &ElementoBim, q: &QuantitativoElemento) -> ExtendedDataRecord {
+pub(crate) fn montar_carimbo_bim(
+    elem: &ElementoBim,
+    q: &QuantitativoElemento,
+) -> ExtendedDataRecord {
     let mut reg = ExtendedDataRecord::new(APP_XDATA_BIM);
     reg.add_value(XDataValue::String(q.id.clone()));
     reg.add_value(XDataValue::String(q.tipo.rotulo().to_owned()));
@@ -585,7 +600,8 @@ fn material_do_elemento(elem: &ElementoBim) -> &MaterialConcreto {
         | ElementoBim::LajeMacica { material, .. }
         | ElementoBim::SapataIsolada { material, .. }
         | ElementoBim::MuroArrimo { material, .. }
-        | ElementoBim::BueiroCelular { material, .. } => material,
+        | ElementoBim::BueiroCelular { material, .. }
+        | ElementoBim::SolidoLivre { material, .. } => material,
     }
 }
 
@@ -611,7 +627,7 @@ fn handles_bim_por_id(host: &dyn HostApi, id: &str) -> Vec<Handle> {
         .collect()
 }
 
-fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
+pub(crate) fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
     host.document()
         .entities()
         .filter_map(|e| id_do_carimbo_bim(host, e.common().handle))
@@ -620,7 +636,7 @@ fn ids_bim_ativos_no_desenho(host: &dyn HostApi) -> BTreeSet<String> {
 
 /// Ids de peça BIM que aparecem em mais de um sólido do desenho (cópia com COPY ou MIRROR leva o
 /// carimbo XDATA junto). Em ordem de id; só os com contagem maior que 1.
-fn ids_bim_repetidos(host: &dyn HostApi) -> Vec<(String, usize)> {
+pub(crate) fn ids_bim_repetidos(host: &dyn HostApi) -> Vec<(String, usize)> {
     let mut contagem: BTreeMap<String, usize> = BTreeMap::new();
     for e in host.document().entities() {
         if let Some(id) = id_do_carimbo_bim(host, e.common().handle) {
@@ -632,7 +648,7 @@ fn ids_bim_repetidos(host: &dyn HostApi) -> Vec<(String, usize)> {
 
 /// Ids de peça BIM com sólido dentro de bloco (ARRAY associativo, BLOCK ou INSERT: a base leva o
 /// carimbo junto e põe o sólido num bloco). Em ordem de id, sem repetição.
-fn ids_bim_em_bloco(host: &dyn HostApi) -> Vec<String> {
+pub(crate) fn ids_bim_em_bloco(host: &dyn HostApi) -> Vec<String> {
     let doc = host.document();
     let blocos: Vec<Handle> = doc
         .block_records
@@ -657,7 +673,8 @@ pub(crate) fn mensagem_ids_repetidos(repetidos: &[(String, usize)]) -> String {
     format!(
         "o desenho tem cópias de peças BIM: {}. Uma cópia feita com COPY ou MIRROR não vira peça \
          BIM: apague as cópias ou crie a peça com o comando do elemento (TRS_PILAR, TRS_VIGA, \
-         TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO) usando outro id",
+         TRS_LAJE, TRS_SAPATA, TRS_MURO ou TRS_BUEIRO) usando outro id, ou, se for concreto de sólido \
+         livre, rode TRS_CONCRETO na cópia com outro nome",
         lista.join(", ")
     )
 }
@@ -691,11 +708,20 @@ pub(crate) fn carregar_projeto_ativo(host: &dyn HostApi) -> Result<ProjetoBim, S
     if !repetidos.is_empty() {
         return Err(mensagem_ids_repetidos(&repetidos));
     }
-    let mut projeto = ler_projeto_xrecord(host)?.ok_or_else(|| {
-        "nenhum projeto BIM encontrado no desenho (use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
-         TRS_SAPATA, TRS_MURO ou TRS_BUEIRO)"
-            .to_owned()
-    })?;
+    // Concreto de sólido livre entra junto: sem XRecord do projeto, vale o projeto padrão.
+    let livres = concreto_registro::elementos_livres(host)?;
+    let mut projeto = match ler_projeto_xrecord(host)? {
+        Some(projeto) => projeto,
+        None if livres.is_empty() => {
+            return Err(
+                "nenhum projeto BIM encontrado no desenho (use TRS_PILAR, TRS_VIGA, TRS_LAJE, \
+                 TRS_SAPATA, TRS_MURO, TRS_BUEIRO ou TRS_CONCRETO)"
+                    .to_owned(),
+            );
+        }
+        None => projeto_bim_padrao(),
+    };
+    projeto.elementos.extend(livres);
     let ativos = ids_bim_ativos_no_desenho(host);
     projeto.elementos.retain(|e| ativos.contains(e.id()));
     Ok(projeto)
@@ -706,6 +732,7 @@ pub(crate) fn rodar_quantitativos(host: &mut dyn HostApi) -> Result<ResumoProjet
     if projeto.elementos.is_empty() {
         return Err("o projeto BIM não possui elementos ativos no desenho".to_owned());
     }
+    avisar_unidade_se_ha_concreto_livre(host, &projeto.elementos);
     let resumo = resumir_projeto(&projeto.elementos).map_err(|e| e.to_string())?;
     let csv = gerar_csv_quantitativos(&resumo);
     let (situacao_csv, aviso_csv) = gravar_ao_lado(host, "bim-quantitativos", &csv);
@@ -995,6 +1022,16 @@ fn montar_painel_bim(projeto: &ProjetoBim, resumo: &ResumoProjetoBim, situacao: 
         })
 }
 
+/// Com peça de concreto livre no quantitativo ou no IFC, repete o aviso de unidade (volume e fôrma supõem metro).
+fn avisar_unidade_se_ha_concreto_livre(host: &mut dyn HostApi, elementos: &[ElementoBim]) {
+    let ha_livre = elementos
+        .iter()
+        .any(|e| matches!(e, ElementoBim::SolidoLivre { .. }));
+    if ha_livre && let Some(aviso) = concreto_comando::aviso_unidade(host) {
+        host.push_info(&aviso);
+    }
+}
+
 /// Grava o IFC do desenho. Elementos BIM e conjuntos de armadura (`so_trsul`: só os modelados) saem juntos; sem
 /// nenhum dos dois, o erro sai antes de gravar. A conta roda no pulso dos comandos longos. Erro devolve o motivo,
 /// sem o prefixo do comando, e nada é gravado.
@@ -1006,6 +1043,7 @@ pub(crate) fn exportar_ifc_para_arquivo(
     so_trsul: bool,
 ) -> Result<(), String> {
     let projeto = projeto_para_exportar(host)?;
+    avisar_unidade_se_ha_concreto_livre(host, &projeto.elementos);
     let conjuntos = conjuntos_ifc::conjuntos_do_desenho(host, so_trsul)?;
     if projeto.elementos.is_empty() && conjuntos.is_empty() {
         return Err(motivo_sem_nada(host, so_trsul));
@@ -1276,6 +1314,12 @@ fn projeto_para_entradas(projeto: &ProjetoBim) -> Vec<XRecordEntry> {
         code: 70,
         value: XRecordValue::Int16(VERSAO_ESQUEMA_BIM),
     }];
+    // O sólido livre não entra no XRecord do projeto: não conta no índice nem no total.
+    let no_registro: Vec<&ElementoBim> = projeto
+        .elementos
+        .iter()
+        .filter(|e| !matches!(e, ElementoBim::SolidoLivre { .. }))
+        .collect();
     let mut linhas = vec![
         format!("projeto.nome = {}", limpar_valor(&projeto.nome)),
         format!("projeto.autor = {}", limpar_valor(&projeto.autor)),
@@ -1283,9 +1327,9 @@ fn projeto_para_entradas(projeto: &ProjetoBim) -> Vec<XRecordEntry> {
             "projeto.organizacao = {}",
             limpar_valor(&projeto.organizacao)
         ),
-        format!("elementos.quantidade = {}", projeto.elementos.len()),
+        format!("elementos.quantidade = {}", no_registro.len()),
     ];
-    for (idx, elem) in projeto.elementos.iter().enumerate() {
+    for (idx, elem) in no_registro.iter().enumerate() {
         let pref = format!("elemento.{idx}");
         let mat = material_do_elemento(elem);
         linhas.push(format!("{pref}.id = {}", limpar_valor(elem.id())));
@@ -1446,6 +1490,8 @@ fn projeto_para_entradas(projeto: &ProjetoBim) -> Vec<XRecordEntry> {
                 linhas.push(format!("{pref}.espessura_parede = {espessura_parede}"));
                 linhas.push(format!("{pref}.espessura_laje = {espessura_laje}"));
             }
+            // Filtrado acima: o sólido livre não vai ao XRecord.
+            ElementoBim::SolidoLivre { .. } => {}
         }
     }
     for linha in linhas {
@@ -1798,7 +1844,7 @@ impl InteractiveCommand for JanelaElemento {
     }
 }
 
-fn campo_texto(id: &str, rotulo: &str, padrao: &str) -> DialogControl {
+pub(crate) fn campo_texto(id: &str, rotulo: &str, padrao: &str) -> DialogControl {
     DialogControl::Text {
         id: id.to_owned(),
         label: rotulo.to_owned(),
@@ -1832,7 +1878,7 @@ fn grupo_campos(id: &str, titulo: Option<&str>, controls: Vec<DialogControl>) ->
 
 /// Campo da resposta de janela: procura no nível de cima e depois dentro de cada grupo
 /// `Fields` (a base aninha os campos dos grupos). Mesmo padrão de `barragem.rs`.
-fn valor_da_resposta<'a>(
+pub(crate) fn valor_da_resposta<'a>(
     mapa: &'a HashMap<String, DialogValue>,
     id: &str,
 ) -> Option<&'a DialogValue> {
@@ -1845,14 +1891,17 @@ fn valor_da_resposta<'a>(
     })
 }
 
-fn ler_texto_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<String, String> {
+pub(crate) fn ler_texto_mapa(
+    mapa: &HashMap<String, DialogValue>,
+    id: &str,
+) -> Result<String, String> {
     match valor_da_resposta(mapa, id) {
         Some(DialogValue::Text(s)) if !s.trim().is_empty() => Ok(s.trim().to_owned()),
         _ => Err(format!("campo `{id}` não pode ser vazio")),
     }
 }
 
-fn ler_num_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<f64, String> {
+pub(crate) fn ler_num_mapa(mapa: &HashMap<String, DialogValue>, id: &str) -> Result<f64, String> {
     match valor_da_resposta(mapa, id) {
         Some(DialogValue::Number(v)) if v.is_finite() => Ok(*v),
         Some(DialogValue::Text(s)) => {
@@ -3738,6 +3787,42 @@ mod testes {
         assert_eq!(host.doc.entities().count(), 1);
     }
 
+    #[test]
+    fn m6_xrecord_do_projeto_deixa_o_solido_livre_de_fora_e_rele_igual() {
+        // Sólido livre no projeto: o XRecord grava só o pilar (quantidade 1), e a leitura sai igual à de
+        // um projeto só com o pilar.
+        let solido = ElementoBim::SolidoLivre {
+            id: "S1".into(),
+            pavimento: "Térreo".into(),
+            malha: civil_bim::MalhaBim {
+                vertices: vec![
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+                faces_triangulares: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            },
+            area_forma_m2: 1.0,
+            material: MaterialConcreto::padrao(),
+        };
+        let mut com_solido = FakeHost::default();
+        let mut projeto = projeto_bim_padrao();
+        projeto.elementos.push(pilar_de_teste("P1"));
+        projeto.elementos.push(solido);
+        gravar_projeto_xrecord(&mut com_solido, &projeto).unwrap();
+
+        let mut so_pilar = FakeHost::default();
+        let mut projeto_so_pilar = projeto_bim_padrao();
+        projeto_so_pilar.elementos.push(pilar_de_teste("P1"));
+        gravar_projeto_xrecord(&mut so_pilar, &projeto_so_pilar).unwrap();
+
+        let lido = ler_projeto_xrecord(&com_solido).unwrap().unwrap();
+        assert_eq!(lido.elementos.len(), 1);
+        assert_eq!(lido.elementos[0].id(), "P1");
+        assert_eq!(lido, ler_projeto_xrecord(&so_pilar).unwrap().unwrap());
+    }
+
     fn texto_de(valor: &str) -> DialogValue {
         DialogValue::Text(valor.to_owned())
     }
@@ -3920,7 +4005,8 @@ mod testes {
             "o desenho tem cópias de peças BIM: `P1` (2 sólidos), `V3` (3 sólidos). Uma cópia \
              feita com COPY ou MIRROR não vira peça BIM: apague as cópias ou crie a peça com o \
              comando do elemento (TRS_PILAR, TRS_VIGA, TRS_LAJE, TRS_SAPATA, TRS_MURO ou \
-             TRS_BUEIRO) usando outro id"
+             TRS_BUEIRO) usando outro id, ou, se for concreto de sólido livre, rode TRS_CONCRETO na \
+             cópia com outro nome"
         );
     }
 
@@ -4050,5 +4136,10 @@ mod testes {
         let mut host = desenho_com_bloco("*U9", false);
         let erro = rodar_quantitativos(&mut host).err().unwrap_or_default();
         assert!(erro.contains("dentro de bloco"), "{erro}");
+    }
+
+    #[test]
+    fn msg_sem_nada_cita_o_trs_concreto() {
+        assert!(MSG_SEM_NADA.contains("TRS_CONCRETO"), "{MSG_SEM_NADA}");
     }
 }

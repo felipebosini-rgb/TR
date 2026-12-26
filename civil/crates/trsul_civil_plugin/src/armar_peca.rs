@@ -518,6 +518,9 @@ pub(crate) fn tipo_da_peca(elemento: &ElementoBim) -> Result<TipoArmacao, String
         ElementoBim::LajeMacica { .. } => Ok(TipoArmacao::Laje),
         ElementoBim::SapataIsolada { .. } => Ok(TipoArmacao::Sapata),
         ElementoBim::MuroArrimo { .. } => Ok(TipoArmacao::Muro),
+        ElementoBim::SolidoLivre { .. } => Err(format!(
+            "{COMANDO}: concreto de sólido livre não tem armação padrão; use TRS_ARMADURACORTE e TRS_BARRA"
+        )),
         ElementoBim::PilarCircular { .. }
         | ElementoBim::VigaT { .. }
         | ElementoBim::BueiroCelular { .. } => Err(format!(
@@ -2001,6 +2004,25 @@ mod testes {
         assert_eq!(
             prisma_da_viga(&nula).expect("viga"),
             Err("eixo da viga com comprimento nulo".to_owned())
+        );
+    }
+
+    #[test]
+    fn tipo_da_peca_recusa_o_solido_livre() {
+        // Concreto de sólido livre não tem armação padrão: `TRS_ARMAR` recusa e aponta para o corte e a barra.
+        let livre = ElementoBim::SolidoLivre {
+            id: "S1".to_owned(),
+            pavimento: "Térreo".to_owned(),
+            malha: civil_bim::MalhaBim {
+                vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                faces_triangulares: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            },
+            area_forma_m2: 1.0,
+            material: MaterialConcreto::padrao(),
+        };
+        assert_eq!(
+            tipo_da_peca(&livre),
+            Err("TRS_ARMAR: concreto de sólido livre não tem armação padrão; use TRS_ARMADURACORTE e TRS_BARRA".to_owned())
         );
     }
 

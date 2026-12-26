@@ -7,6 +7,8 @@
 //!   (kg/m³) e resumo consolidado concreto + aço;
 //! - [`geometria`]: geração de malha triangular 3D fechada e orientada (normal para fora) e
 //!   cálculo de volume pelo teorema da divergência;
+//! - [`livre`]: sólido livre de concreto (malha do CAD com polígonos não convexos): fechamento, volume,
+//!   classes de face e área de fôrma;
 //! - [`ifc`]: exportação em `std` puro para arquivos STEP Physical File (`IFC2X3` e `IFC4`)
 //!   com estrutura espacial completa, geometria `IFCFACETEDBREP`, `IFCREINFORCINGBAR`,
 //!   `Pset_TRSulQuantitativos` e `Pset_TRSulArmadura`. O escritor STEP ([`step`]) e os GUIDs
@@ -20,6 +22,7 @@ pub mod elementos;
 pub mod geometria;
 pub mod guid;
 pub mod ifc;
+pub mod livre;
 pub mod step;
 pub mod vinculo;
 
@@ -37,6 +40,7 @@ pub use ifc::{
     exportar_ifc_com_armaduras, exportar_ifc_com_opcoes, exportar_ifc_de_conjuntos,
     normalizar_epsg,
 };
+pub use livre::{AreasForma, MAX_TRIANGULOS_SOLIDO, PlanoFace, SolidoPreparado, preparar_solido};
 
 /// Erro retornado pelas operações do motor BIM.
 #[derive(Debug, Clone, PartialEq)]

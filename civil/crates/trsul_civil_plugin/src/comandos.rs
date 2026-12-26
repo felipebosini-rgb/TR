@@ -23,6 +23,7 @@ use crate::cava_janela;
 use crate::cava_secao;
 use crate::cava_volumes;
 use crate::concreto_3d;
+use crate::concreto_comando;
 use crate::conjunto_apagar;
 use crate::conjunto_editar;
 use crate::conjunto_sincronizar;
@@ -84,6 +85,8 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     bim::COMANDO_SAPATA,
     bim::COMANDO_MURO,
     bim::COMANDO_BUEIRO,
+    concreto_comando::COMANDO,
+    concreto_comando::COMANDO_REMOVER,
     bim::COMANDO_QUANTITATIVOS,
     bim::COMANDO_EXPORTAR_IFC,
     bim_prancha::COMANDO_BIM_PRANCHA,
@@ -115,6 +118,11 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
 /// A comparação ignora maiúsculas e minúsculas, porque a base pode entregar o
 /// nome em minúsculas.
 pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
+    // Concreto de sólido livre: relê os sólidos mudados antes dos comandos que o leem. Se a releitura
+    // falha, o comando não roda (a mensagem já saiu).
+    if concreto_comando::antes_do_comando(host, cmd) {
+        return true;
+    }
     if cmd.eq_ignore_ascii_case("TRS_VERSAO") {
         host.push_info(&texto_versao());
         return true;
@@ -385,6 +393,26 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(bim::COMANDO_BUEIRO) {
         bim::despachar_bueiro(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(concreto_comando::COMANDO) {
+        concreto_comando::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(concreto_comando::COMANDO_JANELA) {
+        concreto_comando::despachar_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(concreto_comando::COMANDO_EXECUTAR) {
+        concreto_comando::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(concreto_comando::COMANDO_REMOVER) {
+        concreto_comando::despachar_remover(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(concreto_comando::COMANDO_REMOVER_EXECUTAR) {
+        concreto_comando::executar_remover(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(bim::COMANDO_EXECUTAR_ELEMENTO) {

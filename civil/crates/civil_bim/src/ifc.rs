@@ -1138,18 +1138,22 @@ fn nome_entidade_ifc(el: &ElementoBim, versao: VersaoIfc) -> &'static str {
             VersaoIfc::Ifc4 => "IFCCIVILELEMENT",
             VersaoIfc::Ifc2x3 => "IFCBUILDINGELEMENTPROXY",
         },
+        ElementoBim::SolidoLivre { .. } => "IFCBUILDINGELEMENTPROXY",
     }
 }
 
 /// Último atributo extra de cada entidade, conforme o esquema:
 /// IFC4 `IFCCIVILELEMENT` tem só 8 atributos; IFC4 demais têm `PredefinedType`;
-/// IFC2X3 `IFCBUILDINGELEMENTPROXY` tem `CompositionType` (`$`); IFC2X3 laje e sapata têm
-/// `PredefinedType`; IFC2X3 pilar, viga e muro não têm atributo final.
+/// IFC2X3 `IFCBUILDINGELEMENTPROXY` (bueiro e sólido livre) tem `CompositionType` (`$`); IFC2X3 laje e
+/// sapata têm `PredefinedType`; IFC2X3 pilar, viga e muro não têm atributo final.
 fn atributo_final(el: &ElementoBim, versao: VersaoIfc) -> Option<Value> {
     match (versao, el) {
         (VersaoIfc::Ifc4, ElementoBim::BueiroCelular { .. }) => None,
         (VersaoIfc::Ifc4, _) => Some(Value::Enum("NOTDEFINED")),
-        (VersaoIfc::Ifc2x3, ElementoBim::BueiroCelular { .. }) => Some(Value::Null),
+        (
+            VersaoIfc::Ifc2x3,
+            ElementoBim::BueiroCelular { .. } | ElementoBim::SolidoLivre { .. },
+        ) => Some(Value::Null),
         (VersaoIfc::Ifc2x3, ElementoBim::LajeMacica { .. } | ElementoBim::SapataIsolada { .. }) => {
             Some(Value::Enum("NOTDEFINED"))
         }

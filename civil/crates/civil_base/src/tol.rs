@@ -2,7 +2,8 @@
 //!
 //! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], [`RELATIVA_TESTE`],
 //! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`], [`FOLGA_BARICENTRICA`],
-//! [`EMPATE_FRACAO`], [`HORIZONTAL_CORTE_PECA`] e [`EMPATE_LADO_CORTE_PECA`], que são adimensionais.
+//! [`EMPATE_FRACAO`], [`HORIZONTAL_CORTE_PECA`], [`EMPATE_LADO_CORTE_PECA`], [`PLANO_SOLIDO_RELATIVA`],
+//! [`PARALELO_SOLIDO`], [`VERTICAL_SOLIDO`] e [`RUIDO_COORDENADA`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -206,6 +207,22 @@ pub const CAIXA_CONVERSAO_M: f64 = 1e-3;
 /// Regularização relativa (fração do traço) do sistema 3×3 do ajuste rígido da conversão, para o caso de
 /// uma barra reta, que deixa o giro em torno do próprio eixo sem restrição (`aco_lista::converter`).
 pub const REGULARIZACAO_AJUSTE_CONVERSAO: f64 = 1e-9;
+
+/// Folga relativa do sólido livre (`civil_bim::livre`), adimensional: um vértice conta como no plano de
+/// uma face se a distância dele ao plano é menor que isto vezes `max(diagonal da caixa, 1 m)`. O fundo
+/// da peça usa a mesma folga na cota mínima.
+pub const PLANO_SOLIDO_RELATIVA: f64 = 1e-6;
+/// Folga de cosseno do sólido livre (`civil_bim::livre`), adimensional: "normal paralela", "horizontal" e
+/// o limite de 45° de uma face plana valem até isto (em módulo de `|n·w| − 1` ou de `nz`).
+pub const PARALELO_SOLIDO: f64 = 1e-9;
+/// Componente vertical do sólido livre (`civil_bim::livre`), adimensional: uma face plana com `|nz|` até
+/// isto é face vertical (parede).
+pub const VERTICAL_SOLIDO: f64 = 1e-6;
+/// Ruído da coordenada do sólido livre (`civil_bim::livre`), adimensional: a área dupla de um triângulo
+/// com vértice de ruído fica até `RUIDO_COORDENADA · f64::EPSILON · max(maior |coordenada|, diagonal)`
+/// vezes o maior lado. Abaixo disso, o vértice está na reta (a coordenada tem só as casas do f64 que ela
+/// tem) e a triangulação o tira de uma face sem orelha, em vez de recusar o sólido.
+pub const RUIDO_COORDENADA: f64 = 8.0;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

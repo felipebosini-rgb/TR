@@ -7,6 +7,8 @@ use std::fmt;
 use civil_base::{constantes::GRAVIDADE, tol};
 
 use crate::ErroBim;
+use crate::geometria::{MalhaBim, volume_malha_fechada};
+use crate::livre::{centroide_e_caixa, validar_malha_solido};
 
 /// Densidade padrão do concreto armado (kN/m³).
 pub const DENSIDADE_CONCRETO_PADRAO_KN_M3: f64 = 25.0;
@@ -69,6 +71,8 @@ pub enum TipoElementoBim {
     MuroArrimo,
     /// Bueiro celular em concreto armado (1 ou mais células).
     BueiroCelular,
+    /// Sólido livre de concreto: malha fechada vinda do CAD, com a fôrma já contada.
+    SolidoLivre,
 }
 
 impl TipoElementoBim {
@@ -83,6 +87,7 @@ impl TipoElementoBim {
             Self::SapataIsolada => "Sapata Isolada",
             Self::MuroArrimo => "Muro de Arrimo",
             Self::BueiroCelular => "Bueiro Celular",
+            Self::SolidoLivre => "Concreto",
         }
     }
 }
@@ -252,6 +257,20 @@ pub enum ElementoBim {
         /// Material de concreto.
         material: MaterialConcreto,
     },
+    /// Sólido livre: malha triangular fechada de um sólido desenhado no CAD (polígonos possivelmente não
+    /// convexos), com a área de fôrma já contada por `civil_bim::livre`.
+    SolidoLivre {
+        /// Identificador único do elemento.
+        id: String,
+        /// Nome do pavimento ou nível.
+        pavimento: String,
+        /// Malha triangular fechada, normais para fora, em coordenadas do desenho (m).
+        malha: MalhaBim,
+        /// Área de fôrma já contada (m²), pela regra de `civil_bim::livre`.
+        area_forma_m2: f64,
+        /// Material de concreto.
+        material: MaterialConcreto,
+    },
 }
 
 /// Quantitativos e descritores espaciais de um elemento BIM.
@@ -336,7 +355,8 @@ impl ElementoBim {
             | Self::LajeMacica { id, .. }
             | Self::SapataIsolada { id, .. }
             | Self::MuroArrimo { id, .. }
-            | Self::BueiroCelular { id, .. } => id,
+            | Self::BueiroCelular { id, .. }
+            | Self::SolidoLivre { id, .. } => id,
         }
     }
 
@@ -350,7 +370,8 @@ impl ElementoBim {
             | Self::LajeMacica { pavimento, .. }
             | Self::SapataIsolada { pavimento, .. }
             | Self::MuroArrimo { pavimento, .. }
-            | Self::BueiroCelular { pavimento, .. } => pavimento,
+            | Self::BueiroCelular { pavimento, .. }
+            | Self::SolidoLivre { pavimento, .. } => pavimento,
         }
     }
 
@@ -364,7 +385,8 @@ impl ElementoBim {
             | Self::LajeMacica { material, .. }
             | Self::SapataIsolada { material, .. }
             | Self::MuroArrimo { material, .. }
-            | Self::BueiroCelular { material, .. } => material,
+            | Self::BueiroCelular { material, .. }
+            | Self::SolidoLivre { material, .. } => material,
         }
     }
 
@@ -379,6 +401,7 @@ impl ElementoBim {
             Self::SapataIsolada { .. } => TipoElementoBim::SapataIsolada,
             Self::MuroArrimo { .. } => TipoElementoBim::MuroArrimo,
             Self::BueiroCelular { .. } => TipoElementoBim::BueiroCelular,
+            Self::SolidoLivre { .. } => TipoElementoBim::SolidoLivre,
         }
     }
 
@@ -557,6 +580,20 @@ impl ElementoBim {
                 exigir_positivo("altura_interna", *altura_interna)?;
                 exigir_positivo("espessura_parede", *espessura_parede)?;
                 exigir_positivo("espessura_laje", *espessura_laje)?;
+            }
+            Self::SolidoLivre {
+                malha,
+                area_forma_m2,
+                ..
+            } => {
+                validar_malha_solido(malha)?;
+                exigir_finito("area_forma_m2", *area_forma_m2)?;
+                if *area_forma_m2 < 0.0 {
+                    return Err(ErroBim::DimensaoInvalida {
+                        campo: "area_forma_m2".to_owned(),
+                        valor: *area_forma_m2,
+                    });
+                }
             }
         }
         Ok(())
@@ -847,6 +884,15 @@ impl ElementoBim {
                 let perfil = [[-hw, 0.0], [hw, 0.0], [hw, h_ext], [-hw, h_ext]];
                 let (min, max) = aabb_extrusao(*inicio, *fim, &perfil, v, w);
                 (vol, area_forma, centro, min, max)
+            }
+            Self::SolidoLivre {
+                malha,
+                area_forma_m2,
+                ..
+            } => {
+                let vol = volume_malha_fechada(malha)?;
+                let (centro, min, max) = centroide_e_caixa(malha, vol)?;
+                (vol, *area_forma_m2, centro, min, max)
             }
         };
 

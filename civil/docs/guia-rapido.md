@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 56 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 58 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -21,7 +21,7 @@ Os 56 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Acessos** | 1. **Acesso** (`TRS_ACESSO`)<br>2. Seções acesso (`TRS_ACESSOSECOES`)<br>3. Volumes acesso (`TRS_ACESSOVOLUMES`) |
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
-| **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>3. Prancha BIM (`TRS_BIMPRANCHA`)<br>4. Exportar IFC (`TRS_EXPORTARIFC`) |
+| **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Concreto (`TRS_CONCRETO`)<br>3. Remover concreto (`TRS_CONCRETOREMOVER`)<br>4. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>5. Prancha BIM (`TRS_BIMPRANCHA`)<br>6. Exportar IFC (`TRS_EXPORTARIFC`) |
 | **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Converter do Revit (`TRS_ARMADURACONVERTER`)<br>7. Concreto 3D (`TRS_CONCRETO3D`)<br>8. Corte (`TRS_ARMADURACORTE`)<br>9. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>10. Prancha (`TRS_ARMADURAPRANCHA`)<br>11. Refazer prancha (`TRS_ARMADURAPRANCHAREFAZER`)<br>12. Apagar prancha (`TRS_ARMADURAPRANCHAAPAGAR`)<br>13. Barra (`TRS_BARRA`)<br>14. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>15. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>16. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>17. Malha (`TRS_MALHA`)<br>18. Editar malha (`TRS_MALHAEDITAR`)<br>19. Apagar malha (`TRS_MALHAAPAGAR`)<br>20. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>21. Apagar armação (`TRS_ARMARAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
@@ -107,6 +107,29 @@ Alternativa, com os botões separados: **Importar LandXML** (ou **Usar desenho**
 - Peça de concreto no IFC: o campo «Peça de concreto no IFC» põe a barra na peça BIM com esse nome (até 60 caracteres,
   sem `|`, `;`, `=`). Vazio: o IFC acha a peça pela posição da barra.
 - Barras lidas do Revit: `TRS_ARMADURACONVERTER` (botão «Converter do Revit») transforma em conjuntos do TRSul as posições que convertem; as que não convertem ficam como barra do Revit, e um undo volta tudo. Um conjunto convertido se edita com «Editar conjunto», como os outros.
+
+## Concreto de sólido (`TRS_CONCRETO`)
+
+Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto: entra no volume, na fôrma, no corte de armaduras e no IFC.
+
+1. Selecione o sólido e rode `TRS_CONCRETO` (ou rode o comando e clique no sólido).
+2. Na janela «TRSul: concreto», preencha o **Nome** (único no desenho, ex.: `B1`), o **Pavimento ou estrutura** e o **fck (MPa)**. Deixe marcado «Fundo apoiado no terreno» quando a face de baixo encosta no terreno: ela não conta fôrma.
+3. OK. A linha de resposta traz o volume e a fôrma, com as parcelas (laterais, tetos, curvas e inclinadas).
+
+**Regra da fôrma:** contam as laterais, os tetos (faces voltadas para baixo), as curvas e as inclinadas de mais de 45°. Não contam a face de cima (topo), a face de baixo apoiada no terreno (quando marcada) e as inclinadas de até 45°.
+
+- Mudou o sólido (MOVE, SCALE, STRETCH)? Os quantitativos e o IFC avisam `mudou` com o volume e a fôrma novos; não é preciso rodar o comando de novo.
+- COPY leva o concreto junto: os quantitativos recusam o desenho até você rodar `TRS_CONCRETO` na cópia com outro nome.
+- Se o sólido de concreto sai do desenho (ERASE, ou UNION que o refez), os comandos que leem o concreto recusam na primeira vez e rodam na segunda: se foi UNION, rode `TRS_CONCRETO` no sólido novo; se apagou de propósito, repita o comando. Se o original saiu e a cópia ficou no lugar, a cópia passa a valer como o concreto e o aviso diz isso uma vez. O sólido que a UNION cria não é concreto: rode `TRS_CONCRETO` nele.
+- Peça levada à aba de papel, ou com malha que o CAD não fecha, recusa os comandos com o nome dela: volte o sólido ao Model, refaça-o, ou tire o concreto com `TRS_CONCRETOREMOVER`.
+- `TRS_CONCRETOREMOVER` tira o concreto e deixa o sólido no desenho.
+- Um sólido de concreto não pode ter o mesmo nome de peça BIM (`TRS_PILAR`, `TRS_VIGA`…) nem estar em camada travada (destrave a camada antes).
+- Sólido numa aba de papel (layout) é recusado: o concreto vale só no espaço do modelo; mova o sólido para o Model.
+- Curva (cilindro, esfera, toro) é aproximada por facetas: no padrão a flecha é de 1 mm (cilindro de raio 1 e altura 5 dá 15,702; o exato é 15,708). Volume e fôrma saem dessa malha.
+- Sólido com mais de 100 000 triângulos de curva é recusado com «o sólido tem curvas demais»: divida o sólido, ou aumente a deviação de facetas do desenho (`FACETERDEVSURFACE`: valor maior, menos facetas).
+- Esferas ou toros muito grandes (raio de dezenas de metros) podem passar de 30 s. Se o CAD disser que o plugin parou, dê um U e reabra o programa.
+- Erro depois da leitura do sólido pode deixar no desfazer um passo vazio: a cópia temporária que o `MESHSMOOTH` triangula entra e sai do desenho. Desfazer esse passo não muda nada.
+- Com `SCRIPTCOMMANDS` desligado, o plugin avisa: digite `SCRIPTCOMMANDS` e 1 para ligar.
 
 ## Exportar IFC (`TRS_EXPORTARIFC`)
 

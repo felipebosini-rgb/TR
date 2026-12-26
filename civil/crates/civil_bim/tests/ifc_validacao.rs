@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use civil_bim::{
-    AcoTipoBim, BarraBim, ConjuntoIfc, ElementoBim, ErroBim, MaterialConcreto, OpcoesIfc,
+    AcoTipoBim, BarraBim, ConjuntoIfc, ElementoBim, ErroBim, MalhaBim, MaterialConcreto, OpcoesIfc,
     ProjetoBim, VersaoIfc, exportar_ifc_com_opcoes, exportar_ifc_de_conjuntos,
 };
 
@@ -111,7 +111,47 @@ fn elementos(o: [f64; 3]) -> Vec<ElementoBim> {
             espessura_laje: 0.3,
             material: MaterialConcreto::padrao(),
         },
+        solido_livre(o),
     ]
+}
+
+/// Sólido livre de 4 × 3 × 2 m, com a malha triangular fechada de uma caixa (12 faces, normais para fora):
+/// a validação externa confere a geometria do IFCBUILDINGELEMENTPROXY e o volume contra o Pset.
+fn solido_livre(o: [f64; 3]) -> ElementoBim {
+    let vertices = vec![
+        p(o, 0.0, 0.0, 0.0),
+        p(o, 4.0, 0.0, 0.0),
+        p(o, 4.0, 3.0, 0.0),
+        p(o, 0.0, 3.0, 0.0),
+        p(o, 0.0, 0.0, 2.0),
+        p(o, 4.0, 0.0, 2.0),
+        p(o, 4.0, 3.0, 2.0),
+        p(o, 0.0, 3.0, 2.0),
+    ];
+    let faces_triangulares = vec![
+        [0, 3, 2],
+        [0, 2, 1],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 3, 7],
+        [2, 7, 6],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ];
+    ElementoBim::SolidoLivre {
+        id: "SL1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        malha: MalhaBim {
+            vertices,
+            faces_triangulares,
+        },
+        area_forma_m2: 28.0,
+        material: MaterialConcreto::padrao(),
+    }
 }
 
 /// Barra com peso teórico calculado e aço CA-50.
@@ -299,6 +339,21 @@ fn arquivos_para_validacao_externa() -> Result<(), ErroBim> {
         !utm4.contains("EPSG:"),
         "utm IFC4 com EPSG sem informar código"
     );
+    // O sólido livre (SL1) sai como IFCBUILDINGELEMENTPROXY. No IFC4 é a única proxy; no IFC2X3 divide a conta
+    // com o bueiro celular, que também é proxy nesse esquema.
+    for (nome, ifc4, ifc2x3) in [("perto", perto4, perto2), ("utm", utm4, utm2)] {
+        assert_eq!(
+            ifc4.matches("=IFCBUILDINGELEMENTPROXY(").count(),
+            1,
+            "{nome} IFC4: uma proxy (o sólido)"
+        );
+        assert_eq!(
+            ifc2x3.matches("=IFCBUILDINGELEMENTPROXY(").count(),
+            2,
+            "{nome} IFC2X3: proxy do sólido e do bueiro"
+        );
+        assert!(ifc4.contains("'SL1'"), "{nome} IFC4 sem o sólido SL1");
+    }
     Ok(())
 }
 
