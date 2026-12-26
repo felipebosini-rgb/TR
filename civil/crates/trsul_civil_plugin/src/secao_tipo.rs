@@ -25,7 +25,7 @@ pub(crate) const COMANDO_EXECUTAR: &str = "TRS_SECAOTIPO_EXECUTAR";
 const ROTULO_DESFAZER: &str = "TRSul: seção-tipo";
 
 /// Campos dos dois lados: (chave sem o lado, rótulo). O id do campo é `esq.<chave>` ou `dir.<chave>`.
-const CAMPOS_DOS_LADOS: [(&str, &str); 8] = [
+pub(crate) const CAMPOS_DOS_LADOS: [(&str, &str); 8] = [
     ("talude_solo", "Talude em solo (H por V)"),
     ("talude_rocha", "Talude em rocha (H por V)"),
     ("talude_aterro", "Talude de aterro (H por V)"),
@@ -46,11 +46,14 @@ const CAMPOS_DOS_LADOS: [(&str, &str); 8] = [
 /// com rocha, rocha).
 const OBRIGATORIOS_DO_LADO: [&str; 3] = ["talude_solo", "talude_aterro", "talude_rocha"];
 
+/// Rótulo da largura do fundo, o mesmo na seção-tipo e na janela do `TRS_CANALCOMPLETO`.
+pub(crate) const ROTULO_LARGURA_FUNDO: &str = "Largura do fundo (m)";
+
 /// Campos gerais: (id, rótulo, chave do projeto).
 const CAMPOS_GERAIS: [(&str, &str, &str); 2] = [
     (
         "geral.largura_fundo",
-        "Largura do fundo (m)",
+        ROTULO_LARGURA_FUNDO,
         "secao.largura_fundo",
     ),
     (
@@ -61,7 +64,7 @@ const CAMPOS_GERAIS: [(&str, &str, &str); 2] = [
 ];
 
 /// Campos de revestimento: (id, rótulo, chave do projeto).
-const CAMPOS_REVESTIMENTO: [(&str, &str, &str); 4] = [
+pub(crate) const CAMPOS_REVESTIMENTO: [(&str, &str, &str); 4] = [
     (
         "rev.espessura_fundo",
         "Espessura no fundo (m)",

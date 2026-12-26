@@ -231,7 +231,10 @@ pub(crate) fn escolha_da_resposta(
 }
 
 /// Checa se há nomes repetidos na lista de objetos do desenho para os nomes escolhidos.
-fn verificar_duplicatas(objetos: &ObjetosNativos, escolha: &EscolhaDesenho) -> Result<(), String> {
+pub(crate) fn verificar_duplicatas(
+    objetos: &ObjetosNativos,
+    escolha: &EscolhaDesenho,
+) -> Result<(), String> {
     let contar = |it: Vec<&str>, alvo: &str| it.into_iter().filter(|n| *n == alvo).count();
     let sups: Vec<&str> = objetos.superficies.iter().map(String::as_str).collect();
     if contar(sups.clone(), &escolha.terreno) > 1 {

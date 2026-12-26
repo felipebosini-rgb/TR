@@ -28,6 +28,14 @@ pub(crate) fn alternativa(salvo: &Path, pasta_do_dwg: Option<&Path>) -> Option<P
     candidato.is_file().then_some(candidato)
 }
 
+/// Aviso de que o LandXML mudou desde a importação (compara o registro gravado com o arquivo de agora).
+/// O `TRS_CANALCOMPLETO` não o mostra, nem no canal (`sem_aviso_do_landxml`) nem nos volumes (`ja_mostrados`),
+/// porque a janela já traz o arquivo que vale. Com superfícies velhas no desenho, o registro guarda o
+/// tamanho e a data antigos, e quem avisa é o aviso de superfície velha (`superficies`), em toda rodada
+/// até o usuário apagá-las.
+pub(crate) const AVISO_LANDXML_MUDOU: &str =
+    "o LandXML mudou desde a importação (tamanho ou data); os desenhos usam o arquivo atual";
+
 /// `true` se o arquivo em uso difere do registrado na importação: tamanho diferente ou data
 /// diferente quando as duas existem. Sem data de um dos lados, compara só o tamanho.
 pub(crate) fn mudou(salvo: &RegistroLandXml, atual: &RegistroLandXml) -> bool {
@@ -225,10 +233,7 @@ pub(crate) fn resolver_fonte_para(
     if let Some(salvo) = salvo
         && mudou(&salvo, &atual)
     {
-        avisos.push(
-            "o LandXML mudou desde a importação (tamanho ou data); os desenhos usam o arquivo atual"
-                .to_owned(),
-        );
+        avisos.push(AVISO_LANDXML_MUDOU.to_owned());
     }
     Ok((FonteCalculo::LandXml, avisos))
 }

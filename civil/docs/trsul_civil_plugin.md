@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 55 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 56 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 8 (com «Canal completo», `TRS_CANALCOMPLETO`, na frente), Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -203,6 +203,66 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
 - Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
 
+## TRS_CANALCOMPLETO
+- Botão **Canal completo**, primeiro do grupo "Desvio" (grande). Faz em um comando o que hoje são
+  Importar LandXML (ou Usar desenho), Seção-tipo, Canal de desvio e Volumes. Os botões atuais continuam
+  iguais; este é um atalho que não os substitui.
+- Etapas: `TRS_CANALCOMPLETO` (janela 1 «TRSul: canal completo (1 de 2)») → `TRS_CANALCOMPLETO_LER`
+  (lê o LandXML ou os objetos do desenho e abre a janela 2) → `TRS_CANALCOMPLETO_EXECUTAR`.
+- Janela 1: arquivo LandXML (padrão: `landxml` do projeto). Só quando o desenho tem superfície, eixo e
+  perfil nativos que servem aparece antes o grupo «Terreno, eixo e perfil vêm de» (Arquivo LandXML /
+  Objetos deste desenho). Padrão: objetos do desenho se o projeto tem `fonte = desenho` ou se o desenho
+  ainda não tem projeto. Com objetos do desenho o campo do arquivo é ignorado.
+- Janela 2 «TRSul: canal completo (2 de 2)»: origem, ignorados (se houver), `Choice` terreno, rocha
+  («(sem rocha)» no índice 0) e eixo/perfil (`rotulo_do_par`), uma nota de talude e berma (`InfoText`), e
+  `Fields` «secao» com `largura_fundo`,
+  `talude_solo`, `talude_rocha`, `talude_aterro`, `berma_solo_altura`, `berma_solo_largura`,
+  `berma_rocha_altura`, `berma_rocha_largura` e `largura_transicao` (rótulos de `secao_tipo`, um valor para
+  os dois lados). Campo cujos lados gravados diferem não aparece e não muda; um `InfoText` lista os
+  mantidos. Com revestimento no projeto, `InfoText` diz que ele é mantido. Campo de lados diferentes com um
+  lado vazio não é campo da janela: a mensagem manda usar a Seção-tipo («falta «…» no lado direito…»).
+- Texto novo (`texto_novo`, função pura): só troca o que veio na resposta (campo ausente fica como está no
+  projeto); base = projeto do desenho ou cabeçalho; chaves da fonte (landxml:
+  `fonte`, `landxml`, `superficie.terreno`, `superficie.rocha`, `eixo`, `perfil`; desenho: as cinco sem
+  `landxml`); depois a seção pela regra de `secao_tipo::mudancas`, filtrada às chaves que aparecem. Revestimento,
+  `secao.faixa_busca`, `hidraulica.*` e `estacas.*` ficam como estão.
+- Validação (nada gravado): obrigatório mostrado vazio («preencha «<rótulo>»», sem lado), par de berma com
+  só um lado preenchido («preencha» o vazio), rocha igual ao terreno, validação do projeto
+  (`conferir_rascunho`, `Projeto::ler`, `texto_para_entradas`). A mensagem do projeto é traduzida para a
+  janela (`mensagem_para_a_janela`: sem «linha N», `secao.<x>` vira o rótulo entre «»). Erro desses dá
+  `push_error` com `TRS_CANALCOMPLETO: ` e reabre a janela 2 com tudo o que foi digitado e a mensagem em
+  destaque no topo (`StyledText` `Danger`).
+- Depois da validação: LandXML lido (eixo e perfil com pulso, `landxml_dwg::do_arquivo`); cálculo do canal a
+  partir do texto novo, antes de gravar (`canal::calcular`). Se o cálculo falha, grava o projeto e as
+  superfícies num grupo, sem o canal, e dá erro «… (os dados ficaram gravados; corrija e rode
+  TRS_CANALCOMPLETO de novo)». Canal desenhado antes fica como estava.
+- Falha de gravação ou de desenho: se nada mudou no desenho, só o erro. Se algo já mudou (o projeto
+  gravado, por exemplo), o erro diz «O desenho ficou incompleto: desfaça uma vez (UNDO), resolva a causa e
+  rode TRS_CANALCOMPLETO de novo».
+- Sucesso: um único grupo de desfazer «TRSul: canal completo» com o XRecord do projeto (ou `PROJETO` no
+  desenho), o XRecord `LANDXML`, eixo e perfil, o canal (`desenhar_no_grupo`) e o `LANDXMLIMPORT` das
+  superfícies. Com «Objetos deste desenho», saem no mesmo grupo o eixo e o perfil do LandXML desenhados
+  antes: só as entidades com o carimbo do comando e nas camadas `TRS-DESVIO-EIXO` e `TRS-DESVIO-PERFIL`
+  (uma cópia feita pelo usuário em outra camada fica). Se o projeto anterior tinha o caminho do LandXML,
+  sai o aviso de troca de fonte («fonte mudou de landxml para desenho»), também quando o cálculo falha.
+  Um desfazer tira o canal e os dados do projeto;
+  o CSV e o painel de volumes ficam. Depois do grupo, `volumes::executar_em` com registro, painel e sufixo
+  de `TRS_VOLUMES`, sem repetir os avisos que o canal já deu. Última linha: «TRS_CANALCOMPLETO: pronto.
+  Desfazer uma vez tira o canal e os dados do projeto; o CSV e o painel de volumes ficam. Salve o desenho
+  para guardar.» Se os volumes não saem, a última linha é «canal desenhado; os volumes não saíram (veja o
+  erro acima)».
+- Superfícies velhas: se o desenho já tem superfície do arquivo e o LandXML mudou (tamanho ou data), o
+  registro `LANDXML` guarda o tamanho e a data antigos, e o aviso de superfície velha sai em toda rodada
+  até o usuário apagar as superfícies; antes da última linha sai um aviso curto dizendo que elas podem ser
+  do arquivo antigo (o programa não distingue uma cópia com outra data) e que, se forem, devem ser
+  apagadas.
+- Avisos: o aviso «o LandXML mudou desde a importação…» (`AVISO_LANDXML_MUDOU`) não sai no comando, nem no
+  canal nem nos volumes, porque a janela já mostra o arquivo que vale. Cada aviso sai uma vez: o do canal
+  não se repete nos volumes, e a linha «landxml ignorado porque fonte = desenho» sai uma vez só.
+  AECC: aviso uma vez, no comando público.
+- Roteiro: `scripts/plugin_canal_completo.py` (casos Q1 a Q11). Q1 compara o botão único com os três botões
+  mais `TRS_VOLUMES` (contagens por camada, projeto exportado e CSV iguais; CSV contra `trsul-civil volumes`).
+
 ## Objetos nativos do desenho (`TRS_USARDESENHO` e `leitura_nativa`)
 - `leitura_nativa`: converte objetos civis nativos (`EntityType::Extended` / `ArchEntityData`) do documento em `Entrada` do `civil_cli` usando a origem local de `civil_base::origem`:
   - `TinSurface` (`tin_surface()` ou `tin_snapshot()`): filtra apenas triângulos visíveis (`is_visible()`), compacta vértices descartando órfãos e recusa superfície não triangulada (`"a superfície «X» ainda não foi triangulada"`).
@@ -363,15 +423,15 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 54 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 56 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
   - `Eixo e perfil`: `Criar eixo` (`CREATEALIGNMENT`), `Perfil do terreno` (`CREATESURFACEPROFILE`), `Criar perfil` (`CREATEPROFILE`), `Vista de perfil` (`CREATEPROFILEVIEW`).
-  - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
+  - `Desvio`: `Canal completo` (`TRS_CANALCOMPLETO`, primeiro e grande), `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 54 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 56 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.

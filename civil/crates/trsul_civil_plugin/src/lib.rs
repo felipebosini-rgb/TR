@@ -26,6 +26,7 @@ mod barragem_volumes;
 mod bim;
 mod bim_prancha;
 mod canal;
+mod canal_completo;
 mod canal_escrita;
 mod cava;
 mod cava_contorno;

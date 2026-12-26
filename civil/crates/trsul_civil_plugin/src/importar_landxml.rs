@@ -271,7 +271,7 @@ impl InteractiveCommand for JanelaArquivo {
 
 /// Caminho do campo `arquivo`, completo. Vazio é erro. Caminho que o `LANDXMLIMPORT` não aceita é
 /// recusado aqui, antes de qualquer gravação.
-fn arquivo_da_resposta(mapa: &HashMap<String, DialogValue>) -> Result<PathBuf, String> {
+pub(crate) fn arquivo_da_resposta(mapa: &HashMap<String, DialogValue>) -> Result<PathBuf, String> {
     let caminho = caminho_do_campo(mapa, "arquivo")
         .ok_or_else(|| "escolha o arquivo LandXML".to_owned())
         .and_then(caminho_completo)?;
@@ -427,6 +427,27 @@ pub(crate) fn despachar(host: &mut dyn HostApi) {
     host.start_interactive(Box::new(JanelaArquivo { padrao }));
 }
 
+/// Lê o sumário do LandXML em fio separado, com pulso. Sem resposta ou com erro, a mensagem já vem
+/// com o prefixo `comando:`. Usada também pelo `TRS_CANALCOMPLETO`.
+pub(crate) fn ler_sumario(
+    host: &mut dyn HostApi,
+    caminho: &Path,
+    comando: &str,
+) -> Result<Sumario, String> {
+    let do_fio = caminho.to_path_buf();
+    let lido = com_pulso(host, "lendo o LandXML", move || {
+        let texto = ler_texto(&do_fio)?;
+        civil_landxml::sumario(&texto).map_err(|e| e.to_string())
+    });
+    match lido {
+        None => Err(format!(
+            "{comando}: a leitura do LandXML falhou sem resposta"
+        )),
+        Some(Err(motivo)) => Err(format!("{comando}: {motivo}")),
+        Some(Ok(sumario)) => Ok(sumario),
+    }
+}
+
 /// Comando interno `TRS_IMPORTARLANDXML_LER`: lê o sumário em fio separado com pulso e abre a
 /// segunda janela.
 pub(crate) fn ler(host: &mut dyn HostApi) {
@@ -457,23 +478,12 @@ pub(crate) fn ler(host: &mut dyn HostApi) {
         Some((_, Ok(caminho))) => caminho,
     };
     avisar_aecc(host, COMANDO);
-    let do_fio = caminho.clone();
-    let lido = com_pulso(host, "lendo o LandXML", move || {
-        let texto = ler_texto(&do_fio)?;
-        civil_landxml::sumario(&texto).map_err(|e| e.to_string())
-    });
-    let sumario = match lido {
-        None => {
-            host.push_error(&format!(
-                "{COMANDO}: a leitura do LandXML falhou sem resposta"
-            ));
+    let sumario = match ler_sumario(host, &caminho, COMANDO) {
+        Ok(sumario) => sumario,
+        Err(motivo) => {
+            host.push_error(&motivo);
             return;
         }
-        Some(Err(motivo)) => {
-            host.push_error(&format!("{COMANDO}: {motivo}"));
-            return;
-        }
-        Some(Ok(sumario)) => sumario,
     };
     let lista = match opcoes(&sumario) {
         Ok(lista) => lista,
@@ -520,7 +530,7 @@ const ALTURA_TEXTO_PERFIL: f64 = 2.5;
 const RECUO_TEXTO_PERFIL: f64 = 5.0;
 
 /// Eixo e perfil lidos do arquivo, já clonados para fora do fio.
-type EixoEPerfil = (Origem, EixoPlanta, PerfilProjeto);
+pub(crate) type EixoEPerfil = (Origem, EixoPlanta, PerfilProjeto);
 
 /// Lê o arquivo (tolerante) e acha o par `eixo`/`perfil`. Roda fora do fio do comando.
 fn ler_eixo_e_perfil(caminho: &Path, eixo: &str, perfil: &str) -> Result<EixoEPerfil, String> {
@@ -557,9 +567,31 @@ fn ler_eixo_e_perfil(caminho: &Path, eixo: &str, perfil: &str) -> Result<EixoEPe
     ))
 }
 
+/// Lê eixo e perfil do arquivo em fio separado, com pulso. Sem resposta ou com erro, a mensagem vem
+/// com o prefixo `comando:`. Usada também pelo `TRS_CANALCOMPLETO`.
+pub(crate) fn ler_eixo_e_perfil_com_pulso(
+    host: &mut dyn HostApi,
+    caminho: &Path,
+    eixo: &str,
+    perfil: &str,
+    comando: &str,
+) -> Result<EixoEPerfil, String> {
+    let caminho_fio = caminho.to_path_buf();
+    let eixo_fio = eixo.to_owned();
+    let perfil_fio = perfil.to_owned();
+    let lido = com_pulso(host, "lendo eixo e perfil", move || {
+        ler_eixo_e_perfil(&caminho_fio, &eixo_fio, &perfil_fio)
+    });
+    match lido {
+        None => Err(format!("{comando}: a leitura do eixo falhou sem resposta")),
+        Some(Err(motivo)) => Err(format!("{comando}: {motivo}")),
+        Some(Ok(lido)) => Ok(lido),
+    }
+}
+
 /// Nomes de superfícies já no desenho, como a base os lê (`surfaces.rs`): o nome do reader ou, sem
 /// ele, o 3º texto da classe.
-fn superficies_no_desenho(host: &dyn HostApi) -> Vec<String> {
+pub(crate) fn superficies_no_desenho(host: &dyn HostApi) -> Vec<String> {
     host.document()
         .entities()
         .filter_map(|e| match e {
@@ -637,36 +669,59 @@ fn polilinha(
     adicionar(host, EntityType::LwPolyline(linha), registro)
 }
 
-/// Apaga as entidades deste comando do desenho anterior (pelo carimbo). Se o host não apaga alguma
-/// (camada travada, por exemplo), erro: não se desenha por cima do que ficou.
-fn apagar_desenho_anterior(host: &mut dyn HostApi) -> Result<(), String> {
+/// Apaga as entidades deste comando do desenho anterior (pelo carimbo), em qualquer camada. Devolve
+/// quantas achou. Se o host não apaga alguma (camada travada, por exemplo), erro: não se desenha por
+/// cima do que ficou.
+pub(crate) fn apagar_desenho_anterior(host: &mut dyn HostApi) -> Result<usize, String> {
+    apagar_carimbados(host, |_| true)
+}
+
+/// Como `apagar_desenho_anterior`, mas só as entidades com o carimbo que estão nas camadas do eixo e do
+/// perfil (M6). É o que o `TRS_CANALCOMPLETO` apaga ao trocar o LandXML por «Objetos deste desenho»: uma
+/// entidade carimbada fora dessas camadas (cópia feita pelo usuário em outra camada, por exemplo) fica.
+pub(crate) fn apagar_eixo_e_perfil_anteriores(host: &mut dyn HostApi) -> Result<usize, String> {
+    apagar_carimbados(host, |camada| {
+        camada == CAMADA_EIXO || camada == CAMADA_PERFIL
+    })
+}
+
+/// Apaga as entidades carimbadas cuja camada passa no filtro. Devolve quantas achou.
+fn apagar_carimbados(
+    host: &mut dyn HostApi,
+    na_camada: impl Fn(&str) -> bool,
+) -> Result<usize, String> {
     let velhos: Vec<Handle> = host
         .document()
         .entities()
+        .filter(|e| na_camada(e.common().layer.as_str()))
         .map(|e| e.common().handle)
         .filter(|h| tem_carimbo_do_comando(host, *h))
         .collect();
     if velhos.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
+    let total = velhos.len();
     if host.remove_entities(velhos).iter().all(|apagou| *apagou) {
-        Ok(())
+        Ok(total)
     } else {
         Err("não foi possível apagar o eixo e o perfil anteriores (camada travada?)".to_owned())
     }
 }
 
 /// Eixo e perfil do desenho, com o XRecord do projeto e o do LandXML (passo e, dentro do grupo).
-fn gravar_no_desenho(
+/// `mudou` vira `true` assim que o projeto é gravado (antes disso nada mudou, e o chamador sabe).
+pub(crate) fn gravar_no_desenho(
     host: &mut dyn HostApi,
     texto: &str,
     registro: &RegistroLandXml,
     anterior: &Anterior,
     escolha: &Escolha,
     lido: &EixoEPerfil,
+    mudou: &mut bool,
 ) -> Result<(), String> {
     let (origem, eixo, perfil) = lido;
     gravar_texto(host, texto)?;
+    *mudou = true;
     let entradas = landxml_dwg::para_entradas(registro);
     match anterior {
         Anterior::Nenhum => {
@@ -756,7 +811,7 @@ fn nomes(lista: &[&str]) -> String {
 
 /// O que o desenho já tinha do LandXML antes deste comando.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Anterior {
+pub(crate) enum Anterior {
     /// Sem XRecord `LANDXML`.
     Nenhum,
     /// XRecord deste esquema; `None` se o registro não se lê.
@@ -767,12 +822,12 @@ enum Anterior {
 
 impl Anterior {
     /// `true` se o desenho já tinha o XRecord (qualquer esquema).
-    fn existia(&self) -> bool {
+    pub(crate) fn existia(&self) -> bool {
         !matches!(self, Anterior::Nenhum)
     }
 
     /// O registro anterior, quando dá para ler.
-    fn registro(&self) -> Option<&RegistroLandXml> {
+    pub(crate) fn registro(&self) -> Option<&RegistroLandXml> {
         match self {
             Anterior::Registro(registro) => registro.as_ref(),
             Anterior::Nenhum | Anterior::EsquemaMaisNovo => None,
@@ -781,7 +836,7 @@ impl Anterior {
 }
 
 /// Conteúdo do LandXML que o desenho já tinha, antes deste comando.
-fn landxml_anterior(host: &dyn HostApi) -> Anterior {
+pub(crate) fn landxml_anterior(host: &dyn HostApi) -> Anterior {
     let existe = host
         .list_xrecords(DICIONARIO)
         .map(|nomes| {
@@ -817,17 +872,19 @@ pub(crate) fn linha_do_import(caminho: &Path) -> Result<String, String> {
     Ok(format!("LANDXMLIMPORT \"{texto}\""))
 }
 
-/// Passo f: superfícies do arquivo que faltam no desenho (D4). Não importa o que já existe.
-fn superficies(
+/// Passo f: superfícies do arquivo que faltam no desenho (D4). Não importa o que já existe. Devolve
+/// `true` se avisou que as superfícies do desenho são de um arquivo antigo (tamanho ou data).
+pub(crate) fn superficies(
     host: &mut dyn HostApi,
     escolha: &Escolha,
     existia: bool,
     anterior: Option<&RegistroLandXml>,
     registro: &RegistroLandXml,
-) {
+    comando: &str,
+) -> bool {
     if existia && host.document().entities().count() == 0 {
         host.push_info("aviso: não consegui ler as entidades do desenho; as superfícies não foram importadas. Rode LANDXMLIMPORT à mão se faltarem.");
-        return;
+        return false;
     }
     let no_desenho = superficies_no_desenho(host);
     let do_arquivo = &escolha.superficies_do_arquivo;
@@ -841,11 +898,17 @@ fn superficies(
         .filter(|n| !no_desenho.contains(n))
         .map(String::as_str)
         .collect();
-    if let Some(antigo) = anterior
-        && (antigo.tamanho != registro.tamanho || antigo.modificado != registro.modificado)
-        && !existem.is_empty()
-    {
-        host.push_info("aviso: as superfícies do desenho vieram do arquivo antigo (tamanho ou data diferentes); apague-as e rode TRS_IMPORTARLANDXML para trazer as novas.");
+    // Velhas: o registro anterior é de outro tamanho ou data, e as superfícies do arquivo já estão no
+    // desenho (não são trocadas). Com o comando novo, o registro gravado guarda o tamanho e a data
+    // antigos enquanto elas ficam, para o aviso voltar a cada rodada.
+    let velhas = anterior.is_some_and(|antigo| {
+        (antigo.tamanho != registro.tamanho || antigo.modificado != registro.modificado)
+            && !existem.is_empty()
+    });
+    if velhas {
+        host.push_info(&format!(
+            "aviso: as superfícies do desenho vieram do arquivo antigo (tamanho ou data diferentes); apague-as e rode {comando} para trazer as novas."
+        ));
     }
     if existem.is_empty() {
         let inicio = Instant::now();
@@ -863,7 +926,7 @@ fn superficies(
         };
         if let Some(e) = falha {
             host.push_error(&format!(
-                "{COMANDO}: o projeto foi gravado, mas o LANDXMLIMPORT falhou: {e}"
+                "{comando}: o projeto foi gravado, mas o LANDXMLIMPORT falhou: {e}"
             ));
         }
         host.push_info(&format!(
@@ -876,11 +939,12 @@ fn superficies(
         );
     } else {
         host.push_info(&format!(
-            "aviso: as superfícies {} já estão no desenho e {} não; para trazer o arquivo de novo, apague as do desenho e rode TRS_IMPORTARLANDXML.",
+            "aviso: as superfícies {} já estão no desenho e {} não; para trazer o arquivo de novo, apague as do desenho e rode {comando}.",
             nomes(&existem),
             nomes(&faltam)
         ));
     }
+    velhas
 }
 
 /// Comando interno `TRS_IMPORTARLANDXML_EXECUTAR`: grava o projeto, desenha eixo e perfil, depois
@@ -914,24 +978,18 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
     };
     avisar_aecc(host, COMANDO);
 
-    let (caminho_fio, eixo_fio, perfil_fio) = (
-        escolha.caminho.clone(),
-        escolha.eixo.clone(),
-        escolha.perfil.clone(),
-    );
-    let lido = com_pulso(host, "lendo eixo e perfil", move || {
-        ler_eixo_e_perfil(&caminho_fio, &eixo_fio, &perfil_fio)
-    });
-    let lido = match lido {
-        None => {
-            host.push_error(&format!("{COMANDO}: a leitura do eixo falhou sem resposta"));
+    let lido = match ler_eixo_e_perfil_com_pulso(
+        host,
+        &escolha.caminho,
+        &escolha.eixo,
+        &escolha.perfil,
+        COMANDO,
+    ) {
+        Ok(lido) => lido,
+        Err(motivo) => {
+            host.push_error(&motivo);
             return;
         }
-        Some(Err(motivo)) => {
-            host.push_error(&format!("{COMANDO}: {motivo}"));
-            return;
-        }
-        Some(Ok(lido)) => lido,
     };
 
     let base = match texto_do_desenho(host) {
@@ -999,7 +1057,8 @@ fn concluir(
         .flatten()
         .is_some_and(|t| valor(&t, "fonte").as_deref() == Some("desenho"));
     host.begin_undo_group(ROTULO_DESFAZER);
-    let feito = gravar_no_desenho(host, texto, registro, &antes, escolha, lido);
+    let mut mudou = false;
+    let feito = gravar_no_desenho(host, texto, registro, &antes, escolha, lido, &mut mudou);
     host.end_undo_group();
     if let Err(motivo) = feito {
         host.push_error(&format!("{COMANDO}: {motivo}"));
@@ -1007,7 +1066,14 @@ fn concluir(
     }
     host.set_dirty();
 
-    superficies(host, escolha, antes.existia(), antes.registro(), registro);
+    superficies(
+        host,
+        escolha,
+        antes.existia(),
+        antes.registro(),
+        registro,
+        COMANDO,
+    );
 
     let rocha_txt = match &escolha.rocha {
         Some(r) => format!("rocha «{r}»"),
