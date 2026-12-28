@@ -153,6 +153,8 @@ pub(crate) struct FakeHost {
     pub(crate) malha_suavizada: Option<ocs_plugin_api::host::document::entities::Mesh>,
     /// `MESHSMOOTH` responde este erro e não mexe no desenho (a cópia fica para a limpeza).
     pub(crate) erro_suavizacao: Option<String>,
+    /// Sólido que o `MESHSMOOTH` recebeu (a cópia selecionada), guardado antes de qualquer resposta.
+    pub(crate) solido_suavizado: Option<ocs_plugin_api::host::document::entities::Solid3D>,
 }
 
 /// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
@@ -622,6 +624,11 @@ impl HostApi for FakeHost {
             matches!(&request, CommandRequest::RunQuiet { line } if line == "MESHSMOOTH");
         self.comandos.push(request);
         if suavizar && self.fila_comando.is_empty() {
+            if let Some(EntityType::Solid3D(s)) =
+                self.selecao.first().and_then(|&h| self.doc.get_entity(h))
+            {
+                self.solido_suavizado = Some(s.clone());
+            }
             if let Some(erro) = self.erro_suavizacao.clone() {
                 return Ok(CommandOutcome {
                     error: Some(erro),

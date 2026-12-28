@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integração do concreto genérico (``TRS_CONCRETO``, Parte 1B) no CAD: casos K1 a K22.
+"""Integração do concreto genérico (``TRS_CONCRETO``, Parte 1B) no CAD: casos K1 a K23.
 
 Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a biblioteca do plugin embarcada e
 ``SCRIPTCOMMANDS=1`` (o ``MESHSMOOTH`` e o ``Dispatch`` dependem dele), num ``tempfile.TemporaryDirectory``:
@@ -37,6 +37,9 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
   C1 digitado de novo grava por cima e avisa «era de um concreto que saiu do desenho (24,000 m³)».
 - K21: COPY de M21 e UNION do original: a 1ª rodada avisa que o original saiu (uma vez); a 2ª não avisa; CSV com M21 24.0000 e 28.0000. Depois, os três caminhos (TRS_CONCRETO com outro nome, com o mesmo nome e TRS_CONCRETOREMOVER) numa cópia cujo original saiu avisam o original, sem releitura antes.
 - K22: peça levada à aba de papel (CUTCLIP no Model, PASTECLIP no Layout1): quantitativos recusam com o nome P22.
+- K23: tomada (port do ``modelar.py``, com ``SOLIDHIST 1``) girada 37,437° e levada a UTM (650000; 7100000; 0): concreto
+  de 579,749 m³ no lugar (V0); V1 igual a V0 depois do giro e V2 igual a V0 depois de salvar e reabrir (±0,030 m³);
+  F1 e F2 iguais a F0 (±0,050 m²). Com a base sem a correção, o passo 4 falha com o texto em inglês.
 
 Os números vêm da mensagem ``TRSul: concreto``, com três casas. Fora da faixa, o caso falha e mostra o número medido.
 Cada caso deixa o desenho como está para o seguinte; uma falha não para os outros, mas pode derrubar os que dependem
@@ -48,6 +51,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import os
 import queue
 import re
@@ -1306,6 +1310,215 @@ def k22(base: Base, ctx: dict) -> str:
     return f"{recusa[0][:100]}…"
 
 
+# --------------------------------------------------------------------------
+# K23: sólido girado e levado a UTM (o MESHSMOOTH recusava com texto em inglês)
+# --------------------------------------------------------------------------
+
+VOLUME_K23 = 579.749  # V0 da tomada no lugar (revisao-opus.md)
+TOL_VOLUME_K23 = 0.030  # V0, V1 e V2 com ±0,030 m³ (giro muda as facetas do cilindro)
+TOL_FORMA_K23 = 0.050  # F1 e F2 com ±0,050 m² em relação a F0 (estimativa do gerente)
+ANGULO_GIRO_K23 = 37.437
+VETOR_UTM_K23 = [650000, 7100000, 0]
+
+
+def ponto_texto(ponto) -> str:
+    return ",".join(str(valor) for valor in ponto)
+
+
+def acrescentado(base: Base, rotulo: str, fazer) -> object:
+    """Roda ``fazer`` e devolve o handle da única entidade (de qualquer tipo) que ele acrescentou ao desenho."""
+    antes = fotografia(base)
+    fazer()
+    depois = fotografia(base)
+    achados = []
+    for tipo, mapa in depois.items():
+        for chave, cru in mapa.items():
+            if chave not in antes.get(tipo, {}):
+                achados.append(cru)
+    if len(achados) != 1:
+        raise Falha(f"{rotulo}: esperava 1 entidade nova, vieram {len(achados)}")
+    return achados[0]
+
+
+def roda_passos(base: Base, rotulo: str, cmd: str, passos: list, selecao: list | None = None) -> None:
+    """Começa ``cmd`` e manda os passos (cada um: handles a selecionar antes do ``input`` e os campos dele).
+    Para no primeiro ``completed``; sem ele depois do último passo, é falha."""
+    if selecao:
+        seleciona(base, selecao)
+    abre_comando(base, cmd)
+    status = None
+    for numero, (handles, campos) in enumerate(passos, 1):
+        if handles:
+            seleciona(base, handles)
+        status = entrada(base, f"{rotulo} passo {numero}", **campos).get("status")
+        if status == "completed":
+            return
+    raise Falha(f"{rotulo}: não terminou depois de {len(passos)} passo(s) (status {status!r})")
+
+
+def ucs_k23(base: Base, origem, rotulo: str) -> None:
+    """UCS com a origem dada, girado 90° em torno de X (normal -Y), como em ``modelar.py``."""
+    roda(base, f"UCS W ({rotulo})", "UCS W")
+    roda(base, f"UCS O ({rotulo})", f"UCS O {ponto_texto(origem)}")
+    roda(base, f"UCS X ({rotulo})", "UCS X 90")
+
+
+def caixa_k23(base: Base, a, b, rotulo: str) -> object:
+    dx, dy, dz = (round(q - p, 6) for p, q in zip(a, b))
+    return acrescentado(
+        base, rotulo, lambda: roda(base, rotulo, f"BOX {ponto_texto(a)} @{dx},{dy} {dz}"))
+
+
+def perfil_k23(base: Base, vertices, y, bulges, rotulo: str) -> object:
+    """Polilinha fechada no plano vertical y (x, z), normal -Y, por ``records_create``."""
+    if bulges is None:
+        bulges = [0] * len(vertices)
+    registro = {"type": "LwPolyline", "properties": {
+        "normal": {"x": 0.0, "y": -1.0, "z": 0.0},
+        "vertices": [{"location": {"x": x, "y": z}, "bulge": k, "start_width": 0.0,
+                      "end_width": 0.0, "vertex_id": 0}
+                     for (x, z), k in zip(vertices, bulges)],
+        "is_closed": True,
+        "elevation": -y,
+    }}
+
+    def fazer() -> None:
+        req: dict = {"op": "records_create", "collection": "entities", "records": [registro]}
+        doc = doc_id(base)
+        if doc is not None:
+            req["document_id"] = doc
+        sucesso(base.pede(rotulo, req, envelope=True), rotulo)
+
+    return acrescentado(base, rotulo, fazer)
+
+
+def monta_tomada(base: Base, solidhist: int) -> object:
+    """Port de ``modelar.py`` com deslocamento zero e o modo ``cantos`` (sem o ramo ``arred``, sem MASSPROP e sem
+    ``save``): um bloco de 8×10×9 m menos a câmara, a ranhura, a transição LOFT, o conduto EXTRUDE e a aeração
+    REVOLVE. ``solidhist`` vai para ``SOLIDHIST`` (o desenho novo vem com 0; a falha foi medida com 1).
+    Devolve o handle do único sólido novo."""
+    inicio = fotografia(base)
+    roda(base, "SOLIDHIST", f"SOLIDHIST {solidhist}")
+    roda(base, "DELOBJ", "DELOBJ 1")
+    bloco = caixa_k23(base, (0, 0, 0), (8, 10, 9), "BOX bloco")
+    camara = caixa_k23(base, (2, 0, 1), (6, 3, 5), "BOX câmara")
+    ranhura = caixa_k23(base, (1.2, 1.4, 0.6), (6.8, 2.2, 9), "BOX ranhura")
+    a = 1.5 * math.sqrt(0.5)
+    b = math.tan(math.pi / 8)
+    q = perfil_k23(base, [(6, 1), (6, 5), (2, 5), (2, 1)], 3, None, "perfil do retângulo")
+    k = perfil_k23(base, [(4 + a, 3 - a), (4 + a, 3 + a), (4 - a, 3 + a), (4 - a, 3 - a)], 7, [b] * 4,
+                   "perfil do círculo")
+    ucs_k23(base, (4, 7, 3), "círculo")
+    circulo = acrescentado(base, "CIRCLE", lambda: roda(base, "CIRCLE", "CIRCLE 0,0 1.5"))
+
+    def loft() -> None:
+        sucesso(base.pede("select (limpar)", {"op": "select", "clear": True}), "select (limpar)")
+        roda_passos(base, "LOFT", "LOFT", [
+            ([], {"kind": "entity", "handle": q, "point": [2, 3, 3]}),
+            ([], {"kind": "entity", "handle": k, "point": [5.5, 7, 3]}),
+            ([], {"kind": "enter"}),
+            ([], {"kind": "enter"}),
+        ])
+
+    transicao = acrescentado(base, "LOFT", loft)
+    conduto = acrescentado(base, "EXTRUDE", lambda: roda_passos(
+        base, "EXTRUDE", "EXTRUDE", [([], {"kind": "text", "text": "-3"})], selecao=[circulo]))
+    ucs_k23(base, (4, 2.65, 0), "aeração")
+    retangulo = acrescentado(base, "RECTANG", lambda: roda(base, "RECTANG", "RECTANG 0,4 0.3,9"))
+    aeracao = acrescentado(base, "REVOLVE", lambda: roda_passos(
+        base, "REVOLVE", "REVOLVE", [
+            ([], {"kind": "point", "point": [4, 2.65, 4]}),
+            ([], {"kind": "point", "point": [4, 2.65, 9]}),
+            ([], {"kind": "text", "text": "360"}),
+        ], selecao=[retangulo]))
+    roda(base, "UCS W", "UCS W")
+    vazios = [camara, ranhura, transicao, conduto, aeracao]
+    roda_passos(base, "SUBTRACT", "SUBTRACT", [
+        ([bloco], {"kind": "selection"}),
+        ([], {"kind": "enter"}),
+        (vazios, {"kind": "selection"}),
+        ([], {"kind": "enter"}),
+    ])
+    solidos = novos(inicio, fotografia(base), SOLIDO)
+    if len(solidos) != 1:
+        raise Falha(f"a tomada deveria trazer 1 {SOLIDO} novo, vieram {len(solidos)}")
+    return solidos[0]
+
+
+def unico_solido(base: Base) -> object:
+    solidos = entidades(base, SOLIDO)
+    if len(solidos) != 1:
+        raise Falha(f"o desenho deveria ter 1 {SOLIDO}, tem {len(solidos)}")
+    return solidos[0].get("handle")
+
+
+def etapa(numero: int, fazer):
+    """Roda uma etapa de K23 e põe o número dela no motivo da falha."""
+    try:
+        return fazer()
+    except Falha as erro:
+        raise Falha(f"passo {numero}: {erro}") from erro
+
+
+def roteiro_k23(base: Base, ctx: dict, solidhist: int = 1, ate: int = 5) -> str:
+    """Os passos de K23: tomada, concreto no lugar (V0), giro de 37,437° e UTM (V1), salvar e reabrir (V2).
+    ``ate`` diz o último passo a rodar (a medição com ``SOLIDHIST 0`` para em 4); ``solidhist`` vai para a tomada."""
+    sucesso(base.pede("new", {"op": "new"}), "new")
+    h = etapa(1, lambda: _tomada_reaberta(base, ctx, solidhist))
+    v0, f0 = etapa(2, lambda: volume_forma(concreto(base, h, "T23")))
+    if abs(v0 - VOLUME_K23) > TOL_VOLUME_K23:
+        raise Falha(f"passo 2: volume {v0:.3f} fora de 579,749 ± 0,030 (fôrma {f0:.3f})")
+
+    def girar_e_levar() -> None:
+        transforma(base, h, {"action": "rotate", "center": [0, 0], "angle_deg": ANGULO_GIRO_K23},
+                   "girar 37,437° (rotate)")
+        transforma(base, h, {"action": "move", "vector": VETOR_UTM_K23}, "levar a UTM (move)")
+
+    etapa(3, girar_e_levar)
+
+    def medir_girada() -> tuple[float, float]:
+        try:
+            return volume_forma(concreto(base, h, "T23"))
+        except Falha as erro:
+            raise Falha(f"{erro} (no passo 2 tinha V0 {v0:.3f} m³ e F0 {f0:.3f} m²)") from erro
+
+    v1, f1 = etapa(4, medir_girada)
+    if abs(v1 - v0) > TOL_VOLUME_K23 or abs(f1 - f0) > TOL_FORMA_K23:
+        raise Falha(f"passo 4: girada e em UTM, volume {v1:.3f} (V0 {v0:.3f}) e fôrma {f1:.3f} (F0 {f0:.3f})")
+    if ate <= 4:
+        return (f"V0 {v0:.3f} m³, F0 {f0:.3f} m²; V1 {v1:.3f} m³, F1 {f1:.3f} m² "
+                f"(girada e em UTM, SOLIDHIST {solidhist})")
+
+    def reabrir_e_medir() -> tuple[float, float]:
+        dwg = ctx["tmp"] / "girada-k23.dwg"
+        salva(base, dwg)
+        abre(base, copia_para_reabrir(dwg))
+        h2 = unico_solido(base)
+        return volume_forma(concreto(base, h2, "T23"))
+
+    v2, f2 = etapa(5, reabrir_e_medir)
+    if abs(v2 - v0) > TOL_VOLUME_K23 or abs(f2 - f0) > TOL_FORMA_K23:
+        raise Falha(f"passo 5: reaberta, volume {v2:.3f} (V0 {v0:.3f}) e fôrma {f2:.3f} (F0 {f0:.3f})")
+    return (f"V0 {v0:.3f} m³, F0 {f0:.3f} m²; V1 {v1:.3f} m³, F1 {f1:.3f} m² (girada e em UTM); "
+            f"V2 {v2:.3f} m³, F2 {f2:.3f} m² (reaberta)")
+
+
+def _tomada_reaberta(base: Base, ctx: dict, solidhist: int) -> object:
+    """Monta a tomada, salva, reabre a cópia e devolve o handle do sólido (passo 1 de K23)."""
+    monta_tomada(base, solidhist)
+    dwg = ctx["tmp"] / "tomada-k23.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    return unico_solido(base)
+
+
+def k23(base: Base, ctx: dict) -> str:
+    """K23: a tomada (sólido com histórico) gira 37,437° e vai a UTM (650000; 7100000; 0); o concreto tem de sair
+    com V0 = 579,749 m³ no lugar, V1 igual a V0 depois do giro e V2 igual a V0 depois de salvar e reabrir.
+    Com a base sem a correção, o passo 4 falha: o MESHSMOOTH recusa o sólido girado em UTM."""
+    return roteiro_k23(base, ctx, solidhist=1, ate=5)
+
+
 CASOS = [
     ("K1", "BOX 0,0,0 @4,3 2 e TRS_CONCRETO (B1): 24,000 e 28,000; undo tira e redo traz", k1),
     ("K2", "TRS_BIMQUANTITATIVOS com o desenho salvo: CSV com B1 em 24.0000 e 28.0000", k2),
@@ -1329,6 +1542,7 @@ CASOS = [
     ("K20", "UNION deixa C1 órfão: janela sugere C2; quantitativos recusam citando C1; 2ª roda; C1 digitado avisa", k20),
     ("K21", "COPY e UNION do original: 1ª rodada avisa que o original saiu; 2ª sem aviso; CSV M21 com a cópia", k21),
     ("K22", "peça levada à aba de papel (CUTCLIP e PASTECLIP no Layout1): quantitativos recusam com P22", k22),
+    ("K23", "tomada girada 37,437° e levada a UTM: concreto 579,749 no lugar, depois do giro e depois de reabrir", k23),
 ]
 
 
