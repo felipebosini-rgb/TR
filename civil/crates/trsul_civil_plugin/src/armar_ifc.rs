@@ -20,25 +20,27 @@
 use std::collections::HashMap;
 use std::f64::consts::FRAC_1_SQRT_2;
 
+use aco_lista::avisos::Aviso;
 use aco_lista::concreto::{PecaConcreto, SolidoConcreto};
-use aco_lista::conjunto::NovoConjunto;
 use aco_lista::forma::{
     AberturaRecusada, Caixa, Forma, PrismaReto, ReceitaProposta, propor, reconhecer,
 };
-use aco_lista::peca::ConjuntoDaPeca;
 use aco_lista::peca_malha::{PecaArmada, PedidoParede, PoseDaPeca, armar_laje, armar_parede};
 use civil_base::tol;
 use ocs_plugin_api::dialog::DialogValue;
 
+use crate::armar_avisos::{self, Apoio};
 use crate::armar_dwg::TipoArmacao;
 use crate::armar_peca::{
-    Campo, MINIMO_TRECHO_CM, RotulosParede, RotulosPlaca, campos_da_parede, campos_da_placa,
-    campos_da_viga, campos_do_pilar, conta_do_prisma, mapa_de_campos, pedido_parede, pedido_pilar,
-    pedido_placa, pedido_viga, traduz_malha, traduz_malha_laje,
+    Campo, Conta, MINIMO_TRECHO_CM, RotulosParede, RotulosPlaca, brita_de, campos_da_parede,
+    campos_da_placa, campos_da_viga, campos_do_pilar, conta_com_avisos, mapa_de_campos,
+    pedido_parede, pedido_pilar, pedido_placa, pedido_viga, traduz_malha, traduz_malha_laje,
 };
 use crate::barra::cota_texto;
 use crate::conjunto_janela::CampoJanela;
 use crate::malha_plano::escolha_de;
+#[cfg(test)]
+use aco_lista::conjunto::NovoConjunto;
 
 /// Vetor 3D em metros.
 type V3 = [f64; 3];
@@ -360,14 +362,9 @@ fn recusa_receita(s: &SolidoIfc) -> String {
     }
 }
 
-/// Novos conjuntos de um prisma (pilar ou viga) pela conta comum.
-fn novos_do_prisma(conjuntos: Vec<ConjuntoDaPeca>) -> Vec<NovoConjunto> {
-    conjuntos.into_iter().map(|c| c.novo).collect()
-}
-
 /// Conta da placa (laje, deitada ou em pé): as faces trocadas se o lado pedir, e o ângulo da direção 1 pelo
 /// eixo real da placa.
-fn conta_placa(s: &SolidoIfc, mapa: &HashMap<String, DialogValue>) -> Result<ComCurtos, String> {
+fn conta_placa(s: &SolidoIfc, mapa: &HashMap<String, DialogValue>) -> Result<Conta, String> {
     let rotulos = rotulos_placa(&s.placa);
     let mut pedido = pedido_placa(mapa, &rotulos)?;
     let (laje, plano) = s.placa.laje();
@@ -386,18 +383,19 @@ fn conta_placa(s: &SolidoIfc, mapa: &HashMap<String, DialogValue>) -> Result<Com
     let d = soma(esc(a.cos(), r), esc(a.sin(), cross(np, r)));
     pedido.angulo_rad = Some(dot(d, s.placa.v).atan2(dot(d, s.placa.u)));
     let dobra = escolha_de(mapa, "dobra", &[false, true], false);
-    armar_laje(&laje, &pedido, &plano)
-        .map(com_curtos)
-        .map_err(|erro| traduz_malha_laje(erro, dobra))
+    let peca = armar_laje(&laje, &pedido, &plano).map_err(|erro| traduz_malha_laje(erro, dobra))?;
+    let avisos = armar_avisos::da_laje(laje.espessura_cm, &pedido, &peca);
+    Ok(com_curtos(peca, avisos))
 }
 
-/// Conjuntos da armação e quantos trechos ficaram de fora por serem menores que o comprimento mínimo.
-pub(crate) type ComCurtos = (Vec<NovoConjunto>, u32);
-
-/// Os conjuntos de uma malha (placa ou parede) e os trechos curtos dela.
-fn com_curtos(peca: PecaArmada) -> ComCurtos {
+/// Os conjuntos de uma malha (placa ou parede), os trechos curtos dela e os avisos de detalhamento.
+fn com_curtos(peca: PecaArmada, avisos: Vec<Aviso>) -> Conta {
     let curtos = peca.resumos.iter().map(|r| r.resumo.curtos_por_face).sum();
-    (peca.conjuntos.into_iter().map(|c| c.novo).collect(), curtos)
+    Conta {
+        conjuntos: peca.conjuntos.into_iter().map(|c| c.novo).collect(),
+        curtos,
+        avisos,
+    }
 }
 
 /// Só os conjuntos de [`conta_com_curtos`].
@@ -407,7 +405,7 @@ pub(crate) fn conta_ifc(
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
 ) -> Result<Vec<NovoConjunto>, String> {
-    conta_com_curtos(s, tipo, campos).map(|(novos, _)| novos)
+    conta_com_curtos(s, tipo, campos).map(|conta| conta.conjuntos)
 }
 
 /// Conta da armação do sólido para a receita `tipo`, com os campos guardados da janela, e os trechos menores que o
@@ -417,9 +415,9 @@ pub(crate) fn conta_com_curtos(
     s: &SolidoIfc,
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
-) -> Result<ComCurtos, String> {
+) -> Result<Conta, String> {
     let conta = conta_da_receita(s, tipo, campos)?;
-    if conta.0.is_empty() {
+    if conta.conjuntos.is_empty() {
         return Err(format!(
             "peça pequena demais para esta receita: toda barra sairia com menos de {} cm; troque a receita ou lance as barras com TRS_BARRA",
             cota_texto(MINIMO_TRECHO_CM)
@@ -433,7 +431,7 @@ fn conta_da_receita(
     s: &SolidoIfc,
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
-) -> Result<ComCurtos, String> {
+) -> Result<Conta, String> {
     if tipo != TipoArmacao::Laje && !receitas(s).contains(&tipo) {
         return Err(recusa_receita(s));
     }
@@ -448,7 +446,8 @@ fn conta_da_receita(
                 let (prisma, pose) = cx.como_viga();
                 (prisma, pose, pedido_viga(&mapa)?)
             };
-            conta_do_prisma(&prisma, &pose, &pedido).map(|c| (novos_do_prisma(c), 0))
+            let brita_mm = brita_de(&mapa)?;
+            conta_com_avisos(tipo, &prisma, &pose, &pedido, brita_mm, Apoio::default())
         }
         TipoArmacao::Parede => {
             let cx = caixa_de(s).ok_or_else(|| MSG_NAO_CAIXA.to_owned())?;
@@ -459,9 +458,9 @@ fn conta_da_receita(
                 // T+ tem normal +e2; com e2 apontando para o lado negativo, a face «mais» é a T−
                 std::mem::swap(&mut pedido.face_mais, &mut pedido.face_menos);
             }
-            armar_parede(&parede, &pedido, &pose, None)
-                .map(com_curtos)
-                .map_err(traduz_malha)
+            let peca = armar_parede(&parede, &pedido, &pose, None).map_err(traduz_malha)?;
+            let avisos = armar_avisos::da_parede(&parede, &pedido, &peca);
+            Ok(com_curtos(peca, avisos))
         }
         TipoArmacao::Laje => conta_placa(s, &mapa),
         TipoArmacao::Sapata | TipoArmacao::Muro => Err(recusa_receita(s)),

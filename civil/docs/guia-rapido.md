@@ -201,9 +201,39 @@ Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto
   sem seleção, pede as peças e as barras. O sólido da peça não é apagado.
 - Limites: peça movida com MOVE não é vista (a armação fica no lugar dos parâmetros); cópia de peça BIM no desenho faz
   `TRS_ARMAR` recusar todas as peças até a cópia sair; pilar ou viga com menos de 50 cm livres é recusado; a armação padrão não é
-  dimensionamento: o engenheiro confere as barras, o cobrimento e as bitolas.
+  dimensionamento: o engenheiro confere as barras, o cobrimento e as bitolas (veja «Avisos de detalhamento», abaixo).
 - Várias peças do mesmo tipo de uma vez: selecione as peças antes do comando, ou tecle Enter em vez de clicar e selecione-as.
   Uma janela só vale para todas; as que não couberem ficam como estavam, com o motivo, e continuam selecionadas.
+
+### Avisos de detalhamento
+
+Depois de armar, o programa pode mostrar linhas «aviso no pilar P1: …», com o valor, o limite e o item da norma. O aviso não impede nada e
+não muda o desenho: quem decide é o engenheiro. Os avisos não substituem o dimensionamento.
+
+Por que cada regra existe:
+- Estribos do pilar muito afastados: o estribo impede a barra comprimida de entortar para fora; longe demais, a barra fica solta no meio.
+- Barra do pilar fina ou grossa demais: a fina entorta com facilidade; a grossa não cabe bem numa seção pequena.
+- Estribo fino para a barra: ele tem de aguentar o empurrão da barra que segura.
+- Vão livre pequeno entre barras: o concreto e a brita precisam passar, senão fica vazio dentro da peça.
+- Barras do pilar muito afastadas: um lado grande sem barra fica sem amarração.
+- Barra longe do canto do estribo: só o canto segura de verdade; as barras do meio pedem grampo suplementar.
+- Pouco aço no pilar: não cobre os esforços que o cálculo não vê. Aço demais: o concreto não entra, e na emenda as barras contam em dobro.
+- Pilar com um lado mais de 5 vezes o outro: trabalha como parede e pede conferência própria.
+- Cobrimento do pilar junto da fundação (4,5 cm): ali a umidade do solo ataca mais o aço.
+- Estribo grosso ou afastado na viga: o grosso não dobra bem em viga estreita; o afastado deixa passar a fissura inclinada.
+- Pele em viga com mais de 60 cm: sem ela, o lado alto da viga fissura no meio.
+- Barra da laje grossa ou muito afastada: abre fissura maior entre uma barra e outra. Basta uma direção cumprir o limite das barras principais.
+- Pontas da malha da sapata: a barra precisa de comprimento para ancorar perto da borda; a ponta dobrada dá isso.
+- Brita grande para o cobrimento: a pedra não passa entre a barra e a forma. A brita se digita na janela do pilar e da viga (padrão 19 mm).
+- Aço e bitola que não existem juntos: o fio CA-60 vai até 10 mm; a barra CA-50 começa em 6,3 mm.
+- Cobrimento menor que o diâmetro da barra: o concreto em volta não segura a barra e racha.
+
+O que não é conferido: na viga, o limite menor do estribo quando a força cortante é alta (20 cm e 0,3 da altura útil), os ramos do estribo, a relação entre vão
+e altura e o aço máximo; na laje, os 20 % da armadura principal na direção secundária; no pilar-parede, os 25 % da armadura transversal; na sapata, o
+fendilhamento com barra de 25 mm ou mais; o vão entre barras dentro da emenda; a peça do Revit não sabe se está sobre sapata.
+
+A sapata nova vem com as pontas dobradas. Se o bloco é baixo ou estreito e a mensagem recusar, use pontas retas, ou pé ou bitola menor. O pilar novo sobre uma
+sapata vem com cobrimento de 4,5 cm, ou o último que você usou, se for maior; em pilar estreito, pode ser preciso diminuir.
 
 ## Peça do Revit (`TRS_CONCRETO3D` e `TRS_ARMAR`)
 

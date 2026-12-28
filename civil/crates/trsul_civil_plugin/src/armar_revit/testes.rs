@@ -2168,3 +2168,141 @@ fn varias_bim_depois_de_bim_mantem_o_angulo() {
 
 mod estado;
 mod revisao;
+
+/// Parte 1B: as quatro receitas da peça do Revit, cada uma com os seus avisos, a brita gravada onde ela vale e sem o texto do solo.
+#[test]
+fn n01_peca_do_revit_quatro_receitas_com_avisos() {
+    let _t = trava_armar();
+    let o: V3 = [687123.0, 8154321.0, 800.0];
+    type Caso = (
+        &'static str,
+        V3,
+        Vec<(&'static str, DialogValue)>,
+        &'static [&'static str],
+    );
+    let casos: [Caso; 4] = [
+        (
+            "pilar",
+            [0.3, 0.4, 3.0],
+            vec![("cobrimento", txt("2")), ("estribo_esp", txt("20"))],
+            &["estribos a cada 19,7 cm; o máximo é 15 cm"],
+        ),
+        (
+            "viga",
+            [5.0, 0.2, 0.7],
+            vec![],
+            &["armadura de pele de 0 cm² por face; o mínimo é 1,4 cm²"],
+        ),
+        (
+            "laje",
+            [5.0, 4.0, 0.10],
+            vec![
+                ("cobrimento", txt("2")),
+                ("inf_esp1", txt("25")),
+                ("inf_esp2", txt("25")),
+            ],
+            &["principais a cada 24,7 cm; o máximo é 20 cm"],
+        ),
+        (
+            "parede",
+            [5.0, 0.12, 3.0],
+            vec![
+                ("cobrimento", txt("2")),
+                ("mais_v_esp", txt("30")),
+                ("menos_h_esp", txt("40")),
+            ],
+            &[
+                "principais a cada 29,1 cm; o máximo é 20 cm",
+                "secundárias a cada 36,6 cm; o máximo é 33 cm",
+            ],
+        ),
+    ];
+    for (receita, m, pares, avisos) in casos {
+        let p = peca("#1", "Peça de teste", vec![caixa(o, m, 0.0)], Vec::new());
+        let mut h = host_com(std::slice::from_ref(&p));
+        let handle = aresta(&h, "#1", Parte::Solido(0));
+        armar(&mut h, handle, &pares);
+        assert!(h.erros.is_empty(), "{receita}: {:?}", h.erros);
+        let saida: Vec<String> = h
+            .infos
+            .iter()
+            .filter(|t| t.starts_with("TRS_ARMAR"))
+            .cloned()
+            .collect();
+        // Artigo, nome da receita e nome da peça; os avisos na ordem, logo antes da frase final.
+        let artigo = if receita == "pilar" { "no" } else { "na" };
+        let prefixo = format!("TRS_ARMAR: aviso {artigo} {receita} «Peça de teste»: ");
+        let dos_avisos: Vec<&String> = saida.iter().filter(|t| t.contains(": aviso ")).collect();
+        assert_eq!(dos_avisos.len(), avisos.len(), "{receita}: {saida:?}");
+        for (linha, aviso) in dos_avisos.iter().zip(avisos) {
+            assert!(
+                linha.starts_with(&prefixo) && linha.contains(aviso),
+                "{receita}: {saida:?}"
+            );
+        }
+        assert_eq!(
+            saida.last().map(String::as_str),
+            Some("TRS_ARMAR: os avisos não substituem o dimensionamento"),
+            "{receita}: {saida:?}"
+        );
+        assert!(
+            !saida.iter().any(|t| t.contains("junto da fundação")),
+            "{receita}: {saida:?}"
+        );
+        let linhas = linhas_ifc(&h);
+        assert_eq!(linhas.len(), 1, "{receita}");
+        let brita = campo_de(&linhas[0], "brita");
+        match receita {
+            "pilar" | "viga" => assert_eq!(brita.as_deref(), Some("19"), "{receita}"),
+            _ => assert_eq!(brita, None, "{receita}"),
+        }
+    }
+}
+
+/// Parte 1B: na placa em pé, a face conferida é a da janela, também quando as faces da peça saem trocadas.
+#[test]
+fn n02_placa_em_pe_confere_a_face_ligada_nos_dois_sentidos() {
+    let _t = trava_armar();
+    let d16 = aco_lista::Bitola::TODAS
+        .iter()
+        .position(|b| *b == aco_lista::Bitola::D16)
+        .expect("Ø16");
+    for giro in [0.0, 0.4, std::f64::consts::PI, std::f64::consts::PI + 0.4] {
+        for (ligada, desligada, bitola) in
+            [("inf", "sup", "inf_bitola1"), ("sup", "inf", "sup_bitola1")]
+        {
+            let caso = format!("giro {giro}, face {ligada}");
+            let p = peca(
+                "#1",
+                "Peça de teste",
+                vec![caixa([687123.0, 8154321.0, 800.0], [5.0, 0.2, 3.0], giro)],
+                Vec::new(),
+            );
+            let mut h = host_com(std::slice::from_ref(&p));
+            let handle = aresta(&h, "#1", Parte::Solido(0));
+            armar(&mut h, handle, &[("receita", opcao(3))]);
+            let mut janela = h.janela_aberta.take().expect("janela da placa");
+            h.infos.clear();
+            confirmar(
+                &mut h,
+                &mut janela,
+                &[
+                    ("cobrimento", txt("1")),
+                    (ligada, opcao(0)),
+                    (desligada, opcao(1)),
+                    (bitola, opcao(d16)),
+                ],
+            );
+            assert!(h.erros.is_empty(), "{caso}: {:?}", h.erros);
+            let avisos: Vec<&String> = h.infos.iter().filter(|t| t.contains(": aviso ")).collect();
+            assert_eq!(
+                avisos,
+                [
+                    "TRS_ARMAR: aviso na placa «Peça de teste»: cobrimento de 1 cm até a face da barra; o mínimo é 1,6 cm, o diâmetro dela (NBR 6118, 7.4.7.5)"
+                ],
+                "{caso}: {:?}",
+                h.infos
+            );
+        }
+    }
+}

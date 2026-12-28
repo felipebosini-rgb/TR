@@ -13,6 +13,7 @@ mod armadura_corte;
 mod armadura_corte_comando;
 mod armaduras;
 mod armar;
+mod armar_avisos;
 mod armar_dwg;
 mod armar_ifc;
 mod armar_peca;

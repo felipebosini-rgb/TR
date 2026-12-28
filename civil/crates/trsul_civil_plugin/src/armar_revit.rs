@@ -18,6 +18,7 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_concreto::ler_concreto_dwg;
 use crate::armar::{self, Anterior, Gravado};
+use crate::armar_avisos;
 use crate::armar_dwg::{self, DadosPeca, Lido, OrigemPeca, TipoArmacao};
 use crate::armar_ifc::{self, Assinatura, SolidoIfc};
 use crate::armar_peca::{self, Campo};
@@ -1104,8 +1105,8 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
     {
         return Err(format!("{COMANDO}: {MUDOU_NA_JANELA}"));
     }
-    let (conjuntos, curtos) =
-        armar_ifc::conta_com_curtos(&s, tipo, &resposta.campos).map_err(com_prefixo)?;
+    let conta = armar_ifc::conta_com_curtos(&s, tipo, &resposta.campos).map_err(com_prefixo)?;
+    let curtos = conta.curtos;
     let mut campos = resposta.campos.clone();
     campos.push((
         CHAVE_FORMA.to_owned(),
@@ -1122,7 +1123,7 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         &origem,
         tipo,
         &campos,
-        &conjuntos,
+        &conta.conjuntos,
     )
     .map_err(com_prefixo)?;
     let mut linhas = armar::mensagens(
@@ -1130,7 +1131,7 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         tipo,
         armar_ifc::nome_da_receita(&s, tipo),
         &gravado,
-        conjuntos.len(),
+        conta.conjuntos.len(),
     );
     if curtos > 0 {
         linhas.push(format!(
@@ -1138,6 +1139,12 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
             barra::cota_texto(armar_peca::MINIMO_TRECHO_CM)
         ));
     }
+    linhas.extend(armar_avisos::linhas_de_uma(
+        tipo,
+        armar_ifc::nome_da_receita(&s, tipo),
+        &texto_do_solido(&s),
+        &conta.avisos,
+    ));
     Ok(linhas)
 }
 

@@ -3373,7 +3373,7 @@ fn v7_armacao_de_outro_tipo_nao_enche_o_arranque() {
     )
     .expect("pilar com o id da viga");
     let campos = janela_de(&mut host, s1);
-    assert_eq!(campos.get("p_cobrimento"), Some(&txt("3")));
+    assert_eq!(campos.get("p_cobrimento"), Some(&txt("4,5")));
     assert!(
         host.infos
             .last()
@@ -3480,7 +3480,7 @@ fn v9_tabelas_e_opcoes_das_tres_janelas() {
     );
     assert_eq!(
         tabela(TipoArmacao::Sapata),
-        "aco=CA-50; cobrimento=5; m_bitola1=Ø12,5 mm; m_esp1=15; m_bitola2=Ø12,5 mm; m_esp2=15; m_dobra=Retas; arranque=Não; p_largura=30; p_profundidade=30; p_cobrimento=3; p_bitola=Ø12,5 mm; p_n=2; p_inter=0; p_estribo_aco=CA-50; p_estribo_bitola=Ø6,3 mm; p_estribos=2; pe=30; espera=60"
+        "aco=CA-50; cobrimento=5; m_bitola1=Ø12,5 mm; m_esp1=15; m_bitola2=Ø12,5 mm; m_esp2=15; m_dobra=Dobradas a 90° para cima; arranque=Não; p_largura=30; p_profundidade=30; p_cobrimento=4,5; p_bitola=Ø12,5 mm; p_n=2; p_inter=0; p_estribo_aco=CA-50; p_estribo_bitola=Ø6,3 mm; p_estribos=2; pe=30; espera=60"
     );
     assert_eq!(
         tabela(TipoArmacao::Muro),
@@ -4068,7 +4068,7 @@ fn z1_pilar_rearmado_com_outras_barras_avisa_a_sapata_rearmada() {
     armar(&mut host, s1, &[]);
     assert!(host.erros.is_empty(), "{:?}", host.erros);
     let saida = da_gravacao(&host);
-    assert_eq!(saida.len(), 2, "{saida:?}");
+    assert_eq!(saida.len(), 4, "{saida:?}");
     assert!(
         saida[0].starts_with("TRS_ARMAR: sapata S1 rearmada: "),
         "{saida:?}"
@@ -4076,6 +4076,14 @@ fn z1_pilar_rearmado_com_outras_barras_avisa_a_sapata_rearmada() {
     assert_eq!(
         saida[1],
         "TRS_ARMAR: as barras do arranque não são as do pilar P1; confira"
+    );
+    assert_eq!(
+        saida[2],
+        "TRS_ARMAR: aviso na sapata S1: cobrimento de 3 cm no pilar junto da fundação; o mínimo é 4,5 cm (NBR 6118, Tabela 7.2, nota d)"
+    );
+    assert_eq!(
+        saida[3],
+        "TRS_ARMAR: os avisos não substituem o dimensionamento"
     );
     let barras_da_rearmada = saida[0]
         .split(", ")
@@ -4126,7 +4134,7 @@ fn z3_secao_e_barras_diferentes_dao_dois_avisos_com_a_secao_primeiro() {
     let _t = trava();
     let saida =
         sapata_sobre_pilar_armado(&[], &[("p_largura", txt("30")), ("p_cobrimento", txt("4"))]);
-    assert_eq!(saida.len(), 3, "{saida:?}");
+    assert_eq!(saida.len(), 5, "{saida:?}");
     assert!(
         saida[1].starts_with("TRS_ARMAR: a seção do arranque (30 × 40 cm)"),
         "{saida:?}"
@@ -4134,6 +4142,14 @@ fn z3_secao_e_barras_diferentes_dao_dois_avisos_com_a_secao_primeiro() {
     assert_eq!(
         saida[2],
         "TRS_ARMAR: as barras do arranque não são as do pilar P1; confira"
+    );
+    assert_eq!(
+        saida[3],
+        "TRS_ARMAR: aviso na sapata S1: cobrimento de 4 cm no pilar junto da fundação; o mínimo é 4,5 cm (NBR 6118, Tabela 7.2, nota d)"
+    );
+    assert_eq!(
+        saida[4],
+        "TRS_ARMAR: os avisos não substituem o dimensionamento"
     );
 }
 
@@ -4609,5 +4625,1151 @@ fn u11_troca_de_tipo_conta_so_as_barras_que_sairam() {
         Some(&format!(
             "TRS_ARMAR: saiu a armação antiga de viga X1: {restam} barra(s)"
         ))
+    );
+}
+
+// ---- Avisos de detalhamento (Parte 1B): casos pelo caminho real, com os números do contrato ----
+
+/// Laje de contorno retangular `l × c` (m), na cota 10, com a espessura dada (m).
+fn laje_retangular(id: &str, l: f64, c: f64, espessura: f64) -> ElementoBim {
+    ElementoBim::LajeMacica {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: vec![[0.0, 0.0], [l, 0.0], [l, c], [0.0, c]],
+        cota_topo: 10.0,
+        espessura,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Pilar 0,30 × 0,40 em (687123.456, 8154321.987, 812.345), girado 0,5 rad, com a altura dada (m).
+fn pilar_utm(altura: f64) -> ElementoBim {
+    ElementoBim::PilarRetangular {
+        id: "P1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        base: [687123.456, 8154321.987, 812.345],
+        largura: 0.30,
+        profundidade: 0.40,
+        altura,
+        rotacao_rad: 0.5,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Número de barras do registro gravado.
+fn conjuntos_e_barras(host: &FakeHost) -> (usize, u32) {
+    let registro = ler_registro(host).expect("registro");
+    (
+        registro.conjuntos.len(),
+        registro.conjuntos.iter().map(|c| c.distribuicao.n).sum(),
+    )
+}
+
+/// Os textos dos avisos novos da gravação, na ordem, sem o prefixo `TRS_ARMAR: aviso {alvo}: `. Exige que eles sejam as
+/// últimas linhas (só com a frase final depois), que nenhum outro aviso novo saia, e que sem aviso não haja frase final.
+fn textos_dos_avisos(host: &FakeHost, alvo: &str) -> Vec<String> {
+    let mut saida = da_gravacao(host);
+    if !saida.iter().any(|m| m.contains(": aviso ")) {
+        assert!(!saida.iter().any(|m| m == FRASE), "{saida:?}");
+        return Vec::new();
+    }
+    assert_eq!(saida.pop().as_deref(), Some(FRASE), "{saida:?}");
+    let primeiro = saida
+        .iter()
+        .position(|m| m.contains(": aviso "))
+        .expect("aviso");
+    let prefixo = format!("TRS_ARMAR: aviso {alvo}: ");
+    saida
+        .split_off(primeiro)
+        .iter()
+        .map(|m| {
+            m.strip_prefix(&prefixo)
+                .unwrap_or_else(|| panic!("{m} sem o prefixo «{prefixo}»"))
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn n01_muro_de_15_m_padrao_sem_aviso() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let m =
+        criar_elemento(&mut host, muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0])).expect("muro");
+    host.infos.clear();
+    armar(&mut host, m, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (20, 512));
+    assert_eq!(total_de_barras_no_desenho(&host), 512);
+    let saida = da_gravacao(&host);
+    assert_eq!(saida.len(), 1, "{saida:?}");
+    assert!(!saida[0].contains("aviso"), "{saida:?}");
+}
+
+#[test]
+fn n02_laje_de_15_m_padrao_sem_aviso() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_retangular("L1", 15.0, 15.0, 0.15)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (16, 808));
+    let saida = da_gravacao(&host);
+    assert!(!saida.iter().any(|m| m.contains("aviso")), "{saida:?}");
+}
+
+#[test]
+fn n03_laje_25_30_aviso_das_principais_e_final() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_retangular("L1", 5.0, 4.0, 0.15)).expect("laje");
+    armar(
+        &mut host,
+        l,
+        &[("inf_esp1", txt("25")), ("inf_esp2", txt("30"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host), 97);
+    assert_eq!(
+        textos_dos_avisos(&host, "na laje L1"),
+        ["barras principais a cada 24,6 cm; o máximo é 20 cm (NBR 6118, 20.1)"]
+    );
+}
+
+#[test]
+fn n04_zonas_135_e_120_avisos_de_estribo() {
+    let _t = trava();
+    for (zona, barras, conjuntos, espaco, maximo) in [
+        ("135", 34_usize, 4_usize, "23,4", "15"),
+        ("120", 31, 5, "26,7", "15"),
+    ] {
+        let mut host = FakeHost::default();
+        let p = criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P1", [0.0, 0.0, 0.0], (0.30, 0.40), 0.0),
+        )
+        .expect("pilar");
+        armar(
+            &mut host,
+            p,
+            &[
+                ("estribo_esp", txt("30")),
+                ("zona_ini_comp", txt(zona)),
+                ("zona_fim_comp", txt(zona)),
+            ],
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(total_de_barras_no_desenho(&host), barras, "zona {zona}");
+        assert_eq!(conjuntos_e_barras(&host).0, conjuntos, "zona {zona}");
+        assert_eq!(
+            textos_dos_avisos(&host, "no pilar P1"),
+            [format!(
+                "estribos a cada {espaco} cm; o máximo é {maximo} cm (NBR 6118, 18.4.3)"
+            )],
+            "zona {zona}"
+        );
+    }
+}
+
+#[test]
+fn n05_padroes_de_pilar_e_viga_sem_aviso() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.0], (0.30, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, p, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host), 25);
+    assert!(!da_gravacao(&host).iter().any(|m| m.contains("aviso")));
+    host.infos.clear();
+    let v = criar_viga(&mut host, "V1", [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    let antes = total_de_barras_no_desenho(&host);
+    armar(&mut host, v, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host) - antes, 39);
+    assert!(!da_gravacao(&host).iter().any(|m| m.contains("aviso")));
+}
+
+#[test]
+fn n06_brita_38_aviso_e_erros_sem_mexer_no_desenho() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.0], (0.30, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, p, &[("brita", txt("38"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = da_gravacao(&host);
+    assert!(
+        saida.iter().any(|m| m.as_str()
+            == "TRS_ARMAR: aviso no pilar P1: brita de 38 mm; o máximo é 36 mm, 1,2 vez o cobrimento (NBR 6118, 7.4.7.6)"),
+        "{saida:?}"
+    );
+    assert_eq!(
+        saida.last().map(String::as_str),
+        Some("TRS_ARMAR: os avisos não substituem o dimensionamento")
+    );
+    let barras = total_de_barras_no_desenho(&host);
+    let registro = conjuntos_e_barras(&host);
+    for (ruim, erro) in [
+        (
+            "0",
+            "TRS_ARMAR: Brita: dimensão máxima (mm): o valor tem de ser maior que zero",
+        ),
+        (
+            "-1",
+            "TRS_ARMAR: Brita: dimensão máxima (mm): o valor tem de ser maior que zero",
+        ),
+        (
+            "x",
+            "TRS_ARMAR: Brita: dimensão máxima (mm): número inválido",
+        ),
+        (
+            "",
+            "TRS_ARMAR: Brita: dimensão máxima (mm): número inválido",
+        ),
+    ] {
+        host.erros.clear();
+        host.infos.clear();
+        let q = criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P2", [3.0, 0.0, 0.0], (0.30, 0.40), 0.0),
+        )
+        .expect("pilar");
+        let antes = total_de_barras_no_desenho(&host);
+        armar(&mut host, q, &[("brita", txt(ruim))]);
+        assert_eq!(host.erros, vec![erro.to_owned()], "{ruim:?}");
+        assert_eq!(total_de_barras_no_desenho(&host), antes, "{ruim:?}");
+        assert_eq!(conjuntos_e_barras(&host), registro, "{ruim:?}");
+        let _ = barras;
+    }
+}
+
+#[test]
+fn n07_viga_com_dois_avisos() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "V1", [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    armar(&mut host, v, &[("estribo_esp", txt("30"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        textos_dos_avisos(&host, "na viga V1"),
+        ["estribos a cada 29 cm; o máximo é 27,4 cm (NBR 6118, 18.3.3.2)"]
+    );
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "V1", [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    armar(
+        &mut host,
+        v,
+        &[
+            ("aco", opcao(1)),
+            ("inf_bitola", opcao(indice_da_bitola(Bitola::D16))),
+            ("brita", txt("25")),
+            ("estribo_esp", txt("30")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        textos_dos_avisos(&host, "na viga V1"),
+        [
+            "estribos a cada 29 cm; o máximo é 27,3 cm (NBR 6118, 18.3.3.2)",
+            "CA-60 com Ø16 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+        ]
+    );
+}
+
+#[test]
+fn n08_limite_exato_em_utm() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p = criar_elemento(&mut host, pilar_utm(3.0663)).expect("pilar");
+    armar(&mut host, p, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        !da_gravacao(&host).iter().any(|m| m.contains("aviso")),
+        "{:?}",
+        host.infos
+    );
+
+    let mut host = FakeHost::default();
+    let p = criar_elemento(&mut host, pilar_utm(3.0683)).expect("pilar");
+    armar(&mut host, p, &[("estribo_esp", txt("15,2"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        !da_gravacao(&host).iter().any(|m| m.contains("aviso")),
+        "{:?}",
+        host.infos
+    );
+
+    let mut host = FakeHost::default();
+    let p = criar_elemento(&mut host, pilar_utm(3.0863)).expect("pilar");
+    armar(&mut host, p, &[("estribo_esp", txt("15,2"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        da_gravacao(&host)
+            .iter()
+            .any(|m| m.contains("estribos a cada 15,1 cm; o máximo é 15 cm")),
+        "{:?}",
+        host.infos
+    );
+}
+
+/// Sapata quadrada de `largura` m, bloco `base`, pescoço `pescoco` e topo `topo` (m), na origem.
+fn sapata_de(id: &str, largura: f64, base: f64, pescoco: f64, topo: f64) -> ElementoBim {
+    ElementoBim::SapataIsolada {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        centro_base: [0.0, 0.0, 0.0],
+        largura_x: largura,
+        largura_y: largura,
+        altura_base: base,
+        altura_pescoco: pescoco,
+        topo_x: topo,
+        topo_y: topo,
+        material: MaterialConcreto::padrao(),
+    }
+}
+
+/// Texto de um campo da janela (`None` se não é texto).
+fn texto_do_campo(campos: &HashMap<String, DialogValue>, id: &str) -> Option<String> {
+    match campos.get(id) {
+        Some(DialogValue::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// Posição de um texto na saída (panica se não está).
+fn posicao(saida: &[String], texto: &str) -> usize {
+    saida
+        .iter()
+        .position(|m| m.contains(texto))
+        .unwrap_or_else(|| panic!("falta «{texto}» em {saida:?}"))
+}
+
+const FRASE: &str = "TRS_ARMAR: os avisos não substituem o dimensionamento";
+const RECUSA_PONTAS: &str = "; com as pontas da malha retas a sapata aceita estas barras: use pontas retas, ou diminua o pé ou a bitola da malha";
+
+#[test]
+fn n09_sapata_090_recusa_e_com_malha_retas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_de("S1", 0.90, 0.50, 0.30, 0.30)).expect("sapata");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.30), 0.0),
+    )
+    .expect("pilar");
+    let antes = total_de_barras_no_desenho(&host);
+    armar(&mut host, s1, &[("arranque", opcao(1))]);
+    assert_eq!(
+        host.erros,
+        vec![format!(
+            "TRS_ARMAR: o pé do arranque ou da vertical sai da sapata: diminua o pé (pilar na borda da sapata não tem arranque padrão){RECUSA_PONTAS}"
+        )]
+    );
+    assert_eq!(total_de_barras_no_desenho(&host), antes);
+    host.erros.clear();
+    armar(
+        &mut host,
+        s1,
+        &[("arranque", opcao(1)), ("m_dobra", opcao(0))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host) - antes, 20);
+    assert_eq!(conjuntos_e_barras(&host).0, 5);
+    let saida = da_gravacao(&host);
+    assert!(
+        saida.iter().any(|m| m.as_str()
+            == "TRS_ARMAR: aviso na sapata S1: malha com pontas retas; use as pontas dobradas para cima (NBR 6118, 22.6.4.1.1)"),
+        "{saida:?}"
+    );
+    assert_eq!(saida.last().map(String::as_str), Some(FRASE), "{saida:?}");
+}
+
+#[test]
+fn n10_sapata_095_sem_aviso() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_de("S1", 0.95, 0.50, 0.30, 0.30)).expect("sapata");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.30), 0.0),
+    )
+    .expect("pilar");
+    let antes = total_de_barras_no_desenho(&host);
+    // "idem" com as pontas padrão (dobradas): o 0,90 recusa com elas, o 0,95 aceita sem aviso.
+    armar(&mut host, s1, &[("arranque", opcao(1))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host) - antes, 20);
+    assert_eq!(conjuntos_e_barras(&host).0, 5);
+    assert!(
+        !da_gravacao(&host).iter().any(|m| m.contains("aviso")),
+        "{:?}",
+        host.infos
+    );
+}
+
+#[test]
+fn n11_bloco_baixo_da_sapata_sem_pilar() {
+    let _t = trava();
+    // 0,10: a espessura não comporta as duas camadas; sem dica.
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_de("S1", 2.0, 0.10, 0.30, 0.60)).expect("sapata");
+    armar(&mut host, s1, &[]);
+    assert_eq!(
+        host.erros,
+        vec![
+            "TRS_ARMAR: armadura de área: a espessura não comporta as duas camadas de barras"
+                .to_owned()
+        ]
+    );
+    // 0,15: recusa com a dica das pontas retas.
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_de("S1", 2.0, 0.15, 0.30, 0.60)).expect("sapata");
+    armar(&mut host, s1, &[]);
+    assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+    assert!(host.erros[0].starts_with("TRS_ARMAR: "), "{:?}", host.erros);
+    assert!(host.erros[0].ends_with(RECUSA_PONTAS), "{:?}", host.erros);
+    // 0,17 e 0,25: avisos da ponta dobrada, com a altura medida e o mínimo.
+    for (bloco, texto) in [
+        (
+            0.17,
+            "ponta dobrada da malha com 5,8 cm de altura; o mínimo é 14,4 cm",
+        ),
+        (0.25, "13,8 cm"),
+    ] {
+        let mut host = FakeHost::default();
+        let s1 =
+            criar_elemento(&mut host, sapata_de("S1", 2.0, bloco, 0.30, 0.60)).expect("sapata");
+        armar(&mut host, s1, &[]);
+        assert!(host.erros.is_empty(), "bloco {bloco}: {:?}", host.erros);
+        let saida = da_gravacao(&host);
+        assert!(
+            saida.iter().any(|m| m.contains(texto)),
+            "bloco {bloco}: {saida:?}"
+        );
+    }
+}
+
+#[test]
+fn n12_pilar_de_15_estreito_sobre_a_sapata() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.15, 0.40), 0.0),
+    )
+    .expect("pilar");
+    let _ = s1;
+    armar(&mut host, p1, &[]);
+    assert_eq!(
+        host.erros,
+        vec!["TRS_ARMAR: a seção é pequena demais para o estribo com esse cobrimento e essa bitola; se o pilar é estreito, diminua o cobrimento".to_owned()]
+    );
+    host.erros.clear();
+    host.infos.clear();
+    let antes = total_de_barras_no_desenho(&host);
+    armar(&mut host, p1, &[("cobrimento", txt("3"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host) - antes, 25);
+    let saida = da_gravacao(&host);
+    let a = posicao(
+        &saida,
+        "barras longitudinais a cada 31,5 cm, de eixo a eixo; o máximo é 30 cm",
+    );
+    let b = posicao(
+        &saida,
+        "cobrimento de 3 cm no pilar junto da fundação; o mínimo é 4,5 cm",
+    );
+    assert!(a < b, "{saida:?}");
+    assert_eq!(saida.last().map(String::as_str), Some(FRASE), "{saida:?}");
+}
+
+#[test]
+fn n13_arranque_de_pilar_fino_com_cobrimento_da_sapata() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.15, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, p1, &[("cobrimento", txt("3"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    host.erros.clear();
+    armar(
+        &mut host,
+        s1,
+        &[("arranque", opcao(1)), ("p_cobrimento", txt("4,5"))],
+    );
+    assert_eq!(
+        host.erros,
+        vec!["TRS_ARMAR: a seção do pilar é pequena demais para o estribo; diminua o cobrimento do pilar ou a bitola do estribo".to_owned()]
+    );
+    host.erros.clear();
+    host.infos.clear();
+    let antes = total_de_barras_no_desenho(&host);
+    armar(&mut host, s1, &[("arranque", opcao(1))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host) - antes, 34);
+    assert!(
+        da_gravacao(&host).iter().any(
+            |m| m.contains("aviso na sapata S1: cobrimento de 3 cm no pilar junto da fundação")
+        ),
+        "{:?}",
+        host.infos
+    );
+}
+
+#[test]
+fn n14_taxa_em_dobro_pelo_arranque_do_pilar() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(
+        &mut host,
+        p1,
+        &[
+            ("long_bitola", opcao(indice_da_bitola(Bitola::D25))),
+            ("long_n", txt("4")),
+            ("inter_n", txt("3")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    // Antes do arranque a sapata está sob o pilar, mas não há emenda no pé: 5,7 %, sem aviso de aço demais.
+    let flambagem = "2 barras longitudinais longe do canto do estribo, que segura até 2 barras a até 12,6 cm dele: ponha grampo suplementar (NBR 6118, 18.2.4)";
+    assert_eq!(textos_dos_avisos(&host, "no pilar P1"), [flambagem]);
+    armar(
+        &mut host,
+        s1,
+        &[
+            ("arranque", opcao(1)),
+            ("p_n", txt("2")),
+            ("p_inter", txt("0")),
+            ("p_bitola", opcao(indice_da_bitola(Bitola::D12_5))),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    host.infos.clear();
+    armar(
+        &mut host,
+        p1,
+        &[
+            ("long_bitola", opcao(indice_da_bitola(Bitola::D25))),
+            ("long_n", txt("4")),
+            ("inter_n", txt("3")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        textos_dos_avisos(&host, "no pilar P1"),
+        [
+            flambagem,
+            "aço longitudinal de 11,5 % da seção, em dobro onde há emenda; o máximo é 8 % (NBR 6118, 17.3.5.3)",
+        ]
+    );
+}
+
+#[test]
+fn n15_muro_com_passos_grandes() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let m =
+        criar_elemento(&mut host, muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0])).expect("muro");
+    host.infos.clear();
+    armar(
+        &mut host,
+        m,
+        &[
+            ("esq_v_esp", txt("25")),
+            ("dir_h_esp", txt("40")),
+            ("si_t_esp", txt("30")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(total_de_barras_no_desenho(&host), 408);
+    assert_eq!(
+        textos_dos_avisos(&host, "no muro M1"),
+        [
+            "barras principais a cada 29,8 cm; o máximo é 20 cm (NBR 6118, 20.1)",
+            "barras secundárias a cada 35,9 cm; o máximo é 33 cm (NBR 6118, 20.1)",
+        ]
+    );
+}
+
+#[test]
+fn n16_sapata_em_ca_60_com_malha_retas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(&mut host, s1, &[("aco", opcao(1)), ("m_dobra", opcao(0))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        textos_dos_avisos(&host, "na sapata S1"),
+        [
+            "malha com pontas retas; use as pontas dobradas para cima (NBR 6118, 22.6.4.1.1)",
+            "CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+        ]
+    );
+}
+
+#[test]
+fn n17_janela_do_pilar_novo_segue_a_sapata() {
+    let _t = trava();
+    // Pilar novo sobre sapata sem armação: 4,5.
+    let mut host = FakeHost::default();
+    criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar");
+    let campos = janela_de(&mut host, p1);
+    assert_eq!(
+        texto_do_campo(&campos, "cobrimento").as_deref(),
+        Some("4,5")
+    );
+    // Pilar solto armado antes com 6: o pilar NOVO sobre a sapata mostra 6 (o maior lembrado vence os 4,5). Antes com 2,5:
+    // mostra 4,5.
+    for (antes, esperado) in [("6", "6"), ("2,5", "4,5")] {
+        let mut host = FakeHost::default();
+        criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+        let p2 = criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P2", [5.0, 0.0, 0.0], (0.40, 0.40), 0.0),
+        )
+        .expect("pilar");
+        armar(&mut host, p2, &[("cobrimento", txt(antes))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let p1 = criar_elemento(
+            &mut host,
+            pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+        )
+        .expect("pilar");
+        let campos = janela_de(&mut host, p1);
+        assert_eq!(
+            texto_do_campo(&campos, "cobrimento").as_deref(),
+            Some(esperado),
+            "antes com {antes}"
+        );
+    }
+    // Pilar solto armado com 6: a janela dele mostra 6.
+    let mut host = FakeHost::default();
+    let p2 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P2", [5.0, 0.0, 0.0], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, p2, &[("cobrimento", txt("6"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let campos = janela_de(&mut host, p2);
+    assert_eq!(texto_do_campo(&campos, "cobrimento").as_deref(), Some("6"));
+    // Sapata armada com arranque e p_cobrimento 3,5: o pilar novo sobre ela mostra 3,5.
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar");
+    armar(
+        &mut host,
+        s1,
+        &[("arranque", opcao(1)), ("p_cobrimento", txt("3,5"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let campos = janela_de(&mut host, p1);
+    assert_eq!(
+        texto_do_campo(&campos, "cobrimento").as_deref(),
+        Some("3,5")
+    );
+    // Pilar sem sapata embaixo: 3.
+    let mut host = FakeHost::default();
+    let p3 = criar_pilar(&mut host, "P3");
+    let campos = janela_de(&mut host, p3);
+    assert_eq!(texto_do_campo(&campos, "cobrimento").as_deref(), Some("3"));
+}
+
+#[test]
+fn n18_janela_da_sapata_nova_segue_o_ultimo_cobrimento() {
+    let _t = trava();
+    // Sem pilar: 4,5 (sem lembrança).
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(
+        texto_do_campo(&campos, "p_cobrimento").as_deref(),
+        Some("4,5")
+    );
+    // Sapata armada com p_cobrimento 3; a sapata nova mostra 4,5, a armada mostra 3.
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(&mut host, s1, &[("p_cobrimento", txt("3"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let s2 = criar_elemento(&mut host, sapata_de("S2", 2.0, 0.5, 0.3, 0.6)).expect("sapata");
+    let campos = janela_de(&mut host, s2);
+    assert_eq!(
+        texto_do_campo(&campos, "p_cobrimento").as_deref(),
+        Some("4,5")
+    );
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(
+        texto_do_campo(&campos, "p_cobrimento").as_deref(),
+        Some("3")
+    );
+    // Sapata armada com p_cobrimento 6: a sapata nova mostra 6 (o maior lembrado vence os 4,5).
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(&mut host, s1, &[("p_cobrimento", txt("6"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let s2 = criar_elemento(&mut host, sapata_de("S2", 2.0, 0.5, 0.3, 0.6)).expect("sapata");
+    let campos = janela_de(&mut host, s2);
+    assert_eq!(
+        texto_do_campo(&campos, "p_cobrimento").as_deref(),
+        Some("6")
+    );
+    // Sapata nova com pilar armado em cima, com 3 e com 6: vale o do pilar, mesmo abaixo de 4,5.
+    for do_pilar in ["3", "6"] {
+        let mut host = FakeHost::default();
+        let (s1, p1) = (
+            criar_elemento(&mut host, sapata_s1("S1")).expect("sapata"),
+            criar_elemento(
+                &mut host,
+                pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+            )
+            .expect("pilar"),
+        );
+        armar(&mut host, p1, &[("cobrimento", txt(do_pilar))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let campos = janela_de(&mut host, s1);
+        assert_eq!(
+            texto_do_campo(&campos, "p_cobrimento").as_deref(),
+            Some(do_pilar)
+        );
+    }
+}
+
+#[test]
+fn n19_rearmar_a_sapata_guarda_retas_e_o_cobrimento() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("P1");
+    armar(&mut host, p1, &[("cobrimento", txt("3"))]);
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("S1");
+    armar(&mut host, s1, &[("m_dobra", opcao(0))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let campos = janela_de(&mut host, s1);
+    assert_eq!(
+        texto_do_campo(&campos, "p_cobrimento").as_deref(),
+        Some("3")
+    );
+    assert!(escolhido(&campos, "m_dobra", 0), "{campos:?}");
+    // O pilar já armado sobre a sapata abre com o cobrimento dele, e não com o sugerido.
+    let campos = janela_de(&mut host, p1);
+    assert_eq!(texto_do_campo(&campos, "cobrimento").as_deref(), Some("3"));
+}
+
+#[test]
+fn n20_armacao_antiga_sem_brita_rearma_sem_aviso() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar_pilar(&mut host, "P1");
+    armar(&mut host, p1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let antes = linhas_de_armacao(&host);
+    assert_eq!(antes.len(), 1, "{antes:?}");
+    assert!(antes[0].contains("brita=t:19;"), "{antes:?}");
+    // A armação antiga não tem o par `brita`: tira-se o par inteiro, com o separador, da linha guardada.
+    for e in host.xrecords.get_mut(NOME_PECAS).expect("armações") {
+        if let ocs_plugin_api::host::XRecordValue::String(t) = &mut e.value
+            && t.contains("|B:P1|")
+        {
+            *t = t.replacen("brita=t:19;", "", 1);
+        }
+    }
+    host.infos.clear();
+    armar(&mut host, p1, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        !da_gravacao(&host).iter().any(|m| m.contains("aviso")),
+        "{:?}",
+        host.infos
+    );
+    let depois = linhas_de_armacao(&host);
+    assert_eq!(depois.len(), 1, "{depois:?}");
+    // Os outros campos da linha iguais (o intervalo de conjuntos muda ao rearmar).
+    let campos = |l: &str| {
+        l.split('|')
+            .nth(4)
+            .unwrap_or_default()
+            .replacen("brita=t:19;", "", 1)
+    };
+    assert_eq!(campos(&depois[0]), campos(&antes[0]));
+}
+
+#[test]
+fn n21_muro_com_topo_fino_limita_o_passo_pela_menor_espessura() {
+    // Espessura do muro = a menor entre base (40 cm) e topo (8 cm): o limite do passo principal é 2 × 8 = 16 cm, não 20.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let muro = ElementoBim::MuroArrimo {
+        id: "M1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        inicio: [0.0, 0.0, 0.0],
+        fim: [15.0, 0.0, 0.0],
+        espessura_base: 0.40,
+        espessura_topo: 0.08,
+        altura: 3.0,
+        largura_sapata: 2.00,
+        espessura_sapata: 0.40,
+        material: MaterialConcreto::padrao(),
+    };
+    let m = criar_elemento(&mut host, muro).expect("muro");
+    host.infos.clear();
+    armar(
+        &mut host,
+        m,
+        &[
+            ("cobrimento", txt("2")),
+            ("esq_v_bitola", opcao(indice_da_bitola(Bitola::D6_3))),
+            ("esq_h_bitola", opcao(indice_da_bitola(Bitola::D5))),
+            ("esq_v_esp", txt("18")),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = da_gravacao(&host);
+    // Medido: passo de 17,8 cm (espaçamento pedido 18 cm, distribuído ao longo do muro); 17,8 > 16 = 2 × 8 cm.
+    assert!(
+        saida
+            .iter()
+            .any(|m| m.contains("barras principais a cada 17,8 cm; o máximo é 16 cm")),
+        "{saida:?}"
+    );
+    // 1/8 da espessura menor (8 cm) = 1 cm = Ø10 mm; com a maior (40 cm) seria Ø50 mm.
+    assert!(
+        saida
+            .iter()
+            .any(|m| m.contains("o máximo é Ø10 mm, 1/8 da espessura")),
+        "{saida:?}"
+    );
+}
+
+#[test]
+fn n22_sapata_armada_sem_arranque_nao_da_o_cobrimento_ao_pilar_novo() {
+    // Arranque «Não» (índice 0) não é arranque: o pilar novo sobre a sapata sugere o do solo, 4,5, não o 3,5 guardado.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_s1("S1")).expect("sapata");
+    armar(&mut host, s1, &[("p_cobrimento", txt("3,5"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let p1 = criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.40, 0.40), 0.0),
+    )
+    .expect("pilar");
+    let campos = janela_de(&mut host, p1);
+    assert_eq!(
+        texto_do_campo(&campos, "cobrimento").as_deref(),
+        Some("4,5")
+    );
+}
+
+#[test]
+fn n23_sem_dica_de_pontas_retas_quando_elas_tambem_nao_cabem() {
+    // Pé de 60 cm na sapata 0,90: as pontas retas também não cabem, então a mensagem não traz a dica.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar_elemento(&mut host, sapata_de("S1", 0.90, 0.50, 0.30, 0.30)).expect("sapata");
+    criar_elemento(
+        &mut host,
+        pilar_sobre_sapata("P1", [0.0, 0.0, 0.80], (0.30, 0.30), 0.0),
+    )
+    .expect("pilar");
+    armar(&mut host, s1, &[("arranque", opcao(1)), ("pe", txt("60"))]);
+    assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+    assert!(host.erros[0].starts_with("TRS_ARMAR: "), "{:?}", host.erros);
+    assert!(
+        !host.erros[0].contains("com as pontas da malha retas"),
+        "{:?}",
+        host.erros
+    );
+}
+
+#[test]
+fn n24_viga_sem_dica_de_pilar_estreito() {
+    // A dica «se o pilar é estreito» é só do pilar: a viga com cobrimento que não cabe recebe a mensagem sem ela.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "V1", [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    armar(&mut host, v, &[("cobrimento", txt("9"))]);
+    assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+    assert!(!host.erros[0].contains("estreito"), "{:?}", host.erros);
+}
+
+#[test]
+fn n25_viga_com_brita_grande_avisa_a_brita() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let v = criar_viga(&mut host, "V1", [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+    host.infos.clear();
+    armar(&mut host, v, &[("brita", txt("38"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = da_gravacao(&host);
+    assert!(
+        saida
+            .iter()
+            .any(|m| m.contains("aviso na viga V1: brita de 38 mm; o máximo é 36 mm")),
+        "{saida:?}"
+    );
+}
+
+/// Arma a peça num desenho novo com os pares dados e devolve os textos dos avisos dela.
+fn avisos_ao_armar(
+    elemento: ElementoBim,
+    pares: &[(&str, DialogValue)],
+    alvo: &str,
+) -> Vec<String> {
+    let mut host = FakeHost::default();
+    let h = criar_elemento(&mut host, elemento).expect("peça");
+    host.infos.clear();
+    armar(&mut host, h, pares);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    textos_dos_avisos(&host, alvo)
+}
+
+#[test]
+fn n26_viga_confere_a_fileira_superior_e_a_pele() {
+    let _t = trava();
+    let v = |altura: f64| ElementoBim::VigaRetangular {
+        id: "V1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        inicio: [0.0; 3],
+        fim: [5.0, 0.0, 0.0],
+        largura: 0.20,
+        altura,
+        material: MaterialConcreto::padrao(),
+    };
+    // Só a fileira de cima é apertada: 5 Ø16 em 20 cm.
+    assert_eq!(
+        avisos_ao_armar(
+            v(0.50),
+            &[
+                ("sup_bitola", opcao(indice_da_bitola(Bitola::D16))),
+                ("sup_n", txt("5")),
+            ],
+            "na viga V1"
+        ),
+        [
+            "vão livre de 1,2 cm entre barras; o mínimo é 2,3 cm (NBR 6118, 18.3.2.2 na viga e 18.4.2.2 no pilar)"
+        ]
+    );
+    // 70 cm: 3 Ø10 por lado passam dos 1,4 cm² da pele; 1 Ø10 não.
+    let pele = |n: &str| {
+        avisos_ao_armar(
+            v(0.70),
+            &[
+                ("pele_bitola", opcao(indice_da_bitola(Bitola::D10))),
+                ("pele_n", txt(n)),
+            ],
+            "na viga V1",
+        )
+    };
+    assert_eq!(pele("3"), Vec::<String>::new());
+    assert_eq!(
+        pele("1"),
+        [
+            "armadura de pele de 0,8 cm² por face; o mínimo é 1,4 cm² em viga com mais de 60 cm de altura (NBR 6118, 17.3.5.2.3)",
+            "barras de pele a cada 30,8 cm; o máximo é 20 cm (NBR 6118, 17.3.5.2.3 e 18.3.5)",
+        ]
+    );
+}
+
+#[test]
+fn n27_sapata_confere_a_direcao_2_e_o_aco_do_estribo_do_arranque() {
+    let _t = trava();
+    // Direção 1 Ø12,5 com a ponta certa; a direção 2, Ø20, com a ponta curta.
+    assert_eq!(
+        avisos_ao_armar(
+            sapata_de("S1", 2.0, 0.30, 0.30, 0.60),
+            &[("m_bitola2", opcao(indice_da_bitola(Bitola::D20)))],
+            "na sapata S1"
+        ),
+        [
+            "ponta dobrada da malha com 18,8 cm de altura; o mínimo é 26 cm (NBR 6118, 9.4.2.3 e 22.6.4.1.1)"
+        ]
+    );
+    // Estribo do pilar em CA-60 Ø5: o aço conferido com ele é o do estribo, e não o da malha (CA-50 Ø5 não existe).
+    assert_eq!(
+        avisos_ao_armar(
+            sapata_s1("S1"),
+            &[
+                ("arranque", opcao(1)),
+                ("p_estribo_aco", opcao(1)),
+                ("p_estribo_bitola", opcao(indice_da_bitola(Bitola::D5))),
+            ],
+            "na sapata S1"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn n28_muro_confere_a_malha_superior_e_usa_a_espessura_da_sapata() {
+    let _t = trava();
+    assert_eq!(
+        avisos_ao_armar(
+            muro_m1("M1", [0.0; 3], [15.0, 0.0, 0.0]),
+            &[("ss_t_esp", txt("30"))],
+            "no muro M1"
+        ),
+        ["barras principais a cada 29,8 cm; o máximo é 20 cm (NBR 6118, 20.1)"]
+    );
+    // Parede fina no topo (8 cm), com barras que cabem nela, e a sapata de 40 cm com a malha padrão (Ø12,5): sem aviso.
+    let muro = ElementoBim::MuroArrimo {
+        id: "M1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        inicio: [0.0; 3],
+        fim: [15.0, 0.0, 0.0],
+        espessura_base: 0.40,
+        espessura_topo: 0.08,
+        altura: 3.0,
+        largura_sapata: 2.00,
+        espessura_sapata: 0.40,
+        material: MaterialConcreto::padrao(),
+    };
+    let d = |b: Bitola| opcao(indice_da_bitola(b));
+    assert_eq!(
+        avisos_ao_armar(
+            muro,
+            &[
+                ("cobrimento", txt("2")),
+                ("esq_v_bitola", d(Bitola::D6_3)),
+                ("esq_h_bitola", d(Bitola::D6_3)),
+                ("dir_v_bitola", d(Bitola::D6_3)),
+                ("dir_h_bitola", d(Bitola::D6_3)),
+                ("esq_h_esp", txt("15")),
+                ("dir_h_esp", txt("15")),
+            ],
+            "no muro M1"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn n29_laje_confere_as_duas_faces_sem_supor_qual_direcao_e_a_principal() {
+    let _t = trava();
+    let laje = || laje_retangular("L1", 5.0, 4.0, 0.15);
+    // Só a face de cima passa do limite.
+    assert_eq!(
+        avisos_ao_armar(
+            laje(),
+            &[("sup_esp1", txt("25")), ("sup_esp2", txt("25"))],
+            "na laje L1"
+        ),
+        ["barras principais a cada 24,6 cm; o máximo é 20 cm (NBR 6118, 20.1)"]
+    );
+    // Uma direção cumpre os 20 cm: ela é a principal, e a outra pode ir até 33 cm, seja qual for a de fora.
+    for pares in [
+        [("inf_esp1", txt("25")), ("inf_esp2", txt("15"))],
+        [("inf_esp1", txt("15")), ("inf_esp2", txt("25"))],
+    ] {
+        assert_eq!(
+            avisos_ao_armar(laje(), &pares, "na laje L1"),
+            Vec::<String>::new(),
+            "{pares:?}"
+        );
+    }
+}
+
+#[test]
+fn n30_pilar_espera_aco_do_estribo_e_dica_quando_as_barras_nao_cabem() {
+    let _t = trava();
+    let pilar = || pilar_sobre_sapata("P1", [0.0; 3], (0.30, 0.40), 0.0);
+    // Com espera há emenda no topo: a taxa conta em dobro, sem sapata nenhuma no desenho.
+    let cheio = |espera: &str| {
+        avisos_ao_armar(
+            pilar(),
+            &[
+                ("long_bitola", opcao(indice_da_bitola(Bitola::D25))),
+                ("long_n", txt("4")),
+                ("inter_n", txt("3")),
+                ("espera", txt(espera)),
+            ],
+            "no pilar P1",
+        )
+    };
+    assert!(!cheio("0").iter().any(|t| t.contains("em dobro")));
+    assert!(cheio("100").iter().any(|t| t.starts_with(
+        "aço longitudinal de 11,5 % da seção, em dobro onde há emenda; o máximo é 8 %"
+    )));
+    // Estribo em CA-60 Ø5 com barras em CA-50 Ø12,5: cada aço com a sua bitola, sem aviso.
+    assert_eq!(
+        avisos_ao_armar(
+            pilar(),
+            &[
+                ("estribo_aco", opcao(1)),
+                ("estribo_bitola", opcao(indice_da_bitola(Bitola::D5))),
+            ],
+            "no pilar P1"
+        ),
+        Vec::<String>::new()
+    );
+    // Barras que não cabem na seção: a recusa também traz a dica do pilar estreito.
+    let mut host = FakeHost::default();
+    let p = criar_elemento(&mut host, pilar()).expect("pilar");
+    armar(
+        &mut host,
+        p,
+        &[
+            ("long_bitola", opcao(indice_da_bitola(Bitola::D25))),
+            ("long_n", txt("12")),
+        ],
+    );
+    assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+    assert!(
+        !host.erros[0].contains("a seção é pequena demais para o estribo")
+            && host.erros[0].ends_with("; se o pilar é estreito, diminua o cobrimento"),
+        "{:?}",
+        host.erros
+    );
+}
+
+#[test]
+fn n31_laje_com_uma_linha_sem_barra_nao_avisa_o_passo() {
+    // Laje triangular de 1,80 × 0,45 m: na direção 1 há duas linhas, a 38 cm, e a da ponta não tem barra. Com uma linha só
+    // não há passo entre barras, e 38 cm (mais que os 33) não é aviso.
+    let _t = trava();
+    let laje = ElementoBim::LajeMacica {
+        id: "L1".to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: vec![[0.0, 0.0], [1.80, 0.0], [0.0, 0.45]],
+        cota_topo: 10.0,
+        espessura: 0.40,
+        material: MaterialConcreto::padrao(),
+    };
+    assert_eq!(
+        avisos_ao_armar(
+            laje,
+            &[("inf_esp1", txt("45")), ("sup", opcao(1))],
+            "na laje L1"
+        ),
+        Vec::<String>::new()
     );
 }

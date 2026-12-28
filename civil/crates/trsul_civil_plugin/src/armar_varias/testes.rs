@@ -2326,3 +2326,280 @@ fn c5_aviso_sem_arranque_junta_as_sapatas() {
         Some("TRS_ARMAR: há pilar em cima e a sapata está sem arranque: S1, S2")
     );
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parte 1B: avisos do lote, cobrimento sugerido e a dica da sapata (casos pelo caminho da seleção).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Texto que a janela do lote mostra quando há pilar novo sobre sapata.
+const SOLO_NO_LOTE: &str =
+    "Há pilar novo sobre sapata: o cobrimento sugerido é o de junto da fundação e vale para todos.";
+
+/// Textos de todas as linhas de informação da janela aberta.
+fn textos_de_info(host: &FakeHost) -> Vec<String> {
+    let janela = host.janela_aberta.as_ref().expect("janela aberta");
+    let def = janela.modal_dialog().expect("janela de diálogo");
+    def.rows
+        .iter()
+        .flat_map(|linha| linha.controls.iter())
+        .filter_map(|controle| match controle {
+            DialogControl::InfoText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Texto de um campo `Text` da janela aberta.
+fn texto_da_janela(host: &FakeHost, campo: &str) -> String {
+    match padrao_da_janela(host, campo) {
+        DialogValue::Text(t) => t,
+        outro => panic!("{campo}: {outro:?}"),
+    }
+}
+
+/// Linhas `TRS_ARMAR` da última gravação.
+fn saida_de_armar(host: &FakeHost) -> Vec<String> {
+    host.infos
+        .iter()
+        .filter(|m| m.starts_with("TRS_ARMAR"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn n01_catorze_pilares_com_avisos_de_lote_na_ordem() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let mut handles = Vec::new();
+    for i in 0..14_u32 {
+        let largura = if i == 1 { 0.12 } else { 0.30 };
+        let profundidade = 0.40 + 0.1 * f64::from(i % 3);
+        let base = [10.0 * f64::from(i + 1), 20.0, 100.0];
+        handles.push(criar(
+            &mut host,
+            pilar_em(&format!("P{}", i + 1), base, largura, profundidade),
+        ));
+    }
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &handles);
+    confirmar(
+        &mut host,
+        &[("long_bitola", opcao(indice_da_bitola(Bitola::D10)))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = saida_de_armar(&host);
+    let ache = |trecho: &str| {
+        saida
+            .iter()
+            .position(|m| m.contains(trecho))
+            .unwrap_or_else(|| panic!("falta «{trecho}» em {saida:?}"))
+    };
+    let a = ache("TRS_ARMAR: 13 pilares armados: 39 conjunto(s), 325 barra(s), ");
+    let b = ache("TRS_ARMAR: 1 não armada (P2): a seção é pequena demais");
+    assert!(
+        saida[b].ends_with("; se o pilar é estreito, diminua o cobrimento"),
+        "{saida:?}"
+    );
+    let c = ache(
+        "TRS_ARMAR: aviso em 13 pilares (P1, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13 e mais 1): estribos a cada 14,7 cm; o máximo é 12 cm (NBR 6118, 18.4.3)",
+    );
+    let d = ache(
+        "TRS_ARMAR: aviso em 8 pilares (P3, P5, P6, P8, P9, P11, P12, P14), no pior caso: barras longitudinais a cada 51,7 cm, de eixo a eixo; o máximo é 40 cm (NBR 6118, 18.4.2.2)",
+    );
+    let e = ache(
+        "TRS_ARMAR: aviso em 13 pilares (P1, P3, P4, P5, P6, P7, P8, P9, P10, P11, P12, P13 e mais 1), no pior caso: aço longitudinal de 0,2 % da seção; o mínimo é 0,4 % (NBR 6118, 17.3.5.3)",
+    );
+    assert!(a < b && b < c && c < d && d < e, "{saida:?}");
+    // Entre os avisos e a frase final só fica a da seleção.
+    assert_eq!(saida.len(), e + 3, "{saida:?}");
+    assert_eq!(saida[e + 1], FRASE_SELECAO, "{saida:?}");
+    assert!(
+        saida.iter().all(|m| m.starts_with("TRS_ARMAR: ")),
+        "{saida:?}"
+    );
+    assert_eq!(
+        saida.last().map(String::as_str),
+        Some("TRS_ARMAR: os avisos não substituem o dimensionamento"),
+        "{saida:?}"
+    );
+}
+
+#[test]
+fn n02_lote_novo_sobre_sapata_sugere_4_5_e_avisa_so_o_pilar_sobre_ela() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    criar(&mut host, sapata_em("S1", 0.0));
+    let p1 = criar(&mut host, pilar_sobre("P1", 0.0));
+    let p2 = criar(&mut host, pilar("P2", 20.0));
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "4,5");
+    let textos = textos_de_info(&host);
+    assert_eq!(
+        textos.last().map(String::as_str),
+        Some(SOLO_NO_LOTE),
+        "{textos:?}"
+    );
+    confirmar(&mut host, &[("cobrimento", txt("3"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let saida = saida_de_armar(&host);
+    let do_solo: Vec<&String> = saida
+        .iter()
+        .filter(|m| m.contains("cobrimento de 3 cm no pilar junto da fundação"))
+        .collect();
+    assert_eq!(do_solo.len(), 1, "{saida:?}");
+    assert!(do_solo[0].contains("P1"), "{saida:?}");
+    // Rearmar os dois: os dois armados, o cobrimento deles (3) e sem o texto do solo.
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "3");
+    assert!(!textos_de_info(&host).iter().any(|t| t == SOLO_NO_LOTE));
+}
+
+#[test]
+fn n03_lote_novo_sobre_sapata_com_pilar_armado_a_6_sugere_6() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    criar(&mut host, sapata_em("S1", 0.0));
+    let p1 = criar(&mut host, pilar_sobre("P1", 0.0));
+    let p2 = criar(&mut host, pilar("P2", 20.0));
+    let p3 = criar(&mut host, pilar("P3", 40.0));
+    armar_um(&mut host, p3, &[("cobrimento", txt("6"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "6");
+    assert!(textos_de_info(&host).iter().any(|t| t == SOLO_NO_LOTE));
+}
+
+#[test]
+fn n04_lote_com_sapata_armada_sugere_o_cobrimento_dela() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar(&mut host, sapata_em("S1", 0.0));
+    armar_um(
+        &mut host,
+        s1,
+        &[("arranque", opcao(1)), ("p_cobrimento", txt("3,5"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let p1 = criar(&mut host, pilar_sobre("P1", 0.0));
+    let p2 = criar(&mut host, pilar("P2", 20.0));
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "3,5");
+}
+
+#[test]
+fn n05_lote_sem_sapata_fica_com_3_e_sem_texto_do_solo() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let p1 = criar(&mut host, pilar("P1", 10.0));
+    let p2 = criar(&mut host, pilar("P2", 20.0));
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "3");
+    assert!(!textos_de_info(&host).iter().any(|t| t == SOLO_NO_LOTE));
+}
+
+#[test]
+fn n06_duas_sapatas_com_malha_retas_avisam_as_duas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar(&mut host, sapata_em("S1", 0.0));
+    armar_um(
+        &mut host,
+        s1,
+        &[("p_cobrimento", txt("3")), ("m_dobra", opcao(0))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let s2 = criar(&mut host, sapata_em("S2", 10.0));
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[s1, s2]);
+    assert_eq!(texto_da_janela(&host, "p_cobrimento"), "4,5");
+    confirmar(&mut host, &[("m_dobra", opcao(0))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(barras_no_desenho(&host), 56);
+    let saida = saida_de_armar(&host);
+    assert!(
+        saida.iter().any(|m| m.contains("aviso em 2 sapatas (S1, S2): malha com pontas retas; use as pontas dobradas para cima (NBR 6118, 22.6.4.1.1)")),
+        "{saida:?}"
+    );
+    assert_eq!(
+        saida.last().map(String::as_str),
+        Some("TRS_ARMAR: os avisos não substituem o dimensionamento"),
+        "{saida:?}"
+    );
+}
+
+#[test]
+fn n07_lote_com_pilar_armado_a_6_vence_o_do_solo_da_sapata() {
+    // P1 novo sobre a sapata armada com arranque e 3,5 sugere 3,5; P2 já armado a 6 entra no máximo: a janela mostra 6.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar(&mut host, sapata_em("S1", 0.0));
+    armar_um(
+        &mut host,
+        s1,
+        &[("arranque", opcao(1)), ("p_cobrimento", txt("3,5"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let p1 = criar(&mut host, pilar_sobre("P1", 0.0));
+    let p2 = criar(&mut host, pilar("P2", 20.0));
+    armar_um(&mut host, p2, &[("cobrimento", txt("6"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[p1, p2]);
+    assert_eq!(texto_da_janela(&host, "cobrimento"), "6");
+}
+
+#[test]
+fn n08_sem_pele_no_pior_caso_vale_a_viga_que_pede_mais() {
+    // Pele 0 nas duas vigas: a razão é infinita nas duas, e o pior caso é o da que pede mais aço, em qualquer ordem.
+    let _t = trava();
+    let v = |id: &str, y: f64, largura: f64, altura: f64| ElementoBim::VigaRetangular {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        inicio: [0.0, y, 3.0],
+        fim: [5.0, y, 3.0],
+        largura,
+        altura,
+        material: MaterialConcreto::padrao(),
+    };
+    for medidas in [[(0.20, 0.70), (0.30, 0.80)], [(0.30, 0.80), (0.20, 0.70)]] {
+        let mut host = FakeHost::default();
+        let hs: Vec<Handle> = medidas
+            .iter()
+            .enumerate()
+            .map(|(i, (l, a))| {
+                let y = if i == 0 { 0.0 } else { 5.0 };
+                criar(&mut host, v(&format!("V{}", i + 1), y, *l, *a))
+            })
+            .collect();
+        limpar(&mut host);
+        abrir_pela_selecao(&mut host, &hs);
+        confirmar(&mut host, &[]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        let saida = saida_de_armar(&host);
+        assert!(
+            saida.iter().any(|m| m.starts_with(
+                "TRS_ARMAR: aviso em 2 vigas (V1, V2), no pior caso: armadura de pele de 0 cm² por face; o mínimo é 2,4 cm²"
+            )),
+            "{medidas:?}: {saida:?}"
+        );
+    }
+}
+
+#[test]
+fn n09_lote_de_sapatas_novas_sugere_o_maior_lembrado() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let s1 = criar(&mut host, sapata_em("S1", 0.0));
+    armar_um(&mut host, s1, &[("p_cobrimento", txt("6"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let s2 = criar(&mut host, sapata_em("S2", 10.0));
+    let s3 = criar(&mut host, sapata_em("S3", 20.0));
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[s2, s3]);
+    assert_eq!(texto_da_janela(&host, "p_cobrimento"), "6");
+}
