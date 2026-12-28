@@ -1,6 +1,7 @@
 //! `TRS_BARRA` no contorno (Etapa 6B, Parte 3B2): a polilinha fechada que o usuário clicou vira o encosto da barra.
 //!
-//! Funções puras, sem `HostApi`. [`contorno_cm`] lê a entidade clicada (só `LwPolyline` fechada, lados retos);
+//! Funções puras, sem `HostApi`. [`contorno_cm`] lê a entidade clicada (só `LwPolyline` fechada, lados retos); no
+//! formato Livre (Parte 8A) quem lê é [`linha_cm`], uma `LwPolyline` ABERTA que é o próprio eixo da barra, sem encosto;
 //! [`lancar`] escolhe os lados pelo clique, encosta a barra com o cobrimento e devolve a receita, a pose no plano
 //! (`+Z` = elevação da polilinha) e a folga, que só avisa. [`lancar_vertical`] faz a mesma conta, mas para um corte
 //! vertical: o contorno é rebatido em XY, e a referência ([`Referencia`]) leva o plano para a posição real em 3D
@@ -10,11 +11,12 @@
 use aco_lista::conjunto::referencial_do_encosto;
 use aco_lista::encosto::{
     Encosto, ErroEncosto, FormatoClique, PedidoEncosto, Ponta, encostar, escolher_lados,
-    folga_minima_cm, limpar_contorno,
+    folga_minima_cm, limpar_contorno, pela_linha,
 };
 use aco_lista::formato::{self, Receita, UsoDobra};
 use civil_base::{Ponto2, tol};
 use ocs_plugin_api::host::EntityType;
+use ocs_plugin_api::host::document::entities::LwPolyline;
 
 use crate::barra::{
     EIXO_X, EIXO_Y, Escolhas, Formato, cota_texto, gancho, ganchos_de, mensagem_erro,
@@ -34,6 +36,13 @@ const POLILINHA_2D: &str =
 const CONTORNO_ARCO: &str = "TRS_BARRA: contorno com arco ainda não é aceito (só lados retos)";
 const CONTORNO_NORMAL: &str =
     "TRS_BARRA: o contorno tem de estar no plano XY do desenho (normal +Z)";
+/// Livre: a polilinha fechada não é o eixo de uma barra; o formato pede uma aberta.
+const LIVRE_FECHADA: &str = "TRS_BARRA: o formato Livre pede uma polilinha aberta";
+/// Livre: o objeto clicado não é polilinha.
+const NAO_POLILINHA_ABERTA: &str = "TRS_BARRA: o objeto clicado não é uma polilinha aberta";
+/// Livre: a linha não serve (menos de 2 pontos distintos ou volta de 180°).
+const LINHA_INVALIDA: &str =
+    "TRS_BARRA: a polilinha aberta não serve: menos de 2 pontos ou volta de 180°";
 const PONTOS_COINCIDEM: &str = "TRS_BARRA: os pontos A e B da linha de corte coincidem";
 const REFERENCIA_INVALIDA: &str = "TRS_BARRA: ponto de referência inválido";
 /// Fração do lado (a partir do vértice inicial) do clique sintético da edição, quando o clique original estava perto
@@ -79,11 +88,27 @@ pub(crate) fn contorno_cm(entidade: &EntityType) -> Result<(Vec<Ponto2>, f64), S
     if !linha.is_closed {
         return Err(NAO_POLILINHA.to_owned());
     }
+    vertices_retos_cm(linha)
+}
+
+/// Vértices em cm e elevação de uma polilinha no plano XY (normal +Z), só com lados retos. O bulge de um vértice é o
+/// do lado que sai dele: na polilinha aberta o do último não desenha nada, e não conta.
+fn vertices_retos_cm(linha: &LwPolyline) -> Result<(Vec<Ponto2>, f64), String> {
     let normal = linha.normal;
     if normal.x.abs() > tol::HV || normal.y.abs() > tol::HV || normal.z <= 0.0 {
         return Err(CONTORNO_NORMAL.to_owned());
     }
-    if linha.vertices.iter().any(|v| v.bulge.abs() > tol::ANGULO) {
+    let lados = if linha.is_closed {
+        linha.vertices.len()
+    } else {
+        linha.vertices.len().saturating_sub(1)
+    };
+    if linha
+        .vertices
+        .iter()
+        .take(lados)
+        .any(|v| v.bulge.abs() > tol::ANGULO)
+    {
         return Err(CONTORNO_ARCO.to_owned());
     }
     let pontos = linha
@@ -92,6 +117,41 @@ pub(crate) fn contorno_cm(entidade: &EntityType) -> Result<(Vec<Ponto2>, f64), S
         .map(|v| Ponto2::novo(v.location.x * CM_POR_M, v.location.y * CM_POR_M))
         .collect();
     Ok((pontos, linha.elevation))
+}
+
+/// Linha aberta do formato Livre (Parte 8A): a polilinha aberta é o eixo da barra. Só `LwPolyline` aberta, com
+/// lados retos (bulge até `tol::ANGULO`) e normal +Z, as mesmas recusas do contorno. Devolve os vértices em cm e a
+/// elevação. Polilinha fechada: «o formato Livre pede uma polilinha aberta». Polilinha 2D antiga aberta: a mensagem de
+/// converter. Outro objeto: não é polilinha aberta.
+///
+/// # Erros
+/// Mensagens com prefixo «TRS_BARRA: », como as de [`contorno_cm`].
+pub(crate) fn linha_cm(entidade: &EntityType) -> Result<(Vec<Ponto2>, f64), String> {
+    let linha = match entidade {
+        EntityType::LwPolyline(linha) => linha,
+        EntityType::Polyline2D(antiga) if antiga.is_closed() => {
+            return Err(LIVRE_FECHADA.to_owned());
+        }
+        EntityType::Polyline2D(_) => return Err(POLILINHA_2D.to_owned()),
+        _ => return Err(NAO_POLILINHA_ABERTA.to_owned()),
+    };
+    if linha.is_closed {
+        return Err(LIVRE_FECHADA.to_owned());
+    }
+    vertices_retos_cm(linha)
+}
+
+/// Lê o objeto do lançamento conforme o formato: o Livre lê uma polilinha aberta ([`linha_cm`]); os outros, um
+/// contorno fechado ([`contorno_cm`]).
+pub(crate) fn entidade_do_lado(
+    entidade: &EntityType,
+    formato: Formato,
+) -> Result<(Vec<Ponto2>, f64), String> {
+    if formato == Formato::Livre {
+        linha_cm(entidade)
+    } else {
+        contorno_cm(entidade)
+    }
 }
 
 /// Referência do corte vertical: liga o desenho do corte à posição real. `r` é o ponto R no desenho (m), `a` o lugar
@@ -226,6 +286,9 @@ fn medidas_do_encosto(
     e: &Escolhas,
     ancora: Option<Ancora>,
 ) -> Result<Medidas, String> {
+    if e.formato == Formato::Livre {
+        return medidas_da_linha(contorno_cm, e);
+    }
     let (encosto, raio, ancora) = encosto_do_clique(contorno_cm, clique, e, ancora)?;
     let diametro = e.bitola.diametro_cm();
     let eixo = encosto
@@ -242,6 +305,42 @@ fn medidas_do_encosto(
         folga_cm,
         ancora,
     })
+}
+
+/// Medidas do Livre (Parte 8A): a linha aberta é o eixo, pela biblioteca (`pela_linha`). Sem contorno de concreto não
+/// há folga, e a âncora guardada é uma só (lado 0, perto do início, nº de vértices limpos, vértice 0, horário): a
+/// edição não a usa, porque a barra é a própria linha. O clique não é lido.
+fn medidas_da_linha(linha_cm: &[Ponto2], e: &Escolhas) -> Result<Medidas, String> {
+    let uso = uso_de(e.formato);
+    let raio = formato::raio_eixo_cm(e.bitola, e.aco, uso)
+        .map_err(|erro| mensagem_erro(erro, e.aco, e.bitola))?;
+    let diametro = e.bitola.diametro_cm();
+    let encosto = pela_linha(linha_cm, raio, diametro).map_err(|erro| mensagem_linha(erro, e))?;
+    let eixo = encosto
+        .eixo(raio, diametro)
+        .map_err(|erro| mensagem_encosto(erro, e))?;
+    let vertices = encosto.receita.cotas_cm.len() + 1;
+    Ok(Medidas {
+        encosto,
+        comprimento_cm: eixo.comprimento_cm,
+        folga_cm: None,
+        ancora: Ancora {
+            lado: 0,
+            perto_do_inicio: true,
+            vertices,
+            vertice: 0,
+            anti_horario: false,
+        },
+    })
+}
+
+/// Mensagem de um erro da linha aberta (Livre), com o prefixo «TRS_BARRA: ». Menos de 2 pontos ou volta de 180° têm
+/// texto próprio; os outros erros são os do encosto.
+fn mensagem_linha(erro: ErroEncosto, e: &Escolhas) -> String {
+    match erro {
+        ErroEncosto::LadosInvalidos => LINHA_INVALIDA.to_owned(),
+        outro => mensagem_encosto(outro, e),
+    }
 }
 
 /// Junta as medidas com o referencial já escolhido (no lugar ou no corte vertical).
@@ -397,6 +496,8 @@ fn formato_clique(formato: Formato) -> FormatoClique {
         Formato::L => FormatoClique::L,
         Formato::U => FormatoClique::U,
         Formato::Estribo => FormatoClique::Estribo,
+        // O Livre não escolhe lados: a linha inteira é o eixo (`medidas_da_linha`). Esta ramificação não é lida.
+        Formato::Livre => FormatoClique::Reta,
     }
 }
 
@@ -446,7 +547,7 @@ mod testes {
     use aco_lista::encosto::{Distribuicao, RegraDistribuicao, distribuir};
     use aco_lista::formato::AnguloGancho;
     use aco_lista::{Aco, Bitola};
-    use ocs_plugin_api::host::document::entities::{Line, LwPolyline, Polyline2D};
+    use ocs_plugin_api::host::document::entities::{Line, Polyline2D};
     use ocs_plugin_api::host::document::types::{Vector2, Vector3};
 
     /// Tolerância dos números do protótipo (a tabela traz 6 casas).
@@ -768,6 +869,42 @@ mod testes {
         // +Z, mesmo com um resíduo menor que a tolerância de inclinação, passa.
         assert!(contorno_cm(&fechada_com_normal(Vector3::new(0.0, 0.0, 1.0))).is_ok());
         assert!(contorno_cm(&fechada_com_normal(Vector3::new(0.5 * tol::HV, 0.0, 1.0))).is_ok());
+    }
+
+    #[test]
+    fn linha_do_livre_le_so_polilinha_aberta_de_lados_retos() {
+        let cantos = vec![
+            Vector2::new(1.0, 2.0),
+            Vector2::new(1.0, 5.0),
+            Vector2::new(3.0, 5.0),
+        ];
+        let com = |mudar: &dyn Fn(&mut LwPolyline)| {
+            let mut p = LwPolyline::from_points(cantos.clone());
+            p.elevation = 7.5;
+            mudar(&mut p);
+            linha_cm(&EntityType::LwPolyline(p))
+        };
+        let (pontos, elevacao) = com(&|_| {}).expect("aberta");
+        assert!((elevacao - 7.5).abs() < 1e-12);
+        let lidos: Vec<(f64, f64)> = pontos.iter().map(|p| (p.x, p.y)).collect();
+        assert_eq!(lidos, vec![(100.0, 200.0), (100.0, 500.0), (300.0, 500.0)]);
+        // O bulge do último vértice de uma polilinha aberta não desenha nada: não é arco.
+        assert!(com(&|p| p.vertices[2].bulge = 0.5).is_ok());
+        for i in 0..2 {
+            let erro = com(&|p| p.vertices[i].bulge = -0.5).err();
+            assert_eq!(erro.as_deref(), Some(CONTORNO_ARCO), "vértice {i}");
+        }
+        assert_eq!(
+            com(&|p| p.is_closed = true).err().as_deref(),
+            Some(LIVRE_FECHADA)
+        );
+        let mut fechada = Polyline2D::new();
+        fechada.close();
+        let antiga = |p: Polyline2D| linha_cm(&EntityType::Polyline2D(p)).err();
+        assert_eq!(antiga(fechada).as_deref(), Some(LIVRE_FECHADA));
+        assert_eq!(antiga(Polyline2D::new()).as_deref(), Some(POLILINHA_2D));
+        let linha = linha_cm(&EntityType::Line(Line::new()));
+        assert_eq!(linha.err().as_deref(), Some(NAO_POLILINHA_ABERTA));
     }
 
     #[test]
@@ -1104,6 +1241,7 @@ mod testes {
             Formato::L => ((Some(56.0), Some(20.0)), None),
             Formato::U => ((Some(56.0), Some(56.0)), None),
             Formato::Estribo => ((None, None), Some(AnguloGancho::G135)),
+            Formato::Livre => ((None, None), None),
         };
         Escolhas {
             gancho_inicio: gancho,

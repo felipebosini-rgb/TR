@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
 
 use crate::armadura_3d;
+use crate::armadura_converter;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
@@ -30,6 +31,7 @@ use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
 use crate::malha;
 use crate::malha_editar;
+use crate::prancha_comando;
 
 /// Definição estática de um botão na faixa.
 struct BotaoDef {
@@ -121,10 +123,17 @@ const GRUPOS: &[GrupoDef] = &[
         titulo: "Desvio",
         botoes: &[
             BotaoDef {
+                id: "TRS_BTN_CANALCOMPLETO",
+                rotulo: "Canal completo",
+                comando: "TRS_CANALCOMPLETO",
+                grande: true,
+                icone: include_bytes!("../icones/canal_completo.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_SECAOTIPO",
                 rotulo: "Seção-tipo",
                 comando: "TRS_SECAOTIPO",
-                grande: true,
+                grande: false,
                 icone: include_bytes!("../icones/secao_tipo.svg"),
             },
             BotaoDef {
@@ -376,6 +385,13 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/armadura_3d.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_ARMADURA_CONVERTER",
+                rotulo: "Converter do Revit",
+                comando: armadura_converter::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_converter.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_CONCRETO_3D",
                 rotulo: "Concreto 3D",
                 comando: concreto_3d::COMANDO,
@@ -395,6 +411,27 @@ const GRUPOS: &[GrupoDef] = &[
                 comando: armadura_corte_comando::COMANDO_REFAZER,
                 grande: false,
                 icone: include_bytes!("../assets/icons/armadura_corte_refazer.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA",
+                rotulo: "Prancha",
+                comando: prancha_comando::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA_REFAZER",
+                rotulo: "Refazer prancha",
+                comando: prancha_comando::COMANDO_REFAZER,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha_refazer.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_ARMADURA_PRANCHA_APAGAR",
+                rotulo: "Apagar prancha",
+                comando: prancha_comando::COMANDO_APAGAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/armadura_prancha_apagar.svg"),
             },
             BotaoDef {
                 id: "TRS_BTN_BARRA",
@@ -559,8 +596,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 7, 2, 2, 1, 3, 3, 4, 4, 17]);
-        assert_eq!(contagens.iter().sum::<usize>(), 51);
+        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 4, 21]);
+        assert_eq!(contagens.iter().sum::<usize>(), 56);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -601,6 +638,7 @@ mod tests {
             (
                 "Desvio",
                 &[
+                    ("Canal completo", "TRS_CANALCOMPLETO"),
                     ("Seção-tipo", "TRS_SECAOTIPO"),
                     ("Canal de desvio", "TRS_CANALDESVIO"),
                     ("Seções", "TRS_SECOES"),
@@ -664,9 +702,13 @@ mod tests {
                     ("Lista de Ferros", armaduras::COMANDO_LISTA),
                     ("Detalhes", armaduras::COMANDO_CHAMADAS),
                     ("Barras 3D", armadura_3d::COMANDO),
+                    ("Converter do Revit", armadura_converter::COMANDO),
                     ("Concreto 3D", concreto_3d::COMANDO),
                     ("Corte", armadura_corte_comando::COMANDO),
                     ("Refazer corte", armadura_corte_comando::COMANDO_REFAZER),
+                    ("Prancha", prancha_comando::COMANDO),
+                    ("Refazer prancha", prancha_comando::COMANDO_REFAZER),
+                    ("Apagar prancha", prancha_comando::COMANDO_APAGAR),
                     ("Barra", barra::COMANDO),
                     ("Apagar conjunto", conjunto_apagar::COMANDO),
                     ("Editar conjunto", conjunto_editar::COMANDO),

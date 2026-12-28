@@ -17,6 +17,8 @@ use std::str::FromStr;
 use aco_catalogo::formato::{self, EixoPlano, ErroFormato, Gancho, Receita, UsoDobra};
 use civil_base::{Ponto3, Vetor3, tol};
 
+use crate::converter::ConjuntoConvertido;
+use crate::corte::dividir_eixos;
 use crate::encosto::{Distribuicao, Encosto, MAX_BARRAS_CONJUNTO};
 use crate::{Aco, Bitola, ListaDeFerros, PosicaoLista, excede_comprimento_padrao};
 
@@ -148,8 +150,7 @@ impl ConjuntoModelado {
     /// # Errors
     /// Os mesmos de [`ConjuntoModelado::eixo`].
     pub fn c_unt_cm(&self) -> Result<u32, ErroConjunto> {
-        let cm = self.eixo()?.comprimento_cm.round().max(1.0);
-        Ok(cm as u32)
+        Ok(c_unt_do_comprimento(self.eixo()?.comprimento_cm))
     }
 
     /// Eixo 3D de cada barra, em metros. Barra `k` (0..n): origem_k = origem_m + 0,01·(inicio_cm +
@@ -346,6 +347,44 @@ pub struct ChaveModelado {
     desvios: Vec<i64>,
     gancho_inicio: Option<(i64, i64)>,
     gancho_fim: Option<(i64, i64)>,
+}
+
+impl ChaveModelado {
+    /// `true` se as duas chaves podem dividir um N na leitura do registro: tudo igual, menos cada cota
+    /// e cada ponta de gancho, que podem diferir de até 1 décimo de mm.
+    ///
+    /// Motivo (Parte 8A): num desenho anterior à folga do décimo, um N junta cotas que hoje caem em
+    /// dois décimos VIZINHOS (36,62 e 36,62499999: 3662 e 3663), nunca mais longe. Inserir, trocar e
+    /// apagar com a regra nova só põem ou tiram do N uma chave que já está nele, então a diferença
+    /// continua em até 1 décimo, qualquer que seja o conjunto que sai.
+    fn divide_o_n_com(&self, outra: &Self) -> bool {
+        let vizinhos = |a: i64, b: i64| a.abs_diff(b) <= 1;
+        let ganchos = |a: Option<(i64, i64)>, b: Option<(i64, i64)>| match (a, b) {
+            (None, None) => true,
+            (Some((angulo_a, ponta_a)), Some((angulo_b, ponta_b))) => {
+                angulo_a == angulo_b && vizinhos(ponta_a, ponta_b)
+            }
+            _ => false,
+        };
+        self.aco == outra.aco
+            && self.bitola == outra.bitola
+            && self.uso == outra.uso
+            && self.desvios == outra.desvios
+            && self.cotas.len() == outra.cotas.len()
+            && self
+                .cotas
+                .iter()
+                .zip(&outra.cotas)
+                .all(|(a, b)| vizinhos(*a, *b))
+            && ganchos(self.gancho_inicio, outra.gancho_inicio)
+            && ganchos(self.gancho_fim, outra.gancho_fim)
+    }
+}
+
+/// Comprimento unitário da lista, em cm inteiros, a partir do comprimento do eixo: arredondado ao cm mais
+/// próximo (`round`), no mínimo 1. Usado por [`ConjuntoModelado::c_unt_cm`] e pelo conversor.
+pub(crate) fn c_unt_do_comprimento(comprimento_cm: f64) -> u32 {
+    comprimento_cm.round().max(1.0) as u32
 }
 
 /// Leva o encosto 2D (cm, coordenadas do contorno) ao referencial 3D do formato.
@@ -663,6 +702,131 @@ impl RegistroConjuntos {
         Ok(resultado)
     }
 
+    /// Adota os conjuntos convertidos de cada posição do Revit (Parte C1, P2). Cada conjunto ganha um id
+    /// novo, em sequência, e o N do seu grupo, na ordem da entrada. Os grupos da posição são pela chave
+    /// (`chave()`), e não pelo `grupo` do conversor: conjuntos de chave igual dividem um N só.
+    ///
+    /// N de cada grupo da posição, com os grupos por nº de barras (maior primeiro; empate, menor `grupo`
+    /// da 1ª aparição):
+    /// (a) chave igual à de um conjunto já no registro (antigo ou recém-adotado): o N dele; (b) senão, o 1º
+    /// grupo que não caiu em (a) leva o N da posição; (c) senão, `max(maior_pos, maior N da lista, maior N
+    /// dos conjuntos, e dos N de `posicoes`) + 1`, e os seguintes sobem de um em um. Se o N da posição já é de um conjunto do
+    /// registro, `PosicaoRepetida`. Tudo ou nada: em erro, o registro fica como estava.
+    ///
+    /// Devolve, por posição, `(id, N)` de cada conjunto, na ordem da entrada.
+    ///
+    /// # Errors
+    /// `PosicaoRepetida` se o N de uma posição já é de conjunto do registro; `ValorInvalido` para N zero
+    /// ou estouro de id ou de N; `Formato` e `ValorInvalido` pela validação de cada conjunto, como o `inserir`.
+    pub fn adotar(
+        &mut self,
+        lista: &ListaDeFerros,
+        posicoes: &[(u32, Vec<ConjuntoConvertido>)],
+    ) -> Result<Vec<Vec<(u32, u32)>>, ErroConjunto> {
+        let mut trabalho = self.clone();
+        let maior_lista = lista.posicoes.iter().map(|p| p.pos).max().unwrap_or(0);
+        // Os N das posições da própria entrada contam no teto: a lista pode não as ter.
+        let maior_entrada = posicoes.iter().map(|(pos, _)| *pos).max().unwrap_or(0);
+        let mut saida = Vec::with_capacity(posicoes.len());
+        for (pos_revit, convertidos) in posicoes {
+            if *pos_revit == 0 {
+                return Err(ErroConjunto::ValorInvalido);
+            }
+            if trabalho.conjuntos.iter().any(|c| c.pos == *pos_revit) {
+                return Err(ErroConjunto::PosicaoRepetida(*pos_revit));
+            }
+            // Conjuntos validados como no `inserir`, com id em sequência e N provisório (só para `validar`).
+            let mut construidos: Vec<(usize, ConjuntoModelado)> =
+                Vec::with_capacity(convertidos.len());
+            for conv in convertidos {
+                trabalho.maior_id = trabalho
+                    .maior_id
+                    .checked_add(1)
+                    .ok_or(ErroConjunto::ValorInvalido)?;
+                let novo = &conv.novo;
+                let conjunto = ConjuntoModelado {
+                    id: trabalho.maior_id,
+                    pos: 1,
+                    aco: novo.aco,
+                    bitola: novo.bitola,
+                    uso: novo.uso,
+                    receita: novo.receita.clone(),
+                    origem_m: novo.origem_m,
+                    eixo_x: novo.eixo_x,
+                    eixo_y: novo.eixo_y,
+                    distribuicao: novo.distribuicao,
+                    cobrimento_cm: novo.cobrimento_cm,
+                };
+                conjunto.validar()?;
+                conjunto.eixo()?;
+                construidos.push((conv.grupo, conjunto));
+            }
+
+            // Grupos da posição pela chave, e não pelo `grupo` do conversor: a cota final arredondada pode
+            // igualar dois grupos. Chave igual, um grupo só, com as barras de todos. Maior nº de barras
+            // primeiro; empate, menor `grupo` da 1ª aparição.
+            let mut grupos: Vec<(usize, ChaveModelado, usize)> = Vec::new();
+            for (grupo, c) in &construidos {
+                let barras = usize::try_from(c.distribuicao.n).unwrap_or(0);
+                let chave = c.chave();
+                match grupos.iter_mut().find(|(_, k, _)| *k == chave) {
+                    Some(entrada) => entrada.2 += barras,
+                    None => grupos.push((*grupo, chave, barras)),
+                }
+            }
+            grupos.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+
+            // (a) chave já no registro, antigo ou adotado nesta chamada.
+            let mut atribuido: Vec<Option<u32>> = vec![None; grupos.len()];
+            for (slot, (_, chave, _)) in atribuido.iter_mut().zip(&grupos) {
+                *slot = trabalho
+                    .conjuntos
+                    .iter()
+                    .find(|c| c.chave() == *chave)
+                    .map(|c| c.pos);
+            }
+            // (b) o 1º grupo sem N leva o N da posição.
+            if let Some(slot) = atribuido.iter_mut().find(|s| s.is_none()) {
+                *slot = Some(*pos_revit);
+            }
+            // (c) os demais sobem a partir do maior N usado.
+            let maior_conjunto = trabalho.conjuntos.iter().map(|c| c.pos).max().unwrap_or(0);
+            let mut alto = trabalho
+                .maior_pos
+                .max(maior_lista)
+                .max(maior_conjunto)
+                .max(maior_entrada);
+            for slot in &mut atribuido {
+                if slot.is_none() {
+                    alto = alto.checked_add(1).ok_or(ErroConjunto::ValorInvalido)?;
+                    *slot = Some(alto);
+                }
+            }
+
+            let mut resultado = Vec::with_capacity(construidos.len());
+            for (_, conjunto) in construidos {
+                let chave = conjunto.chave();
+                let k = grupos
+                    .iter()
+                    .position(|(_, g, _)| *g == chave)
+                    .ok_or(ErroConjunto::ValorInvalido)?;
+                let pos = atribuido
+                    .get(k)
+                    .copied()
+                    .flatten()
+                    .ok_or(ErroConjunto::ValorInvalido)?;
+                trabalho.maior_pos = trabalho.maior_pos.max(pos);
+                resultado.push((conjunto.id, pos));
+                trabalho
+                    .conjuntos
+                    .push(ConjuntoModelado { pos, ..conjunto });
+            }
+            saida.push(resultado);
+        }
+        *self = trabalho;
+        Ok(saida)
+    }
+
     /// Remove o conjunto `id`. `true` se existia. `maior_pos` e `maior_id` não mudam.
     pub fn remover(&mut self, id: u32) -> bool {
         let antes = self.conjuntos.len();
@@ -735,6 +899,46 @@ impl RegistroConjuntos {
         Ok(ListaDeFerros { posicoes, avisos })
     }
 
+    /// Índices, em `conjuntos_da_lista(completa)`, dos conjuntos modelados cujo `id` é escolhido por
+    /// `escolhe`. Saída crescente.
+    ///
+    /// `completa` é a saída de [`RegistroConjuntos::compor`]. Um conjunto modelado de N = `pos` é a
+    /// k-ésima parte da posição `pos` (k pela ordem crescente de `id` entre os do mesmo N), na divisão
+    /// de `dividir_eixos`. Posição sem eixo não conta, como em `conjuntos_da_lista`. Se a posição
+    /// não tem tantas partes quantos conjuntos o registro tem naquele N (lista de outra origem), ela
+    /// não devolve nada.
+    #[must_use]
+    pub fn indices_na_lista(
+        &self,
+        completa: &ListaDeFerros,
+        escolhe: impl Fn(u32) -> bool,
+    ) -> Vec<usize> {
+        let mut saida = Vec::new();
+        let mut inicio = 0_usize;
+        for posicao in &completa.posicoes {
+            if posicao.eixos.is_empty() {
+                continue;
+            }
+            let partes = dividir_eixos(&posicao.eixos, &posicao.conjuntos).len();
+            let mut ids: Vec<u32> = self
+                .conjuntos
+                .iter()
+                .filter(|c| c.pos == posicao.pos)
+                .map(|c| c.id)
+                .collect();
+            ids.sort_unstable();
+            if ids.len() == partes {
+                for (k, id) in ids.into_iter().enumerate() {
+                    if escolhe(id) {
+                        saida.push(inicio + k);
+                    }
+                }
+            }
+            inicio += partes;
+        }
+        saida
+    }
+
     /// Linhas do registro: a 1ª é `H|maior_pos|maior_id`; depois uma `J|…` por conjunto.
     pub fn para_linhas(&self) -> Vec<String> {
         let mut linhas = vec![format!("H|{}|{}", self.maior_pos, self.maior_id)];
@@ -746,8 +950,9 @@ impl RegistroConjuntos {
     /// ser `H|`. `maior_pos` e `maior_id` lidos sobem para o maior dos conjuntos, se for o caso.
     ///
     /// # Errors
-    /// `LinhaInvalida` para linha que não se lê, ou para dois conjuntos com o mesmo N e chaves
-    /// diferentes; `IdRepetido` para dois conjuntos com o mesmo id.
+    /// `LinhaInvalida` para linha que não se lê, ou para dois conjuntos com o mesmo N e barras
+    /// diferentes (cota ou ponta de gancho a mais de 1 décimo de mm, ou qualquer outra diferença);
+    /// `IdRepetido` para dois conjuntos com o mesmo id.
     pub fn de_linhas(linhas: &[String]) -> Result<Self, ErroConjunto> {
         // Cada linha é aparada (tira `\r` do fim de CRLF e espaços das pontas) antes de ler.
         let mut uteis = linhas.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
@@ -771,15 +976,21 @@ impl RegistroConjuntos {
                 return Err(ErroConjunto::IdRepetido(a.id));
             }
         }
-        // Dois conjuntos com o mesmo N têm de ter a mesma chave (revisão M4): senão o `compor`
-        // fundiria formatos diferentes numa só posição.
-        let mut chaves: BTreeMap<u32, ChaveModelado> = BTreeMap::new();
+        // Dois conjuntos com o mesmo N têm de ser a mesma posição (revisão M4): senão o `compor`
+        // fundiria formatos diferentes numa só posição. Desenho anterior à Parte 8A tem, no mesmo N,
+        // cotas em décimos vizinhos: ver [`ChaveModelado::divide_o_n_com`]. Cada N guarda só as chaves
+        // distintas (uma, quase sempre), e a nova é conferida contra todas.
+        let mut chaves: BTreeMap<u32, Vec<ChaveModelado>> = BTreeMap::new();
         for c in &conjuntos {
             let chave = c.chave();
-            let guardada = chaves.entry(c.pos).or_insert_with(|| chave.clone());
-            if *guardada != chave {
+            let grupo = chaves.entry(c.pos).or_default();
+            if grupo.contains(&chave) {
+                continue;
+            }
+            if !grupo.iter().all(|k| k.divide_o_n_com(&chave)) {
                 return Err(ErroConjunto::LinhaInvalida);
             }
+            grupo.push(chave);
         }
         let maior_pos = conjuntos.iter().map(|c| c.pos).fold(maior_pos, u32::max);
         let maior_id = conjuntos.iter().map(|c| c.id).fold(maior_id, u32::max);
@@ -913,9 +1124,11 @@ fn letra(i: usize) -> char {
     char::from_u32(u32::from('A') + deslocado).unwrap_or('?')
 }
 
-/// Cota em décimos de milímetro (1 cm = 100 décimos).
+/// Cota em décimos de milímetro (1 cm = 100 décimos), com a folga `tol::EMPATE_DECIMO_MM` somada antes
+/// do arredondamento: o meio décimo com ruído de ponto flutuante sobe sempre (36,625 cm vira 3663, e
+/// 36,62499999 também). Vale para cotas e pontas de ganchos.
 fn decimos_mm(cm: f64) -> i64 {
-    (cm * 100.0).round() as i64
+    (cm * 100.0 + tol::EMPATE_DECIMO_MM).round() as i64
 }
 
 /// Ângulo em centésimos de grau.
@@ -1395,6 +1608,297 @@ mod testes {
         assert_eq!(cota56.chave(), cota56004.chave());
         let cota56006 = modelo(Receita::reta(56.006), Bitola::D10, UsoDobra::Barra);
         assert_ne!(cota56.chave(), cota56006.chave());
+    }
+
+    #[test]
+    fn l_pela_linha_e_l_do_encostar_tem_a_mesma_chave_e_o_mesmo_n() {
+        // Parte 8A: o eixo de um L encostado (cantos (3,4), (36,4), (36,57) no pilar 40 × 60) dado pela
+        // linha do eixo sai com a mesma receita, a mesma chave e o mesmo N.
+        let contorno = vec![
+            Ponto2::novo(0.0, 0.0),
+            Ponto2::novo(40.0, 0.0),
+            Ponto2::novo(40.0, 60.0),
+            Ponto2::novo(0.0, 60.0),
+        ];
+        let pedido = PedidoEncosto {
+            primeiro: 0,
+            n_lados: 2,
+            inverter: false,
+            cobrimento_cm: 3.0,
+            diametro_cm: 2.0,
+            raio_eixo_cm: 9.0,
+            ponta_inicio: Ponta::Cobrimento,
+            ponta_fim: Ponta::Cobrimento,
+            gancho_inicio: None,
+            gancho_fim: None,
+        };
+        let enc = encostar(&contorno, &pedido).expect("encostar");
+        let linha = [
+            Ponto2::novo(3.0, 4.0),
+            Ponto2::novo(36.0, 4.0),
+            Ponto2::novo(36.0, 57.0),
+        ];
+        let pela = crate::encosto::pela_linha(&linha, 9.0, 2.0).expect("pela linha");
+        let a = modelo(enc.receita.clone(), Bitola::D12_5, UsoDobra::Barra);
+        let b = modelo(pela.receita.clone(), Bitola::D12_5, UsoDobra::Barra);
+        assert_eq!(a.chave(), b.chave());
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let novo_a = NovoConjunto {
+            receita: enc.receita.clone(),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let novo_b = NovoConjunto {
+            receita: pela.receita.clone(),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, na) = reg.inserir(&vazia, novo_a).expect("L do encostar");
+        let (_, nb) = reg.inserir(&vazia, novo_b).expect("L pela linha");
+        assert_eq!(na, nb);
+    }
+
+    #[test]
+    fn decimos_com_folga_sobem_o_meio_decimo_com_ruido() {
+        // Parte 8A: 36,625 é o meio de um décimo; o ruído de ponto flutuante não pode mudar o décimo.
+        assert_eq!(decimos_mm(36.62), 3662);
+        assert_eq!(decimos_mm(36.63), 3663);
+        assert_eq!(decimos_mm(36.625), 3663);
+        assert_eq!(decimos_mm(36.625 - 1e-12), 3663);
+        assert_eq!(decimos_mm(36.625 + 1e-12), 3663);
+        assert_eq!(decimos_mm(36.625 - 5e-7), 3663);
+        // A mais de 1e-5 cm do meio já não é ruído: fica no décimo de baixo.
+        assert_eq!(decimos_mm(36.625 - 2e-5), 3662);
+    }
+
+    #[test]
+    fn u_no_meio_de_decimo_tem_o_mesmo_n_com_ruido() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let base = NovoConjunto {
+            receita: Receita::u(36.625, 72.25, 36.625),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, n0) = reg.inserir(&vazia, base).expect("U exato");
+        for ruido in [-1e-12, 1e-12, -5e-7] {
+            let novo = NovoConjunto {
+                receita: Receita::u(36.625 + ruido, 72.25, 36.625 + ruido),
+                ..novo_u(FRAC_PI_2, 1)
+            };
+            let (_, n) = reg.inserir(&vazia, novo).expect("U com ruído");
+            assert_eq!(n, n0, "ruído {ruido}");
+        }
+        // A cota do meio com ruído também casa.
+        let meio = NovoConjunto {
+            receita: Receita::u(36.625 - 1e-12, 72.25 + 1e-12, 36.625),
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let (_, n) = reg.inserir(&vazia, meio).expect("U com ruído no meio");
+        assert_eq!(n, n0);
+    }
+
+    #[test]
+    fn cotas_36_62_e_36_63_ganham_n_diferentes() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        let (_, a) = reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        let (_, b) = reg.inserir(&vazia, reta(36.63, 1)).expect("36,63");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn registro_antigo_com_36_62_e_36_62499999_no_mesmo_n_abre() {
+        // Desenho antigo: as duas cotas tinham a mesma chave (3662) e o mesmo N. Com a folga são 3662 e
+        // 3663, décimos vizinhos: abre, e o compor sai com 1 posição.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        let segundo = modelado_com_pos(2, 1, reta(36.62499999, 1));
+        reg.conjuntos.push(segundo);
+        reg.maior_id = 2;
+        let linhas = reg.para_linhas();
+        let lido = RegistroConjuntos::de_linhas(&linhas).expect("abre");
+        assert_eq!(lido.conjuntos.len(), 2);
+        let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+        assert_eq!(composta.posicoes.len(), 1);
+    }
+
+    #[test]
+    fn registro_com_36_625_e_36_625_menos_1e_12_no_mesmo_n_abre() {
+        // Com a folga as duas são 3663: o N que a regra nova dá na inserção se lê de volta.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.625, 1)).expect("36,625");
+        reg.conjuntos
+            .push(modelado_com_pos(2, 1, reta(36.625 - 1e-12, 1)));
+        reg.maior_id = 2;
+        let lido = RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("abre");
+        assert_eq!(lido.conjuntos.len(), 2);
+    }
+
+    #[test]
+    fn registro_antigo_com_decimos_vizinhos_segue_legivel_depois_de_inserir_trocar_e_apagar() {
+        // Desenho antigo com 36,62 (id 1) e 36,62499999 (id 2) no N 1. Lançar 36,625 leva o N 1 (chave da
+        // id 2): o N fica com três cotas, e 36,62 × 36,625 diferem pela regra nova e pela antiga. O desenho
+        // tem de reabrir, também depois de apagar a do meio.
+        let vazia = ListaDeFerros::default();
+        let antigo = || {
+            let mut reg = RegistroConjuntos::default();
+            reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+            reg.conjuntos
+                .push(modelado_com_pos(2, 1, reta(36.62499999, 1)));
+            reg.maior_id = 2;
+            RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("desenho antigo")
+        };
+        let reabre = |reg: &RegistroConjuntos| {
+            let lido = RegistroConjuntos::de_linhas(&reg.para_linhas()).expect("reabre");
+            assert_eq!(&lido, reg);
+            let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+            assert_eq!(composta.posicoes.len(), 1);
+        };
+        let mut reg = antigo();
+        assert_eq!(reg.inserir(&vazia, reta(36.625, 1)), Ok((3, 1)));
+        reabre(&reg);
+        assert!(reg.remover(2));
+        reabre(&reg);
+        let mut reg = antigo();
+        assert_eq!(reg.substituir(&vazia, 2, reta(36.625, 1)), Ok(1));
+        reabre(&reg);
+        let mut reg = antigo();
+        let trocados = reg.trocar_grupo(&vazia, &[2], vec![reta(36.625, 1)]);
+        assert_eq!(trocados, Ok(vec![(3, 1)]));
+        reabre(&reg);
+    }
+
+    #[test]
+    fn mesmo_n_so_aceita_cota_e_ponta_em_decimos_vizinhos() {
+        // A folga da leitura é de 1 décimo por cota e por ponta de gancho; o resto tem de ser igual.
+        let base = NovoConjunto {
+            receita: Receita {
+                gancho_inicio: Some(Gancho {
+                    desvio_rad: FRAC_PI_2,
+                    ponta_cm: 10.0,
+                }),
+                gancho_fim: Some(Gancho {
+                    desvio_rad: FRAC_PI_2,
+                    ponta_cm: 10.0,
+                }),
+                ..Receita::u(40.0, 72.0, 40.0)
+            },
+            ..novo_u(FRAC_PI_2, 1)
+        };
+        let abre = |mudar: &dyn Fn(&mut NovoConjunto)| {
+            let mut outro = base.clone();
+            mudar(&mut outro);
+            let reg = RegistroConjuntos {
+                conjuntos: vec![
+                    modelado_com_pos(1, 1, base.clone()),
+                    modelado_com_pos(2, 1, outro),
+                ],
+                maior_pos: 1,
+                maior_id: 2,
+            };
+            match RegistroConjuntos::de_linhas(&reg.para_linhas()) {
+                Ok(_) => true,
+                Err(erro) => {
+                    assert_eq!(erro, ErroConjunto::LinhaInvalida);
+                    false
+                }
+            }
+        };
+        let gancho = |desvio_rad: f64, ponta_cm: f64| {
+            Some(Gancho {
+                desvio_rad,
+                ponta_cm,
+            })
+        };
+        assert!(abre(&|_| {}));
+        for sinal in [1.0, -1.0] {
+            assert!(abre(&|n| n.receita.cotas_cm[2] += sinal * 0.01));
+            assert!(!abre(&|n| n.receita.cotas_cm[2] += sinal * 0.02));
+            assert!(abre(
+                &|n| n.receita.gancho_inicio = gancho(FRAC_PI_2, 10.0 + sinal * 0.01)
+            ));
+            assert!(!abre(
+                &|n| n.receita.gancho_inicio = gancho(FRAC_PI_2, 10.0 + sinal * 0.02)
+            ));
+            assert!(abre(
+                &|n| n.receita.gancho_fim = gancho(FRAC_PI_2, 10.0 + sinal * 0.01)
+            ));
+            assert!(!abre(
+                &|n| n.receita.gancho_fim = gancho(FRAC_PI_2, 10.0 + sinal * 0.02)
+            ));
+        }
+        assert!(!abre(&|n| n.receita.gancho_fim = None));
+        assert!(!abre(&|n| n.receita.gancho_inicio = gancho(PI, 10.0)));
+        assert!(!abre(&|n| n.receita.gancho_fim = gancho(PI, 10.0)));
+        assert!(!abre(&|n| n.receita.desvios_rad[1] = FRAC_PI_2 + 1e-3));
+        assert!(!abre(&|n| n.aco = Aco::CA60));
+        assert!(!abre(&|n| n.bitola = Bitola::D10));
+        assert!(!abre(&|n| n.uso = UsoDobra::Estribo));
+        assert!(!abre(&|n| {
+            n.receita.cotas_cm.pop();
+            n.receita.desvios_rad.pop();
+        }));
+    }
+
+    #[test]
+    fn registro_com_36_62_e_36_70_no_mesmo_n_e_linha_invalida() {
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.62, 1)).expect("36,62");
+        reg.conjuntos.push(modelado_com_pos(2, 1, reta(36.70, 1)));
+        reg.maior_id = 2;
+        assert_eq!(
+            RegistroConjuntos::de_linhas(&reg.para_linhas()),
+            Err(ErroConjunto::LinhaInvalida)
+        );
+    }
+
+    #[test]
+    fn tres_decimos_seguidos_no_mesmo_n_e_linha_invalida_em_qualquer_ordem() {
+        // 36,62 e 36,64 não são vizinhos, mesmo com 36,63 entre os dois: a conferência é contra todas as
+        // chaves do N, não só contra uma.
+        for cotas in [
+            [36.62, 36.63, 36.64],
+            [36.63, 36.62, 36.64],
+            [36.64, 36.62, 36.63],
+        ] {
+            let mut linhas = vec!["H|1|3".to_owned()];
+            for (id, cota) in (1..).zip(cotas) {
+                linhas.push(modelado_com_pos(id, 1, reta(cota, 1)).para_linha());
+            }
+            assert_eq!(
+                RegistroConjuntos::de_linhas(&linhas),
+                Err(ErroConjunto::LinhaInvalida),
+                "{cotas:?}"
+            );
+            linhas.pop();
+            let dois = RegistroConjuntos::de_linhas(&linhas);
+            assert_eq!(
+                dois.is_ok(),
+                (cotas[0] - cotas[1]).abs() < 0.015,
+                "{cotas:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn registro_antigo_com_dois_n_que_agora_casam_abre_sem_renumerar() {
+        // O inverso: 36,625 no N 1 e 36,62499999 no N 2 têm a mesma chave nova (3663). Abrem como estão.
+        let vazia = ListaDeFerros::default();
+        let mut reg = RegistroConjuntos::default();
+        reg.inserir(&vazia, reta(36.625, 1)).expect("36,625");
+        reg.conjuntos
+            .push(modelado_com_pos(2, 2, reta(36.62499999, 1)));
+        reg.maior_id = 2;
+        reg.maior_pos = 2;
+        let linhas = reg.para_linhas();
+        let lido = RegistroConjuntos::de_linhas(&linhas).expect("abre");
+        let ns: Vec<u32> = lido.conjuntos.iter().map(|c| c.pos).collect();
+        assert_eq!(ns, vec![1, 2]);
+        let composta = lido.compor(&vazia, PI / 18.0).expect("composição");
+        let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
+        assert_eq!(posicoes, vec![1, 2]);
     }
 
     #[test]
@@ -2688,5 +3192,255 @@ mod testes {
             .expect("composição sem N repetido");
         let posicoes: Vec<u32> = composta.posicoes.iter().map(|p| p.pos).collect();
         assert_eq!(posicoes, vec![1, 2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod adocao_testes {
+    use aco_catalogo::formato::{Receita, UsoDobra};
+    use aco_catalogo::{Aco, Bitola};
+
+    use super::*;
+    use crate::PosicaoLista;
+    use crate::converter::ConjuntoConvertido;
+
+    /// Conjunto convertido de teste: reta de `cota` cm, `n` barras, na origem do Revit `0`.
+    fn convertido(grupo: usize, cota: f64, n: u32) -> ConjuntoConvertido {
+        ConjuntoConvertido {
+            grupo,
+            origem: 0,
+            novo: NovoConjunto {
+                aco: Aco::CA50,
+                bitola: Bitola::D12_5,
+                uso: UsoDobra::Barra,
+                receita: Receita::reta(cota),
+                origem_m: [0.0; 3],
+                eixo_x: [1.0, 0.0, 0.0],
+                eixo_y: [0.0, 1.0, 0.0],
+                distribuicao: Distribuicao {
+                    inicio_cm: 0.0,
+                    passo_cm: 0.0,
+                    n,
+                },
+                cobrimento_cm: 0.0,
+            },
+            desvio_cm: 0.0,
+            c_unt_cm: 100,
+        }
+    }
+
+    /// Lista só com as posições dos N dados (para o maior N da lista).
+    fn lista_com(posicoes: &[u32]) -> ListaDeFerros {
+        ListaDeFerros {
+            posicoes: posicoes
+                .iter()
+                .map(|&pos| PosicaoLista {
+                    pos,
+                    aco: Aco::CA50,
+                    bitola: Bitola::D12_5,
+                    quantidade: 1,
+                    c_unt_cm: 100,
+                    formato: String::new(),
+                    parametros_cm: Vec::new(),
+                    avulsa: false,
+                    ajustada: false,
+                    quant_modelo: None,
+                    c_unt_modelo_cm: None,
+                    bitola_modelo: None,
+                    eixos: Vec::new(),
+                    conjuntos: Vec::new(),
+                })
+                .collect(),
+            avisos: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mesma_chave_do_registro_leva_o_n_dele() {
+        let mut reg = RegistroConjuntos::default();
+        let antes = lista_com(&[5]);
+        let primeira = reg
+            .adotar(&antes, &[(5, vec![convertido(0, 100.0, 2)])])
+            .expect("primeira posição");
+        assert_eq!(primeira, vec![vec![(1, 5)]]);
+        let segunda = reg
+            .adotar(&antes, &[(7, vec![convertido(0, 100.0, 3)])])
+            .expect("mesma chave em outra posição");
+        assert_eq!(
+            segunda,
+            vec![vec![(2, 5)]],
+            "chave igual: N do registro, não o da posição"
+        );
+        assert_eq!(reg.maior_id, 2);
+    }
+
+    #[test]
+    fn grupo_com_mais_barras_leva_o_n_da_posicao_e_o_outro_sobe() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[3]);
+        let saida = reg
+            .adotar(
+                &lista,
+                &[(3, vec![convertido(0, 100.0, 2), convertido(1, 200.0, 3)])],
+            )
+            .expect("posição com dois grupos");
+        assert_eq!(saida, vec![vec![(1, 4), (2, 3)]]);
+        assert_eq!(reg.maior_pos, 4);
+    }
+
+    #[test]
+    fn grupos_de_mesmo_tamanho_seguem_a_ordem_do_grupo() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[3]);
+        let saida = reg
+            .adotar(
+                &lista,
+                &[(3, vec![convertido(0, 100.0, 2), convertido(1, 200.0, 2)])],
+            )
+            .expect("dois grupos de 2 barras");
+        assert_eq!(saida, vec![vec![(1, 3), (2, 4)]]);
+    }
+
+    #[test]
+    fn n_de_posicao_ja_no_registro_e_recusado_sem_mudar_nada() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[3]);
+        reg.adotar(&lista, &[(3, vec![convertido(0, 100.0, 2)])])
+            .expect("primeira");
+        let antes = reg.clone();
+        let erro = reg
+            .adotar(&lista, &[(3, vec![convertido(0, 150.0, 2)])])
+            .expect_err("N repetido");
+        assert_eq!(erro, ErroConjunto::PosicaoRepetida(3));
+        assert_eq!(reg, antes);
+    }
+
+    #[test]
+    fn falha_numa_posicao_nao_adota_nenhuma() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[4]);
+        let antes = reg.clone();
+        let erro = reg
+            .adotar(
+                &lista,
+                &[
+                    (4, vec![convertido(0, 100.0, 2)]),
+                    (0, vec![convertido(0, 120.0, 1)]),
+                ],
+            )
+            .expect_err("N zero");
+        assert_eq!(erro, ErroConjunto::ValorInvalido);
+        assert_eq!(reg, antes, "tudo ou nada");
+    }
+
+    #[test]
+    fn ids_seguem_em_sequencia_na_ordem_da_entrada() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[1, 2]);
+        let saida = reg
+            .adotar(
+                &lista,
+                &[
+                    (1, vec![convertido(0, 100.0, 2), convertido(1, 90.0, 1)]),
+                    (2, vec![convertido(0, 120.0, 4)]),
+                ],
+            )
+            .expect("duas posições");
+        let ids: Vec<u32> = saida.iter().flatten().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+        assert_eq!(reg.maior_id, 3);
+        assert_eq!(reg.para_linhas().len(), 4, "cabeçalho e três conjuntos");
+    }
+
+    #[test]
+    fn grupo_maior_conta_barras_e_nao_conjuntos() {
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![
+            convertido(0, 100.0, 1),
+            convertido(0, 100.0, 3),
+            convertido(1, 200.0, 3),
+        ];
+        let saida = reg
+            .adotar(&lista_com(&[3]), &[(3, entrada)])
+            .expect("grupo de 4 barras em dois conjuntos e grupo de 3");
+        assert_eq!(saida, vec![vec![(1, 3), (2, 3), (3, 4)]]);
+    }
+
+    #[test]
+    fn conjunto_que_o_inserir_recusa_nao_e_adotado() {
+        let mut reg = RegistroConjuntos::default();
+        let lista = lista_com(&[3, 4]);
+        let bom = (3, vec![convertido(0, 100.0, 2)]);
+        let mut torto = convertido(0, 120.0, 1);
+        torto.novo.eixo_x = [2.0, 0.0, 0.0];
+        assert_eq!(
+            reg.adotar(&lista, &[bom.clone(), (4, vec![torto])]),
+            Err(ErroConjunto::ValorInvalido)
+        );
+        let mut curto = convertido(0, 120.0, 1);
+        curto.novo.receita = Receita::l(1.0, 1.0);
+        assert!(matches!(
+            reg.adotar(&lista, &[bom, (4, vec![curto])]),
+            Err(ErroConjunto::Formato(_))
+        ));
+        assert_eq!(reg, RegistroConjuntos::default(), "tudo ou nada");
+    }
+
+    #[test]
+    fn grupos_de_chave_igual_na_mesma_posicao_dividem_um_n() {
+        // I1 da revisão: dois grupos da posição com a mesma cota (500,05 cm, depois do arredondamento)
+        // somam 100 barras e levam um N só. Antes, cada grupo ganhava o seu N.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![(
+            5,
+            vec![convertido(0, 500.05, 60), convertido(1, 500.05, 40)],
+        )];
+        let saida = reg.adotar(&lista_com(&[]), &entrada).expect("adota");
+        let ns: Vec<u32> = saida.iter().flatten().map(|(_, n)| *n).collect();
+        assert_eq!(ns, vec![5, 5]);
+        assert_eq!(reg.conjuntos.len(), 2);
+        assert_eq!(reg.maior_pos, 5);
+    }
+
+    #[test]
+    fn grupos_de_chave_igual_somam_as_barras_antes_de_ordenar() {
+        // A (cota 500,05) soma 60 + 40 = 100 barras, mais que B (70). A leva o N da posição; B sobe.
+        // Se as barras de A não fossem somadas, B iria na frente.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![(
+            5,
+            vec![
+                convertido(0, 500.05, 60),
+                convertido(1, 500.05, 40),
+                convertido(2, 300.0, 70),
+            ],
+        )];
+        let saida = reg.adotar(&lista_com(&[]), &entrada).expect("adota");
+        let ns: Vec<u32> = saida.iter().flatten().map(|(_, n)| *n).collect();
+        assert_eq!(ns, vec![5, 5, 6]);
+    }
+
+    #[test]
+    fn empate_de_chave_repetida_vale_o_grupo_da_primeira_aparicao() {
+        // A (grupos 0 e 2, mesma cota) soma 4 barras; B (grupo 1) tem 4. No empate, A leva o N da posição.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![
+            convertido(0, 500.05, 2),
+            convertido(1, 300.0, 4),
+            convertido(2, 500.05, 2),
+        ];
+        let saida = reg
+            .adotar(&lista_com(&[5]), &[(5, entrada)])
+            .expect("adota");
+        assert_eq!(saida, vec![vec![(1, 5), (2, 6), (3, 5)]]);
+    }
+
+    #[test]
+    fn n_novo_conta_os_n_das_posicoes_mesmo_fora_da_lista() {
+        // A N1 não está na lista. Sem o teto pela entrada, os dois grupos sairiam com N1.
+        let mut reg = RegistroConjuntos::default();
+        let entrada = vec![(1, vec![convertido(0, 300.0, 5), convertido(1, 300.2, 3)])];
+        let saida = reg.adotar(&lista_com(&[]), &entrada).expect("adota");
+        assert_eq!(saida, vec![vec![(1, 1), (2, 2)]]);
     }
 }

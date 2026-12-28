@@ -719,7 +719,7 @@ fn registrar_eixo(g: &mut GrupoAcumulado, parte: Option<Vec<Vec<[f64; 3]>>>) {
 // ---------------------------------------------------------------------------------------------
 
 /// Passo máximo da corda de um arco: 10 graus, em radianos.
-const PASSO_ARCO_RAD: f64 = PI / 18.0;
+pub(crate) const PASSO_ARCO_RAD: f64 = PI / 18.0;
 /// Níveis máximos da cadeia de `IFCLOCALPLACEMENT` (proteção contra ciclo).
 const NIVEIS_PLACEMENT: usize = 64;
 /// Profundidade máxima de listas e tipos aninhados no STEP.

@@ -85,6 +85,19 @@ Autocontido (não importa outro roteiro). Sobe ``<bin> --serve`` com a bibliotec
 - A19 (Parte C2b, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ e o concreto (57 peças, 130 sólidos,
   2 aberturas) em menos de 20 s; corte em planta z = 3 com o modelo inteiro: contorno de 10 a 20 peças, em menos de
   20 s, e 203 a 205 chamadas; salva, reabre e refaz «Todos» com o mesmo contorno.
+- A70 (Parte C2, ``TRS_ARMADURACONVERTER``, IFC sintético): ``TRS_ARMADURA3D *``; converte a posição de uma barra
+  pela seleção (barras do conjunto a 1 mm das do Revit, um para um); undo e redo; reimporta o mesmo IFC sem mudar o
+  quadro do ``TRS_LISTAFERROS``; ``TRS_CONJUNTOAPAGAR`` num convertido e reimporta: a posição volta do Revit.
+- A72 (Parte C3, sobre a A70): ``TRS_CONJUNTOEDITAR`` no convertido N4 sem mudança, com espaçamento e com bitola,
+  cada um desfeito com undo; reimporta e a barra do Revit não volta.
+- A74 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``): exporta o IFC do TRSul depois de converter, edita a bitola de um
+  conjunto da N59 e um da N46 (com undo de uma delas antes), reimporta: só as barras dos dois entram, com aviso.
+- A73 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``): exporta o IFC do TRSul antes de converter, converte tudo e importa esse
+  IFC: 7.694 barras e 41.591,30 kg (a reimportação do IFC do TRSul não dobra o aço).
+- A71 (Parte C2, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): converte todas as posições do SFQ (66 posições,
+  546 conjuntos, 7.438 barras); a lista tem 7.694 barras e 41.591,30 kg; o corte z = 3 vai de 203 a 205 chamadas
+  para mais 12 a 16, com os mesmos pontos e a mesma soma por N (salvo a troca de N de 28 barras); salva, reabre e
+  reimporta: conjuntos mais as barras que sobram dão 7.694.
 
 A exportação usa a janela do ``TRS_EXPORTARIFC`` (``epsg`` e ``arquivo``), não o XRecord ``TRS_BIM_EXPORTAR``:
 a automação não cria XRecord (``records_create`` só aceita a coleção ``entities``); ver o relatório.
@@ -105,6 +118,26 @@ Com ``--casos A28,A40`` roda só esses casos (padrão: todos).
 - A28 a A32 (Parte 6E2, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32).
 - A40 a A43 (Parte 6C3 r3, ``TRS_ARMAR`` em várias peças): três pilares pela pré-seleção, uma janela «armar 3 pilares», 75 barras, 25 por pilar na caixa dele, seleção vazia no fim, undo e reabrir (A40); sem pré-seleção, com Enter durante o clique, duas ações de seleção, estribo 12 e cancel (A41); um pilar de 0,50 m que não cabe, com a seleção de P3, a porta da frente e a mistura de pilar com sapata (A42); duas sapatas com arranque «Sim», o aviso B, o p_n do clique e a seleção de todos os handles do desenho com o tempo (A43).
 - A50 a A54 (Parte 6D2b r2, ``TRS_ARMADURAIFC`` e ``TRS_CONCRETO3D`` no CAD real): IFC gerado em UTM (pilar, viga, parede com janela, laje em L; coordenadas locais e ``ePSet_MapConversion``): S = 54 e V = 12 linhas pela conta das medidas, rodar de novo não duplica, undo (A50); ``TRS_ARMAR`` na aresta do pilar (título, barras na caixa de 3 cm); na viga, «Receita» trocada para parede abre a janela da parede sem gravar, rearmar de volta a viga tira a parede, dois undos (A51); parede com janela (placa): nenhuma barra cruza o vão, barras dos dois lados, ``TRS_ARMARAPAGAR`` pela aresta tira só a parede (A52); salvar, reabrir, rearmar pela barra com estribo guardado, IFC renumerado (aresta antiga «não confere», outro número avisa, o total não dobra, o número novo fica gravado), pilar aumentado e renumerado rearma sem dobrar, e exportação com o grupo «Pilar P1» (A53); só com ``TR_GABARITO_SFQ_IFC`` (senão «pulado»): o IFC do cliente importa e ``TRS_CONCRETO3D`` roda em menos de 20 s com 2 200 arestas, arma laje, parede com vão e parede, e ``TRS_ARMARAPAGAR`` com a seleção de tudo leva menos de 20 s e deixa 0 barras; nada do arquivo sai na saída (A54).
+- A60 a A62 (Parte 7C2, ``TRS_ARMADURAPRANCHA`` no CAD): A60, sintético com dois cortes salvo em .dwg, prancha P1 A1
+  com PDF: layouts ``TRS-ARM-P1-01``, dois viewports de ``ARMADURA_PRANCHA_JANELA``, o PDF ao lado do .dwg começa com
+  ``%PDF-``, as cores de TODAS as camadas são as de antes (com uma ``ARM_CORTE_*`` pintada de outra cor antes de criar,
+  que tem de voltar a ela), e um ``undo`` tira os layouts e os viewports. Criada com a folha ``Layout1`` ativa (B3),
+  os cortes continuam no modelo e a aba volta a ``Layout1``. A61,
+  mesmo desenho: move um viewport 12 mm em x e -7 mm em y, ``TRS_ARMADURAPRANCHAREFAZER`` «Todas» mantém o viewport
+  no lugar novo; salva, reabre e refaz de novo com a mesma contagem; com a folha ``TRS-ARM-P1-01`` ativa (``-LAYOUT
+  SET``), o refazer «Todas» deixa as entidades dos cortes no Model (mesma quantidade), os viewports nas folhas e a
+  aba na folha de antes (B3), e depois volta ao Model; ``TRS_ARMADURAPRANCHAAPAGAR`` tira os layouts e
+  os viewports e deixa os cortes. Antes disso, ``-LAYOUT COPY`` da folha (``COPIA-P1-01``): o refazer e o apagar
+  deixam a cópia intacta (mesmos handles). A62, só com ``TR_GABARITO_SFQ_IFC`` (senão «pulado»): corte em planta z = 3
+  do modelo inteiro, prancha P1 A1 com PDF (corte 1:50), P2 A3 com um segundo corte igual em 1:100, cada uma em menos
+  de 30 s; e P3 A3 com o corte 1:50 tem de dar «não cabe» com os handles do corte iguais. Com ``--guardar-pranchas PASTA`` os
+  .dwg e .pdf desses casos vão para a pasta, fora do repositório.
+- A69 (Parte 8A, ``TRS_BARRA`` com o formato Livre, polilinha aberta = eixo da barra): num desenho novo, a polilinha
+  aberta de 5 lados (cinco_lados do protótipo / 100, Ø20, peça 1 m, quantidade 4) em corte vertical com R, A e B:
+  4 Polyline3D CONJUNTO em ARM_20.0, mensagem «4 × Livre Ø20 CA-50, cotas 33 × 179 × 70 × 76 × 265 cm, C = 599,55 cm»,
+  sem aviso, pontas no lugar real a 1e-6 m da conta do protótipo; move o último vértice para y 47,50 e edita a barra:
+  cotas 287 cm e C = 621,55 cm, pontas de novo conferidas; recusas: polilinha fechada, gancho e por cotas, sem barra
+  nova.
 Cada caso imprime ``ok`` com a evidência, ``pulado`` ou ``FALHOU`` com o motivo; sai 0 só se nenhum caso
 falhou. Só biblioteca padrão. Código de saída 1 também quando a conversa com a base se perde.
 """
@@ -127,6 +160,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -1325,15 +1359,15 @@ def extremos_a10(elevacao: float) -> tuple[list[float], list[float], float]:
 
 
 def cria_polilinha(base: Base, pontos: list[tuple[float, float]], elevacao: float,
-                   bulge_ultimo: float = 0.0) -> str:
-    """Cria uma ``LwPolyline`` FECHADA com elevação e bulge do último vértice; devolve o handle (port de
-    ``plugin_cava.cria_polilinha``: ``records_create`` com as propriedades serde)."""
+                   bulge_ultimo: float = 0.0, fechada: bool = True) -> str:
+    """Cria uma ``LwPolyline`` FECHADA (ou ABERTA, com ``fechada=False``) com elevação e bulge do último vértice;
+    devolve o handle (port de ``plugin_cava.cria_polilinha``: ``records_create`` com as propriedades serde)."""
     vertices = [{"location": {"x": x, "y": y}, "bulge": bulge_ultimo if i == len(pontos) - 1 else 0.0,
                  "start_width": 0.0, "end_width": 0.0, "vertex_id": 0}
                 for i, (x, y) in enumerate(pontos)]
     req: dict = {"op": "records_create", "collection": "entities",
                  "records": [{"type": "LwPolyline",
-                              "properties": {"vertices": vertices, "is_closed": True, "elevation": elevacao}}],
+                              "properties": {"vertices": vertices, "is_closed": fechada, "elevation": elevacao}}],
                  "client_id": CLIENTE}
     doc = doc_id(base)
     if doc is not None:
@@ -4783,6 +4817,1657 @@ def a54(base: Base, tmp: Path, ctx: dict) -> str:
             f"seleção de tudo + TRS_ARMARAPAGAR {t_ap:.1f} s ({msg[:60]}…), 0 barras depois")
 
 
+# Prancha de armação (Parte 7C2, ``TRS_ARMADURAPRANCHA``): A60 a A62.
+COMANDO_PRANCHA = "TRS_ARMADURAPRANCHA"
+COMANDO_PRANCHA_REFAZER = "TRS_ARMADURAPRANCHAREFAZER"
+COMANDO_PRANCHA_APAGAR = "TRS_ARMADURAPRANCHAAPAGAR"
+TITULO_PRANCHA = "TRSul: prancha de armação"
+TITULO_PRANCHA_REFAZER = "TRSul: refazer prancha"
+TITULO_PRANCHA_APAGAR = "TRSul: apagar prancha"
+CLASSE_JANELA_PRANCHA = "ARMADURA_PRANCHA_JANELA"
+LIMITE_PRANCHA_S = 30.0  # A62: cada prancha do SFQ tem de ficar abaixo disso
+MOVER_VIEWPORT_A61 = [12.0, -7.0]  # mm no papel
+COPIA_LAYOUT_A61 = "COPIA-P1-01"  # cópia da folha (-LAYOUT COPY), fora da família TRS-ARM-P1-
+GUARDAR_PRANCHAS: Path | None = None  # pasta de --guardar-pranchas: cada .dwg e .pdf é copiado
+
+
+def guarda_prancha(tag: str, *arquivos: Path) -> None:
+    """Copia os arquivos para ``GUARDAR_PRANCHAS`` com o caso na frente do nome (sem fazer nada se a opção não foi dada)."""
+    if GUARDAR_PRANCHAS is None:
+        return
+    GUARDAR_PRANCHAS.mkdir(parents=True, exist_ok=True)
+    for arquivo in arquivos:
+        if arquivo.is_file():
+            shutil.copyfile(arquivo, GUARDAR_PRANCHAS / f"{tag}-{arquivo.name}")
+
+
+def layouts(base: Base) -> list[str]:
+    """Nomes de todos os layouts (consulta ``layouts`` da automação)."""
+    resposta = base.pede("layouts", {"protocol": 1, "op": "layouts"}) or {}
+    lista = procura_chave(resposta, "layouts")
+    if not isinstance(lista, list):
+        raise Falha(f"a consulta de layouts não trouxe a lista: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [str(item.get("name", "")) for item in lista if isinstance(item, dict)]
+
+
+def layouts_trs(base: Base, prefixo: str) -> list[str]:
+    return [nome for nome in layouts(base) if nome.startswith(prefixo)]
+
+
+def cores_arm_corte(base: Base) -> dict[str, object]:
+    """Cor (índice ACI, ou ``rgb``) de cada camada ``ARM_CORTE*``."""
+    resposta = base.pede("layers", {"op": "layers"}) or {}
+    cores: dict[str, object] = {}
+    for camada in resposta.get("layers", []):
+        nome = str(camada.get("name", ""))
+        if nome.upper().startswith("ARM_CORTE"):
+            cores[nome] = camada.get("color", camada.get("rgb"))
+    return cores
+
+
+def cores_de_todas_as_camadas(base: Base) -> dict[str, object]:
+    """Cor (índice ACI, ou ``rgb``) de TODAS as camadas do desenho (A60: nenhuma pode mudar)."""
+    resposta = base.pede("layers", {"op": "layers"}) or {}
+    cores: dict[str, object] = {}
+    for camada in resposta.get("layers", []):
+        cores[str(camada.get("name", ""))] = camada.get("color", camada.get("rgb"))
+    return cores
+
+
+def pinta_camada(base: Base, nome: str, cor: int) -> None:
+    """``LAYER COLOR`` pela linha de comando, como o usuário faria (a camada tem de trocar de cor)."""
+    cmd = f"LAYER COLOR {cor} {nome}"
+    base.pede(cmd, {"op": "run", "cmd": cmd})
+    time.sleep(0.5)
+
+
+def aba_ativa(base: Base) -> str:
+    """Nome da aba ativa do desenho (``Model`` ou a folha), pelo ``state`` (campo ``layout``)."""
+    estado = base.pede("state (aba ativa)", {"op": "state"}, envelope=True) or {}
+    aba = procura_chave(estado, "layout")
+    if not isinstance(aba, str):
+        raise Falha(f"o state não diz a aba ativa: {json.dumps(estado, ensure_ascii=False)[:200]}")
+    return aba
+
+
+def cortes_por_espaco(base: Base) -> dict[str, int]:
+    """Quantas entidades do corte (XDATA ``ARMADURA_CORTE…``) há em cada espaço (``space`` da consulta)."""
+    contagem: dict[str, int] = {}
+    for e in todas_as_entidades(base):
+        classe = classe_xdata(e) or ""
+        if classe.startswith("ARMADURA_CORTE"):
+            espaco = str(e.get("space", ""))
+            contagem[espaco] = contagem.get(espaco, 0) + 1
+    return contagem
+
+
+def copia_layout(base: Base, de: str, para: str) -> None:
+    """``-LAYOUT`` → «Copy», nome da folha de origem e nome da cópia, pelas respostas da janela de comando (como o
+    usuário digitaria). Sem a cópia no fim, falha com o history do comando."""
+    antes = historico(base)
+    abre_comando(base, "-LAYOUT")
+    time.sleep(0.5)
+    for resposta in ("Copy", de, para):
+        entrada_comando(base, f"-LAYOUT {resposta}", kind="token", text=resposta)
+        time.sleep(0.2)
+    time.sleep(0.5)
+    if para not in layouts(base):
+        raise Falha(f"-LAYOUT COPY não criou o layout {para}: {layouts(base)}; history: {novas(antes, historico(base))}")
+
+
+def todas_as_entidades(base: Base) -> list[dict]:
+    """Entidades de todos os tipos, com ``space`` (o layout onde estão) e XDATA."""
+    resposta = base.pede("query de todas as entidades", {"op": "query", "detail": "full", "limit": 100000}) or {}
+    lista = procura_chave(resposta, "entities")
+    if not isinstance(lista, list):
+        raise Falha(f"a consulta de entidades não trouxe a lista: {json.dumps(resposta, ensure_ascii=False)[:200]}")
+    return [e for e in lista if isinstance(e, dict)]
+
+
+def mapa_de_entidades(base: Base) -> dict[str, str]:
+    """Handle → dono (``owner``, o bloco do layout) de todas as entidades do desenho."""
+    return {handle_de(e): str(e.get("owner", "")) for e in todas_as_entidades(base)}
+
+
+def viewports_da_prancha(base: Base) -> list[dict]:
+    return [e for e in entidades_do_tipo(base, "Viewport") if classe_xdata(e) == CLASSE_JANELA_PRANCHA]
+
+
+def centro_do_viewport(entidade: dict) -> tuple[float, float] | None:
+    centro = procura_chave(entidade, "center")
+    if isinstance(centro, dict) and "x" in centro and "y" in centro:
+        return _numero(centro.get("x")), _numero(centro.get("y"))
+    return coords_xy(entidade)
+
+
+def handle_de(entidade: dict) -> str:
+    return str(entidade.get("handle", ""))
+
+
+def abre_prancha(base: Base, nome: str, alterna: list[str], *, pdf: bool, formato: str = "A1"
+                 ) -> tuple[list[str], float]:
+    """``TRS_ARMADURAPRANCHA`` pela janela. A janela já marca os cortes que nenhuma prancha leva; ``alterna`` são os
+    cortes cuja marca muda (cada ``cortes=`` alterna um item da lista). Devolve as linhas novas do history e o tempo
+    do submit até a mensagem de fim (erro com «✕» é falha)."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_PRANCHA)
+    if not espera_titulo(base, TITULO_PRANCHA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_PRANCHA}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"nome={nome}")
+    acao(base, f"formato={formato}")
+    for corte in alterna:
+        acao(base, f"cortes={corte}")
+    acao(base, f"pdf={1 if pdf else 0}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    espera_texto(base, antes, ("desenhada", "✕"), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    linhas = novas(antes, historico(base))
+    fecha_janela_se_aberta(base)
+    if any("✕" in t for t in linhas):
+        raise Falha(f"TRS_ARMADURAPRANCHA recusou: {[t for t in linhas if '✕' in t][:2]}")
+    return linhas, decorrido
+
+
+def refaz_pranchas(base: Base, escolha: str) -> tuple[list[str], float]:
+    """``TRS_ARMADURAPRANCHAREFAZER`` com «Todas» ou o nome de uma prancha (janela de escolha, sem editar)."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_PRANCHA_REFAZER)
+    if not espera_titulo(base, TITULO_PRANCHA_REFAZER, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_PRANCHA_REFAZER}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"prancha={escolha}")
+    acao(base, "refazer_cortes=1")
+    acao(base, "pdf=0")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    espera_texto(base, antes, ("refeita", "✕"), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    linhas = novas(antes, historico(base))
+    fecha_janela_se_aberta(base)
+    if any("✕" in t for t in linhas):
+        raise Falha(f"TRS_ARMADURAPRANCHAREFAZER recusou: {[t for t in linhas if '✕' in t][:2]}")
+    return linhas, decorrido
+
+
+def apaga_prancha(base: Base, nome: str) -> list[str]:
+    antes = historico(base)
+    abre_comando(base, COMANDO_PRANCHA_APAGAR)
+    if not espera_titulo(base, TITULO_PRANCHA_APAGAR, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_PRANCHA_APAGAR}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"prancha={nome}")
+    acao(base, "submit")
+    espera_texto(base, antes, ("apagada", "✕"), PRAZO_COMANDO)
+    linhas = novas(antes, historico(base))
+    fecha_janela_se_aberta(base)
+    if any("✕" in t for t in linhas):
+        raise Falha(f"TRS_ARMADURAPRANCHAAPAGAR recusou: {[t for t in linhas if '✕' in t][:2]}")
+    return linhas
+
+
+def sinteticos_com_dois_cortes(base: Base, pasta: Path) -> None:
+    """Sintético importado e dois cortes verticais, «C1» e «C2» (o segundo deslocado em x)."""
+    novo(base)
+    pasta.mkdir()
+    ifc = pasta / "eixos.ifc"
+    shutil.copyfile(EIXOS_IFC, ifc)
+    importa_ifc(base, ifc)
+    for nome, insercao in (("C1", INSERCAO_SINTETICO), ("C2", [40.0, 0.0, 0.0])):
+        final, _, _ = monta_corte(base, nome, A_SINTETICO, B_SINTETICO, insercao)
+        if "desenhado:" not in final:
+            raise Falha(f"o corte {nome} não foi desenhado: {final[:300]}")
+
+
+def pdf_da_prancha(dwg: Path, nome: str) -> Path:
+    """``<dwg>-<prancha>.pdf`` ao lado do .dwg (regra de ``caminho_pdf_prancha``)."""
+    return dwg.with_name(f"{dwg.stem}-{nome}.pdf")
+
+
+def a60(base: Base, tmp: Path, ctx: dict) -> str:
+    pasta = tmp / "a60"
+    sinteticos_com_dois_cortes(base, pasta)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    cores_arm = cores_arm_corte(base)
+    if not cores_arm:
+        raise Falha("o corte não criou camadas ARM_CORTE*")
+    # Uma ARM_CORTE* pintada de outra cor antes de criar: a prancha tem de devolver a cor dela e não tocar nas outras.
+    pintada = sorted(cores_arm)[0]
+    pinta_camada(base, pintada, 1)
+    cores_antes = cores_de_todas_as_camadas(base)
+    if cores_antes.get(pintada) == cores_arm[pintada]:
+        raise Falha(f"a camada {pintada} não mudou de cor ({cores_antes.get(pintada)})")
+    # B3: criar com a folha Layout1 ativa (refazer dos cortes ligado): os cortes ficam no modelo e a aba volta à folha.
+    base.pede("-LAYOUT SET Layout1", {"op": "run", "cmd": "-LAYOUT SET Layout1"})
+    time.sleep(0.5)
+    if aba_ativa(base) != "Layout1":
+        raise Falha(f"-LAYOUT SET Layout1 não ativou a folha: aba {aba_ativa(base)}")
+    espacos_dos_cortes_antes = cortes_por_espaco(base)
+    linhas, decorrido = abre_prancha(base, "P1", [], pdf=True)
+    if not any("prancha P1 desenhada: 1 folha(s) A1, 2 corte(s)" in t for t in linhas):
+        raise Falha(f"mensagem de fim diferente do esperado: {linhas[-3:]}")
+    if aba_ativa(base) != "Layout1":
+        raise Falha(f"criar a prancha deixou a aba em {aba_ativa(base)} (esperado Layout1)")
+    espacos_dos_cortes_depois = cortes_por_espaco(base)
+    if espacos_dos_cortes_depois != espacos_dos_cortes_antes:
+        raise Falha(f"criar com a folha ativa mudou os espaços dos cortes: {espacos_dos_cortes_antes} -> "
+                    f"{espacos_dos_cortes_depois}")
+    if [k for k in espacos_dos_cortes_depois if k not in ("Model", "*Model_Space")]:
+        raise Falha(f"cortes fora do modelo depois de criar com a folha ativa: {espacos_dos_cortes_depois}")
+    # As peças da folha (dono explícito) caem na folha da prancha, e não na aba ativa: mesmo espaço dos viewports.
+    espacos_das_pecas = {str(e.get("space", "")) for e in todas_as_entidades(base)
+                         if classe_xdata(e) == "ARMADURA_PRANCHA"}
+    espacos_dos_vps = {str(v.get("space", "")) for v in viewports_da_prancha(base)}
+    if len(espacos_dos_vps) != 1 or espacos_das_pecas != espacos_dos_vps:
+        raise Falha(f"peças da folha fora da folha dos viewports: peças {sorted(espacos_das_pecas)}, "
+                    f"viewports {sorted(espacos_dos_vps)}")
+    base.pede("-LAYOUT SET Model", {"op": "run", "cmd": "-LAYOUT SET Model"})
+    time.sleep(0.5)
+    salva(base, dwg)  # com a prancha, para o .dwg guardado
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado ao lado do desenho")
+    with pdf.open("rb") as arq:
+        cabecalho = arq.read(5)
+    if cabecalho != b"%PDF-":
+        raise Falha(f"o PDF não começa com %PDF- (começa com {cabecalho!r})")
+    folhas = layouts_trs(base, "TRS-ARM-P1-")
+    if folhas != ["TRS-ARM-P1-01"]:
+        raise Falha(f"layouts da prancha: {folhas} (esperado TRS-ARM-P1-01)")
+    vps = viewports_da_prancha(base)
+    if len(vps) != 2:
+        raise Falha(f"{len(vps)} viewports de corte (esperado 2, um por corte)")
+    # Camadas que a prancha cria (ARM_PRANCHA_*, MARGEM…) não existiam antes: só as que existiam contam.
+    cores_depois = cores_de_todas_as_camadas(base)
+    diferentes = sorted(n for n in cores_antes if cores_depois.get(n) != cores_antes[n])
+    if diferentes:
+        raise Falha(f"cores de {len(diferentes)} camada(s) que já existiam mudaram: "
+                    f"{[(n, cores_antes.get(n), cores_depois.get(n)) for n in diferentes[:5]]}")
+    criadas = sorted(n for n in cores_depois if n not in cores_antes)
+    guarda_prancha("a60", dwg, pdf)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    if layouts_trs(base, "TRS-ARM-P1-"):
+        raise Falha(f"o undo não tirou os layouts: {layouts_trs(base, 'TRS-ARM-P1-')}")
+    if viewports_da_prancha(base):
+        raise Falha("o undo não tirou os viewports da prancha")
+    return (f"prancha P1 A1 com PDF ({pdf.name} começa com %PDF-) em {decorrido:.2f} s, criada com a folha Layout1 "
+            f"ativa (cortes no modelo {espacos_dos_cortes_depois}, aba de volta à folha); layouts {folhas}; "
+            f"2 viewports; cores das {len(cores_antes)} camadas que já existiam iguais (ARM_CORTE* {pintada} pintada de 1 "
+            f"antes; a prancha criou {len(criadas)}); undo tira layouts e viewports")
+
+
+def a61(base: Base, tmp: Path, ctx: dict) -> str:
+    pasta = tmp / "a61"
+    sinteticos_com_dois_cortes(base, pasta)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    abre_prancha(base, "P1", [], pdf=False)
+    vps = viewports_da_prancha(base)
+    if len(vps) != 2:
+        raise Falha(f"{len(vps)} viewports de corte (esperado 2)")
+    alvo = vps[0]
+    centro0 = centro_do_viewport(alvo)
+    if centro0 is None:
+        raise Falha("o viewport não tem centro legível no query")
+    pede_transformacao(base, "mover viewport", [handle_de(alvo)], "move", MOVER_VIEWPORT_A61)
+    time.sleep(0.5)
+    movido = next((v for v in viewports_da_prancha(base) if handle_de(v) == handle_de(alvo)), None)
+    centro1 = centro_do_viewport(movido) if movido is not None else None
+    if centro1 is None or abs(centro1[0] - centro0[0] - 12.0) > 0.01 or abs(centro1[1] - centro0[1] + 7.0) > 0.01:
+        raise Falha(f"o viewport não andou 12 e -7 mm: antes {centro0}, depois {centro1}")
+
+    def centros() -> list[tuple[float, float]]:
+        return sorted(c for c in (centro_do_viewport(v) for v in viewports_da_prancha(base)) if c is not None)
+
+    refaz_pranchas(base, "Todas")
+    ainda = centros()
+    if not any(abs(c[0] - centro1[0]) < 0.01 and abs(c[1] - centro1[1]) < 0.01 for c in ainda):
+        raise Falha(f"o refazer tirou o viewport do lugar novo: {ainda} (esperado {centro1})")
+    if len(ainda) != 2:
+        raise Falha(f"{len(ainda)} viewports depois do refazer (esperado 2)")
+
+    salva(base, dwg)
+    reaberto = copia_para_reabrir(dwg)
+    abre(base, reaberto)
+    depois_de_reabrir = centros()
+    if len(depois_de_reabrir) != 2 or not any(
+        abs(c[0] - centro1[0]) < 0.01 and abs(c[1] - centro1[1]) < 0.01 for c in depois_de_reabrir
+    ):
+        raise Falha(f"ao reabrir, o viewport não estava no lugar novo: {depois_de_reabrir}")
+    refaz_pranchas(base, "Todas")
+    de_novo = centros()
+    if de_novo != depois_de_reabrir:
+        raise Falha(f"o segundo refazer mudou os viewports: {depois_de_reabrir} -> {de_novo}")
+    # Cópia da folha do usuário (B2): não é da família TRS-ARM-P1-NN, então o refazer e o apagar não a tocam.
+    # As entidades da cópia são as que aparecem com o -LAYOUT COPY (handles novos); a conta guarda o dono de cada uma.
+    antes_da_copia = mapa_de_entidades(base)
+    copia_layout(base, "TRS-ARM-P1-01", COPIA_LAYOUT_A61)
+    depois_da_copia = mapa_de_entidades(base)
+    copia_antes = {h: dono for h, dono in depois_da_copia.items() if h not in antes_da_copia}
+    if not copia_antes:
+        raise Falha("a cópia da folha saiu sem entidades")
+
+    def copia_intacta() -> bool:
+        agora = mapa_de_entidades(base)
+        return {h: agora.get(h) for h in copia_antes} == copia_antes
+
+    refaz_pranchas(base, "Todas")
+    if not copia_intacta():
+        raise Falha("o refazer mexeu nas entidades da cópia da folha")
+    # B3: com uma folha ativa, o refazer põe os cortes no Model e volta à folha; os viewports ficam na folha de antes
+    # (o refazer recria os viewports, com handles novos: compara-se o espaço deles, que tem de ser o mesmo de antes).
+    def espacos_da_prancha() -> list[str]:
+        return sorted(str(v.get("space", "")) for v in viewports_da_prancha(base) if handle_de(v) not in copia_antes)
+
+    cortes_antes_da_folha = cortes_por_espaco(base)
+    espacos_antes_da_folha = espacos_da_prancha()
+    aba_de_antes = aba_ativa(base)
+    base.pede("-LAYOUT SET TRS-ARM-P1-01", {"op": "run", "cmd": "-LAYOUT SET TRS-ARM-P1-01"})
+    time.sleep(0.5)
+    if aba_ativa(base) != "TRS-ARM-P1-01":
+        raise Falha(f"-LAYOUT SET não ativou a folha: aba {aba_ativa(base)}")
+    refaz_pranchas(base, "Todas")
+    if aba_ativa(base) != "TRS-ARM-P1-01":
+        raise Falha(f"o refazer com a folha ativa deixou a aba em {aba_ativa(base)} (esperado TRS-ARM-P1-01)")
+    cortes_depois_da_folha = cortes_por_espaco(base)
+    if cortes_depois_da_folha != cortes_antes_da_folha:
+        raise Falha(f"o refazer com a folha ativa mudou os espaços dos cortes: {cortes_antes_da_folha} -> "
+                    f"{cortes_depois_da_folha}")
+    fora_do_modelo = {k: v for k, v in cortes_depois_da_folha.items() if k not in ("Model", "*Model_Space")}
+    if fora_do_modelo:
+        raise Falha(f"entidades de corte fora do modelo depois do refazer: {fora_do_modelo}")
+    espacos_depois_da_folha = espacos_da_prancha()
+    if len(espacos_antes_da_folha) != 2 or len(set(espacos_antes_da_folha)) != 1:
+        raise Falha(f"a prancha deveria ter 2 viewports numa só folha antes do refazer: {espacos_antes_da_folha}")
+    if espacos_depois_da_folha != espacos_antes_da_folha:
+        raise Falha(f"viewports mudaram de folha no refazer com a folha ativa: {espacos_antes_da_folha} -> "
+                    f"{espacos_depois_da_folha}")
+    base.pede("-LAYOUT SET Model", {"op": "run", "cmd": "-LAYOUT SET Model"})
+    time.sleep(0.5)
+    if aba_ativa(base) not in ("Model", "*Model_Space"):
+        raise Falha(f"-LAYOUT SET Model não voltou ao modelo: aba {aba_ativa(base)}")
+    cortes_antes = len(textos_do_corte(base))
+    if cortes_antes == 0:
+        raise Falha("o corte sumiu do desenho antes de apagar a prancha")
+    apaga_prancha(base, "P1")
+    if layouts_trs(base, "TRS-ARM-P1-"):
+        raise Falha(f"apagar não tirou os layouts: {layouts_trs(base, 'TRS-ARM-P1-')}")
+    if [v for v in viewports_da_prancha(base) if handle_de(v) not in copia_antes]:
+        raise Falha("apagar não tirou os viewports da prancha")
+    if COPIA_LAYOUT_A61 not in layouts(base):
+        raise Falha("apagar tirou a cópia da folha")
+    if not copia_intacta():
+        raise Falha("apagar mexeu nas entidades da cópia da folha")
+    cortes_depois = len(textos_do_corte(base))
+    if cortes_depois != cortes_antes:
+        raise Falha(f"apagar mudou os textos dos cortes: {cortes_antes} -> {cortes_depois}")
+    return (f"com a folha TRS-ARM-P1-01 ativa (a aba era {aba_de_antes}), refazer «Todas» deixou os cortes no modelo "
+            f"({cortes_antes_da_folha}), os viewports na folha e a aba na TRS-ARM-P1-01; "
+            f"viewport andou 12 e -7 mm e ficou em {centro1[0]:.2f}; refazer «Todas» manteve; reabrir mantém "
+            f"({len(depois_de_reabrir)} viewports); refazer de novo igual; cópia da folha ({len(copia_antes)} "
+            f"entidades) intacta no refazer e no apagar; apagar tirou layouts e viewports e deixou "
+            f"{cortes_depois} textos de corte")
+
+
+def a62(base: Base, tmp: Path, ctx: dict) -> str:
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    importa_ifc(base, sfq)
+    desenha_3d(base, "*")  # só para conhecer a extensão do modelo (vértices das Polyline3D)
+    xs: list[float] = []
+    ys: list[float] = []
+    for e in entidades_3d(base):
+        for vertices in acha_listas(e, "vertices"):
+            for v in vertices:
+                pos = v.get("position", {}) if isinstance(v, dict) else {}
+                xs.append(_numero(pos.get("x")))
+                ys.append(_numero(pos.get("y")))
+    if not xs:
+        raise Falha("o modelo não tem vértices para dimensionar a janela")
+    a = [min(xs) - 1.0, min(ys) - 1.0, float(COTA_PLANO_SFQ)]
+    b = [max(xs) + 1.0, max(ys) + 1.0, float(COTA_PLANO_SFQ)]
+    pasta = tmp / "a62"
+    pasta.mkdir()
+    final, _, _ = monta_corte(base, "P1C", a, b, [max(xs) + 10.0, min(ys), 0.0], tipo="1", escala="50",
+                              cota_planta=COTA_PLANO_SFQ)
+    if "desenhado:" not in final:
+        raise Falha(f"o corte do SFQ não foi desenhado: {final[:300]}")
+    # Segundo corte igual, em 1:100 (cabe na A3): a P2 usa este (I5). Fica longe do P1C.
+    largura = max(xs) - min(xs)
+    final2, _, _ = monta_corte(base, "P2C", a, b, [max(xs) + 10.0 + largura + 20.0, min(ys), 0.0], tipo="1",
+                               escala="100", cota_planta=COTA_PLANO_SFQ)
+    if "desenhado:" not in final2:
+        raise Falha(f"o segundo corte do SFQ (1:100) não foi desenhado: {final2[:300]}")
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    # A janela marca os dois cortes livres; a P1 leva só o de 1:50 (desmarca o P2C com um «cortes=»).
+    linhas_a1, t_a1 = abre_prancha(base, "P1", ["P2C"], pdf=True, formato="A1")
+    salva(base, dwg)
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    linhas_a3, t_a3 = abre_prancha(base, "P2", [], pdf=False, formato="A3")
+    if t_a1 >= LIMITE_PRANCHA_S or t_a3 >= LIMITE_PRANCHA_S:
+        raise Falha(f"prancha acima de {LIMITE_PRANCHA_S:g} s: A1 {t_a1:.2f} s, A3 {t_a3:.2f} s")
+    # Passo a mais (I5): o corte de 1:50 (P1C) numa P3 A3 tem de dar «não cabe», e os handles do corte ficam os mesmos.
+    handles_antes = sorted(handles_do_corte(base, "P1C"))
+    try:
+        abre_prancha(base, "P3", ["P1C"], pdf=False, formato="A3")
+    except Falha as erro:
+        recusa = str(erro)
+        if "não cabe" not in recusa:
+            raise Falha(f"a P3 em A3 com o corte de 1:50 não deu «não cabe»: {recusa}") from erro
+    else:
+        raise Falha("a P3 em A3 com o corte de 1:50 foi aceita; o corte devia não caber")
+    if sorted(handles_do_corte(base, "P1C")) != handles_antes:
+        raise Falha("o corte P1C mudou de handles depois da recusa")
+    if layouts_trs(base, "TRS-ARM-P3-"):
+        raise Falha(f"a recusa deixou layouts da P3: {layouts_trs(base, 'TRS-ARM-P3-')}")
+    guarda_prancha("a62", dwg, pdf)
+    return (f"planta z = {COTA_PLANO_SFQ}: prancha P1 A1 com PDF (1:50) em {t_a1:.2f} s; P2 A3 com o corte 1:100 em "
+            f"{t_a3:.2f} s (limite {LIMITE_PRANCHA_S:g} s cada); P3 A3 com 1:50 recusada «não cabe», "
+            f"{len(handles_antes)} handles do corte iguais")
+
+
+# Prancha de peça (Parte 7D2b, ``TRS_ARMADURAPRANCHA`` pelo clique na peça armada): A63, A64 e A66.
+COMANDO_PRANCHA_PECA_TITULO = "TRSul: prancha da peça {nome}"
+TRECHO_TITULO_PRANCHA_PECA = "TRSul: prancha da peça"
+TITULO_ARMAR_P1 = "TRSul: armar pilar P1"
+TITULO_REARMAR_P1 = "TRSul: rearmar pilar P1"
+CAMPOS_PILAR_A64_P2 = ["id=P2", "x=0.5", "y=0", "z=0", "largura=0.30", "profundidade=0.40", "altura=3"]
+PONTO_PILAR_A64_P2 = [0.5, 0.2, 1.5]
+X_CANTO_MIN_A63_M = 2.0  # o canto livre fica a 2 m à direita do pilar (0,15 m de meia-largura)
+# Pilar A28 (sem armadura extra) gera 2 papéis de corte pelo cortes_da_peca; o valor real foi medido, não copiado do briefing.
+CORTES_PILAR_A63 = 2
+# Tamanho (pt, paisagem) de cada folha automática, para conferir o PDF (ISO A; 1 pt = 1/72 in).
+FOLHA_PT_A65 = {"A3": (1190.55, 841.89), "A2": (1683.78, 1190.55), "A1": (2383.94, 1683.78)}
+MEDIABOX_A66_PT = (1683.78, 1190.55)  # 594 × 420 mm em pontos (1 pt = 25,4/72 mm)
+TOL_MEDIABOX_A66_PT = 1.0
+
+
+def abre_prancha_pela_peca(base: Base, handle: str, ponto: list[float], nome: str, *, formato: str,
+                           pdf: bool) -> tuple[list[str], float]:
+    """``TRS_ARMADURAPRANCHA`` com o clique na peça armada (sem seleção): a janela «prancha da peça» pede nome e
+    formato, e o submit desenha. Devolve as linhas novas do history e o tempo até a mensagem de fim."""
+    limpa_selecao(base)
+    antes = historico(base)
+    abre_comando(base, COMANDO_PRANCHA)
+    time.sleep(0.5)
+    entrada_comando(base, "clique na peça armada (prancha)", kind="entity", handle=handle, point=ponto)
+    # O título leva o nome da PEÇA (P1 no BIM; «Pilar P1» no Revit), então confere só o começo; a prancha é conferida
+    # pela mensagem «prancha <nome> desenhada» e pela folha.
+    if not espera_titulo_contendo(base, TRECHO_TITULO_PRANCHA_PECA, PRAZO_JANELA):
+        raise Falha(f"a janela da prancha da peça (prancha {nome}) não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"formato={formato}")
+    acao(base, f"pdf={1 if pdf else 0}")
+    inicio = time.monotonic()
+    acao(base, "submit")
+    espera_texto(base, antes, ("desenhada", "✕"), PRAZO_COMANDO)
+    decorrido = time.monotonic() - inicio
+    linhas = novas(antes, historico(base))
+    fecha_janela_se_aberta(base)
+    if any("✕" in t for t in linhas):
+        raise Falha(f"TRS_ARMADURAPRANCHA pela peça recusou: {[t for t in linhas if '✕' in t][:2]}")
+    # Peça sozinha no desenho: nenhum corte pode ter outro desenho na área (7D2c).
+    intrusos = [t for t in linhas if "há outro desenho na área" in t]
+    if intrusos:
+        raise Falha(f"aviso de outro desenho num desenho sem nada na área do corte: {intrusos[:2]}")
+    return linhas, decorrido
+
+
+def textos_da_folha(base: Base, folha: str) -> list[str]:
+    """Textos (valor) do papel da folha, ordenados, para comparar. A consulta não diz em qual folha está cada entidade
+    (todas vêm como ``*Paper_Space0``), então a conta só vale com uma folha no desenho: quem chama tem de conferir
+    isso antes (``layouts_trs``)."""
+    if str(folha) == "":
+        raise Falha("textos_da_folha precisa do nome da folha")
+    return sorted(str(e.get("value", "")) for e in entidades_do_tipo(base, "Text")
+                  if str(e.get("space", "")).startswith("*Paper"))
+
+
+_RE_MEDIABOX = re.compile(rb"/MediaBox\s*\[\s*([-+]?[\d.]+)\s+([-+]?[\d.]+)\s+([-+]?[\d.]+)\s+([-+]?[\d.]+)\s*\]")
+_RE_PAGINA = re.compile(rb"/Type\s*/Page(?![s\w])")
+_RE_STREAM = re.compile(rb"stream\r?\n(.*?)endstream", re.DOTALL)
+
+
+def _caixa_da_pagina(corpo: bytes) -> tuple[float, float, float, float] | None:
+    """MediaBox do primeiro objeto de página (``/Type /Page``) do trecho; sem ele, o primeiro MediaBox do trecho."""
+    pagina = _RE_PAGINA.search(corpo)
+    casa = _RE_MEDIABOX.search(corpo, pagina.start(), pagina.start() + 2000) if pagina else None
+    casa = casa or _RE_MEDIABOX.search(corpo)
+    if casa is None:
+        return None
+    x0, y0, x1, y1 = (float(v) for v in casa.groups())
+    return x0, y0, x1, y1
+
+
+def _streams_descomprimidos(dados: bytes):
+    """Cada ``stream`` do PDF descomprimido com zlib (FlateDecode); o que não descomprime, sai."""
+    for casa in _RE_STREAM.finditer(dados):
+        try:
+            yield zlib.decompressobj().decompress(casa.group(1))
+        except zlib.error:
+            continue
+
+
+def tamanho_da_pagina_pdf(pdf: Path) -> tuple[float, float]:
+    """Largura e altura (pt) da primeira página, lidas do ``/MediaBox`` em Python (sem ferramenta externa). O PDF pode
+    ter os objetos comprimidos: procura no texto cru e, se não achar, descomprime cada ``stream`` e procura de novo."""
+    dados = pdf.read_bytes()
+    caixa = _caixa_da_pagina(dados)
+    if caixa is None:
+        for trecho in _streams_descomprimidos(dados):
+            caixa = _caixa_da_pagina(trecho)
+            if caixa is not None:
+                break
+    if caixa is None:
+        raise Falha(f"não achei o /MediaBox da página em {pdf.name}")
+    return abs(caixa[2] - caixa[0]), abs(caixa[3] - caixa[1])
+
+
+def a63(base: Base, tmp: Path, ctx: dict) -> str:
+    """A63 (Parte 7D2b): pilar BIM P1 armado, prancha pelo clique na peça com tudo no padrão: formato Automático
+    (dito na mensagem), PDF, um viewport por corte, cortes no Model à direita da peça; um undo tira cortes, folhas e
+    registro (o clique na mesma peça volta a abrir a janela)."""
+    pasta = tmp / "a63"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_pilar = handle_da_peca(base, "P1")
+    arma_peca(base, h_pilar, PONTO_PILAR_A28, TITULO_ARMAR_P1, [])
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    linhas, decorrido = abre_prancha_pela_peca(base, h_pilar, PONTO_PILAR_A28, "P1", formato="Automático", pdf=True)
+    msg = next((t for t in linhas if "prancha P1 desenhada:" in t), "")
+    casa = re.search(r"prancha P1 desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+    if not casa:
+        raise Falha(f"mensagem sem a folha e os cortes: {linhas[-3:]}")
+    folhas_n, formato, cortes_n = int(casa.group(1)), casa.group(2), int(casa.group(3))
+    if folhas_n != 1 or cortes_n != CORTES_PILAR_A63:
+        raise Falha(f"pilar com {folhas_n} folha(s) e {cortes_n} corte(s) (esperado 1 folha e {CORTES_PILAR_A63} cortes)")
+    salva(base, dwg)
+    folhas = layouts_trs(base, "TRS-ARM-P1-")
+    if folhas != ["TRS-ARM-P1-01"]:
+        raise Falha(f"layouts da prancha: {folhas} (esperado TRS-ARM-P1-01)")
+    vps = viewports_da_prancha(base)
+    if len(vps) != cortes_n:
+        raise Falha(f"{len(vps)} viewports (esperado {cortes_n}, um por corte)")
+    cortes_model = {k: v for k, v in cortes_por_espaco(base).items() if k in ("Model", "*Model_Space")}
+    if sum(cortes_por_espaco(base).values()) != sum(cortes_model.values()):
+        raise Falha(f"cortes fora do Model: {cortes_por_espaco(base)}")
+    x_cortes: list[float] = []
+    perto: list[tuple[str, int, float]] = []
+    for e in todas_as_entidades(base):
+        if not (classe_xdata(e) or "").startswith("ARMADURA_CORTE"):
+            continue
+        if str(e.get("space", "")) not in ("Model", "*Model_Space"):
+            continue
+        # Só o x: corte 2D pode vir sem z nos vértices (vertices_de exige z).
+        lista_v = next(acha_listas(e, "vertices"), None) or []
+        pontos = []
+        for v in lista_v:
+            # Polilinha 3D: ``position``; polilinha 2D: ``location`` (vértice com bulge e larguras).
+            pos = next((v[k] for k in ("position", "location") if isinstance(v, dict) and isinstance(v.get(k), dict)), None)
+            if not isinstance(pos, dict) or pos.get("x") is None:
+                raise Falha(f"corte {classe_xdata(e)} ({e.get('type', '?')}) com vértice sem x: "
+                            f"{json.dumps(v, ensure_ascii=False)[:300]}")
+            pontos.append(_numero(pos.get("x")))
+        # Só entidades com vértices: a hachura não tem vértice, e o ``coords_xy`` dela cai na origem.
+        if pontos:
+            x_cortes.extend(pontos)
+            perto.append((str(e.get("type", "")), len(pontos), min(pontos)))
+    if not x_cortes or min(x_cortes) < X_CANTO_MIN_A63_M:
+        raise Falha(f"cortes à esquerda do pilar: x mínimo {min(x_cortes) if x_cortes else None} (esperado ≥ "
+                    f"{X_CANTO_MIN_A63_M}); (tipo, vértices, x mínimo) das ruins: "
+                    f"{[p for p in perto if p[2] < X_CANTO_MIN_A63_M][:6]}")
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    guarda_prancha("a63", dwg, pdf)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    if layouts_trs(base, "TRS-ARM-P1-") or viewports_da_prancha(base) or cortes_por_espaco(base):
+        raise Falha(f"o undo não tirou folhas, viewports e cortes: {layouts_trs(base, 'TRS-ARM-P1-')}, "
+                    f"{cortes_por_espaco(base)}")
+    abre_comando(base, COMANDO_PRANCHA)
+    time.sleep(0.5)
+    entrada_comando(base, "clique de novo na peça (depois do undo)", kind="entity", handle=h_pilar, point=PONTO_PILAR_A28)
+    if not espera_titulo(base, COMANDO_PRANCHA_PECA_TITULO.format(nome="P1"), PRAZO_JANELA):
+        raise Falha("depois do undo a peça devia estar sem prancha (a janela não abriu)")
+    acao(base, "cancel")
+    time.sleep(0.5)
+    if janela_aberta(base):
+        raise Falha("a janela da peça não fechou com cancel")
+    return (f"pilar P1 pelo clique: prancha P1 com formato {formato} (escolhido pelo desenho), 1 folha, {cortes_n} cortes "
+            f"e {len(vps)} viewports em {decorrido:.2f} s; cortes no Model com x mínimo {min(x_cortes):.2f} m; PDF "
+            f"{pdf.name}; um undo tirou folha, viewports, cortes e registro")
+
+
+def a64(base: Base, tmp: Path, ctx: dict) -> str:
+    """A64 (Parte 7D2b): dois pilares iguais lado a lado (0,5 m). Prancha pelo clique numa BARRA de P1; rearmar P1 com
+    long_n 3 e REFAZER «Todas» muda o aço da folha de P1; armar P2 não muda a folha de P1."""
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A28, "P1")
+    h_p1 = handle_da_peca(base, "P1")
+    arma_peca(base, h_p1, PONTO_PILAR_A28, TITULO_ARMAR_P1, [])
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR, CAMPOS_PILAR_A64_P2, "P2")
+    h_p2 = handle_da_peca(base, "P2")
+    arma_peca(base, h_p2, PONTO_PILAR_A64_P2, "TRSul: armar pilar P2", [])
+    barras_p1 = [b for b in conjunto_no_desenho(base) if abs(x_medio(b)) < 0.25]
+    if not barras_p1:
+        raise Falha("não achei barras do P1 (x médio perto de 0)")
+    barra = barras_p1[0]
+    linhas, _ = abre_prancha_pela_peca(base, str(barra["handle"]), vertices_de(barra)[0], "P1",
+                                       formato="A1", pdf=False)
+    if not any("prancha P1 desenhada: 1 folha(s) A1" in t for t in linhas):
+        raise Falha(f"prancha P1 pela barra: mensagem diferente: {linhas[-3:]}")
+    folha = "TRS-ARM-P1-01"
+    if layouts_trs(base, "TRS-ARM") != [folha]:
+        raise Falha(f"com uma folha só, a conta de textos vale; layouts TRS-ARM: {layouts_trs(base, 'TRS-ARM')}")
+    antes = textos_da_folha(base, folha)
+    if not antes:
+        tipos = collections.Counter((str(e.get("type", "")), str(e.get("space", ""))) for e in todas_as_entidades(base))
+        raise Falha(f"a folha {folha} não tem textos (tabela de ferros?): {tipos.most_common(12)}")
+    arma_peca(base, h_p1, PONTO_PILAR_A28, TITULO_REARMAR_P1, ["long_n=3", "espera=40"])
+    linhas_refaz, _ = refaz_pranchas(base, "Todas")
+    if not any("refeita" in t for t in linhas_refaz):
+        raise Falha(f"REFAZER «Todas» não refez: {linhas_refaz[-3:]}")
+    depois = textos_da_folha(base, folha)
+    if depois == antes:
+        raise Falha("rearmar P1 e refazer não mudou nenhum texto da folha (a quantidade devia mudar)")
+    arma_peca(base, h_p2, PONTO_PILAR_A64_P2, "TRSul: rearmar pilar P2", ["long_n=3"])
+    ainda = textos_da_folha(base, folha)
+    if ainda != depois:
+        raise Falha("armar P2 mudou a folha de P1 (a prancha de P1 só conta o aço dela)")
+    return (f"prancha de P1 pela barra (A1, mensagem 1 folha); {len(antes)} textos na folha; rearmar P1 com long_n 3 e "
+            f"REFAZER «Todas» mudou o conteúdo da folha ({len(depois)} textos, quantidade {len(depois) - len(antes):+d}); "
+            f"armar/rearmar P2 não "
+            f"mudou a folha de P1")
+
+
+def a65(base: Base, tmp: Path, ctx: dict) -> str:
+    """A65 (Parte 7D2b): pilar do Revit (IFC do A50, armado pela aresta). Prancha pelo clique na aresta, formato
+    Automático com PDF no tamanho da folha escolhida; salvar e reabrir: a folha, os viewports e o texto continuam; REFAZER
+    «Todas» sem mudança: o texto da folha é o mesmo."""
+    pasta = tmp / "a65"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    ifc = pasta / "a65-pecas.ifc"
+    texto, medidas = ifc_a50(100)
+    ifc.write_text(texto, encoding="utf-8")
+    importa_ifc(base, ifc)
+    roda_comando_sem_janela(base, COMANDO_CONCRETO3D)
+    arestas = arestas_concreto(base)
+    arma_pilar_a50(base, arestas, medidas)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)  # com caminho, o PDF da prancha sai ao lado do .dwg
+    aresta = aresta_de(arestas, medidas["pilar"]["id"])
+    linhas, decorrido = abre_prancha_pela_peca(base, str(aresta["handle"]), aresta["ponto"], "P1",
+                                               formato="Automático", pdf=True)
+    msg = next((t for t in linhas if "prancha P1 desenhada:" in t), "")
+    casa = re.search(r"prancha P1 desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+    if not casa:
+        raise Falha(f"mensagem sem a folha e os cortes: {linhas[-3:]}")
+    folhas_n, formato, cortes_n = int(casa.group(1)), casa.group(2), int(casa.group(3))
+    if folhas_n != 1:
+        raise Falha(f"pilar do Revit com {folhas_n} folhas (esperada 1): {msg}")
+    folha = "TRS-ARM-P1-01"
+    folhas = layouts_trs(base, "TRS-ARM-P1-")
+    if folhas != [folha]:
+        raise Falha(f"layouts da prancha: {folhas} (esperado {folha})")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"{len(viewports_da_prancha(base))} viewports (esperado {cortes_n}, um por corte)")
+    salva(base, dwg)
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    largura, altura = tamanho_da_pagina_pdf(pdf)
+    previsto = FOLHA_PT_A65[formato]
+    if abs(largura - previsto[0]) > TOL_MEDIABOX_A66_PT or abs(altura - previsto[1]) > TOL_MEDIABOX_A66_PT:
+        raise Falha(f"PDF de {largura:.2f} × {altura:.2f} pt para a folha {formato} (esperado {previsto[0]} × {previsto[1]})")
+    antes = textos_da_folha(base, folha)
+    if not antes:
+        raise Falha(f"a folha {folha} não tem textos")
+    abre(base, copia_para_reabrir(dwg))
+    if layouts_trs(base, "TRS-ARM-P1-") != [folha]:
+        raise Falha(f"depois de reabrir, layouts da prancha: {layouts_trs(base, 'TRS-ARM-P1-')}")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"depois de reabrir, {len(viewports_da_prancha(base))} viewports (esperado {cortes_n})")
+    if textos_da_folha(base, folha) != antes:
+        raise Falha("reabrir mudou o texto da folha")
+    linhas_refaz, _ = refaz_pranchas(base, "Todas")
+    if not any("refeita" in t for t in linhas_refaz):
+        raise Falha(f"REFAZER «Todas» não refez: {linhas_refaz[-3:]}")
+    if textos_da_folha(base, folha) != antes:
+        raise Falha("REFAZER sem mudança alterou o texto da folha")
+    if len(viewports_da_prancha(base)) != cortes_n:
+        raise Falha(f"depois do REFAZER, {len(viewports_da_prancha(base))} viewports (esperado {cortes_n})")
+    guarda_prancha("a65", dwg, pdf)
+    return (f"pilar do Revit pela aresta: prancha P1 formato {formato} (escolhido pelo desenho), 1 folha, {cortes_n} "
+            f"cortes e {cortes_n} viewports em {decorrido:.2f} s; PDF {largura:.2f} × {altura:.2f} pt; salvar e reabrir "
+            f"mantêm a folha ({len(antes)} textos); REFAZER «Todas» sem mudança deixa o texto igual")
+
+
+def a66(base: Base, tmp: Path, ctx: dict) -> str:
+    """A66 (Parte 7D2b): dois cortes do sintético. Formato A2 escolhido: o layout e o PDF têm 594 × 420 mm.
+    Formato Automático: a menor folha que serve (dito na mensagem)."""
+    pasta = tmp / "a66"
+    sinteticos_com_dois_cortes(base, pasta)
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)
+    linhas, _ = abre_prancha(base, "P1", [], pdf=True, formato="A2")
+    if not any("prancha P1 desenhada: 1 folha(s) A2, 2 corte(s)" in t for t in linhas):
+        raise Falha(f"A2 escolhido: mensagem diferente: {[t for t in linhas if 'desenhada' in t][:2]}")
+    salva(base, dwg)
+    pdf = pdf_da_prancha(dwg, "P1")
+    if not pdf.is_file():
+        raise Falha(f"o PDF {pdf.name} não foi gravado")
+    largura, altura = tamanho_da_pagina_pdf(pdf)
+    if abs(largura - MEDIABOX_A66_PT[0]) > TOL_MEDIABOX_A66_PT or abs(altura - MEDIABOX_A66_PT[1]) > TOL_MEDIABOX_A66_PT:
+        raise Falha(f"PDF da A2 com {largura:.2f} × {altura:.2f} pt (esperado 1683,78 × 1190,55)")
+    guarda_prancha("a66", dwg, pdf)
+    base.pede("undo", {"op": "undo"})
+    time.sleep(0.5)
+    linhas_auto, _ = abre_prancha(base, "P2", [], pdf=False, formato="Automático")
+    msg = next((t for t in linhas_auto if "prancha P2 desenhada:" in t), "")
+    casa_auto = re.search(r"prancha P2 desenhada: 1 folha\(s\) (A[123]), 2 corte\(s\)", msg)
+    if not casa_auto:
+        raise Falha(f"Automático: mensagem diferente: {msg or linhas_auto[-3:]}")
+    return (f"prancha P1 A2 com 2 cortes: layout e PDF de {largura:.2f} × {altura:.2f} pt (594 × 420 mm); "
+            f"prancha P2 Automático: 1 folha {casa_auto.group(1)} (a menor que serve para os 2 cortes)")
+
+
+CAMPOS_SAPATA_A67 = ["id=S1", "x=0", "y=0", "z=0", "largura_x=1.8", "largura_y=1.8", "altura_base=0.3",
+                     "altura_pescoco=0.4", "topo_x=0.5", "topo_y=0.5"]
+CAMPOS_MURO_A67 = ["id=M1", "x1=0", "y1=20", "z1=0", "x2=10", "y2=20", "z2=0", "espessura_base=0.45",
+                   "espessura_topo=0.25", "altura=3.5", "largura_sapata=2", "espessura_sapata=0.4"]
+CAMPOS_LAJE_A67 = ["id=L1", "x=20", "y=0", "largura_x=6", "largura_y=4", "cota_topo=13", "espessura=1"]
+
+
+def a67(base: Base, tmp: Path, ctx: dict) -> str:
+    """A67 (Parte 7D2e): três peças BIM armadas no padrão (sapata S1, muro M1 e laje L1), cada uma com a prancha pelo
+    clique e formato Automático: uma folha por prancha, um viewport por corte, nenhum «agora pede» no history. Os PDFs
+    das três vão para ``--guardar-pranchas`` (com o caso na frente do nome)."""
+    pasta = tmp / "a67"
+    pasta.mkdir(parents=True, exist_ok=True)
+    novo(base)
+    cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA, CAMPOS_SAPATA_A67, "S1")
+    cria_elemento(base, COMANDO_MURO, TITULO_MURO, CAMPOS_MURO_A67, "M1")
+    cria_laje(base, CAMPOS_LAJE_A67)
+    # (peça, título da janela de TRS_ARMAR, rótulo da mensagem, ponto do clique na peça)
+    pecas = [
+        ("S1", "TRSul: armar sapata S1", "sapata S1 armada:", [0.9, 0.0, 0.15]),
+        ("M1", "TRSul: armar muro M1", "muro M1 armado:", [5.0, 20.0, 1.0]),
+        ("L1", "TRSul: armar laje L1", "laje L1 armada:", [23.0, 2.0, 12.5]),
+    ]
+    for peca, titulo, rotulo, ponto in pecas:
+        final, _ = arma_peca(base, handle_da_peca(base, peca), ponto, titulo, [])
+        exige_texto(final, rotulo, f"A67 {peca}")
+    dwg = pasta / "obra.dwg"
+    salva(base, dwg)  # antes das pranchas: o PDF de cada uma leva o nome do .dwg salvo
+    resumo: list[str] = []
+    cortes_total = 0
+    linhas_todas: list[str] = []
+    for peca, _, _, ponto in pecas:
+        linhas, decorrido = abre_prancha_pela_peca(base, handle_da_peca(base, peca), ponto, peca,
+                                                   formato="Automático", pdf=True)
+        linhas_todas.extend(linhas)
+        msg = next((t for t in linhas if f"prancha {peca} desenhada:" in t), "")
+        casa = re.search(rf"prancha {peca} desenhada: (\d+) folha\(s\) (A[123]), (\d+) corte\(s\)", msg)
+        if not casa:
+            raise Falha(f"{peca}: mensagem sem a folha e os cortes: {linhas[-3:]}")
+        if casa.group(1) != "1":
+            raise Falha(f"{peca}: {casa.group(1)} folhas (esperada 1): {msg}")
+        if len(layouts_trs(base, f"TRS-ARM-{peca}-")) != 1:
+            raise Falha(f"{peca}: layouts {layouts_trs(base, f'TRS-ARM-{peca}-')} (esperado uma folha)")
+        cortes_total += int(casa.group(3))
+        resumo.append(f"{peca} {casa.group(2)} 1 folha, {casa.group(3)} corte(s), {decorrido:.2f} s")
+    if any("agora pede" in t for t in linhas_todas):
+        raise Falha(f"aviso «agora pede» numa prancha de peça nova: {[t for t in linhas_todas if 'agora pede' in t][:2]}")
+    salva(base, dwg)
+    vps = viewports_da_prancha(base)
+    if len(vps) != cortes_total:
+        raise Falha(f"{len(vps)} viewports (esperado {cortes_total}, um por corte das três pranchas)")
+    pdfs = [pdf_da_prancha(dwg, peca) for peca, _, _, _ in pecas]
+    for pdf in pdfs:
+        if not pdf.is_file():
+            raise Falha(f"o PDF {pdf.name} não foi gravado")
+    guarda_prancha("a67", dwg, *pdfs)
+    return ("três pranchas pelo clique, formato Automático: " + "; ".join(resumo) + f"; {len(vps)} viewports; "
+            "nenhum «agora pede»; PDFs " + ", ".join(p.name for p in pdfs))
+
+
+def a68(base: Base, tmp: Path, ctx: dict) -> str:
+    """A68 (Parte 7E): com a folha ``Layout1`` ativa, ``TRS_ARMADURACORTE`` recusa no início, com o nome da folha, e
+    não muda o desenho; de volta ao Model, o mesmo corte sai."""
+    pasta = tmp / "a68"
+    sinteticos_com_dois_cortes(base, pasta)
+    base.pede("-LAYOUT SET Layout1", {"op": "run", "cmd": "-LAYOUT SET Layout1"})
+    time.sleep(0.5)
+    if aba_ativa(base) != "Layout1":
+        raise Falha(f"-LAYOUT SET Layout1 não ativou a folha: aba {aba_ativa(base)}")
+    entidades_antes = mapa_de_entidades(base)
+    antes = historico(base)
+    abre_comando(base, COMANDO_CORTE)
+    recusa = espera_texto(base, antes, ("está ativa",), PRAZO_COMANDO)
+    if "Layout1" not in recusa or "vá para a aba Model" not in recusa:
+        raise Falha(f"mensagem da recusa diferente do esperado: {recusa[:300]}")
+    limpa_comando(base)
+    if mapa_de_entidades(base) != entidades_antes:
+        raise Falha("a recusa com a folha ativa mudou o desenho")
+    base.pede("-LAYOUT SET Model", {"op": "run", "cmd": "-LAYOUT SET Model"})
+    time.sleep(0.5)
+    final, _, _ = monta_corte(base, "C3", A_SINTETICO, B_SINTETICO, [80.0, 0.0, 0.0])
+    if "desenhado:" not in final:
+        raise Falha(f"de volta ao Model, o corte não saiu: {final[:300]}")
+    espacos = cortes_por_espaco(base)
+    if [k for k in espacos if k not in ("Model", "*Model_Space")]:
+        raise Falha(f"cortes fora do modelo: {espacos}")
+    return f"recusa «{recusa[:120]}», desenho igual; no Model o corte C3 saiu ({espacos})"
+
+
+# ───────────── A69 (Parte 8A): TRS_BARRA Livre (polilinha aberta = eixo da barra) em corte vertical ─────────────
+# cinco_lados do protótipo (cm) dividido por 100; R é o 1º vértice (100; 50) do desenho do corte (metros).
+PONTOS_LIVRE_A69 = [(100.0, 50.0), (100.0, 49.68), (101.77, 49.68), (101.77, 50.36), (101.03, 50.36), (101.03, 47.72)]
+PONTOS_CM_A69 = [(0.0, 0.0), (0.0, -32.0), (177.0, -32.0), (177.0, 36.0), (103.0, 36.0), (103.0, -228.0)]
+PONTOS_CM_MOVIDO_A69 = [(0.0, 0.0), (0.0, -32.0), (177.0, -32.0), (177.0, 36.0), (103.0, 36.0), (103.0, -250.0)]
+Y_ULTIMO_MOVIDO_A69 = 47.50  # o último vértice vai de y 47,72 para 47,50 (lado de 2,86 m)
+CLIQUE_LIVRE_A69 = [100.0, 49.84, 0.0]  # no 1º lado; o Livre não lê o ponto, só a polilinha
+# R (ponto do desenho do corte), A (lugar real de R na planta) e B (+X do desenho, no sentido +y real).
+PONTOS_REFERENCIA_A69 = [[100.0, 50.0, 0.0], [650000.0, 7000000.0, 0.0], [650000.0, 7000010.0, 0.0]]
+CAMPOS_LIVRE_A69 = ["modo=0", "plano=1", "cota_ref=102,5", "formato=4", "aco=0", "bitola=6", "a=", "b=", "c=",
+                    "gancho_inicio=0", "gancho_fim=0", "cobrimento=5", "peca=1", "espacamento=", "quantidade=4"]
+CAMPOS_LIVRE_NO_LUGAR_A69 = ["plano=0" if c == "plano=1" else c for c in CAMPOS_LIVRE_A69]
+N_BARRAS_A69 = 4
+LAYER_A69 = "ARM_20.0"
+MENSAGEM_A69 = ("4 × Livre Ø20 CA-50", "cotas 33 × 179 × 70 × 76 × 265 cm", "C = 599,55 cm")
+MENSAGEM_EDITADA_A69 = ("TRS_CONJUNTOEDITAR: N1, 4 × Livre Ø20 CA-50", "cotas 33 × 179 × 70 × 76 × 287 cm", "C = 621,55 cm")
+TRECHOS_LIVRE_A69 = ("TRS_BARRA: N", "não é um número", "venceu", "é interno", "recusou", "pedido incompleto",
+                     "não cabe", "não serve", "não existe mais", "pede uma polilinha aberta", "não é uma polilinha",
+                     "não usa gancho", "sai de uma polilinha aberta", "com arco", "alinhados", "fora da faixa",
+                     "cobrimento tem de", "ponto de referência inválido", "coincidem", "normal +Z", "menos de 2 pontos")
+TOL_PONTA_A69 = 1e-6  # metros: a conta do protótipo contra o desenho
+
+
+def pontas_esperadas_a69(pontos_cm: list[tuple[float, float]]) -> list[tuple[list[float], list[float]]]:
+    """Conta do protótipo (Parte 8A, ``linha.pela_linha``), em biblioteca padrão: sem ganchos, as pontas do eixo são as
+    da própria polilinha. No referencial do 1º lado (x along d, y à esquerda de d), a ponta inicial é (0; 0) e a final
+    é ((P_fim − P_0)·d; (P_fim − P_0)·esq(d)). Peça de 1 m, Ø20 (pino 8), cobrimento 5 cm, quantidade 4: início 6 cm e
+    passo 88/3 cm ao longo de +X real. Plano: origem (649999; 7000000; 102,5), eixo X = (0; 0; −1), eixo Y = (0; 1; 0)."""
+    dx = pontos_cm[1][0] - pontos_cm[0][0]
+    dy = pontos_cm[1][1] - pontos_cm[0][1]
+    comprimento = math.hypot(dx, dy)
+    d = (dx / comprimento, dy / comprimento)
+    esq = (-d[1], d[0])
+    vx = pontos_cm[-1][0] - pontos_cm[0][0]
+    vy = pontos_cm[-1][1] - pontos_cm[0][1]
+    ini = [0.0, 0.0]
+    fim = [vx * d[0] + vy * d[1], vx * esq[0] + vy * esq[1]]
+    origem = [649999.0, 7000000.0, 102.5]
+    eixo_x = [0.0, 0.0, -1.0]
+    eixo_y = [0.0, 1.0, 0.0]
+    w = [1.0, 0.0, 0.0]
+    inicio_cm = 5.0 + 2.0 / 2.0
+    passo_cm = (100.0 - 2 * 5.0 - 2.0) / (N_BARRAS_A69 - 1)
+
+    def real(p: list[float], off: float) -> list[float]:
+        return [origem[i] + 0.01 * (p[0] * eixo_x[i] + p[1] * eixo_y[i]) + off * w[i] for i in range(3)]
+
+    return [(real(ini, 0.01 * (inicio_cm + k * passo_cm)), real(fim, 0.01 * (inicio_cm + k * passo_cm)))
+            for k in range(N_BARRAS_A69)]
+
+
+def confere_pontas_a69(barras: list[dict], pontos_cm: list[tuple[float, float]], rotulo: str) -> str:
+    """As 4 barras batem com as pontas da conta do protótipo, a 1e-6 m, em qualquer ordem de vértice."""
+    esperadas = pontas_esperadas_a69(pontos_cm)
+    obtidas = [(vertices_de(b)[0], vertices_de(b)[-1]) for b in barras]
+
+    def perto(p: list[float], q: list[float]) -> bool:
+        return all(abs(a - b) <= TOL_PONTA_A69 for a, b in zip(p, q))
+
+    usadas: set[int] = set()
+    for e0, e1 in esperadas:
+        achou = None
+        for i, (o0, o1) in enumerate(obtidas):
+            if i in usadas:
+                continue
+            if (perto(o0, e0) and perto(o1, e1)) or (perto(o0, e1) and perto(o1, e0)):
+                achou = i
+                break
+        if achou is None:
+            raise Falha(f"{rotulo}: nenhuma barra com as pontas {e0} e {e1} (obtidas: {obtidas})")
+        usadas.add(achou)
+    return f"{len(esperadas)} barras com as pontas da conta do protótipo a 1e-6 m"
+
+
+def muda_vertice_y_a69(base: Base, handle: str, indice: int, y: float) -> None:
+    """Muda a coordenada Y de um vértice pelo ``set_properties`` (o handle não muda), como ``muda_vertice_a14``."""
+    req: dict = {"op": "set_properties", "collection": "entities", "handle": handle,
+                 "updates": [{"path": f"/vertices/{indice}/location/y", "value": y}], "client_id": CLIENTE}
+    doc = doc_id(base)
+    if doc is not None:
+        req["document_id"] = doc
+    resposta = base.pede(f"set_properties vértice {indice} (y)", req, envelope=True)
+    if resposta.get("ok") is not True:
+        raise Falha(f"set_properties do vértice {indice} de {handle} recusado: "
+                    f"{json.dumps(resposta, ensure_ascii=False)[:300]}")
+
+
+def recusa_livre_a69(base: Base, rotulo: str, pontos: list[tuple[float, float]], fechada: bool,
+                     campos: list[str], erro_esperado: str, por_clique: bool) -> str:
+    """Uma recusa do Livre: ``por_clique`` (polilinha fechada) sai depois do clique; senão (gancho, por cotas) sai no
+    ``submit``, antes do clique. Devolve o texto do erro e não cria barra."""
+    if not por_clique:
+        abre_comando(base, COMANDO_BARRA)
+        if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+            raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+        for campo in campos:
+            acao(base, campo)
+        erro = submete_e_devolve_erro(base, rotulo)
+        fecha_janela_se_aberta(base)
+    else:
+        h = cria_polilinha(base, pontos, 0.0, fechada=fechada)
+        abre_comando(base, COMANDO_BARRA)
+        if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+            raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+        for campo in campos:
+            acao(base, campo)
+        acao(base, "submit")
+        time.sleep(0.5)
+        # Recusa do clique (fato 6E): a resposta do ``input`` vem com ``ok`` falso e o texto em ``error``.
+        req: dict = {"op": "input", "kind": "entity", "handle": h, "point": CLIQUE_LIVRE_A69, "client_id": CLIENTE}
+        doc = doc_id(base)
+        if doc is not None:
+            req["document_id"] = doc
+        resposta = base.pede(f"clique na polilinha ({rotulo})", req, envelope=True)
+        fecha_janela_se_aberta(base)
+        if resposta.get("ok") is True:
+            raise Falha(f"{rotulo}: o clique foi aceito, e a barra deveria recusar: {json.dumps(resposta, ensure_ascii=False)[:300]}")
+        erro = str(resposta.get("error") or "")
+    if erro_esperado not in erro:
+        raise Falha(f"{rotulo}: erro sem «{erro_esperado}»: {erro[:300]}")
+    return erro
+
+
+def a69(base: Base, tmp: Path, ctx: dict) -> str:
+    """A69 (Parte 8A): ``TRS_BARRA`` com o formato Livre (índice 4, Ø20 índice 6) em corte vertical com nova referência,
+    sobre a polilinha aberta de 5 lados. Confere a mensagem, as 4 barras e as pontas contra a conta do protótipo; edita
+    depois de mover o último vértice; e recusa polilinha fechada, gancho e «por cotas»."""
+    novo(base)
+    h = cria_polilinha(base, PONTOS_LIVRE_A69, 0.0, fechada=False)
+    antes = historico(base)
+    abre_comando(base, COMANDO_BARRA)
+    if not espera_titulo(base, TITULO_BARRA, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_BARRA}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in CAMPOS_LIVRE_A69:
+        acao(base, campo)
+    acao(base, "submit")
+    time.sleep(0.5)  # o clique entra depois do submit; depois os três pontos da referência
+    entrada_comando(base, f"clique na polilinha aberta ({h})", kind="entity", handle=h, point=CLIQUE_LIVRE_A69)
+    time.sleep(0.5)
+    for ponto in PONTOS_REFERENCIA_A69:
+        entrada_ponto(base, ponto)
+        time.sleep(0.3)
+    final = espera_texto(base, antes, TRECHOS_LIVRE_A69, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    msgs = novas(antes, historico(base))
+    if any(trecho not in final for trecho in MENSAGEM_A69):
+        raise Falha(f"mensagem sem {MENSAGEM_A69}: {final[:300]}")
+    if any("aviso" in m for m in msgs):
+        raise Falha(f"Livre não tem aviso de folga, e saiu: {[m for m in msgs if 'aviso' in m]}")
+    barras = conjunto_no_desenho(base)
+    if len(barras) != N_BARRAS_A69:
+        raise Falha(f"{len(barras)} Polyline3D CONJUNTO (esperadas {N_BARRAS_A69})")
+    if any(b.get("layer") != LAYER_A69 for b in barras):
+        raise Falha(f"barras fora de {LAYER_A69}: {[b.get('layer') for b in barras]}")
+    resumo_1 = confere_pontas_a69(barras, PONTOS_CM_A69, "1ª")
+
+    # Edição depois de mover o último vértice: a barra É a linha, então as cotas e o C mudam.
+    muda_vertice_y_a69(base, h, 5, Y_ULTIMO_MOVIDO_A69)
+    handle_barra = str(barras[0]["handle"])
+    msg_edit = edita_barra_a14(base, "editar depois de mover o último vértice", handle_barra, [])
+    if any(trecho not in msg_edit for trecho in MENSAGEM_EDITADA_A69):
+        raise Falha(f"edição sem {MENSAGEM_EDITADA_A69}: {msg_edit[:300]}")
+    barras_2 = conjunto_no_desenho(base)
+    if len(barras_2) != N_BARRAS_A69:
+        raise Falha(f"{len(barras_2)} barras depois da edição (esperadas {N_BARRAS_A69})")
+    resumo_2 = confere_pontas_a69(barras_2, PONTOS_CM_MOVIDO_A69, "após a edição")
+
+    # Recusas (nenhuma cria barra): polilinha fechada depois do clique; gancho e «por cotas» no submit.
+    e_fechada = recusa_livre_a69(base, "polilinha fechada", PONTOS_LIVRE_A69, True, CAMPOS_LIVRE_NO_LUGAR_A69,
+                                 "pede uma polilinha aberta", por_clique=True)
+    e_gancho = recusa_livre_a69(base, "gancho", PONTOS_LIVRE_A69, False,
+                                [c if c != "gancho_inicio=0" else "gancho_inicio=1" for c in CAMPOS_LIVRE_NO_LUGAR_A69],
+                                "não usa gancho", por_clique=False)
+    e_cotas = recusa_livre_a69(base, "por cotas", PONTOS_LIVRE_A69, False,
+                               ["modo=1" if c == "modo=0" else c for c in CAMPOS_LIVRE_NO_LUGAR_A69],
+                               "sai de uma polilinha aberta", por_clique=False)
+    if len(conjunto_no_desenho(base)) != N_BARRAS_A69:
+        raise Falha("uma recusa criou ou apagou barras")
+    return (f"1ª: «4 × Livre Ø20», cotas 33 × 179 × 70 × 76 × 265 cm, C = 599,55 cm, {resumo_1}; edição com o último "
+            f"vértice em y {Y_ULTIMO_MOVIDO_A69}: cotas 287 cm e C = 621,55 cm, {resumo_2}; recusas: «{e_fechada}», "
+            f"«{e_gancho}», «{e_cotas}»")
+
+
+# ───────────── A70 e A71 (Parte C2): TRS_ARMADURACONVERTER, undo, reimportação e a prova do SFQ ─────────────
+COMANDO_CONVERTER = "TRS_ARMADURACONVERTER"
+CAMADA_QUADRO_C2 = "TRS-ARMADURA-QUADRO"
+# Posição do sintético que converte (N4: duas barras, arco e desvio das outras são recusados pelo converter).
+POS_CONVERSIVEL_C2 = "4"
+RESUMO_IMPORTACAO_C2 = re.compile(r"(\d+) barras, (\d+\.\d{2}) kg \(sem perda\)")
+RESUMO_CONVERTER = re.compile(r"TRS_ARMADURACONVERTER: (\d+) posição\(ões\) convertida\(s\), (\d+) conjunto\(s\), "
+                              r"(\d+) barra\(s\), (\d+,\d{2}) m, (\d+,\d{2}) kg")
+KG_IMPORTACAO_C2 = re.compile(r"(\d+\.\d{2}) kg \(sem perda\)")
+TRECHOS_CONVERTER = ("posição(ões) convertida", "nada mudou", "é interno", "venceu")
+TRECHO_JA_CONVERTIDO = "já convertido(s) para o TRSul"
+POSICOES_SFQ_CONV = 66
+CONJUNTOS_SFQ_CONV = 546
+BARRAS_SFQ_CONV = 7438
+BARRAS_SFQ_C2 = 7694  # a lista do SFQ inteira (conjuntos mais o que sobra no Revit)
+PESO_SFQ_KG = 41591.30
+# Corte z = 3 depois da conversão: o conjunto irregular do Revit vira 2 ou 3 de passo regular (N41 +2, N52 +4,
+# N56 +8), com as mesmas barras; por isso o corte ganha chamadas. A posição de 28 barras muda de N (N50 → N68).
+CHAMADAS_EXTRA_SFQ = (12, 16)
+BARRAS_TROCA_N_SFQ = 28
+TEXTO_CHAMADA = re.compile(r"(\d+)?N(\d+)")
+
+
+def numero_pt(texto: str) -> float:
+    """Número com vírgula decimal, como as mensagens do plugin (``41591,30`` ou ``41591.30``)."""
+    return float(texto.replace(".", "").replace(",", ".")) if "," in texto else float(texto)
+
+
+def quadro_do_desenho(base: Base) -> list[str]:
+    """Textos do quadro (camada ``TRS-ARMADURA-QUADRO``) como estão no desenho, ordenados. Não roda comando, então
+    não cria entrada no histórico (um ``TRS_LISTAFERROS`` a mais empilharia um undo a mais)."""
+    return sorted(valor_texto(e) or "" for e in entidades_do_tipo(base, "Text")
+                  if e.get("layer") == CAMADA_QUADRO_C2)
+
+
+def quadro_c2(base: Base) -> list[str]:
+    """Textos do quadro depois de um ``TRS_LISTAFERROS`` (o comando cria uma entrada no histórico)."""
+    base.pede(COMANDO_LISTA_FERROS, {"op": "run", "cmd": COMANDO_LISTA_FERROS})
+    time.sleep(1.0)
+    textos = quadro_do_desenho(base)
+    if not textos:
+        raise Falha("o quadro do TRS_LISTAFERROS não tem textos na camada TRS-ARMADURA-QUADRO")
+    return textos
+
+
+def posicoes_do_quadro(textos: list[str]) -> list[str]:
+    return [t for t in textos if re.fullmatch(r"N\d+", t)]
+
+
+def barras_revit_c2(base: Base) -> list[dict]:
+    """Barras 3D do Revit (XDATA ``ARMADURA_3D``): handle, posição (texto) e vértices."""
+    saida = []
+    for entidade in entidades_3d(base):
+        valores = xdata_da_barra(entidade)
+        if valores is None or len(valores) < 3 or not isinstance(valores[2], dict):
+            continue
+        saida.append({"handle": str(entidade.get("handle")), "pos": str(valores[2].get("String", "")),
+                      "vertices": vertices_de(entidade)})
+    return saida
+
+
+def barras_conjunto_c2(base: Base) -> list[dict]:
+    """Barras de conjunto modelado (XDATA ``CONJUNTO``): handle e vértices."""
+    return [{"handle": str(e.get("handle")), "vertices": vertices_de(e)}
+            for e in entidades_3d(base) if classe_xdata(e) == CLASSE_CONJUNTO]
+
+
+def _dist_ponto_poli(p: list[float], poli: list[list[float]]) -> float:
+    """Distância de um ponto à polilinha (menor distância aos segmentos; um vértice se a polilinha tem um só)."""
+    if len(poli) == 1:
+        return math.dist(p, poli[0])
+    melhor = math.inf
+    for a, b in zip(poli, poli[1:]):
+        ab = [y - x for x, y in zip(a, b)]
+        comp2 = sum(v * v for v in ab)
+        t = 0.0 if comp2 == 0 else max(0.0, min(1.0, sum((x - y) * v for x, y, v in zip(p, a, ab)) / comp2))
+        q = [x + t * v for x, v in zip(a, ab)]
+        melhor = min(melhor, math.dist(p, q))
+    return melhor
+
+
+def mesma_barra_c2(a: list[list[float]], b: list[list[float]]) -> bool:
+    """Duas barras são a mesma se cada vértice de uma está a até TOL_EIXO da outra (em metros)."""
+    return (all(_dist_ponto_poli(p, b) <= TOL_EIXO for p in a)
+            and all(_dist_ponto_poli(q, a) <= TOL_EIXO for q in b))
+
+
+def um_para_um_c2(conjuntos: list[list[list[float]]], revit: list[list[list[float]]]) -> bool:
+    """Cada barra do conjunto acha uma barra do Revit a 1 mm, e cada uma do Revit é achada uma vez."""
+    if len(conjuntos) != len(revit):
+        return False
+    livres = list(revit)
+    for c in conjuntos:
+        k = next((i for i, r in enumerate(livres) if mesma_barra_c2(c, r)), None)
+        if k is None:
+            return False
+        livres.pop(k)
+    return True
+
+
+def converte_c2(base: Base, handles: list[str] | None) -> str:
+    """``TRS_ARMADURACONVERTER`` pela seleção (``handles``) ou, sem seleção, com Enter (todas as posições)."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_CONVERTER)
+    time.sleep(0.5)
+    if handles:
+        entrada_comando(base, "selecao de barras do Revit", kind="selection", handles=handles)
+        time.sleep(0.5)
+    entrada_comando(base, "enter (converter)", kind="enter")
+    msg = espera_texto(base, antes, TRECHOS_CONVERTER, PRAZO_COMANDO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def resumo_converter_c2(msg: str, posicoes: int, barras: int) -> tuple[int, str, str]:
+    """(conjuntos, metros, kg) da mensagem final, com as posições e as barras esperadas."""
+    m = RESUMO_CONVERTER.search(msg)
+    if not m:
+        raise Falha(f"TRS_ARMADURACONVERTER sem o resumo: {msg[:300]}")
+    if int(m.group(1)) != posicoes or int(m.group(3)) != barras:
+        raise Falha(f"TRS_ARMADURACONVERTER deu {m.group(1)} posições e {m.group(3)} barras "
+                    f"(esperado {posicoes} e {barras}): {msg[:300]}")
+    return int(m.group(2)), m.group(4), m.group(5)
+
+
+def resumo_importacao_c2(linhas: list[str]) -> tuple[int, float]:
+    """(barras, kg) da mensagem de ``TRS_ARMADURAIFC``: a lista que o comando gravou (sem os conjuntos)."""
+    for linha in linhas:
+        m = RESUMO_IMPORTACAO_C2.search(linha)
+        if m:
+            return int(m.group(1)), float(m.group(2))
+    raise Falha(f"a importação não deu o resumo de barras e kg: {linhas[-3:]}")
+
+
+def a70(base: Base, tmp: Path, ctx: dict) -> str:
+    """A70 (Parte C2, IFC sintético): ``TRS_ARMADURA3D *``; ``TRS_ARMADURACONVERTER`` pela seleção de uma barra converte
+    a posição inteira: barras do conjunto a 1 mm das do Revit, uma para uma, mesmo N, e o quadro do ``TRS_LISTAFERROS``
+    com as mesmas posições. ``undo`` volta as barras do Revit, sem barra de conjunto, e o quadro de antes; ``redo``
+    refaz. Reimporta o mesmo IFC: a mensagem diz «já convertido(s)» e o quadro não muda. ``TRS_CONJUNTOAPAGAR`` num
+    convertido e reimporta: a posição volta a ser do Revit (sem barra de conjunto)."""
+    novo(base)
+    importa_ifc(base, EIXOS_IFC)
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    if not revit0:
+        raise Falha("TRS_ARMADURA3D * não desenhou barras do Revit")
+    quadro0 = quadro_c2(base)
+    pos_alvo = POS_CONVERSIVEL_C2
+    do_n = [b for b in revit0 if b["pos"] == pos_alvo]
+    if not do_n:
+        raise Falha(f"o IFC sintético não tem barras do Revit da N{pos_alvo}")
+    msg = converte_c2(base, [do_n[0]["handle"]])
+    conjuntos, metros, kg = resumo_converter_c2(msg, 1, len(do_n))
+    conj1 = barras_conjunto_c2(base)
+    if len(conj1) != len(do_n):
+        raise Falha(f"{len(conj1)} barras de conjunto depois de converter (esperadas {len(do_n)})")
+    if not um_para_um_c2([b["vertices"] for b in conj1], [b["vertices"] for b in do_n]):
+        raise Falha(f"as barras do conjunto não estão a 1 mm das barras do Revit da N{pos_alvo}")
+    revit1 = barras_revit_c2(base)
+    if any(b["pos"] == pos_alvo for b in revit1) or len(revit1) != len(revit0) - len(do_n):
+        raise Falha(f"sobraram barras do Revit da N{pos_alvo} depois de converter")
+    # Cada TRS_LISTAFERROS é um comando com entrada própria no histórico: o undo de cada um é contado à parte.
+    quadro1 = quadro_c2(base)
+    if quadro1 != quadro0:
+        raise Falha("o quadro depois de converter mudou (N, quantidade ou peso): a lista tem de ficar igual")
+
+    # undo 1 desfaz só o TRS_LISTAFERROS; undo 2 desfaz a conversão inteira.
+    resp1 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha(f"o undo do quadro também desfez a conversão: {len(barras_conjunto_c2(base))} barras de conjunto "
+                    f"(resposta: {json.dumps(resp1, ensure_ascii=False)[:200]})")
+    if quadro_do_desenho(base) != quadro0:
+        raise Falha("o undo do quadro não voltou o quadro de antes")
+    resp2 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if barras_conjunto_c2(base):
+        raise Falha(f"o undo da conversão deixou {len(barras_conjunto_c2(base))} barras de conjunto "
+                    f"(resposta: {json.dumps(resp2, ensure_ascii=False)[:300]})")
+    if len(barras_revit_c2(base)) != len(revit0):
+        raise Falha(f"o undo da conversão não trouxe de volta as barras do Revit: {len(barras_revit_c2(base))} "
+                    f"de {len(revit0)}")
+    base.pede("redo", {"op": "redo"})
+    time.sleep(1.0)
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha("o redo não refez a conversão")
+    if len(barras_revit_c2(base)) != len(revit1):
+        raise Falha("o redo da conversão não tirou as barras do Revit de novo")
+
+    imp, _ = importa_ifc(base, EIXOS_IFC)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp):
+        raise Falha(f"a reimportação não disse que o conjunto já foi convertido: {imp[-3:]}")
+    if len(barras_conjunto_c2(base)) != len(do_n):
+        raise Falha("a reimportação mexeu nas barras de conjunto")
+    if quadro_c2(base) != quadro0:
+        raise Falha("a reimportação mudou a lista (quadro)")
+
+    alvo_conj = barras_conjunto_c2(base)[0]["handle"]
+    antes = historico(base)
+    abre_comando(base, COMANDO_CONJUNTO_APAGAR)
+    time.sleep(0.5)
+    entrada_comando(base, "selecao de uma barra do conjunto", kind="selection", handles=[alvo_conj])
+    time.sleep(0.5)
+    entrada_comando(base, "enter (apagar)", kind="enter")
+    msg_ap = espera_texto(base, antes, ("apagado(s)", "é interno", "venceu", "nenhuma", "não "), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    if "conjunto(s) apagado(s)" not in msg_ap:
+        raise Falha(f"TRS_CONJUNTOAPAGAR sem o resumo: {msg_ap[:300]}")
+    if barras_conjunto_c2(base):
+        raise Falha("TRS_CONJUNTOAPAGAR deixou barras de conjunto")
+    importa_ifc(base, EIXOS_IFC)
+    quadro3 = quadro_c2(base)
+    if len(posicoes_do_quadro(quadro3)) != len(posicoes_do_quadro(quadro0)):
+        raise Falha("depois de apagar e reimportar, a posição não voltou a ser do Revit")
+    if barras_conjunto_c2(base):
+        raise Falha("a reimportação trouxe barras de conjunto de volta")
+    return (f"N{pos_alvo}: {len(do_n)} barras a 1 mm (um para um); «{msg}»; undo e redo ok; reimporta «{TRECHO_JA_CONVERTIDO}»"
+            f" e quadro igual; apagar «{msg_ap}»; reimporta: a posição volta do Revit (quadro com "
+            f"{len(posicoes_do_quadro(quadro3))} posições)")
+
+
+def soma_por_n_do_corte(base: Base) -> dict[int, int]:
+    """Soma das quantidades por N, lida dos textos das chamadas do corte (``12N56`` vale 12; ``N56`` vale 1)."""
+    soma: collections.Counter = collections.Counter()
+    for entidade in textos_do_corte(base):
+        texto = (valor_texto(entidade) or "").strip()
+        m = TEXTO_CHAMADA.fullmatch(texto)
+        if not m:
+            raise Falha(f"texto de chamada ilegível para a automação: «{texto}»")
+        soma[int(m.group(2))] += int(m.group(1) or 1)
+    return dict(soma)
+
+
+def a71(base: Base, tmp: Path, ctx: dict) -> str:
+    """A71 (Parte C2, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): ``TRS_ARMADURACONVERTER`` com todas as posições do
+    SFQ: 66 posições, 546 conjuntos, 7.438 barras; a lista importada tem 7.694 barras e 41.591,30 kg, e a conversão
+    tem os mesmos metros e kg (conjuntos mais o que sobra). O corte com ``TRS_ARMADURACORTE`` feito antes (203 a 205
+    chamadas) e refeito depois tem 12 a 16 chamadas a mais, os mesmos pontos cortados e a mesma soma por N lida dos
+    textos, salvo a posição que troca de N (28 barras: some o N antigo com o novo). Por que as chamadas sobem: o corte
+    faz uma chamada por conjunto, e no Revit há conjuntos de passo irregular, que a conversão divide em 2 ou 3 de passo
+    regular (no plano z = 3, 10 conjuntos viram mais de um: N41 +2, N52 +4, N56 +8: +14). As barras são as mesmas.
+    Salva, reabre e reimporta: os 7.438 conjuntos mais as barras que sobram dão 7.694.
+    O ``TRS_ARMADURAIFC`` diz as barras da lista que o comando grava (as que sobram); o total é conta da roteirização."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    a, b, insercao = janela_do_modelo_sfq(base)
+    final1, _, _ = monta_corte(base, "P4", a, b, insercao, tipo="1", escala="50", cota_planta=COTA_PLANO_SFQ)
+    m1 = RESUMO_CORTE.search(final1)
+    if not m1:
+        raise Falha(f"o corte do SFQ antes da conversão não foi desenhado: {final1[:300]}")
+    soma1 = soma_por_n_do_corte(base)
+    msg = converte_c2(base, None)
+    conjuntos, metros, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    final2, _ = refaz_corte(base, "Todos")
+    m2 = RESUMO_REFEITO.search(final2)
+    if not m2:
+        raise Falha(f"o corte refeito não disse as chamadas: {final2[:200]}")
+    c1, p1 = int(m1.group(1)), int(m1.group(2))
+    c2, p2 = int(m2.group(1)), int(m2.group(2))
+    if not CHAMADAS_SFQ[0] <= c1 <= CHAMADAS_SFQ[1]:
+        raise Falha(f"o corte do SFQ antes da conversão tem {c1} chamadas (esperado {CHAMADAS_SFQ[0]} a {CHAMADAS_SFQ[1]})")
+    if not CHAMADAS_EXTRA_SFQ[0] <= c2 - c1 <= CHAMADAS_EXTRA_SFQ[1]:
+        raise Falha(f"o corte refeito tem {c2} chamadas, {c2 - c1:+d} em relação a {c1} (esperado de "
+                    f"{CHAMADAS_EXTRA_SFQ[0]:+d} a {CHAMADAS_EXTRA_SFQ[1]:+d})")
+    if p1 != p2:
+        raise Falha(f"o corte refeito tem {p2} pontos cortados, antes {p1}")
+    soma2 = soma_por_n_do_corte(base)
+    if len(textos_do_corte(base)) != c2:
+        raise Falha(f"{len(textos_do_corte(base))} textos de chamada depois do refazer (esperados {c2})")
+    trocas = {n: soma2.get(n, 0) - soma1.get(n, 0) for n in set(soma1) | set(soma2)}
+    trocas = {n: d for n, d in trocas.items() if d}
+    if sorted(trocas.values()) != [-BARRAS_TROCA_N_SFQ, BARRAS_TROCA_N_SFQ]:
+        raise Falha(f"a soma por N mudou além da troca de N de {BARRAS_TROCA_N_SFQ} barras: {trocas}")
+    pasta = tmp / "a71"
+    pasta.mkdir()
+    dwg = pasta / "sfq-conversao.dwg"
+    salva(base, dwg)
+    abre(base, copia_para_reabrir(dwg))
+    imp2, _ = importa_ifc(base, sfq)
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois de reabrir (esperadas {BARRAS_SFQ_CONV})")
+    if conj_no_desenho + barras_sobram != BARRAS_SFQ_C2:
+        raise Falha(f"{conj_no_desenho} conjuntos e {barras_sobram} na lista: não dão {BARRAS_SFQ_C2}")
+    if abs(numero_pt(kg_conv) + kg_sobra - PESO_SFQ_KG) > 0.02:
+        raise Falha(f"kg da conversão {kg_conv} e da lista que sobra {kg_sobra}: não dão {PESO_SFQ_KG}")
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp2):
+        raise Falha("a reimportação do SFQ não disse que os conjuntos já foram convertidos")
+    return (f"SFQ: {POSICOES_SFQ_CONV} posições, {conjuntos} conjuntos, {BARRAS_SFQ_CONV} barras, "
+            f"{metros} m e {kg_conv} kg convertidos; lista de {barras1} barras e {kg1:.2f} kg; corte antes e depois "
+            f"{c1} chamadas e {p1} pontos antes, {c2} depois (troca de N {trocas}); reabre e reimporta: "
+            f"{conj_no_desenho} conjuntos + "
+            f"{barras_sobram} da lista = {conj_no_desenho + barras_sobram} barras")
+
+
+# ───────────── A72 e A73 (Parte C3): edição do convertido e reimportação do IFC do TRSul ─────────────
+TITULO_EDITAR_N4_C3 = "TRSul: editar conjunto N4"
+RESUMO_EDITAR_C3 = re.compile(r"TRS_CONJUNTOEDITAR: N4, (\d+) ×")
+TRECHOS_EDITAR_C3 = ("TRS_CONJUNTOEDITAR: N", "não é barra", "venceu", "é interno", "recusou", "não cabe",
+                     "não se troca", "ilegíve", "não tem")
+
+
+def edita_conjunto_c2(base: Base, rotulo: str, handle: str, ponto: list[float], campos: list[str]) -> str:
+    """Uma edição de ``TRS_CONJUNTOEDITAR`` no conjunto convertido N4: clique na barra, a janela «editar conjunto N4»,
+    os campos dados (só esses), ``submit``. Devolve a mensagem final."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_EDITAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique numa barra do conjunto convertido ({rotulo})", kind="entity", handle=handle,
+                    point=ponto)
+    if not espera_titulo(base, TITULO_EDITAR_N4_C3, PRAZO_JANELA):
+        raise Falha(f"a janela «{TITULO_EDITAR_N4_C3}» não abriu em {PRAZO_JANELA:g} s ({rotulo})")
+    for campo in campos:
+        acao(base, campo)
+    acao(base, "submit")
+    msg = espera_texto(base, antes, TRECHOS_EDITAR_C3, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return msg
+
+
+def vertices_conjuntos_c2(base: Base) -> list[list[list[float]]]:
+    """Vértices de cada barra de conjunto, na ordem em que estão no desenho."""
+    return [b["vertices"] for b in barras_conjunto_c2(base)]
+
+
+def mesmos_vertices_c2(a: list[list[list[float]]], b: list[list[list[float]]]) -> bool:
+    """Mesmas barras, em qualquer ordem (o undo recria as entidades com outros handles), cada vértice a 1e-6 m do
+    vértice correspondente da outra barra; cada barra de um lado acha uma só do outro."""
+    if len(a) != len(b):
+        return False
+    livres = list(b)
+    for p in a:
+        k = next((i for i, q in enumerate(livres)
+                  if len(p) == len(q) and all(abs(x - y) <= 1e-6 for v, w in zip(p, q) for x, y in zip(v, w))), None)
+        if k is None:
+            return False
+        livres.pop(k)
+    return True
+
+
+def a72(base: Base, tmp: Path, ctx: dict) -> str:
+    """A72 (Parte C3, IFC sintético, sobre a A70): ``TRS_CONJUNTOEDITAR`` na N4 convertida. Sem mudança, as barras
+    ficam iguais (1e-6 m); espaçamento e bitola mudam o conjunto e a mensagem diz o nº de barras, que é o nº de
+    polilinhas do desenho; cada edição, desfeita com undo, volta às barras da conversão. Reimporta o mesmo IFC: a
+    barra do Revit não volta (o quadro e as barras do Revit ficam como depois da conversão)."""
+    novo(base)
+    importa_ifc(base, EIXOS_IFC)
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    do_n = [b for b in revit0 if b["pos"] == POS_CONVERSIVEL_C2]
+    if not do_n:
+        raise Falha(f"o IFC sintético não tem barras do Revit da N{POS_CONVERSIVEL_C2}")
+    msg = converte_c2(base, [do_n[0]["handle"]])
+    resumo_converter_c2(msg, 1, len(do_n))
+    conj0 = barras_conjunto_c2(base)
+    if len(conj0) != len(do_n):
+        raise Falha(f"{len(conj0)} barras de conjunto depois de converter (esperadas {len(do_n)})")
+    vert0 = vertices_conjuntos_c2(base)
+    revit_depois_conversao = len(barras_revit_c2(base))
+    alvo = conj0[0]["handle"]
+    ponto = vert0[0][0]
+
+    msg_0 = edita_conjunto_c2(base, "sem mudança", alvo, ponto, [])
+    if not RESUMO_EDITAR_C3.search(msg_0):
+        raise Falha(f"edição sem mudança sem o resumo da N4: {msg_0[:300]}")
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("a edição sem mudança mexeu nos vértices do conjunto convertido")
+    resp_0 = base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha(f"o undo da edição sem mudança não voltou à conversão: {len(barras_conjunto_c2(base))} barras de "
+                    f"conjunto (esperadas {len(vert0)}); resposta: {json.dumps(resp_0, ensure_ascii=False)[:300]}; "
+                    f"edição: {msg_0[:200]}")
+
+    msg_e = edita_conjunto_c2(base, "espaçamento 5", barras_conjunto_c2(base)[0]["handle"], ponto,
+                              ["espacamento=5"])
+    m_e = RESUMO_EDITAR_C3.search(msg_e)
+    if not m_e:
+        raise Falha(f"edição do espaçamento sem o resumo da N4: {msg_e[:300]}")
+    if int(m_e.group(1)) != len(barras_conjunto_c2(base)):
+        raise Falha(f"a edição diz {m_e.group(1)} barras e o desenho tem {len(barras_conjunto_c2(base))}")
+    n_espacamento = int(m_e.group(1))
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("o undo da edição de espaçamento não voltou à conversão")
+
+    msg_b = edita_conjunto_c2(base, "bitola Ø10", barras_conjunto_c2(base)[0]["handle"], ponto,
+                              [f"bitola={INDICE_D10_A14}"])
+    m_b = RESUMO_EDITAR_C3.search(msg_b)
+    if not m_b or int(m_b.group(1)) != len(barras_conjunto_c2(base)):
+        raise Falha(f"edição da bitola sem o resumo certo: {msg_b[:300]}")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("o undo da edição de bitola não voltou à conversão")
+
+    imp, _ = importa_ifc(base, EIXOS_IFC)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp):
+        raise Falha(f"a reimportação não disse que o conjunto já foi convertido: {imp[-3:]}")
+    if len(barras_revit_c2(base)) != revit_depois_conversao:
+        raise Falha("a reimportação trouxe de volta a barra do Revit da N4")
+    if not mesmos_vertices_c2(vertices_conjuntos_c2(base), vert0):
+        raise Falha("a reimportação mexeu nas barras do conjunto editado e desfeito")
+    return (f"N4 (Ø12,5 na conversão): edição sem mudança igual (1e-6 m); espaçamento 5 dá {n_espacamento} barras; "
+            f"bitola Ø10 "
+            f"«{msg_b[:80]}»; cada edição desfeita com undo volta à conversão; reimporta «{TRECHO_JA_CONVERTIDO}»; "
+            f"a barra do Revit não volta")
+
+
+def a73(base: Base, tmp: Path, ctx: dict) -> str:
+    """A73 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ, exporta o IFC do TRSul com
+    «Todas» (antes de converter), converte todas as posições e importa esse IFC do TRSul. Não pode dobrar o aço:
+    o total é 7.694 barras e 41.591,30 kg (± 0,02): 7.438 barras de conjunto mais as que sobram na lista."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    pasta = tmp / "a73"
+    pasta.mkdir()
+    ifc_trsul = pasta / "trsul-antes.ifc"
+    exporta_ifc(base, ifc_trsul)
+    msg = converte_c2(base, None)
+    conjuntos, _, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    imp2, _ = importa_ifc(base, ifc_trsul)
+    if not any(TRECHO_JA_CONVERTIDO in linha for linha in imp2):
+        raise Falha("a reimportação do IFC do TRSul não disse que os conjuntos já foram convertidos")
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois da reimportação (esperadas {BARRAS_SFQ_CONV})")
+    if conj_no_desenho + barras_sobram != BARRAS_SFQ_C2:
+        raise Falha(f"a reimportação do TRSul deu {conj_no_desenho} conjuntos e {barras_sobram} na lista: não dão "
+                    f"{BARRAS_SFQ_C2} (aço dobrado?)")
+    if abs(numero_pt(kg_conv) + kg_sobra - PESO_SFQ_KG) > 0.02:
+        raise Falha(f"kg da conversão {kg_conv} e da lista que sobra {kg_sobra}: não dão {PESO_SFQ_KG}")
+    return (f"SFQ: exporta o IFC do TRSul antes de converter; {conjuntos} conjuntos, {kg_conv} kg; reimporta: "
+            f"{conj_no_desenho} conjuntos + {barras_sobram} da lista = {conj_no_desenho + barras_sobram} barras, "
+            f"{kg_conv} + {kg_sobra:.2f} kg")
+
+
+# ───────────── A74 (Parte C3, só com TR_GABARITO_SFQ_IFC): edição no meio não dobra o aço ─────────────
+N_EDITAR_A74 = ("59", "46")  # um conjunto convertido de cada N recebe a bitola nova depois da exportação
+INDICE_D12_5_A74 = 4  # Ø12,5 na lista de bitolas da janela (Bitola::TODAS)
+CAMADA_D10_A74 = "ARM_10.0"
+CAMADA_D12_5_A74 = "ARM_12.5"
+RESUMO_EDITAR_N_A74 = re.compile(r"TRS_CONJUNTOEDITAR: N(\d+), (\d+) ×")
+TRECHO_IGUAIS_A74 = "já estão iguais no desenho"
+AVISO_DOBRO_A74 = "confira se o aço não entrou em dobro"
+BARRAS_N61_SFQ = BARRAS_SFQ_C2 - BARRAS_SFQ_CONV  # 256: a posição que não converte, e que fica na lista
+
+
+def assinatura_conjuntos_a74(base: Base) -> collections.Counter:
+    """Barras de conjunto como (camada, vértices a 1e-5 m), contadas: serve para ver que um undo volta às barras de
+    antes sem comparar 7.438 barras uma a uma."""
+    return collections.Counter(
+        (str(e.get("layer", "")), tuple(tuple(round(c, 5) for c in v) for v in vertices_de(e)))
+        for e in entidades_3d(base) if classe_xdata(e) == CLASSE_CONJUNTO)
+
+
+def contagem_camadas_a74(base: Base) -> collections.Counter:
+    """Quantas barras de conjunto há em cada camada de bitola."""
+    return collections.Counter(str(e.get("layer", "")) for e in entidades_3d(base)
+                               if classe_xdata(e) == CLASSE_CONJUNTO)
+
+
+def acha_conjunto_a74(base: Base, barra_revit: dict) -> dict:
+    """A barra de conjunto convertido que está no lugar da barra do Revit dada (a 1 mm): handle, camada e vértices."""
+    for e in entidades_3d(base):
+        if classe_xdata(e) != CLASSE_CONJUNTO:
+            continue
+        vertices = vertices_de(e)
+        if mesma_barra_c2(vertices, barra_revit["vertices"]):
+            return {"handle": str(e.get("handle")), "layer": str(e.get("layer", "")), "vertices": vertices}
+    raise Falha(f"nenhuma barra de conjunto no lugar da barra do Revit da N{barra_revit['pos']}")
+
+
+def edita_bitola_a74(base: Base, n: str, barra_revit: dict) -> tuple[str, int, str]:
+    """Troca a bitola do conjunto convertido que tem a barra do Revit dada (``TRS_CONJUNTOEDITAR``, clique na barra,
+    «bitola» pela janela). Devolve (N do conjunto depois da conversão, barras do conjunto, mensagem final). A N é a
+    da conversão, que pode não ser a do Revit (a barra de outra dobra vira outro N). Confere que a mensagem e as
+    camadas dizem o mesmo nº de barras: o conjunto sai da camada antiga e entra na nova."""
+    alvo = acha_conjunto_a74(base, barra_revit)
+    indice = INDICE_D10_A14 if alvo["layer"] != CAMADA_D10_A74 else INDICE_D12_5_A74
+    antes = historico(base)
+    camadas_antes = contagem_camadas_a74(base)
+    abre_comando(base, COMANDO_EDITAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique numa barra do conjunto convertido (N{n})", kind="entity", handle=alvo["handle"],
+                    point=alvo["vertices"][0])
+    titulo = f"TRSul: editar conjunto N{n}"
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    acao(base, f"bitola={indice}")
+    acao(base, "submit")
+    msg = espera_texto(base, antes, TRECHOS_EDITAR_C3, PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    m = RESUMO_EDITAR_N_A74.search(msg)
+    if not m:
+        raise Falha(f"a edição da barra do Revit da N{n} sem o resumo do conjunto: {msg[:300]}")
+    camadas_depois = contagem_camadas_a74(base)
+    nova = CAMADA_D10_A74 if indice == INDICE_D10_A14 else CAMADA_D12_5_A74
+    saiu = camadas_antes[alvo["layer"]] - camadas_depois[alvo["layer"]]
+    entrou = camadas_depois[nova] - camadas_antes[nova]
+    if saiu != int(m.group(2)) or entrou != int(m.group(2)):
+        raise Falha(f"a edição da N{n} diz {m.group(2)} barras, e as camadas mudaram {saiu} (saíram) e {entrou} (entraram)")
+    return m.group(1), int(m.group(2)), msg
+
+
+def a74(base: Base, tmp: Path, ctx: dict) -> str:
+    """A74 (Parte C3, só com ``TR_GABARITO_SFQ_IFC``, senão «pulado»): importa o SFQ, converte tudo, exporta o IFC do
+    TRSul com as conversões (antes de editar) e edita a bitola de um conjunto da N59 e de um da N46. Uma edição
+    desfeita com undo volta às barras de antes. Depois, importa esse IFC do TRSul: entram só as barras dos dois
+    conjuntos editados (versão antiga, com o aviso de que o aço pode ter dobrado). Os «já estão iguais no desenho» são
+    os outros da N59 (13 de 14) e da N46 (7 de 8), 20 no total: as outras 65 posições saem inteiras, pela conta de N. O
+    corte em z = 3 refeito não dá erro. Total: 7.438 barras de conjunto e 256 na lista, mais as barras dos dois
+    conjuntos editados."""
+    caminho_sfq = os.environ.get(VAR_SFQ)
+    if not caminho_sfq:
+        raise Pulado(f"{VAR_SFQ} não definida")
+    sfq = Path(caminho_sfq)
+    if not sfq.is_file():
+        raise Falha("o arquivo indicado por TR_GABARITO_SFQ_IFC não existe")
+    novo(base)
+    imp1, _ = importa_ifc(base, sfq)
+    barras1, kg1 = resumo_importacao_c2(imp1)
+    if barras1 != BARRAS_SFQ_C2 or abs(kg1 - PESO_SFQ_KG) > 0.005:
+        raise Falha(f"a lista do SFQ deu {barras1} barras e {kg1} kg (esperado {BARRAS_SFQ_C2} e {PESO_SFQ_KG})")
+    desenha_3d(base, "*")
+    revit0 = barras_revit_c2(base)
+    alvos = {}
+    for n in N_EDITAR_A74:
+        do_n = [b for b in revit0 if b["pos"] == n]
+        if not do_n:
+            raise Falha(f"o SFQ não tem barra do Revit da N{n}")
+        alvos[n] = do_n[0]
+    msg = converte_c2(base, None)
+    conjuntos, _, kg_conv = resumo_converter_c2(msg, POSICOES_SFQ_CONV, BARRAS_SFQ_CONV)
+    if conjuntos != CONJUNTOS_SFQ_CONV:
+        raise Falha(f"{conjuntos} conjuntos (esperados {CONJUNTOS_SFQ_CONV}): {msg[:300]}")
+    pasta = tmp / "a74"
+    pasta.mkdir()
+    ifc_trsul = pasta / "trsul-convertido.ifc"
+    exporta_ifc(base, ifc_trsul)
+
+    # Undo: uma edição desfeita volta às barras de antes (camada e vértices).
+    antes_edicao = assinatura_conjuntos_a74(base)
+    edita_bitola_a74(base, "59", alvos["59"])
+    if assinatura_conjuntos_a74(base) == antes_edicao:
+        raise Falha("a edição da bitola do conjunto N59 não mudou as barras")
+    base.pede("undo", {"op": "undo"})
+    time.sleep(1.0)
+    if assinatura_conjuntos_a74(base) != antes_edicao:
+        raise Falha("o undo da edição do conjunto N59 não voltou às barras de antes")
+
+    # As edições que valem: N59 e N46, depois da exportação.
+    n_59, n59, msg_59 = edita_bitola_a74(base, "59", alvos["59"])
+    n_46, n46, msg_46 = edita_bitola_a74(base, "46", alvos["46"])
+    imp2, _ = importa_ifc(base, ifc_trsul)
+    if not any(TRECHO_IGUAIS_A74 in linha for linha in imp2):
+        raise Falha(f"a reimportação do IFC do TRSul não disse que os outros conjuntos «já estão iguais no desenho»: "
+                    f"{imp2[-3:]}")
+    aviso = next((linha for linha in imp2 if AVISO_DOBRO_A74 in linha), None)
+    if aviso is None:
+        raise Falha(f"a reimportação do IFC do TRSul não avisou do aço em dobro: {imp2[-3:]}")
+    # O aviso cita a N que o IFC do TRSul dá à posição (a do Revit, N59 e N46); no registro, o conjunto editado pode ter
+    # outro N depois da conversão (N69 na 1ª edição), e isso fica no relatório, não no aviso.
+    for n in N_EDITAR_A74:
+        if f"N{n}" not in aviso:
+            raise Falha(f"o aviso não cita a N{n} do conjunto editado: «{aviso[:300]}»")
+    barras_sobram, kg_sobra = resumo_importacao_c2(imp2)
+    entram = barras_sobram - BARRAS_N61_SFQ
+    if entram != n59 + n46:
+        raise Falha(f"entraram {entram} barras de conjunto editado (esperadas {n59 + n46}: só as dos dois conjuntos "
+                    f"editados; sobraram {barras_sobram} na lista)")
+    conj_no_desenho = len(barras_conjunto_c2(base))
+    if conj_no_desenho != BARRAS_SFQ_CONV:
+        raise Falha(f"{conj_no_desenho} barras de conjunto depois da reimportação (esperadas {BARRAS_SFQ_CONV})")
+
+    a, b, insercao = janela_do_modelo_sfq(base)
+    final1, _, _ = monta_corte(base, "P4", a, b, insercao, tipo="1", escala="50", cota_planta=COTA_PLANO_SFQ)
+    if not RESUMO_CORTE.search(final1):
+        raise Falha(f"o corte do SFQ depois da edição não foi desenhado: {final1[:300]}")
+    final2, _ = refaz_corte(base, "Todos")
+    if not RESUMO_REFEITO.search(final2):
+        raise Falha(f"o corte refeito depois da edição deu erro: {final2[:300]}")
+    linha_iguais = next((linha for linha in imp2 if TRECHO_IGUAIS_A74 in linha), "")
+    return (f"SFQ: exporta o IFC do TRSul depois de converter; undo de uma edição volta às barras; edita o conjunto da "
+            f"N59 (registro N{n_59}, {n59} barras) e o da N46 (registro N{n_46}, {n46} barras); reimporta: entram {entram} "
+            f"barras (só as dos dois) com o aviso «{AVISO_DOBRO_A74}» e «{linha_iguais.strip()}»; "
+            f"{conj_no_desenho} barras de conjunto + {barras_sobram} na lista; kg da lista {kg_sobra:.2f}; corte z = 3 refeito sem erro ({RESUMO_REFEITO.search(final2).group(1)} chamadas)")
+
+
 CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A1", "TRS_ARMADURAIFC com o sintético: lista importada, avisos do B5 e tempo", a1),
     ("A2", "salvar em .dwg, reabrir, pilar BIM e TRS_EXPORTARIFC: 5 IFCSWEPTDISKSOLID( e IFCMAPCONVERSION(", a2),
@@ -4883,13 +6568,41 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A54", "só com TR_GABARITO_SFQ_IFC (IFC do cliente, nada dele na saída): importar e TRS_CONCRETO3D em menos de 20 s "
             "com 2 200 arestas; armar uma laje, uma placa com vão (nenhuma barra no vão) e uma parede; seleção de tudo e TRS_ARMARAPAGAR em "
             "menos de 20 s, 0 barras depois", a54),
+    ("A60", "TRS_ARMADURAPRANCHA P1 A1 com PDF no sintético de 2 cortes: 2 viewports, layouts TRS-ARM-P1-01, PDF "
+            "%PDF-, cores ARM_CORTE_* iguais, undo tira layouts e viewports", a60),
+    ("A61", "mover um viewport 12 mm e -7 mm, refazer «Todas» (fica), salvar, reabrir e refazer de novo (mesma "
+            "contagem); TRS_ARMADURAPRANCHAAPAGAR tira layouts e viewports e deixa os cortes", a61),
+    ("A62", "só com TR_GABARITO_SFQ_IFC: planta z = 3 do modelo inteiro, prancha P1 A1 com PDF e P2 A3, cada uma "
+            "em menos de 30 s", a62),
+    ("A63", "TRS_ARMADURAPRANCHA pelo clique no pilar P1 armado, tudo no padrão: formato Automático, PDF, um viewport "
+            "por corte, cortes no Model à direita; um undo tira folhas, cortes e registro", a63),
+    ("A64", "dois pilares de 0,5 m: prancha de P1 pela barra; rearmar P1 (long_n 3) e REFAZER «Todas» mudam a folha; "
+            "armar P2 não muda a folha de P1", a64),
+    ("A65", "pilar do Revit (IFC do A50): prancha pelo clique na aresta, salvar e reabrir, REFAZER «Todas» sem "
+            "mudança", a65),
+    ("A66", "dois cortes do sintético: formato A2 escolhido (594 × 420 mm no layout e no PDF) e Automático (menor "
+            "folha que serve)", a66),
+    ("A67", "três peças BIM armadas (sapata S1, muro M1, laje L1): prancha de cada uma pelo clique, Automático, uma "
+            "folha cada, um viewport por corte, nenhum «agora pede»; PDFs", a67),
+    ("A68", "com a folha Layout1 ativa, TRS_ARMADURACORTE recusa e não muda o desenho; no Model o corte sai", a68),
+    ("A69", "TRS_BARRA Livre (polilinha aberta de 5 lados, Ø20, peça 1 m, quantidade 4) em corte vertical: 4 barras em "
+            "ARM_20.0, «4 × Livre Ø20», cotas 33 × 179 × 70 × 76 × 265 cm e C = 599,55 cm, pontas a 1e-6 m da conta do "
+            "protótipo; edição depois de mover o último vértice (287 cm, C = 621,55 cm); recusas: polilinha fechada, gancho "
+            "e «por cotas», sem barra nova", a69),
+    ("A70", "TRS_ARMADURACONVERTER no IFC sintético: converte a posição de uma barra com barras a 1 mm e N iguais; undo e redo; reimporta sem mudar o quadro; TRS_CONJUNTOAPAGAR e reimporta: a posição volta do Revit", a70),
+    ("A71", "SFQ (só com TR_GABARITO_SFQ_IFC): TRS_ARMADURACONVERTER em todas as posições: 66 posições, 546 conjuntos, 7.438 barras; 7.694 barras e 41.591,30 kg; corte z = 3 antes (203 a 205 chamadas) e depois (+12 a +16) com os mesmos pontos e a soma por N; salva, reabre e reimporta", a71),
+    ("A72", "TRS_CONJUNTOEDITAR no convertido N4 (sobre a A70): sem mudança igual; espaçamento e bitola, cada um desfeito com undo; reimporta e a barra do Revit não volta", a72),
+    ("A73", "SFQ (só com TR_GABARITO_SFQ_IFC): exporta o IFC do TRSul antes de converter, converte tudo e importa esse IFC: 7.694 barras e 41.591,30 kg", a73),
+    ("A74", "SFQ (só com TR_GABARITO_SFQ_IFC): exporta o IFC do TRSul depois de converter; undo de uma edição volta às barras; edita a bitola de um conjunto da N59 e um da N46; reimporta o IFC do TRSul: entram só as barras desses dois, com o aviso, e os outros dizem «já estão iguais no desenho»; corte z = 3 refeito sem erro", a74),
 ]
 
 
 def rodar(bin_base: Path, lib: Path, tempo: float, guardar_ifc: Path | None = None,
-          validar_ifc: bool = False, casos: frozenset[str] | None = None) -> int:
-    global GUARDAR_IFC
+          validar_ifc: bool = False, casos: frozenset[str] | None = None,
+          guardar_pranchas: Path | None = None) -> int:
+    global GUARDAR_IFC, GUARDAR_PRANCHAS
     GUARDAR_IFC = guardar_ifc
+    GUARDAR_PRANCHAS = guardar_pranchas
     falhas = 0
     sfq = os.environ.get(VAR_SFQ) or None
     with tempfile.TemporaryDirectory(prefix="trs_armaduras_") as tmp_nome:
@@ -4941,6 +6654,8 @@ def main(argv: list[str]) -> int:
                         help="pasta onde copiar os .ifc dos casos A20 a A27, da A30 e da A53 (para o validador à mão)")
     parser.add_argument("--validar-ifc", action="store_true",
                         help="roda scripts/validar_ifc.py nos .ifc dos casos A20 a A27, da A30 e da A53 (importa o IfcOpenShell)")
+    parser.add_argument("--guardar-pranchas", type=Path, default=None,
+                        help="pasta onde copiar o .dwg e o .pdf dos casos A60 e A62 (para olhar à mão)")
     parser.add_argument("--casos", default=None,
                         help="códigos dos casos a rodar, separados por vírgula (ex.: A28,A40); padrão: todos")
     args = parser.parse_args(argv[1:])
@@ -4956,7 +6671,7 @@ def main(argv: list[str]) -> int:
         if not caminho.is_file():
             print(f"ERRO: não encontrado: {caminho}", file=sys.stderr)
             return 1
-    return rodar(bin_base, lib, args.tempo, args.guardar_ifc, args.validar_ifc, casos)
+    return rodar(bin_base, lib, args.tempo, args.guardar_ifc, args.validar_ifc, casos, args.guardar_pranchas)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ use ocs_plugin_api::host::HostApi;
 
 use crate::acesso;
 use crate::armadura_3d;
+use crate::armadura_converter;
 use crate::armadura_corte_comando;
 use crate::armaduras;
 use crate::armar;
@@ -16,6 +17,7 @@ use crate::barragem_volumes;
 use crate::bim;
 use crate::bim_prancha;
 use crate::canal;
+use crate::canal_completo;
 use crate::cava;
 use crate::cava_janela;
 use crate::cava_secao;
@@ -34,6 +36,7 @@ use crate::importar_landxml;
 use crate::malha;
 use crate::malha_editar;
 use crate::manifesto::texto_versao;
+use crate::prancha_comando;
 use crate::pranchas;
 use crate::projeto;
 use crate::secao_tipo;
@@ -53,6 +56,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     importar_landxml::COMANDO,
     exportar_landxml::COMANDO,
     canal::COMANDO,
+    canal_completo::COMANDO,
     secoes::COMANDO,
     volumes::COMANDO,
     hidraulica::COMANDO,
@@ -88,6 +92,7 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armaduras::COMANDO_LISTA,
     armaduras::COMANDO_CHAMADAS,
     armadura_3d::COMANDO,
+    armadura_converter::COMANDO,
     concreto_3d::COMANDO,
     barra::COMANDO,
     conjunto_apagar::COMANDO,
@@ -100,6 +105,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     armar::COMANDO_APAGAR,
     armadura_corte_comando::COMANDO,
     armadura_corte_comando::COMANDO_REFAZER,
+    prancha_comando::COMANDO,
+    prancha_comando::COMANDO_REFAZER,
+    prancha_comando::COMANDO_APAGAR,
 ];
 
 /// Executa `cmd` se for um comando deste plugin. Devolve `false` se não for.
@@ -141,6 +149,18 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(canal::COMANDO) {
         canal::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO) {
+        canal_completo::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO_LER) {
+        canal_completo::ler(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(canal_completo::COMANDO_EXECUTAR) {
+        canal_completo::executar(host);
         return true;
     }
     if cmd.eq_ignore_ascii_case(secoes::COMANDO) {
@@ -459,6 +479,14 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         conjunto_editar::executar(host);
         return true;
     }
+    if cmd.eq_ignore_ascii_case(armadura_converter::COMANDO) {
+        armadura_converter::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(armadura_converter::COMANDO_EXECUTAR) {
+        armadura_converter::executar(host);
+        return true;
+    }
     if cmd.eq_ignore_ascii_case(conjunto_sincronizar::COMANDO) {
         conjunto_sincronizar::despachar(host);
         return true;
@@ -573,6 +601,42 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
     }
     if cmd.eq_ignore_ascii_case(armadura_corte_comando::COMANDO_REFAZER_EXECUTAR) {
         armadura_corte_comando::executar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO) {
+        prancha_comando::despachar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_EXECUTAR) {
+        prancha_comando::executar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_PECA) {
+        prancha_comando::despachar_peca(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_CORTES) {
+        prancha_comando::despachar_cortes(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER) {
+        prancha_comando::despachar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER_JANELA) {
+        prancha_comando::despachar_refazer_janela(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_REFAZER_EXECUTAR) {
+        prancha_comando::executar_refazer(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_APAGAR) {
+        prancha_comando::despachar_apagar(host);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case(prancha_comando::COMANDO_APAGAR_EXECUTAR) {
+        prancha_comando::executar_apagar(host);
         return true;
     }
     #[cfg(feature = "sondas")]

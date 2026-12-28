@@ -443,6 +443,42 @@ mod testes {
     }
 
     #[test]
+    fn livre_de_cinco_lados_volta_do_registro_com_a_mesma_forma() {
+        let linha = [
+            (0.0, 0.0),
+            (0.0, -32.0),
+            (177.0, -32.0),
+            (177.0, 36.0),
+            (103.0, 36.0),
+            (103.0, -228.0),
+        ]
+        .map(|(x, y)| civil_base::Ponto2::novo(x, y));
+        let encosto = aco_lista::encosto::pela_linha(&linha, 4.375, 1.25).expect("linha");
+        let livre = NovoConjunto {
+            receita: encosto.receita.clone(),
+            ..novo_u(3)
+        };
+        let mut host = FakeHost::default();
+        registro_com(&mut host, vec![livre]);
+        sincronizar(&mut host, &[]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(barras_do(&host, 1), 3);
+        // Fim da barra no referencial do 1º lado: (228; 103) cm a partir da origem (650003,39; 7000000,05625).
+        let fim = host
+            .doc
+            .entities()
+            .find_map(|e| match e {
+                EntityType::Polyline3D(p) if id_do_carimbo(e) == Some(1) => {
+                    p.vertices.last().map(|v| v.position)
+                }
+                _ => None,
+            })
+            .expect("barra");
+        assert!((fim.x - 650_005.67).abs() <= 1e-6, "{}", fim.x);
+        assert!((fim.y - 7_000_001.086_25).abs() <= 1e-6, "{}", fim.y);
+    }
+
+    #[test]
     fn selecao_de_um_conjunto_entre_dois_redesenha_so_ele() {
         let mut host = FakeHost::default();
         registro_com(&mut host, vec![novo_u(2), novo_reta()]);

@@ -24,6 +24,7 @@ use ocs_plugin_api::host::{
 use crate::armadura_corte::{camada_bitola, ler_posicoes};
 use crate::armaduras::{self, NOME_XRECORD};
 use crate::canal_escrita::APP_XDATA;
+use crate::conjunto_dwg;
 use crate::projeto::vencido;
 use crate::projeto_dwg::DICIONARIO;
 
@@ -149,6 +150,13 @@ fn executar_com(host: &mut dyn HostApi, texto: &str, instante: Instant, agora: I
         }
     };
     if lista.posicoes.is_empty() {
+        // Lista vazia com conjuntos no registro: as barras da lista já são do TRSul (IFC todo convertido).
+        if conjunto_dwg::ler_registro(host).is_ok_and(|r| !r.conjuntos.is_empty()) {
+            host.push_info(&format!(
+                "{COMANDO}: todas as barras da lista já são do TRSul; nada a desenhar"
+            ));
+            return;
+        }
         host.push_error(&format!("{COMANDO}: {}", sem_eixo(true)));
         return;
     }
@@ -239,7 +247,7 @@ fn executar_com(host: &mut dyn HostApi, texto: &str, instante: Instant, agora: I
 }
 
 /// Lista do XRecord `ARMADURAS`, com a mensagem pedida quando ela não existe.
-fn ler_lista(host: &dyn HostApi) -> Result<aco_lista::ListaDeFerros, String> {
+pub(crate) fn ler_lista(host: &dyn HostApi) -> Result<aco_lista::ListaDeFerros, String> {
     let entradas = host.read_xrecord(DICIONARIO, NOME_XRECORD).map_err(|_| {
         "nenhuma lista de armaduras no desenho; importe o IFC com TRS_ARMADURAIFC".to_owned()
     })?;
@@ -341,7 +349,7 @@ fn barras_3d(conjuntos: &[ConjuntoBarras]) -> Vec<EntityType> {
 }
 
 /// XDATA da barra: classe, versão e a posição como texto.
-fn carimbo(pos: u32) -> ExtendedDataRecord {
+pub(crate) fn carimbo(pos: u32) -> ExtendedDataRecord {
     let mut r = ExtendedDataRecord::new(APP_XDATA);
     r.add_value(XDataValue::String(CLASSE.into()));
     r.add_value(XDataValue::Integer16(1));
@@ -350,7 +358,7 @@ fn carimbo(pos: u32) -> ExtendedDataRecord {
 }
 
 /// Posição de uma barra 3D deste comando (XDATA `ARMADURA_3D`), ou `None` para qualquer outra entidade.
-fn pos_da_barra(host: &dyn HostApi, handle: Handle) -> Option<u32> {
+pub(crate) fn pos_da_barra(host: &dyn HostApi, handle: Handle) -> Option<u32> {
     let r = host.read_record(handle, APP_XDATA)?;
     if !matches!(r.values.first(), Some(XDataValue::String(c)) if c == CLASSE) {
         return None;
@@ -662,6 +670,40 @@ mod testes {
         let b = barras(&host);
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].pos, "3");
+    }
+
+    #[test]
+    fn lista_vazia_com_conjuntos_diz_que_ja_sao_do_trsul() {
+        let mut host = host_com(&ListaDeFerros::default());
+        let mut registro = aco_lista::conjunto::RegistroConjuntos::default();
+        registro
+            .inserir(
+                &ListaDeFerros::default(),
+                aco_lista::conjunto::NovoConjunto {
+                    aco: Aco::CA50,
+                    bitola: Bitola::D10,
+                    uso: aco_lista::formato::UsoDobra::Barra,
+                    receita: aco_lista::formato::Receita::reta(300.0),
+                    origem_m: [0.0; 3],
+                    eixo_x: [1.0, 0.0, 0.0],
+                    eixo_y: [0.0, 1.0, 0.0],
+                    distribuicao: aco_lista::encosto::Distribuicao {
+                        inicio_cm: 0.0,
+                        passo_cm: 0.0,
+                        n: 1,
+                    },
+                    cobrimento_cm: 0.0,
+                },
+            )
+            .expect("inserir");
+        conjunto_dwg::gravar_registro(&mut host, &registro).expect("gravar");
+        executa(&mut host, "*");
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(
+            host.infos,
+            vec!["TRS_ARMADURA3D: todas as barras da lista já são do TRSul; nada a desenhar"]
+        );
+        assert!(barras(&host).is_empty());
     }
 
     #[test]
@@ -1030,5 +1072,13 @@ mod testes {
             "{:?}",
             host.infos
         );
+    }
+
+    #[test]
+    fn lista_vazia_sem_conjuntos_segue_como_erro() {
+        let mut host = host_com(&ListaDeFerros::default());
+        executa(&mut host, "*");
+        assert_eq!(host.erros.len(), 1, "{:?}", host.erros);
+        assert!(host.infos.is_empty(), "{:?}", host.infos);
     }
 }

@@ -1,8 +1,8 @@
 //! Tolerâncias numéricas por grandeza (único lugar com números de tolerância).
 //!
 //! Todas as tolerâncias são absolutas, exceto [`RELATIVA_HIDRAULICA`], [`RELATIVA_TESTE`],
-//! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`], [`FOLGA_BARICENTRICA`] e
-//! [`EMPATE_FRACAO`], que são adimensionais.
+//! [`RELATIVA_AREA`], [`RELATIVA_METODOS`], [`FORMA_TRIANGULO`], [`FOLGA_BARICENTRICA`],
+//! [`EMPATE_FRACAO`], [`HORIZONTAL_CORTE_PECA`] e [`EMPATE_LADO_CORTE_PECA`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -125,6 +125,87 @@ pub const EMPATE_FORMA: f64 = 1e-6;
 /// (`aco_lista::forma::entalhar`), em metros (10 µm, 1ª tentativa). O entalhe sai de 10 a 40 µm maior que
 /// a abertura: quatro tentativas, com 1×, 2×, 3× e 4× esta constante.
 pub const ALARGA_ABERTURA_FORMA: f64 = 1e-5;
+/// Planicidade e reta do croqui de barra, em centímetros: ponto a mais deste desvio da reta ou do
+/// plano é barra não plana ou curva (`aco_lista::croqui`).
+pub const PLANO_CROQUI_CM: f64 = 0.05;
+/// Ponto repetido do eixo da barra, em centímetros: ponto a até isto do anterior sai, e a grade
+/// `q(x)` do croqui tem este passo (`aco_lista::croqui`).
+pub const PONTO_REPETIDO_CROQUI_CM: f64 = 0.01;
+/// Confere o comprimento do croqui com a polilinha, em centímetros: a diferença admitida é esta mais
+/// 0,3% do comprimento dos arcos (`aco_lista::croqui`).
+pub const COMPRIMENTO_CROQUI_CM: f64 = 0.2;
+/// Folga do meio centímetro das cotas do croqui, em centímetros: uma cota de x,5 cm (com a folga) sobe
+/// para o inteiro de cima (`aco_lista::croqui`).
+pub const MEIO_CM_CROQUI: f64 = 0.02;
+/// Tolerância de comprimento da folha de armação, em milímetros de papel (1 µm): caixas, cotas e
+/// pontos a menos disto são o mesmo, e a grade `q(x)` do arranjo tem este passo (`aco_lista::folha`).
+pub const FOLHA_MM: f64 = 0.001;
+/// Comprimento abaixo do qual um segmento da folha é degenerado, em milímetros de papel (1e-9); o
+/// mesmo limite vale para um lado do croqui de entrada, em centímetros (`aco_lista::folha`).
+pub const DEGENERADO_FOLHA_MM: f64 = 1e-9;
+/// Folga adimensional da contagem de trechos de um arco do croqui esquemático da folha: a conta
+/// `ceil(|giro| / 15° − folga)` absorve o erro de ponto flutuante em cima de um número inteiro
+/// (`aco_lista::folha::celula`).
+pub const PASSO_ARCO_FOLHA: f64 = 1e-6;
+/// Folga da janela do corte de peça em volta dos eixos das barras, em metros: a janela da vista
+/// e das seções vai até isto além da caixa das barras (`aco_lista::cortes_da_peca`).
+pub const JANELA_CORTE_PECA: f64 = 0.15;
+/// Folga do eixo da barra ao plano de corte de peça, em metros: o plano fica a `Ø/2` mais isto do
+/// eixo, para a barra inteira ficar do lado certo (`aco_lista::cortes_da_peca`).
+pub const FOLGA_CORTE_PECA: f64 = 0.005;
+/// Trecho de eixo mais curto que isto, em metros, não define a direção da peça (`aco_lista::cortes_da_peca`).
+pub const COMPRIMENTO_MIN_DIRECAO_CORTE_PECA: f64 = 0.01;
+/// Grade, em metros, do comprimento do trecho na escolha da direção da peça: 1 mm, o mesmo passo do
+/// protótipo (`aco_lista::cortes_da_peca`).
+pub const QUANTUM_DIRECAO_CORTE_PECA: f64 = 1e-3;
+/// Passo angular, em radianos, da chave de desempate da direção da peça: 1 µrad. Ângulos a menos
+/// disto (e o de `-90°`, que vira `+90°`) empatam (`aco_lista::cortes_da_peca`).
+pub const PASSO_ANGULO_CORTE_PECA: f64 = 1e-6;
+/// Profundidade, em metros, da seção que não acha barra transversal para mirar: 5 cm
+/// (`aco_lista::cortes_da_peca`).
+pub const PROFUNDIDADE_SEM_TRANSVERSAL_CORTE_PECA: f64 = 0.05;
+/// Faixa de coordenada, em metros, dentro da qual uma barra transversal conta como cortada pela
+/// seção: 1 µm, a grade do corte (`aco_lista::cortes_da_peca`).
+pub const FAIXA_CORTE_PECA: f64 = 1e-6;
+/// Maior vão, em metros, até a próxima barra da mesma camada da laje, para a seção ir até ela: 35 cm,
+/// pouco acima do maior espaçamento usual de malha (33 cm) (`aco_lista::cortes_da_peca`).
+pub const VAO_CAMADA_CORTE_PECA: f64 = 0.35;
+/// Inclinação relativa (desnível sobre comprimento, adimensional) abaixo da qual um trecho de barra
+/// é horizontal, para achar o nível de uma camada: 1% (`aco_lista::cortes_da_peca`).
+pub const HORIZONTAL_CORTE_PECA: f64 = 0.01;
+/// Empate, em componente de vetor unitário (adimensional), entre os eixos X e Y para dar o nome do
+/// lado de uma elevação (`aco_lista::cortes_da_peca`).
+pub const EMPATE_LADO_CORTE_PECA: f64 = 1e-9;
+/// Grade, em centímetros, do espaçamento das barras na assinatura de uma seção: 0,001 cm. Duas
+/// seções com o mesmo espaçamento nesta grade são a mesma (`aco_lista::cortes_da_peca`).
+pub const QUANTUM_ESPACAMENTO_CM: f64 = 1e-3;
+/// Folga, em décimos de milímetro (1e-5 cm), somada antes do arredondamento de uma cota de barra para
+/// a chave e o N do conjunto modelado (`aco_lista::conjunto`). Uma cota no meio de um décimo (36,625 cm
+/// com ruído de ponto flutuante) sobe sempre para o décimo de cima, e barras iguais não viram N
+/// diferentes.
+pub const EMPATE_DECIMO_MM: f64 = 1e-3;
+
+/// Ruído do eixo do Revit ao converter (`aco_lista::converter`), em cm. A lista grava cada eixo com 4 casas em
+/// metro (até 0,005 cm por coordenada), e a diferença de dois pontos em 3D cabe em 0,02 cm.
+pub const RUIDO_CONVERSAO_CM: f64 = 0.02;
+/// Cotas (e desvios, por `ANGULO_CONVERSAO`) de barras do mesmo grupo de conversão valem até isto, em cm
+/// (`aco_lista::converter`).
+pub const FORMA_CONVERSAO_CM: f64 = 0.05;
+/// Barra fora do passo regular de um trecho, em cm (`aco_lista::converter`): o cone de passos tem esta folga
+/// em relação à 1ª barra.
+pub const PASSO_CONVERSAO_CM: f64 = 0.03;
+/// Desvio máximo, barra a barra, entre o eixo refeito pelo modelo e o do Revit, em cm
+/// (`aco_lista::converter`).
+pub const DESVIO_CONVERSAO_CM: f64 = 0.1;
+/// Desvio de canto de barras do mesmo grupo de conversão, em graus (`aco_lista::converter`). Vale também
+/// para o desvio das barras de um grupo contra o do 1º conjunto.
+pub const ANGULO_CONVERSAO: f64 = 0.1;
+/// Marca de um conjunto do Revit contra um conjunto da lista, em metros: cada número da caixa envolvente, do
+/// centro e de cada ponta vale até 1 mm (`aco_lista::converter`, `tirar_convertidos`).
+pub const CAIXA_CONVERSAO_M: f64 = 1e-3;
+/// Regularização relativa (fração do traço) do sistema 3×3 do ajuste rígido da conversão, para o caso de
+/// uma barra reta, que deixa o giro em torno do próprio eixo sem restrição (`aco_lista::converter`).
+pub const REGULARIZACAO_AJUSTE_CONVERSAO: f64 = 1e-9;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol

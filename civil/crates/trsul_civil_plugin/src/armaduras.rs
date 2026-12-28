@@ -28,6 +28,7 @@ use crate::armadura_concreto;
 use crate::canal_escrita::APP_XDATA;
 use crate::conjunto_dwg;
 use crate::conjuntos_ifc;
+use crate::convertidos_dwg;
 use crate::csv_saida;
 use crate::projeto::{caminho_completo, caminho_do_campo, tem_aecc, tem_projeto, vencido};
 use crate::projeto_dwg::DICIONARIO;
@@ -484,7 +485,10 @@ fn parsear_conjuntos(texto: &str) -> Result<Vec<u32>, String> {
         .collect()
 }
 
-fn gravar_lista_dwg(host: &mut dyn HostApi, lista: &ListaDeFerros) -> Result<(), String> {
+pub(crate) fn gravar_lista_dwg(
+    host: &mut dyn HostApi,
+    lista: &ListaDeFerros,
+) -> Result<(), String> {
     let entradas = lista_para_entradas(lista);
     if host.read_xrecord(DICIONARIO, NOME_XRECORD).is_ok() {
         host.update_xrecord(DICIONARIO, NOME_XRECORD, entradas)
@@ -587,7 +591,7 @@ pub(crate) fn executar_ifc(host: &mut dyn HostApi) {
 /// Tolerância da caixa dos eixos na conferência de «já lançada» (I7), em metros: 1 mm. `civil_base::tol` não tem
 /// tolerância de 1 mm; o IFC grava os eixos com 9 casas (desvio medido de 1e-9 m na ida e volta); 1 mm cobre com folga,
 /// então a mesma barra bate bem abaixo de 1 mm.
-const TOL_CAIXA_EIXOS_M: f64 = 1e-3;
+pub(crate) const TOL_CAIXA_EIXOS_M: f64 = 1e-3;
 
 /// Diferença de comprimento, em cm inteiros, entre a posição do arquivo e o conjunto lançado de menor id do mesmo N
 /// que ainda é a mesma barra (m1, pendência do B1): com mesmo aço e mesma bitola, a posição entra e vai para as
@@ -609,7 +613,7 @@ pub(crate) struct ConferenciaLancados {
 }
 
 /// Caixa envolvente dos pontos de eixo: `[x_min, y_min, z_min, x_max, y_max, z_max]`. Sem ponto, `None`.
-fn caixa_de_eixos<'a>(pontos: impl Iterator<Item = &'a [f64; 3]>) -> Option<[f64; 6]> {
+pub(crate) fn caixa_de_eixos<'a>(pontos: impl Iterator<Item = &'a [f64; 3]>) -> Option<[f64; 6]> {
     let mut caixa: Option<[f64; 6]> = None;
     for [x, y, z] in pontos.copied() {
         caixa = Some(match caixa {
@@ -703,7 +707,7 @@ pub(crate) fn sem_ja_lancadas(
 }
 
 /// Lista os N (até 10; o resto vira «…»), como `N1, N2, …`.
-fn lista_de_ns(ns: &[u32]) -> String {
+pub(crate) fn lista_de_ns(ns: &[u32]) -> String {
     let mut itens: Vec<String> = ns.iter().take(10).map(|n| format!("N{n}")).collect();
     if ns.len() > 10 {
         itens.push("…".to_owned());
@@ -833,10 +837,19 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     // lançadas no desenho saem antes da mescla; sem registro legível, a conferência não roda (sem aviso); o erro do
     // piso, logo abaixo, para o comando.
     let mut conferencia = ConferenciaLancados::default();
+    // Ids dos conjuntos que já tiraram uma posição do arquivo: não tiram outro conjunto igual a eles.
+    let mut lancados: Vec<u32> = Vec::new();
     let nova = if n_gravado {
         match conjunto_dwg::ler_registro(host) {
             Ok(registro) => {
                 let (filtrada, conferido) = sem_ja_lancadas(nova, &registro.conjuntos);
+                lancados.extend(
+                    registro
+                        .conjuntos
+                        .iter()
+                        .filter(|c| conferido.pos_ja_lancadas.contains(&c.pos))
+                        .map(|c| c.id),
+                );
                 conferencia = conferido;
                 filtrada
             }
@@ -846,6 +859,44 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
     } else {
         nova
     };
+    // Os conjuntos já convertidos (marcas vivas) saem da lista antes da mescla, no IFC do Revit e no
+    // do TRSul; marcas ilegíveis param o comando sem gravar nada.
+    let tirados = match convertidos_dwg::tirar_do_ifc(host, nova, lancados) {
+        Ok(tirados) => tirados,
+        Err(motivo) => {
+            host.push_error(&format!("{COMANDO_IFC}: {motivo}; nada foi gravado"));
+            return;
+        }
+    };
+    let mut mensagens_convertidos = tirados.mensagens(n_gravado);
+    // Num N que mudou (conjunto editado ou apagado), o conjunto que ficou igual também não entra de novo.
+    let (nova, iguais) = if n_gravado {
+        convertidos_dwg::sem_conjuntos_iguais(host, tirados.lista, &tirados.consumidos)
+    } else {
+        (tirados.lista, 0)
+    };
+    if iguais > 0 {
+        mensagens_convertidos.push(format!(
+            "{iguais} conjunto(s) do arquivo já estão iguais no desenho: não importado(s) de novo"
+        ));
+    }
+    let convertidas_tiradas = tirados.casaram > 0 || iguais > 0;
+    if n_gravado {
+        // Um N que saiu da lista deixa de ser suspeito.
+        conferencia
+            .suspeitas
+            .retain(|n| nova.posicoes.iter().any(|p| p.pos == *n));
+        // Trecho de um convertido dividido, ou versão antiga de um convertido editado: a barra entra, com o aviso.
+        match convertidos_dwg::no_lugar_de_convertido(host, &nova) {
+            Ok(ns) => conferencia.suspeitas.extend(ns),
+            Err(motivo) => {
+                host.push_error(&format!("{COMANDO_IFC}: {motivo}; nada foi gravado"));
+                return;
+            }
+        }
+        conferencia.suspeitas.sort_unstable();
+        conferencia.suspeitas.dedup();
+    }
     let antiga = match host.read_xrecord(DICIONARIO, NOME_XRECORD) {
         Err(_) => None,
         Ok(entradas) => match entradas_para_lista(&entradas) {
@@ -866,10 +917,16 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
             return;
         }
     };
-    // I6: arquivo do TRSul cujas posições estão todas já lançadas no desenho não grava nada: a lista do desenho (Revit,
-    // quadro, XRecord) fica como estava. Sem grupo de desfazer vazio, sem mescla. Arquivo que já vem sem posição
-    // nenhuma (nenhuma pulada) segue o caminho de antes.
-    if n_gravado && nova.posicoes.is_empty() && !conferencia.pos_ja_lancadas.is_empty() {
+    // I6: arquivo do TRSul cujas posições estão todas já lançadas no desenho (ou convertidas) não grava nada: a lista
+    // do desenho (Revit, quadro, XRecord) fica como estava. Sem grupo de desfazer vazio, sem mescla. Arquivo que já vem
+    // sem posição nenhuma (nenhuma pulada, nenhuma tirada) segue o caminho de antes.
+    if n_gravado
+        && nova.posicoes.is_empty()
+        && (!conferencia.pos_ja_lancadas.is_empty() || convertidas_tiradas)
+    {
+        for mensagem in &mensagens_convertidos {
+            host.push_info(mensagem);
+        }
         for aviso in &nova.avisos {
             host.push_info(&format!("aviso: {aviso}"));
         }
@@ -931,6 +988,9 @@ pub(crate) fn executar_ifc_com_caminho(host: &mut dyn HostApi, caminho: &Path) {
 
     for mensagem in &mensagens {
         host.push_info(&format!("aviso: {mensagem}"));
+    }
+    for mensagem in &mensagens_convertidos {
+        host.push_info(mensagem);
     }
     for aviso in &lista.avisos {
         host.push_info(&format!("aviso: {aviso}"));

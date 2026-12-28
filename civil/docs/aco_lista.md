@@ -110,6 +110,13 @@ Biblioteca pura, em centímetros, no plano 2D do contorno. Segue o protótipo do
 lado do meio com projeção com sinal, área do contorno relativa ao primeiro vértice e teto de
 barras. Não é reexportado na raiz: use `aco_lista::encosto::…`.
 
+- `pela_linha` (Parte 8A, formato Livre): a polilinha aberta é o eixo da barra, com cantos vivos. Tira ponto repetido
+  (até `tol::COMPRIMENTO`, em cm) e vértice alinhado (ângulo até `tol::ANGULO`, ou a ponta do lado mais curto a até
+  `tol::COMPRIMENTO`, em cm, da reta do outro: em UTM, o vértice posto sobre uma reta inclinada cai a ~1e-7 cm dela, e
+  só pelo ângulo a barra reta sairia com dois lados e outro N); volta de 180°, com a mesma régua, ou menos de 2 pontos dá
+  `LadosInvalidos`. Não confere se o lado cabe nas dobras: isso é o `TrechoCurto` do motor, ao montar o eixo. A cota sai
+  na ordem em que a linha foi desenhada: a mesma barra desenhada da outra ponta tem outra chave e outro N (como o L
+  20 × 56 e o L 56 × 20).
 - Cobrimento: distância da face do concreto à face da barra. O eixo da barra anda sobre o
   contorno deslocado para dentro de `e = cobrimento + Ø/2` (a face da barra fica a um
   cobrimento da face do concreto, e o eixo, a meio diâmetro dela).
@@ -163,6 +170,11 @@ Biblioteca pura. Não é reexportado na raiz: use `aco_lista::conjunto::…`. Um
 uma barra lançada no TRSul e repetida `n` vezes na direção perpendicular ao seu plano. O registro
 guarda a receita (não o eixo); o eixo de cada barra é recalculado da receita.
 
+- Décimos de mm (Parte 8A): a cota entra com a folga `tol::EMPATE_DECIMO_MM` antes do arredondamento, então o meio de
+  um décimo sobe sempre (36,625 cm vira 3663). Na leitura, dois conjuntos do mesmo N podem diferir de até 1 décimo em
+  cada cota e em cada ponta de gancho (o resto tem de ser igual): um desenho anterior à folga junta num N cotas que hoje
+  caem em décimos vizinhos (36,62 e 36,62499999), e ele tem de abrir, também depois de inserir, trocar ou apagar. Dois N
+  antigos que agora têm a mesma chave ficam como estão. Desenho gravado com a folga pode não abrir na versão anterior.
 - Chave de posição: aço, bitola, uso, cotas em décimos de mm, desvios em centésimos de grau e, para
   cada gancho, o desvio em centésimos de grau e a ponta em décimos de mm. Se o primeiro desvio da
   sequência [gancho de início, cantos, gancho de fim] for negativo, o sinal de todos é trocado: a
@@ -785,3 +797,179 @@ a 6D2.
   gerador determinístico e folgas medidas contra o sólido de entrada; `tests/forma_revisao.rs`,
   `tests/forma_revisao_vermelhos.rs`, `tests/forma_revisao_r2.rs`, `tests/forma_revisao_r2_vermelhos.rs` e
   `tests/forma_revisao_r3.rs` (testes das revisões do Opus); unidade em `forma.rs`.
+
+## Módulo `croqui` e módulo `prancha` (Parte 7A: croqui da barra e aço por prancha)
+
+Espelho do protótipo do diretor (`armaduras-modelar/parte7/7a/prototipo/croqui.py` e `prancha.py`), função por
+função. Números e tolerâncias em `civil_base::tol` (`PLANO_CROQUI_CM`, `PONTO_REPETIDO_CROQUI_CM`,
+`COMPRIMENTO_CROQUI_CM`, `MEIO_CM_CROQUI`); os ângulos e fatores do protótipo são `const` privadas no topo de
+`croqui.rs`.
+
+- `croqui::croqui_do_eixo(eixo, diametro_cm)`: eixo em metros, croqui em cm (pontos, lados com cota externa,
+  normal, gancho, repetida, giros e raios). Erros em `SemCroqui`: `EixoInvalido`, `Curva`, `NaoPlana` (com as
+  cotas), `ForaDoCorte` e `SemMedidas`.
+- `croqui::croqui_no_corte(eixo, diametro_cm, plano)`: o mesmo croqui nas coordenadas `(u, v)` de um
+  `PlanoDeCorte`; a barra precisa ser PARALELA ao plano, a qualquer distância (a folga de 0,05 cm vale na normal);
+  se não, `ForaDoCorte`.
+- `croqui::croqui_do_conjunto_no_corte(lista, indice, plano)`: para um conjunto da lista. `indice` é o de
+  `conjuntos_da_lista(lista)`, o mesmo de `ConjuntoNoCorte::indice`. Usa o Ø do modelo (`bitola_modelo`, ou a
+  adotada) e a 1ª barra utilizável do conjunto. Use esta função, e não `croqui_no_corte` com o eixo e o Ø do
+  `ConjuntoNoCorte`: o Ø dele é o adotado (`VAR.`), e o eixo é o do modelo. Índice fora da lista ou conjunto sem
+  barra utilizável: `EixoInvalido`.
+- Regras novas do croqui (rodadas 2 e 3): arco é uma sequência de cordas de mesmo comprimento (até 1,75 Ø) com
+  giro de até 13° entre elas (10° do passo mais o ruído das 4 casas); corda sozinha de até 1 Ø vale como corda,
+  menos na ponta ou encostada num arco.
+- Regra do gancho (decisão do diretor, rodada 3). Lado de ponta depois de canto de mais de 112,5° é gancho se:
+  (a) a ponta reta tem até o maior entre 10 Ø e 10 cm, com 0,1 cm de folga, e, na barra de dois lados, é a menor
+  das duas pontas; OU (b) a barra é estribo fechado, com qualquer comprimento de ponta. Fora disso, é lado cotado.
+  Estribo fechado: quatro lados seguidos, três cantos de 90° para o mesmo lado e lados opostos iguais (pelo reto ou
+  pela cota: com um gancho só, só a cota bate). Barra não plana só tem a parte (a).
+- Mais de meia volta (giro acima de 181°) sem trecho reto esconderia um lado: `Curva`. Meia volta de 180° entre
+  dois lados cotados abre a base como lado de `2r + Ø`, entre dois cantos de 90°. Barra reta que volta sobre si
+  é `Curva`. Barras do mesmo N são o mesmo desenho se as cotas (até 1,02 cm) e os giros (até 2°) batem, na ordem
+  ou invertidos.
+- `croqui::croqui_da_posicao(posicao)`: com eixos, o croqui do 1º conjunto com barra utilizável; avisa uma vez se
+  outros conjuntos do mesmo N têm forma ou cotas diferentes (cotas até 1 cm, na mesma ordem ou invertida). O aviso
+  é `N{pos}: há barras com forma ou cotas diferentes no mesmo N; o croqui é o do 1º conjunto` (texto trocado na
+  rodada 3). Sem eixo, pela receita do formato (`TipoDobra`). Avisos de comprimento (ajuste do modelo e soma
+  diferente da lista).
+- `prancha::distribuir_aco(lista, pedidos)`: dono de cada conjunto = 1º pedido que o mostra e conta; sobra; linhas
+  de cada prancha (com `ver` e `barras_sem_prancha`); lista de aço por prancha, com a posição dividida só com os
+  conjuntos do dono. Avisos (a), (b) e (c) como no módulo.
+- Diferença entre o texto do briefing e o protótipo, resolvida pelo protótipo: `ver` de posição sem barra
+  (`sem_barra`) recebe o dono dela quando ele não é a prancha que a mostra.
+- Testes: `tests/croqui_dourado.rs` e `tests/prancha_dourado.rs` com os dourados copiados sem edição do protótipo
+  (181 casos de croqui, 157 cenas de prancha); `tests/prancha_sfq.rs` só com
+  `TR_GABARITO_SFQ_IFC`; casos da tabela da Parte 7A nos módulos `croqui.rs` e `prancha.rs`. O dourado do croqui
+  foi trocado na rodada 3 pelo `croqui_dourado.txt` de 181 casos do protótipo (o `prancha_dourado.txt` não mudou).
+  Os testes de revisão do Opus estão em `tests/croqui_revisao.rs` e `tests/croqui_revisao2.rs` (croqui) e
+  `tests/prancha_revisao.rs` (prancha, com o oráculo barra a barra).
+
+## Módulo `folha` (Parte 7B: arranjo da folha da prancha, A1 e A3)
+
+Espelho do protótipo (`armaduras-modelar/parte7/7b/prototipo/folha.py`, com `celula`), função por função. Tolerâncias
+em `civil_base::tol`: `FOLHA_MM` (0,001 mm), `DEGENERADO_FOLHA_MM` (1e-9 mm) e `PASSO_ARCO_FOLHA` (1e-6, passo do
+arco; terceira tolerância, acrescentada porque o `src` não aceita literal com expoente negativo).
+
+- `folha::arranjar_folhas(&PedidoFolha)`: cortes (com as escalas candidatas, `OpcaoEscala`) e tabelas em folhas
+  `FormatoFolha::A1` (área útil [25, 45, 831, 584]), `A2` ([25, 45, 584, 410], papel 594 × 420 mm) ou `A3` ([25, 45, 410, 287]). Cada corte fica na maior escala
+  que cabe; ao juntar, a escala só reduz até 1:50 (`ESCALA_JUNTA`). Devolve `Vec<Folha>` ou `ErroFolha`, sem pânico.
+- Regras da revisão 2 (cada uma está no topo do arquivo que a tem):
+  - Cota não atravessa outro trecho da barra: o traço do lado até a cota não pode cruzar a barra (`cotar`, `cruza`).
+    No detalhe em escala, lado que só tem lugar atravessando (gancho do estribo) fica com ele; na célula, não.
+  - Escala: primeiro as escalas até 1:50 (na região estreita e depois na inteira); no empate de detalhes de fora, a 1ª.
+  - Corte sem todos os detalhes: vale a escala que deixa menos detalhes de fora (no empate, a maior).
+  - Bloco largo demais para a região estreita procura nas folhas já abertas antes de abrir folha nova.
+  - Legenda «ESC. 1:…» logo abaixo do corte, a 3 mm da caixa (2 mm de margem da janela e 1 mm de folga); os detalhes de dobra desviam dela.
+  - Etiqueta do detalhe de dobra a 2 mm da cota: em pé, ao lado do detalhe; deitada, embaixo.
+  - Título cortado com «…» para a legenda não ficar abaixo de 2 mm; «ESC. 1:…» nunca é cortado.
+  - OBS do quadro: «N barras sem prancha» antes do «ver prancha …».
+  - Colunas de tabela da esquerda para a direita, encostadas à margem direita; folha nova sem coluna é `TabelaNaoCabe`.
+  - Etiqueta da dobra com «(VAR.)» quando o comprimento foi ajustado.
+  - Motivo com mais de 4 linhas, ou «cotas …» com mais de 2, é cortado e vira aviso `N{pos}: texto cortado na tabela de dobra; …`.
+  - Croqui sem cota que não cabe nem assim sai com «sem desenho» e a lista de cotas; o croqui não é calculado duas vezes.
+- `ErroFolha`: `CorteInvalido`, `DetalheInvalido`, `OcupadoInvalido(i)` para entrada ruim; `NaoCabe { corte,
+  largura_mm, altura_mm }` quando um corte não cabe nem na menor escala; `TabelaNaoCabe { largura_mm, altura_mm }`
+  quando uma coluna não cabe nem em folha nova; `PerdaInvalida` na tabela de resumo.
+  `ocupado` aceita folha até 199 (`FOLHAS_MAX` = 200).
+- `folha::croqui_na_celula(croqui, w, h)`: desenho da barra numa célula `w × h` mm, com cotas quando couber; `None`
+  quando não há o que desenhar (sem lados, medida não finita ou não positiva, giros fora de conta, lado degenerado).
+- `folha::tabelas::tabelas_da_prancha`: quadro de ferros (quantidade da primeira posição), resumo (sempre validado,
+  mesmo sem aço próprio) e dobra (só com lista; barra sem desenho recebe «sem desenho» e o motivo).
+- Testes: `tests/folha_dourado.rs` (46 cenas) e `tests/celula_dourado.rs` (160 células), com os dourados do protótipo
+  copiados sem edição em `tests/dados/`; `tests/folha_regras.rs` (casos da tabela, entradas ruins e sorteio de 200
+  cenas); `tests/folha_revisao_r2.rs` (regras da revisão 2); `src/folha/testes.rs` (conferência no SFQ com
+  `TR_GABARITO_SFQ_IFC`, sem a variável o teste é pulado; testes unitários de texto, bloco, cota e aviso). O arquivo
+  do cliente nunca entra no repositório.
+
+## Módulo `cortes_da_peca` e `RegistroConjuntos::indices_na_lista` (Parte 7D1: cortes automáticos da peça)
+
+Espelho do protótipo do diretor (`armaduras-modelar/parte7/7d/prototipo/cortes_peca.py`), função por função. Dada a
+peça (tipo e conjuntos de barras dela), propõe os cortes que mostram a armadura inteira. Biblioteca pura: quem
+desenha é o plugin, que ainda não usa este módulo.
+
+- `cortes_da_peca(TipoDaPeca, &[ConjuntoBarras]) -> Result<Vec<CorteProposto>, ErroCortesDaPeca>`. Cada corte tem
+  `papel` (texto do protótipo, como «seção meio» ou «elevação lado +X») e `plano` (`PlanoProposto`, com
+  `plano()` para o `PlanoDeCorte` de `corte`). Conjunto sem barra válida, ou com diâmetro não positivo ou não finito,
+  é ignorado; se não sobra nenhum, `SemBarras`. Nunca entra em pânico.
+- `papel_automatico(&str) -> bool` (m5): `true` se o papel é um dos que `cortes_da_peca` dá (elevação, longitudinal, planta, seção, vista complementar, com os complementos). O comando de prancha só compara o corte gravado com a peça atual quando o papel é automático; o nome que a pessoa dá a um corte próprio nunca é comparado.
+- Regras por tipo (o protótipo manda):
+
+| Peça | Cortes | Regra |
+|---|---|---|
+| Pilar | elevação; seções em planta (meio, topo, base) | a elevação mostra tudo. Seções nas pontas a 10% do comprimento; a base vale antes do topo |
+| Viga | longitudinal; seções transversais (início, meio, fim) | a longitudinal mostra tudo. Seções nas pontas a 10% |
+| Laje | uma planta, ou duas («planta inferior» e «planta superior») e uma seção | duas plantas se há duas camadas afastadas por mais de 1,5 diâmetro máximo. A seção vai até a próxima barra de cada conjunto e de cada camada (cotas a até 1 mm), se a da camada está a até 35 cm |
+| Sapata | planta na altura da malha de baixo; seção pelo arranque | arranque = trechos em pé (mais de 20 cm e mais de 2 vezes a horizontal), fora os das barras da malha (perna da dobra na borda); a seção vai no mínimo até a próxima barra de cada conjunto da malha. Sem arranque, a seção vai ao meio |
+| Muro, parede | duas elevações («elevação lado +X» e «-X») ou uma; seção transversal | duas se as barras em pé se espalham por mais de 3 diâmetros máximos; as barras em pé são medidas a 3/4 da altura. Com uma face, o plano fica por dentro da parede e olha para a malha, só com as verticais que cruzam os 3/4 (espera da outra face e U do topo não mudam o plano) |
+
+- Corte que não mostra barra não sai. Seção que mostra as mesmas `(N, espaçamento)` de outra já aceita também sai
+  (a do meio é aceita antes). Se algum conjunto não aparece em corte nenhum, o último corte é «vista complementar».
+- Direção da peça: o maior trecho reto horizontal (muro e parede: só acima da meia altura); empate pela grade de 1 mm
+  e pelo ângulo canônico em (-90°, 90°].
+- Limites: folga da janela de 15 cm, folga do plano de 5 mm, grade de 1 µm nas ordenações e de 0,001 cm no
+  espaçamento (`civil_base::tol`); proporções do desenho são constantes do módulo (camada 1,5 diâmetro, ponta 10%,
+  altura em pé 20 cm e 2 vezes, metade e 3/4). Os nomes de lado vêm dos eixos globais: um giro troca «+X» por «-X»
+  (as contagens não mudam).
+- A janela só conhece as barras (mais 15 cm): em peça armada numa face só ela apara o concreto (laje a partir de 20 cm só
+  com a malha inferior, sapata sem arranque, parede com uma face). Quem tem o sólido chama
+  `PlanoProposto::com_janela_em(vértices)` antes de desenhar. O plano da vista inteira (pilar e viga) sai do concreto com
+  cobrimento abaixo de cerca de `Ømáx/2 + 5 mm − Øestribo/2` (Ø32 com estribo Ø5: 1,9 cm; Ø25: 1,6 cm; Ø20: 1,3 cm).
+- Viga inclinada: a seção é vertical; quando `altura x sen(inclinação)` passa do espaçamento dos estribos (50 cm c/15: a
+  partir de uns 20°) ela pega mais de um estribo. Viga mais curta que a largura mais uns 8 cm: a direção sai pela largura.
+- Laje com caimento e contorno ou malha inclinados: acima de cerca de 0,5% as barras vizinhas da mesma camada têm cotas
+  diferentes, e a seção pode mostrar a barra paralela de uma face só. Sapata pequena e alta, com perna da malha mais
+  comprida que a base: a perna conta como arranque.
+- `RegistroConjuntos::indices_na_lista(&completa, escolhe)`: índices, em `conjuntos_da_lista(completa)`, dos
+  conjuntos modelados cujo `id` é escolhido. Um conjunto de N = `pos` é a k-ésima parte da posição (k pela ordem
+  crescente de `id`, na divisão de `dividir_eixos`). Posição sem eixo não conta; posição com número de partes
+  diferente do de conjuntos no mesmo N não devolve nada. Saída crescente.
+- Testes: `tests/cortes_da_peca_dourado.rs` (22 peças e 55 cortes do protótipo, com `tests/dados/cortes_peca_dourado.txt`
+  copiado sem edição; giro de 33° e 201° com soma UTM em 12 peças; embaralhamento; zonas; sapata com barra solta; casos
+  degenerados), `tests/cortes_da_peca_revisao.rs`, `tests/cortes_da_peca_correcoes.rs` e
+  `tests/cortes_da_peca_revisao2.rs` (casos das revisões) e `tests/cortes_da_peca_lista.rs` (`indices_na_lista` contra a comparação barra a barra); unitários em
+  `src/cortes_da_peca.rs`. Tolerância do dourado: 2e-6 m nos planos; papéis, ordem e conjuntos vistos exatos.
+- Fato do protótipo: a seção do arranque leva a extensão de todas as barras acima da planta (e de qualquer trecho em
+  pé). Por isso a «vista complementar» de sapata só aparece sem arranque (com arranque, a barra solta é pega pela seção).
+
+## Módulo `converter` (Parte C1: barras do Revit em conjuntos modelados)
+
+Converte uma posição da lista (`PosicaoLista`, com as barras do Revit em metros) em conjuntos
+modelados, e tira da lista os conjuntos já convertidos. Porta o `converter.py` do protótipo
+(`armaduras-modelar/converter/prototipo/`).
+
+- `converter_posicao(&PosicaoLista) -> Result<Vec<ConjuntoConvertido>, NaoConverte>`: recusa antes da
+  conta, nesta ordem (avulsa, ajustada, sem eixo, quantidade diferente, barra inutilizável).
+  Depois agrupa as barras por forma (`bate`: cotas a `FORMA_CONVERSAO_CM`, desvios a `ANGULO_CONVERSAO`),
+  mede cada forma (`forma`, com `croqui::retas`), posa o modelo no eixo médio (`posar`) e ajusta o
+  rígido por Gauss-Newton (`ajustar`, 6 voltas, Cramer com a matriz dividida pelo traço). `NaoConverte`
+  diz o motivo; o `Display` é em português, com vírgula no desvio.
+- Raios: `raio_eixo_cm` com `UsoDobra::Barra` e, se for outro, com `Estribo`. Uso sem pino na norma é
+  pulado; o erro de pino só sai se nenhum raio foi tentado (ex.: U Ø12,5 CA-60 fora do plano dá `NaoPlana`).
+- `ConjuntoConvertido.c_unt_cm` é o comprimento unitário que o conjunto modelado terá (mesma conta de
+  `ConjuntoModelado::c_unt_cm`, em `c_unt_do_comprimento`). O conversor não o compara com o do Revit.
+- `RegistroConjuntos::adotar(&ListaDeFerros, &[(u32, Vec<ConjuntoConvertido>)]) -> Result<Vec<Vec<(u32, u32)>>, ErroConjunto>`
+  (em `conjunto.rs`): tudo ou nada. Grupos pela chave (`chave()`), não pelo `grupo` do conversor: chave
+  igual na posição vira um N só (a cota final arredondada pode igualar dois grupos). Ordem: barras (desc.)
+  e 1ª aparição do grupo (asc.). N: (a) grupo cuja chave já está no registro leva o N dele; (b) o 1º grupo
+  sem N leva o N da posição; (c) os demais sobem a partir de `max(maior_pos, maior N da lista, maior N dos
+  conjuntos, maior N das posições recebidas) + 1`. Recusa `pos_revit == 0` e N já usado.
+- `MarcaConvertida` é a marca que o conjunto deixa na lista para reimportar o IFC sem dobrar o aço.
+  Linha `V|ids|pos|aço|bitola_mm|c_unt|n|caixa|centro|pontas|espalha`: 6 números na caixa, 3 no centro, 12 nas
+  pontas e 3 no espalhamento, com `,`. Formato antigo (sem centro e pontas, ou sem espalhamento) é `LinhaInvalida`.
+  `caixa_m` é `[x mín, y mín, z mín, x máx, y máx, z máx]`; `centro_m` é a média de todos os pontos; `pontas_m` é o
+  1º e o último ponto da 1ª barra, depois os da última (com uma barra, repete); `espalha_m` é, por eixo, a raiz da média
+  de `(ponto − centro)²` sobre todos os pontos (`espalha_de`; zero sem pontos). Tudo em UTM, em metros.
+  `marcas_da_posicao` gera uma marca por conjunto com ids; `tirar_convertidos(lista, marcas) -> (ListaDeFerros, Vec<bool>)`
+  casa um para um: para cada marca, entre os conjuntos livres que casam, pega o de centro mais próximo do centro da
+  marca (empate, o primeiro da lista; é `distancia_se_casa`). Casa quando aço, bitola, `c_unt` e `n` são iguais,
+  e caixa, centro, espalhamento e cada par de pontas (na ordem ou trocadas, em alguma barra do conjunto) batem a
+  `CAIXA_CONVERSAO_M`. Sem o centro, o espalhamento e as pontas, a caixa casaria diagonal «/» com «\», L girado com L,
+  U com U virado, e V e Λ com as mesmas pontas. Tira o conjunto casado (eixos, `conjuntos`, `quantidade`).
+- Tolerâncias só em `civil_base::tol` (tabela em `ARCHITECTURE.md`, seção 4).
+- Testes: `converter::testes` (unitários, inclusive limites e casos de fronteira), `conjunto::adocao_testes`,
+  `tests/converter_dourado.rs` (156 casos de `tests/dados/casos_converter.txt`, cópia do
+  `casos_converter.txt` do protótipo, com 6 NAO) e `tests/converter_sfq.rs` (gabarito `sfq.ifc` pela variável
+  `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula). `sfq_corte_z3_antes_e_depois_da_conversao` confere o corte
+  em z = 3 nas duas listas (205 e 219 chamadas; 1140 pontos e 1040 em vista; soma por N igual, salvo a troca de N de 28
+  barras).

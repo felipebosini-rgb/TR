@@ -5,24 +5,34 @@
 //! `encosto`: encosto da barra no contorno, cobrimento, distribuição das barras e folga
 //! do eixo ao contorno (Parte 3A1).
 //! `conjunto`: conjunto modelado, registro dos conjuntos e composição com a lista (Parte 3A2).
+//! `converter`: posição do Revit (só o eixo) para conjuntos modelados, e a marca que evita dobrar o aço (Parte C1).
 //! `malha`: armadura de área, barras por direção e malha nas faces (Parte 4A).
 //! `peca`: armação padrão de pilar e viga retangular, estribos, fileiras e pele (Parte 6A).
 //! `peca_malha`: armação padrão de laje, sapata com arranques, parede e muro (Parte 6B).
 //! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a); o leitor do
 //! concreto do IFC (`ifc::concreto`, Parte C1b) entrega as peças que esse corte recebe.
+//! `croqui`: desenho padronizado da barra dobrada a partir do eixo 3D, com cotas externas (Parte 7A).
+//! `prancha`: aço de cada prancha, por conjunto de barras e sobra fora das pranchas (Parte 7A).
+//! `cortes_da_peca`: cortes automáticos de uma peça só com as barras dela (Parte 7D1).
+//! `folha`: arranjo da folha da prancha (A1/A3): cortes em escala, detalhes e tabelas (Parte 7B).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
 pub mod chamadas;
 pub mod concreto;
 pub mod conjunto;
+pub mod converter;
 pub mod corte;
+pub mod cortes_da_peca;
+pub mod croqui;
 pub mod encosto;
+pub mod folha;
 pub mod forma;
 mod ifc;
 pub mod malha;
 pub mod peca;
 pub mod peca_malha;
+pub mod prancha;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};

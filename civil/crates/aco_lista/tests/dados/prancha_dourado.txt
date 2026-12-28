@@ -1,0 +1,2113 @@
+cena
+pos 3 17 3,6,8
+pos 4 14 1,8,5
+pedido 1,3,5 4 -
+linha 0 3 0 - 6
+linha 0 4 0 - 6
+sobra 3 17
+sobra 4 14
+fim 6 -
+cena
+pos 1 1 1
+pos 3 14 7,7
+pos 6 5 3,6
+pos 7 7 7
+pos 9 16 9,7
+pedido - todos -
+pedido 5 todos -
+pedido 0,3,5,6,7 1,3,5 -
+pedido 2,3,5,6,7 0,1,3,6,7 -
+linha 1 7 7 - 0
+linha 2 1 0 - 1
+linha 2 6 3 - 0
+linha 2 7 0 1 0
+linha 2 9 0 3 0
+linha 3 3 0 - 7
+linha 3 6 0 2 0
+linha 3 7 0 1 0
+linha 3 9 16 - 0
+sobra 1 1
+sobra 3 14
+sobra 6 6
+fim 4 6
+cena
+pos 2 25 9,2,9,5
+pos 5 21 4,5,7,5
+pos 8 1 1
+pos 11 1 1
+pos 14 18 3,1,6,8
+pedido 1,2,5,6,8,10,11 todos -
+pedido 1,5,8,9,12 1,4,6,8,10,12 -
+linha 0 2 11 - 0
+linha 0 5 12 - 0
+linha 0 8 1 - 0
+linha 0 14 4 - 0
+linha 1 2 0 0 0
+linha 1 5 0 0 0
+linha 1 8 0 0 0
+linha 1 11 0 - 1
+linha 1 14 6 - 0
+sobra 2 14
+sobra 5 9
+sobra 11 1
+sobra 14 8
+fim 6 -
+cena
+pos 1 6 6
+pos 4 20 -
+pos 6 15 3,7,5
+pos 8 13 6,7
+pos 11 4 1,7
+pedido 1,4 todos 4
+pedido 0,1,2,4,6 4,6,7 -
+pedido 1,4,5,7 0,1,4 -
+pedido 0,3,4,5,7 todos -
+linha 0 4 20 - 0
+linha 0 6 3 - 0
+linha 0 8 6 - 0
+linha 1 1 0 3 0
+linha 1 6 0 0 7
+linha 1 8 0 0 0
+linha 1 11 1 - 0
+linha 2 6 0 0 0
+linha 2 8 0 0,3 0
+linha 2 11 0 3 0
+linha 3 1 6 - 0
+linha 3 6 5 - 0
+linha 3 8 7 0 0
+linha 3 11 7 - 0
+sobra 6 7
+fim 1 11
+cena
+pos 1 1 1
+sobra 1 1
+fim 1 -
+cena
+pos 1 20 9,8,6
+pos 3 27 7,5,6,5
+pos 4 10 9
+pos 7 1 1
+pos 10 27 9,7,1,7
+pos 12 21 7,8,1,4
+pedido 0,1,2,3,7,13,14,15 1,2,3,7,9,11,12,13,15,16 -
+pedido 0,4,6,10,11,14 todos -
+pedido 4,5,9,14,15 todos -
+linha 0 1 14 1 0
+linha 0 3 7 - 0
+linha 0 4 10 - 0
+linha 0 12 8 1 0
+linha 1 1 9 - 0
+linha 1 3 10 - 0
+linha 1 10 8 - 0
+linha 1 12 8 - 0
+linha 2 3 6 1 0
+linha 2 10 9 - 0
+linha 2 12 0 0,1 0
+sobra 7 1
+sobra 10 7
+sobra 12 4
+fim 3 1,3,10,12
+cena
+pos 3 17 9,8
+pos 4 5 5
+pos 5 19 9,6,4
+pos 8 7 7
+pedido 1,2,3,4,5,6 todos -
+pedido 0,2,4,6 2,5 -
+pedido 1,2,3 0,1,2,3 -
+pedido 0,2,3,5,6 0,1,4,5,6 -
+linha 0 3 8 - 0
+linha 0 4 5 - 0
+linha 0 5 19 - 0
+linha 0 8 7 - 0
+linha 1 3 0 3 0
+linha 1 4 0 0 0
+linha 1 5 0 0 0
+linha 1 8 0 0 0
+linha 2 3 0 0 0
+linha 2 4 0 0 0
+linha 2 5 0 0 0
+linha 3 3 9 - 0
+linha 3 4 0 0 0
+linha 3 5 0 0 0
+linha 3 8 0 0 0
+fim 0 -
+cena
+pos 1 8 8
+pos 4 2 2
+pos 5 26 7,2,8,9
+pos 6 20 6,6,8
+pedido 0,2,7,8 3,4,6,7 -
+pedido 3,4,5,6 todos -
+linha 0 1 0 - 8
+linha 0 5 0 - 7
+linha 0 6 6 - 8
+linha 1 5 19 - 0
+linha 1 6 6 - 0
+sobra 1 8
+sobra 4 2
+sobra 5 7
+sobra 6 8
+fim 4 -
+cena
+pos 3 15 7,6,2
+pos 5 5 -
+sobra 3 15
+sobra 5 5
+fim 3 -
+cena
+pos 3 4 4
+pos 6 6 6
+pos 8 16 2,6,8
+pos 9 5 5
+sobra 3 4
+sobra 6 6
+sobra 8 16
+sobra 9 5
+fim 6 -
+cena
+pos 3 6 -
+pos 6 7 7
+pos 8 17 3,3,7,4
+pos 9 12 3,4,5
+pos 11 15 -
+pedido 1,7 0,3,6 11
+pedido 1,4 todos -
+pedido 0,1,2,3,6 0,6 -
+linha 0 8 0 1 0
+linha 0 9 0 - 5
+linha 0 11 15 - 0
+linha 1 8 7 - 0
+linha 2 6 7 - 0
+linha 2 8 0 1 10
+linha 2 9 4 - 0
+sobra 3 6
+sobra 8 10
+sobra 9 8
+fim 4 -
+cena
+pos 3 8 8
+pos 4 6 2,4
+pos 6 10 8,2
+pos 8 8 8
+pedido 0,2,3,4,5 0,1,2,5 -
+pedido 0,3,4 todos -
+pedido 1,3,4 todos -
+linha 0 3 8 - 0
+linha 0 4 4 - 0
+linha 0 6 0 1 0
+linha 0 8 8 - 0
+linha 1 3 0 0 0
+linha 1 6 10 - 0
+linha 2 4 2 - 0
+linha 2 6 0 1 0
+fim 0 -
+cena
+pos 2 2 -
+pos 3 8 1,7
+pos 4 2 2
+pedido 0,2 todos 2
+linha 0 2 2 - 0
+linha 0 3 1 - 0
+linha 0 4 2 - 0
+sobra 3 7
+fim 1 -
+cena
+pos 2 8 8
+pos 4 13 4,9
+pos 6 15 6,6,2,1
+pos 7 4 1,2,1
+pos 8 7 9
+pos 11 18 6,4,8
+pedido 2,3,6,7,9,10,11 todos -
+pedido 5,6,7,9,10,11 0,1,2,4,5,8,9 -
+pedido 0,3,4,5,6,8,10,11,13 todos -
+linha 0 4 9 - 0
+linha 0 6 7 - 0
+linha 0 7 2 - 0
+linha 0 8 7 - 0
+linha 0 11 6 - 0
+linha 1 6 2 0 0
+linha 1 7 0 0 0
+linha 1 8 0 0 0
+linha 1 11 0 0 0
+linha 2 2 8 - 0
+linha 2 6 6 0,1 0
+linha 2 7 2 - 0
+linha 2 8 0 0 0
+linha 2 11 8 0 0
+sobra 4 4
+sobra 11 4
+fim 2 -
+cena
+pos 3 3 1
+pos 4 25 9,7,9
+pedido 0,3 0 -
+pedido 0,2,3 todos -
+pedido 2,3 1 -
+pedido 0,2,3 todos -
+linha 0 3 3 - 0
+linha 0 4 0 1 0
+linha 1 3 0 0 0
+linha 1 4 16 - 0
+linha 2 4 0 1 0
+linha 3 3 0 0 0
+linha 3 4 0 1 0
+sobra 4 9
+fim 1 -
+cena
+pos 2 2 2
+pedido 0 todos -
+linha 0 2 2 - 0
+fim 0 -
+cena
+pos 3 25 6,7,2,9
+pos 5 7 7
+pos 7 4 6
+pos 10 24 8,9,7
+pos 11 22 7,8,7
+pedido 1,3,4,6,9,11 todos -
+pedido 0,3,4,5,6,7,8 1,2,3,4,7,9,10 -
+pedido 1,2,4,5,8,9,10 todos -
+pedido 3,4,5,6,7,8,10,11 todos -
+linha 0 3 16 - 0
+linha 0 5 7 - 0
+linha 0 10 8 - 0
+linha 0 11 14 - 0
+linha 1 3 0 0 6
+linha 1 5 0 0 0
+linha 1 7 0 2 0
+linha 1 10 9 0,2 0
+linha 2 3 2 0 0
+linha 2 5 0 0 0
+linha 2 7 4 - 0
+linha 2 10 7 - 0
+linha 2 11 8 0 0
+linha 3 3 0 0 0
+linha 3 5 0 0 0
+linha 3 7 0 2 0
+linha 3 10 0 0,1,2 0
+linha 3 11 0 0,2 0
+sobra 3 6
+fim 1 3
+cena
+pos 2 13 5,6,1,1
+pos 5 17 3,4,3,7
+pos 7 5 3,5,1
+pos 10 15 -
+pedido 5,7,8,9 todos -
+pedido 0,1,2,3,6,7,8,9,10 todos 10
+pedido 0,2,3,6,7,8,9,10 1,2,3,6,7,8,9,10 -
+linha 0 5 11 - 0
+linha 0 7 8 - 0
+linha 1 2 13 - 0
+linha 1 5 3 0 0
+linha 1 7 1 0 0
+linha 1 10 15 - 0
+linha 2 2 0 1 0
+linha 2 5 0 0,1 0
+linha 2 7 0 0,1 0
+sobra 5 3
+fim 1 7
+cena
+pos 2 5 -
+pos 4 7 7
+pos 5 8 4,4
+pos 8 5 2,2,1
+pos 11 14 -
+pedido 1,2,4,5 todos 2
+pedido 1,2,3,4,5 0,2,3,5 2
+linha 0 2 5 - 0
+linha 0 5 8 - 0
+linha 0 8 3 - 0
+linha 1 2 0 0 0
+linha 1 5 0 0 0
+linha 1 8 2 0 0
+sobra 4 7
+sobra 11 14
+fim 1 -
+cena
+pos 2 1 1
+pos 3 5 -
+pos 5 7 7
+pos 8 7 -
+sobra 2 1
+sobra 3 5
+sobra 5 7
+sobra 8 7
+fim 2 -
+cena
+pos 1 6 4,2
+pos 3 11 -
+pos 5 12 -
+pedido - todos -
+pedido 0 0 -
+pedido 0 0,1 3,5
+pedido 1 0,1 -
+linha 1 1 4 - 0
+linha 2 1 0 1 0
+linha 2 3 11 - 0
+linha 2 5 12 - 0
+linha 3 1 2 - 0
+fim 0 -
+cena
+pos 3 9 9
+pos 5 15 -
+pos 8 17 8,6,3
+pos 9 8 8
+pos 11 24 6,6,6,6
+pedido 0,1,4,6,8 todos -
+pedido 3,5,6 todos -
+linha 0 3 9 - 0
+linha 0 8 8 - 0
+linha 0 9 8 - 0
+linha 0 11 12 - 0
+linha 1 8 3 - 0
+linha 1 11 6 0 0
+sobra 5 15
+sobra 8 6
+sobra 11 6
+fim 2 -
+cena
+pos 1 12 -
+pos 4 1 1
+pos 5 16 7,9
+pos 7 9 9
+pedido 0 todos 1
+pedido 0,2,3 todos 1
+pedido 0 3 -
+linha 0 1 12 - 0
+linha 0 4 1 - 0
+linha 1 1 0 0 0
+linha 1 4 0 0 0
+linha 1 5 9 - 0
+linha 1 7 9 - 0
+linha 2 4 0 0 0
+sobra 5 7
+fim 1 -
+cena
+pos 3 15 4,8
+pedido 0 todos -
+pedido 0,1 todos -
+pedido 0 todos -
+pedido 0,1 todos -
+linha 0 3 4 - 0
+linha 1 3 8 0 0
+linha 2 3 0 0 0
+linha 3 3 0 0,1 0
+fim 0 3
+cena
+pos 3 19 5,7,5,2
+pos 6 15 2,2,8,6
+pos 8 8 2,6
+pos 11 7 6
+sobra 3 19
+sobra 6 15
+sobra 8 8
+sobra 11 7
+fim 11 -
+cena
+pos 3 17 -
+pos 6 6 2
+pos 8 8 8
+pos 11 4 4
+pos 13 18 3,9,6
+pos 15 5 9
+pedido 1,3,4,5 todos -
+pedido 0,2,3 todos 3
+linha 0 8 8 - 0
+linha 0 13 18 - 0
+linha 1 3 17 - 0
+linha 1 6 6 - 0
+linha 1 11 4 - 0
+linha 1 13 0 0 0
+sobra 15 5
+fim 1 -
+cena
+pos 1 5 5
+pos 2 16 6,2,4,4
+pedido 1,3 0,2 -
+linha 0 2 0 - 10
+sobra 1 5
+sobra 2 16
+fim 5 -
+cena
+pos 2 11 6,1
+pos 3 17 3,5,9
+pos 6 11 4,7
+pos 8 7 7
+pos 10 2 2
+pos 12 17 3,6,2,6
+pedido 0,3,4,7,8,11 4,5,8,9,11 -
+pedido 1,2,4,6,7,8,9,11,12 todos -
+linha 0 2 0 - 6
+linha 0 3 9 - 5
+linha 0 8 0 1 0
+linha 0 10 2 - 0
+linha 0 12 2 - 0
+linha 1 2 1 - 0
+linha 1 3 3 0 0
+linha 1 6 7 - 0
+linha 1 8 7 - 0
+linha 1 10 0 0 0
+linha 1 12 9 0 0
+sobra 2 6
+sobra 3 5
+sobra 6 4
+sobra 12 6
+fim 4 2
+cena
+pos 1 7 3,2,2
+pos 2 18 9,9
+pedido 0,1,2,4 0,1,2,4 -
+pedido 2,3 2 -
+linha 0 1 7 - 0
+linha 0 2 9 - 0
+linha 1 1 0 0 0
+linha 1 2 0 - 9
+sobra 2 9
+fim 1 -
+cena
+pos 2 2 2
+pos 3 1 1
+pedido 1 0,1 -
+pedido - 0,1 -
+linha 0 3 1 - 0
+sobra 2 2
+fim 1 -
+cena
+pos 3 5 3,1
+pos 4 9 9
+pos 5 21 6,5,1,9
+pedido 0,1,4,6 todos -
+pedido 2,3,6 todos -
+linha 0 3 5 - 0
+linha 0 5 14 - 0
+linha 1 4 9 - 0
+linha 1 5 6 0 0
+sobra 5 1
+fim 1 -
+cena
+pos 3 24 7,8,9
+pedido 0,1 todos -
+pedido 1,2 todos -
+pedido 2 todos -
+pedido 0,1 2 -
+linha 0 3 15 - 0
+linha 1 3 9 0 0
+linha 2 3 0 1 0
+linha 3 3 0 0 0
+fim 0 -
+cena
+pos 1 8 4
+pos 2 8 6,2
+pedido 0,1,2 todos -
+pedido 0,1 1 -
+pedido 0 0,1 -
+pedido 0 todos -
+linha 0 1 8 - 0
+linha 0 2 8 - 0
+linha 1 1 0 0 0
+linha 1 2 0 0 0
+linha 2 1 0 0 0
+linha 3 1 0 0 0
+fim 0 -
+cena
+pos 1 12 9
+pos 2 16 -
+pos 3 7 4,7
+pos 6 2 -
+pos 9 10 8,1,1
+pedido 0,1,2,3,4 todos 6
+pedido 1,2 todos 6
+linha 0 1 12 - 0
+linha 0 3 7 - 0
+linha 0 6 2 - 0
+linha 0 9 9 - 0
+linha 1 3 0 0 0
+linha 1 6 0 0 0
+sobra 2 16
+sobra 9 1
+fim 1 -
+cena
+pos 2 19 9,1,8
+pos 4 29 6,9,7,7
+pos 7 11 -
+pos 9 13 5,8
+pos 10 2 2
+pos 13 15 7,8
+pedido 3,4,5,6,9,10,11 todos 7
+pedido 1,3,5,7,10,11 1,2,6,7,9,10 -
+linha 0 4 29 - 0
+linha 0 7 11 - 0
+linha 0 10 2 - 0
+linha 0 13 15 - 0
+linha 1 2 1 - 0
+linha 1 4 0 0 0
+linha 1 9 5 - 0
+linha 1 13 0 0 0
+sobra 2 17
+sobra 9 8
+fim 3 2
+cena
+pos 1 7 7
+pos 2 4 -
+pos 5 5 5
+pos 6 14 7,3
+pos 8 23 8,9,1,5
+pos 11 6 6
+pedido 1,2,4,5,7 todos 2
+linha 0 2 4 - 0
+linha 0 5 5 - 0
+linha 0 6 7 - 0
+linha 0 8 22 - 0
+sobra 1 7
+sobra 6 3
+sobra 8 1
+sobra 11 6
+fim 4 6
+cena
+pos 3 9 9
+pos 4 12 5,4,3
+pedido 0,1,2,3 3 -
+pedido 0,1,3 todos -
+pedido 1,3 0,2,3 -
+pedido 2,3 todos -
+linha 0 3 0 1 0
+linha 0 4 3 1,3 0
+linha 1 3 9 - 0
+linha 1 4 5 0 0
+linha 2 4 0 0,1 0
+linha 3 4 4 0 0
+fim 0 -
+cena
+pos 1 6 6
+pedido 0 todos -
+linha 0 1 6 - 0
+fim 0 -
+cena
+pos 3 15 2,7,6
+pos 4 16 8,8
+pos 5 3 1,2
+pedido 1,2,5,6 todos -
+pedido 0,2,3,4,5 todos -
+linha 0 3 13 - 0
+linha 0 5 3 - 0
+linha 1 3 2 0 0
+linha 1 4 16 - 0
+linha 1 5 0 0 0
+fim 0 -
+cena
+pos 1 15 3,3,5,6
+pos 3 20 -
+pos 4 5 3,2
+pos 7 14 6,8
+pos 9 20 7,9,2,2
+sobra 1 15
+sobra 3 20
+sobra 4 5
+sobra 7 14
+sobra 9 20
+fim 12 -
+cena
+pos 1 2 2
+pos 4 1 1
+pos 5 20 8,1,2,9
+pos 8 6 6
+pos 11 12 5,6,1
+pos 14 16 1,4,7
+pedido 2,6,7,8,10,11 0,1,4,5,9,11,12 -
+pedido 0,1,3,6,10,12 0,2,4,5,6,8,9,10 -
+pedido 0,1,2,4,6,10,11,12 todos -
+pedido 1,2,5,8,9,11 todos -
+linha 0 5 0 2 0
+linha 0 8 0 1 0
+linha 0 11 0 3 5
+linha 0 14 4 1 0
+linha 1 1 2 - 0
+linha 1 4 0 2 0
+linha 1 5 0 - 1
+linha 1 8 6 - 0
+linha 1 14 1 2 0
+linha 2 1 0 1 0
+linha 2 4 1 - 0
+linha 2 5 10 - 0
+linha 2 8 0 1 0
+linha 2 14 7 0,1 0
+linha 3 4 0 2 0
+linha 3 5 9 2 0
+linha 3 11 7 - 0
+linha 3 14 0 0 0
+sobra 5 1
+sobra 11 5
+fim 2 14
+cena
+pos 1 16 -
+pedido - todos 1
+linha 0 1 16 - 0
+fim 0 -
+cena
+pos 3 8 8
+pos 6 13 1,1,9
+pos 9 13 9
+pedido 0,2,3,4 todos -
+linha 0 3 8 - 0
+linha 0 6 10 - 0
+linha 0 9 13 - 0
+sobra 6 1
+fim 1 6
+cena
+pos 3 14 2,5,7
+pos 4 6 -
+pos 5 8 1,7
+pos 7 2 2
+pos 8 10 6
+pos 11 8 -
+pedido 0,4,5 todos 11
+pedido 1,2,4 todos -
+pedido 0,5,6 0,4,5 11
+pedido 1,4 0,1,5 11
+linha 0 3 2 - 0
+linha 0 5 7 - 0
+linha 0 7 2 - 0
+linha 0 11 8 - 0
+linha 1 3 12 - 0
+linha 1 5 0 0 0
+linha 2 3 0 0 0
+linha 2 7 0 0 0
+linha 2 8 0 - 6
+linha 2 11 0 0 0
+linha 3 3 0 1 0
+linha 3 5 0 0 0
+linha 3 11 0 0 0
+sobra 4 6
+sobra 5 1
+sobra 8 10
+fim 2 -
+cena
+pos 2 6 4,2
+pos 3 9 1,7,1
+pos 6 13 5,5,6
+pos 7 12 7,5
+pos 8 21 8,2,4,6
+pedido 0,3,5,7,8,10,11,13 todos -
+pedido 2,7,8,11,12,13 0,1,3,5,8,10,11,12 -
+pedido 1,3,4,5,6,9,10,12 todos -
+pedido 3,4,5,7,8 2,3,4,5,6,7,12 -
+linha 0 2 4 - 0
+linha 0 3 7 - 0
+linha 0 6 11 - 0
+linha 0 7 7 - 0
+linha 0 8 16 - 0
+linha 1 3 0 - 1
+linha 1 6 0 0 0
+linha 1 7 0 0 0
+linha 1 8 4 0 0
+linha 2 2 2 - 0
+linha 2 3 1 0 0
+linha 2 6 5 0 0
+linha 2 7 5 - 0
+linha 2 8 0 0,1 0
+linha 3 3 0 0,2 0
+linha 3 6 0 0 0
+linha 3 7 0 0 0
+sobra 3 1
+fim 1 6,8
+cena
+pos 2 5 -
+pos 4 4 1,7
+pos 7 3 2
+pos 8 6 6
+pos 10 10 8,5
+pedido 1,2,3,4,5 2,3,5 -
+pedido 0,1,3,5 0,2,3,4 -
+pedido 1,2,3 todos 2
+pedido 0,1,3 todos -
+linha 0 4 0 2 0
+linha 0 7 3 - 0
+linha 0 8 6 - 0
+linha 0 10 5 - 8
+linha 1 4 1 2 0
+linha 1 8 0 0 0
+linha 1 10 0 0 0
+linha 2 2 5 - 0
+linha 2 4 7 - 0
+linha 2 7 0 0 0
+linha 2 8 0 0 0
+linha 3 4 0 1,2 0
+linha 3 8 0 0 0
+sobra 10 8
+fim 1 4,10
+cena
+pos 1 17 1,4,3,9
+pos 3 31 7,7,8,9
+pedido 2,7 1,2,3,4 -
+pedido 0,1,2,3,5 todos -
+pedido 1,3,4,5 todos -
+linha 0 1 3 - 0
+linha 0 3 0 - 9
+linha 1 1 14 0 0
+linha 1 3 7 - 0
+linha 2 1 0 1 0
+linha 2 3 7 1 0
+sobra 3 17
+fim 2 -
+cena
+pos 1 1 1
+pos 3 3 2,4
+pos 4 18 6,6,1,5
+pos 5 17 5,8,6,1
+sobra 1 1
+sobra 3 3
+sobra 4 18
+sobra 5 17
+fim 11 -
+cena
+pos 1 9 8
+pedido - todos -
+pedido - 0 -
+pedido 0 todos -
+linha 2 1 9 - 0
+fim 0 -
+cena
+pos 1 3 -
+pos 2 4 1
+pos 4 12 1,7,4
+pos 6 16 -
+pos 9 23 4,7,3,6
+pedido 0,1,3,4,5,6 todos -
+pedido 2,3,7 0,1,5,7 1
+pedido 2,4,5 todos -
+pedido 0,1,3 todos -
+linha 0 2 4 - 0
+linha 0 4 5 - 0
+linha 0 9 14 - 0
+linha 1 1 3 - 0
+linha 1 4 0 0,2 0
+linha 1 9 6 - 0
+linha 2 4 7 - 0
+linha 2 9 0 0 0
+linha 3 2 0 0 0
+linha 3 4 0 0 0
+sobra 6 16
+fim 0 9
+cena
+pos 1 17 8,5,4
+pos 3 16 -
+pos 4 17 8,3,6
+pos 5 1 1
+pedido 0,1,2,3 todos -
+pedido 4 todos -
+linha 0 1 17 - 0
+linha 0 4 8 - 0
+linha 1 4 3 - 0
+sobra 3 16
+sobra 4 6
+sobra 5 1
+fim 2 -
+cena
+pos 2 17 2,3,9
+pedido 0,1 todos -
+pedido 0,2 todos -
+linha 0 2 5 - 0
+linha 1 2 9 0 0
+fim 0 2
+cena
+pos 3 24 3,9,8
+pos 6 13 -
+pedido 0 todos -
+linha 0 3 3 - 0
+sobra 3 17
+sobra 6 13
+fim 2 3
+cena
+pos 2 8 -
+pos 5 6 -
+pedido - - 5
+linha 0 5 6 - 0
+sobra 2 8
+fim 0 -
+cena
+pos 2 20 9,8
+pedido 0,1 todos -
+pedido - todos -
+pedido 0 0 -
+pedido 0,1 1 -
+linha 0 2 20 - 0
+linha 2 2 0 0 0
+linha 3 2 0 0 0
+fim 0 -
+cena
+pos 2 17 9,8
+pedido 0 todos -
+pedido - todos -
+pedido 1 todos -
+pedido 0,1 todos -
+linha 0 2 9 - 0
+linha 2 2 8 - 0
+linha 3 2 0 0,2 0
+fim 0 -
+cena
+pos 3 3 3
+pos 5 9 9
+sobra 3 3
+sobra 5 9
+fim 2 -
+cena
+pos 3 12 7,5
+pedido 1 todos -
+pedido - 0,1 -
+pedido 1 todos -
+linha 0 3 5 - 0
+linha 2 3 0 0 0
+sobra 3 7
+fim 1 -
+cena
+pos 1 9 9
+pedido 0 - -
+pedido 0 todos -
+pedido 0 todos -
+linha 0 1 0 1 0
+linha 1 1 9 - 0
+linha 2 1 0 1 0
+fim 0 -
+cena
+pos 2 5 2,3
+pos 3 1 2
+pos 6 8 8
+pos 8 4 4
+pos 10 17 5,6,6
+pos 13 19 4,6,6,3
+pedido 1,2,4,5,6,8,11 0,2,4,5,6,7,8,11 -
+pedido 2,4,7,9,10 0,5,7,10 -
+linha 0 2 0 - 3
+linha 0 3 1 - 0
+linha 0 8 4 - 0
+linha 0 10 11 - 0
+linha 0 13 7 - 0
+linha 1 3 0 0 0
+linha 1 8 0 0 0
+linha 1 10 6 - 0
+linha 1 13 6 - 6
+sobra 2 5
+sobra 6 8
+sobra 13 6
+fim 4 -
+cena
+pos 3 9 2,7
+pos 6 6 5,4
+sobra 3 9
+sobra 6 6
+fim 4 -
+cena
+pos 3 10 1,8
+pos 4 30 8,8,7,6
+sobra 3 10
+sobra 4 30
+fim 6 -
+cena
+pos 2 17 6,5,4,2
+pos 5 25 2,8,5,9
+pos 6 6 6
+pos 9 7 7
+pos 10 6 6
+pedido 2,5,7,9,10 1,2,8 -
+linha 0 2 4 - 0
+linha 0 5 0 - 17
+linha 0 9 0 - 7
+linha 0 10 0 - 6
+sobra 2 13
+sobra 5 25
+sobra 6 6
+sobra 9 7
+sobra 10 6
+fim 10 -
+cena
+pos 3 9 9
+pedido - todos -
+pedido 0 - -
+pedido - todos -
+linha 1 3 0 - 9
+sobra 3 9
+fim 1 -
+cena
+pos 2 8 4,4
+pos 3 12 -
+pos 6 1 1
+pos 8 4 2
+pos 10 21 6,9,6
+pos 12 26 9,7,3,7
+pedido 0,3,4,6,7,9,10 todos -
+pedido 1,2,4,10 0,2,4,6,8,9,10 3
+pedido 0,1,2,6,8,10 todos 3
+pedido 1,4,5,8 todos -
+linha 0 2 4 - 0
+linha 0 8 4 - 0
+linha 0 10 12 - 0
+linha 0 12 19 - 0
+linha 1 2 0 2 0
+linha 1 3 12 - 0
+linha 1 6 1 - 0
+linha 1 10 0 0 0
+linha 1 12 0 0 0
+linha 2 2 4 0 0
+linha 2 3 0 1 0
+linha 2 6 0 1 0
+linha 2 10 0 0 0
+linha 2 12 7 0 0
+linha 3 2 0 2 0
+linha 3 10 9 0 0
+linha 3 12 0 2 0
+fim 0 -
+cena
+pos 1 14 5,9
+pos 2 6 -
+pos 3 18 9,7,2
+pos 6 1 -
+pos 8 6 1,5
+pos 9 28 6,8,6,8
+pedido 2,3,4,5,7,10 0,1,4,5,9 2
+pedido 2,3,6,7,9,10 0,1,2,5,6,9 -
+linha 0 2 6 - 0
+linha 0 3 2 1 7
+linha 0 8 1 - 0
+linha 0 9 0 - 14
+linha 1 3 9 - 7
+linha 1 8 5 - 0
+linha 1 9 6 - 14
+sobra 1 14
+sobra 3 7
+sobra 6 1
+sobra 9 22
+fim 6 -
+cena
+pos 1 14 3,3,5
+pos 2 7 6,1
+pedido 3,4 todos -
+linha 0 2 7 - 0
+sobra 1 14
+fim 3 -
+cena
+pos 2 10 9,1
+pos 3 1 1
+pos 4 3 3
+pos 5 3 5
+pos 7 4 7
+pedido - 0,3,5 -
+sobra 2 10
+sobra 3 1
+sobra 4 3
+sobra 5 3
+sobra 7 4
+fim 6 -
+cena
+pos 1 14 4,7,3
+pos 4 17 -
+pos 7 16 8,5,3
+pos 8 8 8
+pos 9 19 -
+pedido 0,1,2,3,4,5 todos -
+linha 0 1 14 - 0
+linha 0 7 16 - 0
+sobra 4 17
+sobra 8 8
+sobra 9 19
+fim 1 -
+cena
+pos 2 18 6,4,8
+pos 3 3 3
+pos 6 2 2
+pos 8 4 -
+pedido 0,2,3,4 todos -
+linha 0 2 14 - 0
+linha 0 3 3 - 0
+linha 0 6 2 - 0
+sobra 2 4
+sobra 8 4
+fim 1 -
+cena
+pos 1 13 -
+pos 2 10 -
+pos 4 3 3
+pos 6 12 5,4,3
+pos 7 12 6,6
+pedido 0,3,4,5 1,3,5 -
+pedido 0,2,5 todos 1
+pedido 3,5 todos -
+linha 0 4 0 1 0
+linha 0 6 3 - 0
+linha 0 7 6 - 6
+linha 1 1 13 - 0
+linha 1 4 3 - 0
+linha 1 6 4 - 0
+linha 1 7 0 0 0
+linha 2 6 0 0 0
+linha 2 7 0 0 0
+sobra 2 10
+sobra 6 5
+sobra 7 6
+fim 2 -
+cena
+pos 3 14 5,1,8
+pos 6 15 8,5,2
+pos 7 25 7,3,8,7
+pedido 0,1,4,6 todos -
+pedido 0,2,3,4,9 0,1,4,6,7,8,9 -
+linha 0 3 6 - 0
+linha 0 6 5 - 0
+linha 0 7 7 - 0
+linha 1 3 0 0 8
+linha 1 6 0 0 8
+linha 1 7 7 - 0
+sobra 3 8
+sobra 6 10
+sobra 7 11
+fim 5 -
+cena
+pos 3 10 1,9
+pos 6 6 6
+pos 9 9 2,7
+pos 10 8 4,4
+pedido 1,2,3,4,5,6 todos -
+linha 0 3 9 - 0
+linha 0 6 6 - 0
+linha 0 9 9 - 0
+linha 0 10 8 - 0
+sobra 3 1
+fim 1 -
+cena
+pos 2 8 9
+pos 3 13 4,9
+pedido 0,1,2 2 -
+pedido 0,2 0,1,2 -
+pedido 2 0 -
+linha 0 2 0 1 0
+linha 0 3 9 - 4
+linha 1 2 8 - 0
+linha 1 3 0 0 0
+linha 2 3 0 0 0
+sobra 3 4
+fim 1 -
+cena
+pos 1 7 7
+pos 2 26 7,2,8,9
+pos 3 19 5,5,4,5
+pos 5 6 6
+pos 8 10 9,1
+pedido 5,7,8,9 1,2,3,4,5,8,10 -
+pedido 0,8,9 todos -
+pedido 1,9,10,11 todos -
+linha 0 3 10 - 4
+linha 0 5 0 1 0
+linha 1 1 7 - 0
+linha 1 3 0 0 0
+linha 1 5 6 - 0
+linha 2 2 7 - 0
+linha 2 5 0 1 0
+linha 2 8 10 - 0
+sobra 2 19
+sobra 3 9
+fim 5 -
+cena
+pos 1 9 9
+pos 4 7 7
+pos 6 8 -
+pedido 1 todos 6
+pedido 0 todos -
+pedido 0,1 todos -
+linha 0 4 7 - 0
+linha 0 6 8 - 0
+linha 1 1 9 - 0
+linha 2 1 0 1 0
+linha 2 4 0 0 0
+fim 0 -
+cena
+pos 1 7 7
+pos 4 19 3,2,7,7
+pos 6 19 6,4,9
+pos 8 13 6,7
+sobra 1 7
+sobra 4 19
+sobra 6 19
+sobra 8 13
+fim 10 -
+cena
+pos 1 8 7
+pos 4 9 3,6
+pos 5 14 6,8
+pos 7 15 5,5,5
+pos 8 15 4,8
+pos 9 11 5,1,5
+pedido 1,2,6,8,9,10,12 todos -
+pedido 1,4,7,9,11 todos -
+pedido 2,3,4,6,7,8,11,12 0,5,6,10 -
+linha 0 4 9 - 0
+linha 0 7 5 - 0
+linha 0 8 15 - 0
+linha 0 9 10 - 0
+linha 1 4 0 0 0
+linha 1 5 8 - 0
+linha 1 7 5 - 0
+linha 1 8 0 0 0
+linha 1 9 1 - 0
+linha 2 4 0 0 0
+linha 2 5 0 1 6
+linha 2 7 0 0,1 0
+linha 2 8 0 0 0
+linha 2 9 0 0,1 0
+sobra 1 8
+sobra 5 6
+sobra 7 5
+fim 3 -
+cena
+pos 2 15 4,6,4
+pos 5 9 9
+pos 6 1 1
+sobra 2 15
+sobra 5 9
+sobra 6 1
+fim 5 -
+cena
+pos 2 15 6,4,5
+pos 4 20 3,3,9,5
+pos 5 17 4,7,5,1
+pos 7 7 5,2
+pedido 2,3,4,5,7,9 0,1,3,4,5,6,7,9,11 -
+pedido 1,3,4,8,9,11 todos -
+pedido 0,2,3,4,5,6,7,8,9,12 todos -
+linha 0 2 0 2 0
+linha 0 4 15 - 0
+linha 0 5 9 - 0
+linha 1 2 4 - 0
+linha 1 4 0 0 0
+linha 1 5 7 0 0
+linha 1 7 5 - 0
+linha 2 2 11 - 0
+linha 2 4 5 0 0
+linha 2 5 0 0,1 0
+linha 2 7 2 - 0
+sobra 5 1
+fim 1 -
+cena
+pos 1 2 2
+pos 2 17 9,2,6
+pos 4 15 2,6,3,4
+pos 6 4 4
+pedido 1,2,4,5,6 todos -
+pedido 3,4,7 todos -
+linha 0 2 11 - 0
+linha 0 4 11 - 0
+linha 1 2 6 - 0
+linha 1 4 4 0 0
+sobra 1 2
+sobra 6 4
+fim 2 -
+cena
+pos 1 7 7
+pos 3 13 7,6
+pos 5 15 -
+pos 7 17 6,1,3,7
+pos 10 13 9,2,2
+pos 12 8 8
+pedido 2,3,4,6,7,8 3,4,5,6,7,8,9,10 -
+linha 0 3 0 - 6
+linha 0 7 14 - 0
+linha 0 10 11 - 0
+sobra 1 7
+sobra 3 13
+sobra 5 15
+sobra 7 3
+sobra 10 2
+sobra 12 8
+fim 6 -
+cena
+pos 2 14 6,5,3
+pos 4 2 2
+pedido 0 todos -
+linha 0 2 6 - 0
+sobra 2 8
+sobra 4 2
+fim 3 -
+cena
+pos 3 6 7
+pos 5 13 8,3,2
+sobra 3 6
+sobra 5 13
+fim 4 -
+cena
+pos 2 15 -
+pos 3 3 -
+pedido - todos 3
+pedido - todos -
+linha 0 3 3 - 0
+sobra 2 15
+fim 0 -
+cena
+pos 1 8 5,3
+pedido 1 todos -
+pedido 0 todos -
+linha 0 1 3 - 0
+linha 1 1 5 - 0
+fim 0 -
+cena
+pos 2 17 7,4,6
+pos 4 17 2,6,5
+pedido 3 0,3,4 -
+pedido 0,1,3,4 todos -
+pedido 1,2,4 0,1,5 -
+linha 0 4 2 - 0
+linha 1 2 11 - 0
+linha 1 4 6 0 0
+linha 2 2 0 1 6
+linha 2 4 0 1 0
+sobra 2 6
+sobra 4 5
+fim 2 4
+cena
+pos 3 26 8,6,7,5
+pedido 0,2,3 todos -
+pedido 2 0,1,3 -
+pedido 0,1,3 todos -
+linha 0 3 20 - 0
+linha 1 3 0 0 0
+linha 2 3 6 0 0
+fim 0 -
+cena
+pos 3 15 4,8,3
+pos 6 10 5,6
+pos 9 5 5
+pedido 0,1,2,3,4,5 todos -
+linha 0 3 15 - 0
+linha 0 6 10 - 0
+linha 0 9 5 - 0
+fim 0 -
+cena
+pos 1 18 8,8,2
+pedido 0,1 todos -
+pedido 0,2 todos -
+pedido 2 0,2 -
+linha 0 1 16 - 0
+linha 1 1 2 0 0
+linha 2 1 0 1 0
+fim 0 -
+cena
+pos 2 1 4
+pos 4 13 7,5
+pos 7 10 -
+pedido 0,1 - -
+pedido 2 todos 7
+linha 0 2 0 - 4
+linha 0 4 0 - 7
+linha 1 4 5 - 0
+linha 1 7 10 - 0
+sobra 2 1
+sobra 4 7
+fim 2 4
+cena
+pos 3 20 8,5,7
+pos 4 15 6,1,8
+pos 7 14 6,4,4
+sobra 3 20
+sobra 4 15
+sobra 7 14
+fim 9 -
+cena
+pos 1 10 6,4
+pos 2 8 -
+pos 5 13 4,5
+pedido 2 todos 2
+pedido 0,1,3 todos -
+pedido 2,3 1,2 2
+linha 0 2 8 - 0
+linha 0 5 4 - 0
+linha 1 1 10 - 0
+linha 1 5 5 - 0
+linha 2 2 0 0 0
+linha 2 5 0 0,1 0
+fim 0 5
+cena
+pos 2 2 2
+pos 5 17 5,4,4
+pedido 0,2 todos -
+pedido 0,1,2,3 todos -
+pedido 0 0,1,2 -
+linha 0 2 2 - 0
+linha 0 5 4 - 0
+linha 1 2 0 0 0
+linha 1 5 9 0 0
+linha 2 2 0 0 0
+fim 0 5
+cena
+pos 2 17 8,9
+pos 4 6 6
+pos 5 14 -
+pos 8 8 8
+pedido 1,2,3 todos -
+pedido 0,3 todos 5
+pedido 0,1 2 5
+linha 0 2 9 - 0
+linha 0 4 6 - 0
+linha 0 8 8 - 0
+linha 1 2 8 - 0
+linha 1 5 14 - 0
+linha 1 8 0 0 0
+linha 2 2 0 0,1 0
+linha 2 5 0 1 0
+fim 0 -
+cena
+pos 3 4 4
+pos 4 10 6,4
+pos 5 14 7,2,5
+pos 6 16 6,6,1,3
+pos 7 2 2
+pedido 2,3,6,7,9,10 todos -
+linha 0 4 4 - 0
+linha 0 5 7 - 0
+linha 0 6 15 - 0
+linha 0 7 2 - 0
+sobra 3 4
+sobra 4 6
+sobra 5 7
+sobra 6 1
+fim 5 -
+cena
+pos 1 8 8
+pos 4 1 1
+pedido 0,1 todos -
+pedido 0 - -
+pedido 1 0,1 -
+linha 0 1 8 - 0
+linha 0 4 1 - 0
+linha 1 1 0 0 0
+linha 2 4 0 0 0
+fim 0 -
+cena
+pos 1 3 3
+pedido 0 todos -
+linha 0 1 3 - 0
+fim 0 -
+cena
+pos 2 15 7,3,5
+pos 5 10 4,1,7,1
+pos 6 12 4,6,2
+pos 7 11 -
+pos 8 22 6,3,4,9
+pedido 0,3,7,8,9,10,13 0,3,4,5,6,8,11 -
+linha 0 2 7 - 0
+linha 0 5 4 - 0
+linha 0 6 6 - 6
+linha 0 8 0 - 15
+sobra 2 8
+sobra 5 9
+sobra 6 6
+sobra 7 11
+sobra 8 22
+fim 11 5
+cena
+pos 3 4 2
+pos 5 9 1,7,4
+pos 6 21 6,5,6,4
+pos 7 11 1,1,9
+pedido 2,3,5,6,7,8,10 todos -
+pedido 0,4,6,8,10 todos -
+linha 0 5 11 - 0
+linha 0 6 15 - 0
+linha 0 7 10 - 0
+linha 1 3 4 - 0
+linha 1 6 6 0 0
+linha 1 7 0 0 0
+sobra 5 1
+sobra 7 1
+fim 2 5
+cena
+pos 1 9 8,1
+pos 2 10 3,7
+pos 4 9 -
+pos 6 5 7
+pedido 0,2,3 todos 4
+pedido 1,2 todos -
+pedido 0,2,3,4 todos 4
+linha 0 1 8 - 0
+linha 0 2 10 - 0
+linha 0 4 9 - 0
+linha 1 1 1 - 0
+linha 1 2 0 0 0
+linha 2 1 0 0 0
+linha 2 2 0 0 0
+linha 2 4 0 0 0
+linha 2 6 5 - 0
+fim 0 -
+cena
+pos 2 16 6,5,4,1
+pedido 0,1,2,3 todos -
+pedido 0,1,2 todos -
+pedido 1 todos -
+pedido 0,2,3 0,2,3 -
+linha 0 2 16 - 0
+linha 1 2 0 0 0
+linha 2 2 0 0 0
+linha 3 2 0 0 0
+fim 0 -
+cena
+pos 2 5 1,4
+sobra 2 5
+fim 2 -
+cena
+pos 3 18 -
+pos 6 13 6,5,2
+pos 9 3 3
+pos 12 12 -
+pos 14 12 2,6,4
+pos 16 16 4,4,5,4
+pedido 1,4,9,10 0,3,4,6,7 3
+linha 0 3 18 - 0
+linha 0 6 0 - 5
+linha 0 14 2 - 0
+linha 0 16 0 - 9
+sobra 6 13
+sobra 9 3
+sobra 12 12
+sobra 14 10
+sobra 16 16
+fim 10 -
+cena
+pos 3 22 5,9,8
+pedido - todos -
+pedido 0,2 todos -
+pedido 0 todos -
+pedido 2 0 -
+linha 1 3 13 - 0
+linha 2 3 0 1 0
+linha 3 3 0 1 0
+sobra 3 9
+fim 1 -
+cena
+pos 3 7 7
+pos 6 16 -
+pos 8 13 6,7
+pos 11 12 8
+pedido - todos -
+sobra 3 7
+sobra 6 16
+sobra 8 13
+sobra 11 12
+fim 4 -
+cena
+pos 2 13 2,7,4
+pedido 0,1,2 todos -
+pedido 2 2 -
+pedido 0 todos -
+pedido 1 todos -
+linha 0 2 13 - 0
+linha 1 2 0 0 0
+linha 2 2 0 0 0
+linha 3 2 0 0 0
+fim 0 -
+cena
+pos 2 6 4,1,1
+pos 4 20 5,6,9
+pos 6 9 -
+pos 7 8 8
+pos 10 8 3,1
+pedido 0,4,5,6,7,8 todos 6
+pedido 2,3 todos 6
+pedido 0,1,3,6 4 -
+linha 0 2 4 - 0
+linha 0 4 15 - 0
+linha 0 6 9 - 0
+linha 0 7 8 - 0
+linha 0 10 8 - 0
+linha 1 2 1 - 0
+linha 1 4 5 - 0
+linha 1 6 0 0 0
+linha 2 2 0 0 1
+linha 2 4 0 1 0
+linha 2 7 0 0 0
+sobra 2 1
+fim 1 -
+cena
+pos 2 2 4
+sobra 2 2
+fim 1 -
+cena
+pos 3 22 4,7,5,6
+pedido - - -
+pedido 0 todos -
+pedido 1,2,3 todos -
+pedido 0,1,3 todos -
+linha 1 3 4 - 0
+linha 2 3 18 - 0
+linha 3 3 0 1,2 0
+fim 0 -
+cena
+pos 3 1 1
+pos 6 18 4,6,2,6
+pos 8 18 6,1,2,9
+pos 9 17 9,9,2
+pos 11 9 9
+pos 12 17 1,4,9
+pedido 1,2,3,7,13,14,15 0,1,3,5,6,8,9,11,12,13 -
+linha 0 6 6 - 6
+linha 0 8 0 - 2
+linha 0 12 1 - 13
+sobra 3 1
+sobra 6 12
+sobra 8 18
+sobra 9 17
+sobra 11 9
+sobra 12 13
+fim 13 12
+cena
+pos 3 14 8,6
+pos 5 5 3
+pos 8 2 6
+pedido 2,3 todos -
+linha 0 5 5 - 0
+linha 0 8 2 - 0
+sobra 3 14
+fim 2 -
+cena
+pos 2 16 2,1,9,4
+pedido 0,2 todos -
+linha 0 2 11 - 0
+sobra 2 5
+fim 2 -
+cena
+pos 3 4 -
+pos 6 15 -
+pos 9 6 8
+pos 11 7 7
+pedido 0 todos -
+linha 0 9 6 - 0
+sobra 3 4
+sobra 6 15
+sobra 11 7
+fim 1 -
+cena
+pos 1 11 -
+pos 3 5 -
+pedido - todos 3
+linha 0 3 5 - 0
+sobra 1 11
+fim 0 -
+cena
+pos 2 6 6
+pos 3 5 4
+pos 4 14 9,1
+pos 7 20 -
+pos 9 3 2,4
+pos 12 8 8
+pedido 1,3,5,6 2,3,5 -
+pedido 0,1,2,6 todos 7
+linha 0 3 0 1 0
+linha 0 4 1 - 0
+linha 0 9 4 - 0
+linha 0 12 0 1 0
+linha 1 2 6 - 0
+linha 1 3 5 - 0
+linha 1 4 9 - 0
+linha 1 7 20 - 0
+linha 1 12 8 - 0
+sobra 9 2
+fim 1 4,9
+cena
+pos 1 20 6,5,4,8
+pos 3 15 -
+pos 4 30 8,9,5,8
+pedido 0,2,3,6 1,3,6,7 3
+pedido 0,1,3,4,5,7 todos 3
+linha 0 1 8 1 4
+linha 0 3 15 - 0
+linha 0 4 5 - 0
+linha 1 1 11 0 0
+linha 1 3 0 0 0
+linha 1 4 25 - 0
+sobra 1 4
+fim 1 1
+cena
+pos 3 6 5,1
+pos 4 7 7
+pos 6 11 7
+pedido 0 1 -
+linha 0 3 0 - 5
+sobra 3 6
+sobra 4 7
+sobra 6 11
+fim 4 -
+cena
+pos 3 1 1
+pos 6 4 4
+pedido 0 todos -
+pedido - todos -
+linha 0 3 1 - 0
+sobra 6 4
+fim 1 -
+cena
+pos 3 7 8
+pos 5 13 8,5
+pedido 0,1 todos -
+pedido 1 todos -
+pedido 2 todos -
+linha 0 3 7 - 0
+linha 0 5 8 - 0
+linha 1 5 0 0 0
+linha 2 5 5 - 0
+fim 0 -
+cena
+pos 3 2 2
+pedido 0 todos -
+pedido - todos -
+pedido - todos -
+pedido 0 0 -
+linha 0 3 2 - 0
+linha 3 3 0 0 0
+fim 0 -
+cena
+pos 2 8 6,2
+pos 3 23 5,4,7,7
+pos 4 19 3,7,7,2
+pedido 0,1,5,6,7 1,7,8 -
+pedido 2,3,4,6,7,8,9 todos -
+linha 0 2 2 - 6
+linha 0 3 0 - 7
+linha 0 4 7 1 0
+linha 1 3 16 - 0
+linha 1 4 12 0 0
+sobra 2 6
+sobra 3 7
+fim 2 -
+cena
+pos 1 22 5,8,9
+pos 2 11 1,8,2
+pos 5 1 1
+pos 8 15 9,3
+pos 10 19 3,8,5,6
+pos 11 13 8,5
+pedido 0,11,12,14 todos -
+pedido 1,2,3,6,7,9,11,13 todos -
+pedido 2,4,7,9,10,12,14 todos -
+pedido 0,1,7,8,11,12,13 0,2,3,4,6,8,9 -
+linha 0 1 5 - 0
+linha 0 10 11 - 0
+linha 0 11 5 - 0
+linha 1 1 17 - 0
+linha 1 2 1 - 0
+linha 1 5 1 - 0
+linha 1 8 9 - 0
+linha 1 10 3 0 0
+linha 1 11 8 - 0
+linha 2 1 0 1 0
+linha 2 2 8 - 0
+linha 2 8 0 1 0
+linha 2 10 8 0,1 0
+linha 2 11 0 0 0
+linha 3 1 0 0,1 0
+linha 3 8 3 1 0
+linha 3 10 0 0 0
+linha 3 11 0 1 0
+sobra 2 2
+fim 1 8,10
+cena
+pos 2 9 3,1,2
+pos 4 11 5,6
+pos 5 4 4
+pos 7 14 2,5,6,1
+pos 10 9 9
+pedido 3,4,6,8,9,10 todos -
+pedido 0,1,3,4,5,8,9 4,5,8,10 -
+linha 0 4 11 - 0
+linha 0 7 9 - 0
+linha 0 10 9 - 0
+linha 1 2 0 - 4
+linha 1 4 0 0 0
+linha 1 5 4 - 0
+linha 1 7 0 0 0
+sobra 2 9
+sobra 7 5
+fim 4 -
+cena
+pos 1 18 9,9
+pos 2 11 2,4,3,2
+pos 4 14 6,3,5,1
+pedido 1,5,6,7,8 0,2,7,8,9 -
+pedido 0,1,3,4,5,8 1,2,3,5,6,9 -
+linha 0 1 0 1 0
+linha 0 2 0 1 0
+linha 0 4 8 - 6
+linha 1 1 9 - 9
+linha 1 2 6 - 3
+linha 1 4 0 0 0
+sobra 1 9
+sobra 2 5
+sobra 4 7
+fim 5 4
+cena
+pos 2 3 3
+pos 3 21 9,6,1,5
+pos 5 19 1,9,8,1
+pedido 0,5,6,7,8 todos -
+pedido 0,1,3,4,5,6,7 todos -
+linha 0 2 3 - 0
+linha 0 5 19 - 0
+linha 1 2 0 0 0
+linha 1 3 15 - 0
+linha 1 5 0 0 0
+sobra 3 6
+fim 1 -
+cena
+pos 3 7 -
+sobra 3 7
+fim 0 -
+cena
+pos 1 7 7
+pos 4 7 7
+pedido 0,1 1 -
+pedido - todos -
+pedido 1 todos -
+linha 0 1 0 - 7
+linha 0 4 7 - 0
+linha 2 4 0 0 0
+sobra 1 7
+fim 1 -
+cena
+pos 2 8 6,2
+pedido - 1 -
+pedido 1 0,1 -
+pedido 1 todos -
+pedido 1 1 -
+linha 1 2 2 - 0
+linha 2 2 0 1 0
+linha 3 2 0 1 0
+sobra 2 6
+fim 1 -
+cena
+pos 1 2 2
+pos 4 29 9,9,2,9
+pos 5 18 8,8,1,1
+pos 6 8 3,1,4
+pedido 2,4,5,6,9,10,11 todos -
+pedido 0,2,3,4,5,10,11 todos -
+pedido 1,2,3,4,5,6,7,8,9,10,11 todos -
+linha 0 4 18 - 0
+linha 0 5 16 - 0
+linha 0 6 8 - 0
+linha 1 1 2 - 0
+linha 1 4 2 0 0
+linha 1 5 0 0 0
+linha 1 6 0 0 0
+linha 2 4 9 0,1 0
+linha 2 5 2 0 0
+linha 2 6 0 0 0
+fim 0 -
+cena
+pos 2 15 7,4,4
+pos 5 3 3
+pos 7 21 5,3,9,4
+pos 8 2 2
+pos 10 1 5
+pos 12 16 -
+pedido 4,5,6,8 0,2,4,6,7,8 12
+pedido 1,2,3,6,7,9 0,1,2,3,4,5,6,7 12
+pedido 0,1,2,7,9 todos 12
+linha 0 7 14 - 3
+linha 0 8 2 - 0
+linha 0 12 16 - 0
+linha 1 2 8 - 0
+linha 1 5 3 - 0
+linha 1 7 4 0 0
+linha 1 10 0 2 0
+linha 1 12 0 0 0
+linha 2 2 7 1 0
+linha 2 7 0 1 0
+linha 2 10 1 - 0
+linha 2 12 0 0 0
+sobra 7 3
+fim 1 -
+cena
+pos 2 3 3
+pos 3 20 8,3,5,1
+pedido 3 todos -
+pedido 1,2 todos -
+linha 0 3 5 - 0
+linha 1 3 11 - 0
+sobra 2 3
+sobra 3 1
+fim 2 3
+cena
+pos 2 19 -
+pos 3 2 4
+pos 6 12 2,1,9
+pos 7 15 8,7
+pos 10 1 2
+pos 13 2 4
+pedido 6 todos 2
+pedido 0,2,5,7 todos -
+pedido 0,5,6,7 todos 2
+pedido 2,3,4,5,7 todos -
+linha 0 2 19 - 0
+linha 0 10 1 - 0
+linha 1 3 2 - 0
+linha 1 6 1 - 0
+linha 1 7 7 - 0
+linha 1 13 2 - 0
+linha 2 2 0 0 0
+linha 2 3 0 1 0
+linha 2 7 0 1 0
+linha 2 10 0 0 0
+linha 2 13 0 1 0
+linha 3 6 9 1 0
+linha 3 7 8 1 0
+linha 3 13 0 1 0
+sobra 6 2
+fim 1 -
+cena
+pos 2 18 2,1,7,8
+pos 3 12 6,6
+pos 5 8 2,6
+pedido 0,1,2,3 2,3,6 -
+pedido 0,1,2,3,4,5,6,7 todos -
+pedido 4,6,7 todos -
+pedido 1,2,3,4,6 todos -
+linha 0 2 15 1 0
+linha 1 2 3 0 0
+linha 1 3 12 - 0
+linha 1 5 8 - 0
+linha 2 3 0 1 0
+linha 2 5 0 1 0
+linha 3 2 0 0,1 0
+linha 3 3 0 1 0
+linha 3 5 0 1 0
+fim 0 -
+cena
+pos 2 2 2
+pedido 0 0 -
+linha 0 2 2 - 0
+fim 0 -
+cena
+pos 2 9 2,7
+pos 5 8 8
+pos 7 8 7,1
+pos 9 20 8,7,3,2
+pos 10 16 9,5,2
+pedido 0,2,4,5,6,8,9 todos -
+pedido 1,3,4,6,9 0,1,2,3,5,10,11 -
+linha 0 2 2 - 0
+linha 0 5 8 - 0
+linha 0 7 1 - 0
+linha 0 9 17 - 0
+linha 0 10 9 - 0
+linha 1 2 7 - 0
+linha 1 7 7 0 0
+linha 1 9 0 0 0
+linha 1 10 0 0 0
+sobra 9 3
+sobra 10 7
+fim 3 -
+cena
+pos 2 8 8
+sobra 2 8
+fim 1 -
+cena
+pos 2 19 1,5,9,4
+pos 3 1 1
+pos 6 11 -
+pos 8 9 5,7
+pos 11 9 -
+pos 14 20 8,5,7
+pedido 1,3,4,6,7,9 todos 11
+pedido 0,4,7,8,9 0,2,4,7,8,9 11
+pedido 0,7 todos 11
+pedido 1,2,3,4,6,7,9 todos -
+linha 0 2 9 - 0
+linha 0 3 1 - 0
+linha 0 8 7 - 0
+linha 0 11 9 - 0
+linha 0 14 15 - 0
+linha 1 2 1 - 0
+linha 1 3 0 0 0
+linha 1 11 0 0 0
+linha 1 14 5 0 0
+linha 2 2 0 1 0
+linha 2 11 0 0 0
+linha 2 14 0 0 0
+linha 3 2 9 0 0
+linha 3 3 0 0 0
+linha 3 8 0 0 0
+linha 3 14 0 0 0
+sobra 6 11
+sobra 8 5
+fim 1 8
+cena
+pos 1 10 8
+pos 3 6 4,5
+sobra 1 10
+sobra 3 6
+fim 3 -
+cena
+pos 3 21 4,7,4,6
+sobra 3 21
+fim 4 -
+cena
+pos 3 9 1,1,1,3
+pos 4 24 8,7,5,4
+pos 7 25 6,3,7,9
+pos 9 2 2
+pos 11 5 5
+sobra 3 9
+sobra 4 24
+sobra 7 25
+sobra 9 2
+sobra 11 5
+fim 14 -
+cena
+pos 1 14 8,9,1
+pos 4 9 6,3
+pos 7 7 7
+pedido 2,3,4 0,2,3,4,5 -
+pedido 0,2,3 0,1,3,4 -
+linha 0 1 1 - 0
+linha 0 4 9 - 0
+linha 1 1 8 0 0
+linha 1 4 0 0 0
+sobra 1 9
+sobra 7 7
+fim 2 1
+cena
+pos 2 15 7,8
+pos 4 6 6
+pedido - todos -
+pedido 0 todos -
+pedido 2 todos -
+linha 1 2 7 - 0
+linha 2 4 6 - 0
+sobra 2 8
+fim 1 -
+cena
+pos 3 8 8
+pos 5 9 9
+pos 7 7 7
+pos 10 15 -
+pos 12 13 1,5,2,5
+pos 13 7 -
+pedido 4,6 todos 13
+linha 0 12 10 - 0
+linha 0 13 7 - 0
+sobra 3 8
+sobra 5 9
+sobra 7 7
+sobra 10 15
+sobra 12 3
+fim 5 -
+cena
+pos 2 15 9,6
+pos 4 16 3,3,9
+pos 7 8 4,4
+pedido 0,1,3,4,6 todos -
+pedido 0,1,4 2,4,5 -
+linha 0 2 15 - 0
+linha 0 4 12 - 0
+linha 0 7 4 - 0
+linha 1 2 0 0 0
+linha 1 4 0 0 0
+sobra 4 3
+sobra 7 4
+fim 2 4
+cena
+pos 3 2 2
+pos 4 14 7,3
+pos 6 8 8
+pedido 1,2 todos -
+pedido 1,2,3 0,2 -
+linha 0 4 14 - 0
+linha 1 4 0 0 0
+linha 1 6 0 - 8
+sobra 3 2
+sobra 6 8
+fim 2 -
+cena
+pos 2 9 9
+pos 3 9 7,2
+pos 4 14 -
+pos 7 10 -
+pedido 1,2 todos -
+linha 0 3 9 - 0
+sobra 2 9
+sobra 4 14
+sobra 7 10
+fim 1 -
+cena
+pos 2 9 7,3
+pos 5 1 -
+pos 7 8 8
+pos 9 10 1,7,2
+pedido 1,5 0,1,2,4,5 5
+pedido 2,3,5 0,1,2,5 -
+pedido 0,1,2,3 todos -
+linha 0 2 3 - 0
+linha 0 5 1 - 0
+linha 0 9 2 - 0
+linha 1 7 8 - 0
+linha 1 9 0 0,2 0
+linha 2 2 7 0 0
+linha 2 7 0 1 0
+linha 2 9 1 - 0
+sobra 9 7
+fim 1 2
+cena
+pos 2 6 6
+pos 3 9 -
+sobra 2 6
+sobra 3 9
+fim 1 -
+cena
+pos 1 6 -
+pos 4 18 -
+pos 5 5 5
+pos 8 7 7
+pedido 0,1 1 4
+pedido 0,1 0 1
+pedido 0 todos -
+linha 0 4 18 - 0
+linha 0 5 0 1 0
+linha 0 8 7 - 0
+linha 1 1 6 - 0
+linha 1 5 5 - 0
+linha 1 8 0 0 0
+linha 2 5 0 1 0
+fim 0 -
+cena
+pos 1 7 3,4
+pos 5 9 -
+pedido 2 todos -
+erro indice
+cena
+pos 1 7 3,4
+pos 5 9 -
+pedido - todos 4
+erro inexistente
+cena
+pos 1 7 3,4
+pos 5 9 -
+pedido - todos 1
+erro com_barras
+cena
+pos 1 7 3,4
+pos 5 9 -
+pedido 1,1,0,1 todos -
+linha 0 1 7 - 0
+sobra 5 9
+fim 0 -
+cena
+fim 0 -
+cena
+pedido - todos -
+fim 0 -
+cena
+pos 1 7 3,4
+pos 5 9 -
+pedido - todos 5,5
+pedido - todos 5
+linha 0 5 9 - 0
+linha 1 5 0 0 0
+sobra 1 7
+fim 2 -

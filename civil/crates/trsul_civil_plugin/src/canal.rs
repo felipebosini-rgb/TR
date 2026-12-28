@@ -2,24 +2,150 @@
 //! bermas, linha e texto de estaca), a malha de escavação e o terreno final (a escavação colada no
 //! terreno, na camada `TRS-DESVIO-TERRENO-FINAL`, desligada), a partir do projeto do desenho. Sem
 //! janela: lê o projeto, calcula num fio com pulso, apaga o que é deste comando e desenha.
+//!
+//! As partes que o `TRS_CANALCOMPLETO` também usa (o cálculo, as camadas e a linha de resumo) são
+//! `pub(crate)`; o desenho em si é de quem chama (aqui, `desenhar_em`).
 
+use civil_cli::projeto::Projeto;
 use civil_cli::{
     CorredorDoProjeto, ErroCli, corredor_do_projeto_com, estaca_texto, terreno_final_do_projeto_com,
 };
 use ocs_plugin_api::host::HostApi;
 
-use crate::canal_escrita::{Camada, desenhar_em};
+use crate::canal_escrita::{Camada, Desenhado, desenhar_em};
 use crate::desenho_canal::{
     CONTEXTO_CANAL, ContextoDesenho, Peca, pecas_da_planta_em, pecas_do_terreno_final,
 };
 use crate::projeto::gravar_registro;
-use crate::projeto_calculo::{entrada_da_fonte, projeto_de_texto, projeto_do_registro};
+use crate::projeto_calculo::{
+    FonteCalculo, entrada_da_fonte, projeto_de_texto, projeto_do_registro,
+};
 use crate::pulso::com_pulso;
 
 /// Nome do comando.
 pub(crate) const COMANDO: &str = "TRS_CANALDESVIO";
 /// Rótulo do grupo de desfazer.
 const ROTULO: &str = "TRSul: canal de desvio";
+
+/// Corredor e peças do canal, com os avisos do cálculo (o do projeto sai à parte).
+pub(crate) struct Calculado {
+    /// Corredor calculado (seções, estacas e malha).
+    pub corredor: CorredorDoProjeto,
+    /// Peças a desenhar (pé, crista, bermas, estacas, malha e, se houver, terreno final).
+    pub pecas: Vec<Peca>,
+    /// Avisos do corredor e das peças, sem o prefixo `aviso:`.
+    pub avisos: Vec<String>,
+}
+
+/// Calcula o corredor e as peças do canal a partir do projeto e da fonte, num fio com pulso. Não
+/// desenha nem grava. Erro: a mensagem (sem o prefixo do comando) e os avisos do cálculo.
+pub(crate) fn calcular(
+    host: &mut dyn HostApi,
+    projeto: &Projeto,
+    fonte: &FonteCalculo,
+    ctx: &ContextoDesenho,
+) -> Result<Calculado, (String, Vec<String>)> {
+    let para_o_fio = projeto.clone();
+    let fonte_do_fio = fonte.clone();
+    let ctx_copia = *ctx;
+    let com_terreno_final = ctx.camada_terreno_final.is_some();
+    let calculado = com_pulso(host, "calculando o corredor", move || {
+        let entrada = entrada_da_fonte(&para_o_fio, &fonte_do_fio)?;
+        if com_terreno_final {
+            let terreno = terreno_final_do_projeto_com(&para_o_fio, &entrada)?;
+            let (mut pecas, mut avisos) =
+                pecas_da_planta_em(&terreno.corredor, &para_o_fio, &ctx_copia);
+            if let Some(tin) = &terreno.terreno_final {
+                let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
+                pecas.extend(do_terreno);
+                avisos.extend(avisos_do_terreno);
+            }
+            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((
+                terreno.corredor,
+                pecas,
+                avisos,
+            ))
+        } else {
+            let corredor = corredor_do_projeto_com(&para_o_fio, &entrada)?;
+            let (pecas, avisos) = pecas_da_planta_em(&corredor, &para_o_fio, &ctx_copia);
+            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((corredor, pecas, avisos))
+        }
+    });
+    match calculado {
+        None => Err(("o cálculo falhou sem resposta".to_owned(), Vec::new())),
+        Some(Err(erro)) => Err((erro.mensagem, erro.avisos)),
+        Some(Ok((corredor, pecas, avisos_das_pecas))) => {
+            let avisos = juntar_avisos(&corredor.avisos, avisos_das_pecas);
+            Ok(Calculado {
+                corredor,
+                pecas,
+                avisos,
+            })
+        }
+    }
+}
+
+/// Avisos do corredor e os das peças, nessa ordem (função pura: `calcular` a usa, e o teste a confere).
+pub(crate) fn juntar_avisos(do_corredor: &[String], das_pecas: Vec<String>) -> Vec<String> {
+    let mut avisos = do_corredor.to_vec();
+    avisos.extend(das_pecas);
+    avisos
+}
+
+/// Camadas do canal: a planta (ligada), a malha de escavação e, se o contexto tem, o terreno final
+/// (as duas desligadas).
+pub(crate) fn camadas_do_canal(ctx: &ContextoDesenho) -> Vec<Camada> {
+    let mut camadas: Vec<Camada> = vec![(ctx.camada_planta, false), (ctx.camada_escavacao, true)];
+    if let Some(tf) = ctx.camada_terreno_final {
+        camadas.push((tf, true));
+    }
+    camadas
+}
+
+/// Linha de resumo do canal desenhado: seções, estaca inicial e final, faces da malha e, com
+/// terreno final, as faces dele. Camada criada desligada vem com «(desligada)».
+pub(crate) fn resumo_do_canal(
+    comando: &str,
+    ctx: &ContextoDesenho,
+    comprimento_estaca: f64,
+    corredor: &CorredorDoProjeto,
+    desenhado: &Desenhado,
+) -> String {
+    let secoes = corredor.corredor.secoes();
+    let (ini, fim) = match (secoes.first(), secoes.last()) {
+        (Some(a), Some(b)) => (
+            estaca_texto(a.estaca, comprimento_estaca),
+            estaca_texto(b.estaca, comprimento_estaca),
+        ),
+        _ => (String::new(), String::new()),
+    };
+    let desligada = if desenhado.camadas_criadas.contains(&ctx.camada_escavacao) {
+        " (desligada)"
+    } else {
+        ""
+    };
+    if let Some(tf) = ctx.camada_terreno_final {
+        let desligada_terreno = if desenhado.camadas_criadas.contains(&tf) {
+            " (desligada)"
+        } else {
+            ""
+        };
+        format!(
+            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}; terreno final com {} faces na camada {tf}{desligada_terreno}",
+            secoes.len(),
+            desenhado.faces,
+            ctx.camada_escavacao,
+            desenhado.faces_terreno_final
+        )
+    } else {
+        format!(
+            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}",
+            secoes.len(),
+            desenhado.faces,
+            ctx.camada_escavacao,
+        )
+    }
+}
 
 /// Executa `TRS_CANALDESVIO`. Os erros saem por `push_error`, com o prefixo do comando.
 pub(crate) fn executar(host: &mut dyn HostApi) {
@@ -59,55 +185,19 @@ pub(crate) fn executar_em(
             return;
         }
     };
-    let para_o_fio = projeto.clone();
-    let ctx_copia = *ctx;
-    let com_terreno_final = ctx.camada_terreno_final.is_some();
-    let calculado = com_pulso(host, "calculando o corredor", move || {
-        let entrada = entrada_da_fonte(&para_o_fio, &fonte)?;
-        if com_terreno_final {
-            let terreno = terreno_final_do_projeto_com(&para_o_fio, &entrada)?;
-            let (mut pecas, mut avisos) =
-                pecas_da_planta_em(&terreno.corredor, &para_o_fio, &ctx_copia);
-            if let Some(tin) = &terreno.terreno_final {
-                let (do_terreno, avisos_do_terreno) = pecas_do_terreno_final(tin);
-                pecas.extend(do_terreno);
-                avisos.extend(avisos_do_terreno);
-            }
-            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((
-                terreno.corredor,
-                pecas,
-                avisos,
-            ))
-        } else {
-            let corredor = corredor_do_projeto_com(&para_o_fio, &entrada)?;
-            let (pecas, avisos) = pecas_da_planta_em(&corredor, &para_o_fio, &ctx_copia);
-            Ok::<(CorredorDoProjeto, Vec<Peca>, Vec<String>), ErroCli>((corredor, pecas, avisos))
-        }
-    });
-    let (corredor, pecas, avisos_das_pecas) = match calculado {
-        None => {
+    let calculo = match calcular(host, &projeto, &fonte, ctx) {
+        Ok(calculo) => calculo,
+        Err((mensagem, avisos_do_calculo)) => {
             guardar_sem_calculo(host, comando, rotulo, registro, texto_novo);
             avisos(host, &avisos_do_projeto);
-            host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
+            avisos(host, &avisos_do_calculo);
+            host.push_error(&format!("{comando}: {mensagem}"));
             return;
         }
-        Some(Err(erro)) => {
-            guardar_sem_calculo(host, comando, rotulo, registro, texto_novo);
-            avisos(host, &avisos_do_projeto);
-            avisos(host, &erro.avisos);
-            host.push_error(&format!("{comando}: {}", erro.mensagem));
-            return;
-        }
-        Some(Ok(resultado)) => resultado,
     };
 
     let mut todos: Vec<String> = avisos_do_projeto;
-    todos.extend(corredor.avisos.iter().cloned());
-    todos.extend(avisos_das_pecas);
-    let mut camadas: Vec<Camada> = vec![(ctx.camada_planta, false), (ctx.camada_escavacao, true)];
-    if let Some(tf) = ctx.camada_terreno_final {
-        camadas.push((tf, true));
-    }
+    todos.extend(calculo.avisos.iter().cloned());
     let classes = ctx.classes_planta();
     let desenhado = match desenhar_em(
         host,
@@ -115,8 +205,8 @@ pub(crate) fn executar_em(
         &classes,
         marca_registro,
         texto_novo.map(|texto| (registro, texto)),
-        &pecas,
-        &camadas,
+        &calculo.pecas,
+        &camadas_do_canal(ctx),
         projeto.comprimento_estaca,
         ctx.classe_escavacao,
         ctx.classe_terreno_final,
@@ -131,40 +221,13 @@ pub(crate) fn executar_em(
 
     avisos(host, &todos);
     avisos(host, &desenhado.avisos);
-    let secoes = corredor.corredor.secoes();
-    let (ini, fim) = match (secoes.first(), secoes.last()) {
-        (Some(a), Some(b)) => (
-            estaca_texto(a.estaca, projeto.comprimento_estaca),
-            estaca_texto(b.estaca, projeto.comprimento_estaca),
-        ),
-        _ => (String::new(), String::new()),
-    };
-    let desligada = if desenhado.camadas_criadas.contains(&ctx.camada_escavacao) {
-        " (desligada)"
-    } else {
-        ""
-    };
-    if let Some(tf) = ctx.camada_terreno_final {
-        let desligada_terreno = if desenhado.camadas_criadas.contains(&tf) {
-            " (desligada)"
-        } else {
-            ""
-        };
-        host.push_info(&format!(
-            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}; terreno final com {} faces na camada {tf}{desligada_terreno}",
-            secoes.len(),
-            desenhado.faces,
-            ctx.camada_escavacao,
-            desenhado.faces_terreno_final
-        ));
-    } else {
-        host.push_info(&format!(
-            "{comando}: {} seções de {ini} a {fim}; malha de escavação com {} faces na camada {}{desligada}",
-            secoes.len(),
-            desenhado.faces,
-            ctx.camada_escavacao,
-        ));
-    }
+    host.push_info(&resumo_do_canal(
+        comando,
+        ctx,
+        projeto.comprimento_estaca,
+        &calculo.corredor,
+        &desenhado,
+    ));
 }
 
 /// Põe cada aviso na saída como `aviso: …`.
@@ -523,6 +586,26 @@ mod testes {
             })
             .count();
         assert_eq!(com_50, 2, "linha e texto da estaca 50");
+    }
+
+    #[test]
+    fn juntar_avisos_poe_os_do_corredor_antes_dos_das_pecas() {
+        let corredor = vec!["c1".to_owned(), "c2".to_owned()];
+        let pecas = vec!["p1".to_owned()];
+        assert_eq!(
+            juntar_avisos(&corredor, pecas),
+            vec!["c1", "c2", "p1"],
+            "a ordem é a do corredor e depois a das peças"
+        );
+        assert!(
+            juntar_avisos(&[], Vec::new()).is_empty(),
+            "sem avisos, lista vazia"
+        );
+        assert_eq!(
+            juntar_avisos(&[], vec!["so_pecas".to_owned()]),
+            vec!["so_pecas"],
+            "só das peças"
+        );
     }
 
     #[test]

@@ -840,7 +840,8 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
         .map_err(|erro| sem_troca(&format!("{erro}")))?;
 
     let mut dados: Vec<DadosPeca> = Vec::new();
-    let mut proximo = armar_dwg::proximo_id(&lido);
+    let mut proximo =
+        armar_dwg::proximo_id_com(&lido, crate::prancha_registro::maior_armacao_citada(&*host));
     let mut posicao = 0usize;
     for servida in &servidas {
         let fim = posicao + servida.conjuntos.len();

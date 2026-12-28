@@ -27,10 +27,13 @@ pub(crate) fn executar(host: &mut dyn HostApi) {
         PAINEL_VOLUMES,
         "TRSul: volumes",
         "volumes",
+        &[],
     );
 }
 
-/// Versão parametrizada de cálculo e exibição de volumes (canal ou acesso).
+/// Versão parametrizada de cálculo e exibição de volumes (canal ou acesso). `ja_mostrados` são os
+/// avisos que o chamador já pôs na saída; eles não se repetem aqui. Devolve `false` quando os volumes
+/// não saíram (erro já dado por `push_error`).
 pub(crate) fn executar_em(
     host: &mut dyn HostApi,
     comando: &str,
@@ -38,14 +41,15 @@ pub(crate) fn executar_em(
     painel_id: &str,
     painel_titulo: &str,
     sufixo_csv: &str,
-) {
+    ja_mostrados: &[String],
+) -> bool {
     // 1. Projeto para calcular.
     let (projeto, fonte, avisos_do_projeto) = match projeto_do_registro(host, registro) {
         Ok(lido) => lido,
         Err(motivo) => {
             marcar_falha(host, painel_id);
             host.push_error(&format!("{comando}: {motivo}"));
-            return;
+            return false;
         }
     };
 
@@ -61,19 +65,22 @@ pub(crate) fn executar_em(
     });
     let (volume, tin) = match calculado {
         None => {
-            avisos(host, &avisos_do_projeto);
+            avisos(host, &sem_ja_mostrados(&avisos_do_projeto, ja_mostrados));
             marcar_falha(host, painel_id);
             host.push_error(&format!("{comando}: o cálculo falhou sem resposta"));
-            return;
+            return false;
         }
         Some(Err(erro)) => {
             avisos(
                 host,
-                &sem_repetir(&[avisos_do_projeto.as_slice(), erro.avisos.as_slice()]),
+                &sem_ja_mostrados(
+                    &sem_repetir(&[avisos_do_projeto.as_slice(), erro.avisos.as_slice()]),
+                    ja_mostrados,
+                ),
             );
             marcar_falha(host, painel_id);
             host.push_error(&format!("{comando}: {}", erro.mensagem));
-            return;
+            return false;
         }
         Some(Ok(par)) => par,
     };
@@ -93,11 +100,14 @@ pub(crate) fn executar_em(
     let tin_falhou = tin_csv.is_err();
 
     // 4. Avisos (sem o do CSV, que sai depois de gravar).
-    let mut lista_avisos = sem_repetir(&[
-        avisos_do_projeto.as_slice(),
-        volume.avisos.as_slice(),
-        tin_avisos.as_slice(),
-    ]);
+    let mut lista_avisos = sem_ja_mostrados(
+        &sem_repetir(&[
+            avisos_do_projeto.as_slice(),
+            volume.avisos.as_slice(),
+            tin_avisos.as_slice(),
+        ]),
+        ja_mostrados,
+    );
 
     // 5. CSV: volume, linha em branco e superfícies (só o volume se as superfícies falharam).
     let mut conteudo = volume.csv.clone();
@@ -130,7 +140,7 @@ pub(crate) fn executar_em(
     );
     if let Err(motivo) = mostrar(host, painel) {
         host.push_error(&format!("{comando}: {motivo}"));
-        return;
+        return false;
     }
 
     // 7. Resumo.
@@ -149,6 +159,16 @@ pub(crate) fn executar_em(
         "{comando}: {} estacas de {primeira} a {ultima}; corte total {corte} m³ e aterro {aterro} m³ (semissoma); painel «{painel_titulo}»",
         estacas.len()
     ));
+    true
+}
+
+/// Avisos da lista que ainda não foram mostrados (os que o chamador já pôs na saída saem daqui).
+fn sem_ja_mostrados(lista: &[String], ja_mostrados: &[String]) -> Vec<String> {
+    lista
+        .iter()
+        .filter(|aviso| !ja_mostrados.contains(aviso))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

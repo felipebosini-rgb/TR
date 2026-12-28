@@ -843,6 +843,7 @@ pub(crate) fn despachar_volumes(host: &mut dyn HostApi) {
                 PAINEL_ACESSO_VOLUMES,
                 &titulo,
                 &sufixo,
+                &[],
             );
         }
         _ => host.start_interactive(Box::new(JanelaEscolherAlvo {
@@ -896,6 +897,7 @@ pub(crate) fn executar_volumes(host: &mut dyn HostApi) {
         PAINEL_ACESSO_VOLUMES,
         &titulo,
         &sufixo,
+        &[],
     );
 }
 

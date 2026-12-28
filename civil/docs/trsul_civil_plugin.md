@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 51 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 7, Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 17 (com «Concreto 3D», `TRS_CONCRETO3D`, depois de «Barras 3D»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 56 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 8 (com «Canal completo», `TRS_CANALCOMPLETO`, na frente), Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 4, Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -203,6 +203,66 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   importar depois com superfície de rocha dá o aviso de projeto incompleto citando `talude_rocha`.
 - Roteiro: `scripts/plugin_landxml.py` (casos L5 a L11).
 
+## TRS_CANALCOMPLETO
+- Botão **Canal completo**, primeiro do grupo "Desvio" (grande). Faz em um comando o que hoje são
+  Importar LandXML (ou Usar desenho), Seção-tipo, Canal de desvio e Volumes. Os botões atuais continuam
+  iguais; este é um atalho que não os substitui.
+- Etapas: `TRS_CANALCOMPLETO` (janela 1 «TRSul: canal completo (1 de 2)») → `TRS_CANALCOMPLETO_LER`
+  (lê o LandXML ou os objetos do desenho e abre a janela 2) → `TRS_CANALCOMPLETO_EXECUTAR`.
+- Janela 1: arquivo LandXML (padrão: `landxml` do projeto). Só quando o desenho tem superfície, eixo e
+  perfil nativos que servem aparece antes o grupo «Terreno, eixo e perfil vêm de» (Arquivo LandXML /
+  Objetos deste desenho). Padrão: objetos do desenho se o projeto tem `fonte = desenho` ou se o desenho
+  ainda não tem projeto. Com objetos do desenho o campo do arquivo é ignorado.
+- Janela 2 «TRSul: canal completo (2 de 2)»: origem, ignorados (se houver), `Choice` terreno, rocha
+  («(sem rocha)» no índice 0) e eixo/perfil (`rotulo_do_par`), uma nota de talude e berma (`InfoText`), e
+  `Fields` «secao» com `largura_fundo`,
+  `talude_solo`, `talude_rocha`, `talude_aterro`, `berma_solo_altura`, `berma_solo_largura`,
+  `berma_rocha_altura`, `berma_rocha_largura` e `largura_transicao` (rótulos de `secao_tipo`, um valor para
+  os dois lados). Campo cujos lados gravados diferem não aparece e não muda; um `InfoText` lista os
+  mantidos. Com revestimento no projeto, `InfoText` diz que ele é mantido. Campo de lados diferentes com um
+  lado vazio não é campo da janela: a mensagem manda usar a Seção-tipo («falta «…» no lado direito…»).
+- Texto novo (`texto_novo`, função pura): só troca o que veio na resposta (campo ausente fica como está no
+  projeto); base = projeto do desenho ou cabeçalho; chaves da fonte (landxml:
+  `fonte`, `landxml`, `superficie.terreno`, `superficie.rocha`, `eixo`, `perfil`; desenho: as cinco sem
+  `landxml`); depois a seção pela regra de `secao_tipo::mudancas`, filtrada às chaves que aparecem. Revestimento,
+  `secao.faixa_busca`, `hidraulica.*` e `estacas.*` ficam como estão.
+- Validação (nada gravado): obrigatório mostrado vazio («preencha «<rótulo>»», sem lado), par de berma com
+  só um lado preenchido («preencha» o vazio), rocha igual ao terreno, validação do projeto
+  (`conferir_rascunho`, `Projeto::ler`, `texto_para_entradas`). A mensagem do projeto é traduzida para a
+  janela (`mensagem_para_a_janela`: sem «linha N», `secao.<x>` vira o rótulo entre «»). Erro desses dá
+  `push_error` com `TRS_CANALCOMPLETO: ` e reabre a janela 2 com tudo o que foi digitado e a mensagem em
+  destaque no topo (`StyledText` `Danger`).
+- Depois da validação: LandXML lido (eixo e perfil com pulso, `landxml_dwg::do_arquivo`); cálculo do canal a
+  partir do texto novo, antes de gravar (`canal::calcular`). Se o cálculo falha, grava o projeto e as
+  superfícies num grupo, sem o canal, e dá erro «… (os dados ficaram gravados; corrija e rode
+  TRS_CANALCOMPLETO de novo)». Canal desenhado antes fica como estava.
+- Falha de gravação ou de desenho: se nada mudou no desenho, só o erro. Se algo já mudou (o projeto
+  gravado, por exemplo), o erro diz «O desenho ficou incompleto: desfaça uma vez (UNDO), resolva a causa e
+  rode TRS_CANALCOMPLETO de novo».
+- Sucesso: um único grupo de desfazer «TRSul: canal completo» com o XRecord do projeto (ou `PROJETO` no
+  desenho), o XRecord `LANDXML`, eixo e perfil, o canal (`desenhar_no_grupo`) e o `LANDXMLIMPORT` das
+  superfícies. Com «Objetos deste desenho», saem no mesmo grupo o eixo e o perfil do LandXML desenhados
+  antes: só as entidades com o carimbo do comando e nas camadas `TRS-DESVIO-EIXO` e `TRS-DESVIO-PERFIL`
+  (uma cópia feita pelo usuário em outra camada fica). Se o projeto anterior tinha o caminho do LandXML,
+  sai o aviso de troca de fonte («fonte mudou de landxml para desenho»), também quando o cálculo falha.
+  Um desfazer tira o canal e os dados do projeto;
+  o CSV e o painel de volumes ficam. Depois do grupo, `volumes::executar_em` com registro, painel e sufixo
+  de `TRS_VOLUMES`, sem repetir os avisos que o canal já deu. Última linha: «TRS_CANALCOMPLETO: pronto.
+  Desfazer uma vez tira o canal e os dados do projeto; o CSV e o painel de volumes ficam. Salve o desenho
+  para guardar.» Se os volumes não saem, a última linha é «canal desenhado; os volumes não saíram (veja o
+  erro acima)».
+- Superfícies velhas: se o desenho já tem superfície do arquivo e o LandXML mudou (tamanho ou data), o
+  registro `LANDXML` guarda o tamanho e a data antigos, e o aviso de superfície velha sai em toda rodada
+  até o usuário apagar as superfícies; antes da última linha sai um aviso curto dizendo que elas podem ser
+  do arquivo antigo (o programa não distingue uma cópia com outra data) e que, se forem, devem ser
+  apagadas.
+- Avisos: o aviso «o LandXML mudou desde a importação…» (`AVISO_LANDXML_MUDOU`) não sai no comando, nem no
+  canal nem nos volumes, porque a janela já mostra o arquivo que vale. Cada aviso sai uma vez: o do canal
+  não se repete nos volumes, e a linha «landxml ignorado porque fonte = desenho» sai uma vez só.
+  AECC: aviso uma vez, no comando público.
+- Roteiro: `scripts/plugin_canal_completo.py` (casos Q1 a Q11). Q1 compara o botão único com os três botões
+  mais `TRS_VOLUMES` (contagens por camada, projeto exportado e CSV iguais; CSV contra `trsul-civil volumes`).
+
 ## Objetos nativos do desenho (`TRS_USARDESENHO` e `leitura_nativa`)
 - `leitura_nativa`: converte objetos civis nativos (`EntityType::Extended` / `ArchEntityData`) do documento em `Entrada` do `civil_cli` usando a origem local de `civil_base::origem`:
   - `TinSurface` (`tin_surface()` ou `tin_snapshot()`): filtra apenas triângulos visíveis (`is_visible()`), compacta vértices descartando órfãos e recusa superfície não triangulada (`"a superfície «X» ainda não foi triangulada"`).
@@ -363,15 +423,15 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 50 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 56 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
   - `Eixo e perfil`: `Criar eixo` (`CREATEALIGNMENT`), `Perfil do terreno` (`CREATESURFACEPROFILE`), `Criar perfil` (`CREATEPROFILE`), `Vista de perfil` (`CREATEPROFILEVIEW`).
-  - `Desvio`: `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
+  - `Desvio`: `Canal completo` (`TRS_CANALCOMPLETO`, primeiro e grande), `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 50 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 56 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -455,7 +515,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   abaixo). Pilar circular, viga T e bueiro celular dão `TRS_ARMAR: <tipo> ainda não tem armação padrão`.
 - XRecord `ARMADURA_PECAS` (dicionário `TRSUL_CIVIL`), esquema `1`: uma linha por armação, no formato
   `A|id|origem|tipo|campos|primeiro-ultimo`.
-  - `id`: número da armação no desenho (maior id, contando as linhas ilegíveis cujo id se lê, mais um).
+  - `id`: número da armação no desenho (maior id, contando as linhas ilegíveis cujo id se lê e os números que as pranchas de peça citam, mais um).
   - `origem`: `B:<id da peça BIM>` (carimbo `TRSBIM`) ou `I:<texto>` (peça do IFC do Revit). Divide no primeiro `:`, então
     o id BIM pode ter `:`. `I:` só é lido, guardado e regravado nesta parte.
   - `tipo`: `pilar`, `viga`, `laje`, `sapata`, `muro` ou `parede`. Os cinco primeiros são armados pelo comando; a parede é
@@ -800,6 +860,7 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   refazer usam os números arredondados a 6 casas, os mesmos que o XRecord grava.
 - XRecord: `ARMADURA_CORTES` é gravado antes das entidades. Se o desenho recusar parte delas, o XRecord volta
   à lista anterior, e a mensagem diz quantas foram recusadas.
+- Com uma folha (layout) ativa, `TRS_ARMADURACORTE` recusa em todos os passos, com erro que cita a folha: «vá para a aba Model e rode o comando de novo». Nada muda no desenho. A aba Model em qualquer grafia segue normal.
 - Passos internos (`TRS_ARMADURACORTE_JANELA`, `_INSERIR`, `_EXECUTAR`) só valem encadeados pelo comando:
   digitados à mão sem pedido válido, dão «use TRS_ARMADURACORTE» e nada mais. O pedido vale 5 min nos passos
   `_JANELA` e `_INSERIR` e 10 s no `_EXECUTAR`; é consumido ao usar. (O passo interno do refazer tem mensagem
@@ -847,13 +908,48 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
 - Limites conhecidos: o refazer sempre marca o desenho como alterado (handles novos); não há comando para
   tirar um corte do registro.
 
+## Prancha de armação (`TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER`, `TRS_ARMADURAPRANCHAAPAGAR`, Parte 7C2)
+- Comandos: `TRS_ARMADURAPRANCHA` (criar; a janela, no OK, passa a `TRS_ARMADURAPRANCHA_EXECUTAR`, e a edição de uma prancha também), `TRS_ARMADURAPRANCHAREFAZER` (escolhe uma prancha ou «Todas»; uma prancha abre a janela de edição, `_REFAZER_JANELA`, e a edição segue para `TRS_ARMADURAPRANCHA_EXECUTAR`; «Todas» vai direto a `_REFAZER_EXECUTAR`) e `TRS_ARMADURAPRANCHAAPAGAR` (escolhe a prancha e passa a `_APAGAR_EXECUTAR`). Os `_EXECUTAR` são internos: digitados à mão avisam «é interno; use …». O pedido guardado entre a janela e o executor vale `VALIDADE_PEDIDO` (10 s).
+- Janela de criar e editar: nome (sem «Todas»; não pode repetir outra prancha, nem sem diferença de maiúscula, nem com o mesmo slug, como «Planta A» e «Planta-A»); formato Automático, A1, A2 ou A3 (criando, o padrão é Automático; editando, o da prancha); cortes (lista de múltipla escolha; vêm marcados os cortes que nenhuma prancha leva); avulsas; cartela (título, desenho, data, observações); revisão; selo da obra (comum a todas as pranchas); refazer cortes (ligado por padrão) e PDF (ligado se o desenho já foi salvo). Sem corte marcado e sem avulsas, a janela recusa.
+- Revisão: na edição aparece a última. Tudo vazio não muda nada; número igual a uma revisão gravada a substitui; número novo acrescenta; campo preenchido sem número é erro («informe o número da revisão»).
+- Desenho: cada prancha vira layouts `TRS-ARM-<slug>-01…` (uma folha por número de folhas de `aco_lista`; o nome é o que `nome_da_folha` gera, sem zero a menos: `TRS-ARM-P1-1` é layout do usuário e não é a folha 1). No refazer, uma folha `k < n` que já existe é reusada se a prancha já está gravada, e numa prancha nova um layout com esse nome recusa com «já existe um layout X que não é da prancha; apague ou renomeie o layout e rode de novo» (conferido para todas as folhas que a prancha vai usar). Folha que sobra e só tem desenho da prancha sai, com o aviso «a folha X saiu: não é mais usada»; folha que sobra sem nada da prancha fica em silêncio. Folha renomeada pelo usuário (`TRS-ARM-P1-01` para `EMITIDA`) passa a ser dele: o refazer cria outra `-01`, os viewports movidos voltam ao arranjo, e o apagar deixa a `EMITIDA`. Cada corte vira um viewport travado (`ARMADURA_PRANCHA_JANELA`), com o alvo no centro da caixa do corte no modelo e altura de vista = altura do viewport × escala / 1000 m (sem mínimo). As entidades de papel (quadro, cartela, textos) levam XDATA `ARMADURA_PRANCHA`, versão 1, com o nome da prancha, e cor ByLayer. Tudo sai num só grupo de desfazer, `TRSul: prancha de armação`.
+- Registro: XRecord `ARMADURA_PRANCHAS` no dicionário `TRSUL_CIVIL` (esquema 1, com o selo da obra, as pranchas, os cortes, o formato e as revisões). A linha `E` (peça da prancha) é `E|<armação>|<origem>|<nome>`, três campos: a versão anterior, com dois, não se lê mais («E com 2 campos (esperado 3)»).
+- Refazer: refaz os cortes das pranchas alvo pela mesma regra de `TRS_ARMADURACORTEREFAZER` (a inserção gravada mais o deslocamento das barras). Com «refazer cortes» desligado, um corte sem entidade no modelo recusa a prancha («não está no desenho»; o que estiver numa folha não conta); ligado, o corte é refeito antes, e a caixa dele sai da mesma conta do refazer (`prever_corte`), só recusando se o refazer não criar nada. Com uma folha como aba ativa, o corte é refeito no Model e a aba volta à de antes, também em erro; se não der para ir ao Model, nada é apagado nem criado: o corte e o registro ficam como estavam (a mensagem, sem nada mudado, ainda termina em «desfaça com U para voltar», porque `mudou` já está verdadeiro antes do primeiro refazer). Viewport movido à mão fica no lugar novo (marca `movida` no XDATA; tolerância 0,01 mm), e o refazer não o devolve; um viewport numa folha que não é a do XDATA conta como movido, mesmo sem sair do lugar. Viewport apagado à mão volta no refazer, no lugar do corte. Se o mesmo corte tem mais de um viewport na prancha, fica o da folha que o XDATA diz, depois o do centro gravado e depois o de menor desvio, e avisa «o corte X tinha N janelas na prancha P; ficou uma». Trocar o formato (A1 ou A3) descarta as posições movidas, com aviso. Só contam as entidades dos layouts da família da prancha com o XDATA dela (versão 1); peça de outra prancha ou de versão diferente é alheia, e um layout copiado (`-LAYOUT COPY`) com nome que não é de folha da família fica intacto. Cópia com nome de folha da família (`TRS-ARM-P1-02`) é folha dela e sai no refazer, com aviso. Layout com entidade de usuário fica e avisa.
+- Apagar: tira a prancha do registro, apaga as entidades dela e os layouts sem entidade alheia (com alheia, o layout fica e avisa). Os cortes ficam. Registro sem pranchas mantém o selo da obra. Camada de plotagem da prancha travada recusa antes de qualquer mudança. Lista de pranchas ou cortes ilegível não para o apagar: o aviso diz «não deu para conferir as outras pranchas: <motivo>».
+- Conferências antes de qualquer mudança (`planejar`, só leitura, roda antes do grupo de desfazer; erro dele = nenhum evento no host, sem grupo e sem `set_dirty`; erro depois da primeira mudança termina em «; desfaça com U para voltar»):
+  - nome repetido ou slug igual;
+  - layout alheio com o nome de uma folha que a prancha vai usar (`TRS-ARM-…`, ver acima);
+  - corte que não está no modelo (sem refazer, é preciso ter entidade dele no modelo; com refazer, a previsão tem de dar barras além do título);
+  - camada `ARM_CORTE_*` travada;
+  - barras do corte que saíram do lugar de modos diferentes (refazer recusa e não muda nada).
+
+  Corte que não cabe na folha (por exemplo 1:5 em A3) recusa com «não cabe», com os handles do corte intactos.
+- PDF: um por prancha, ao lado do desenho, `<dwg>-<slug>.pdf`, por `-PUBLISH` com os layouts da prancha. Antes, as camadas de plotagem e as `ARM_CORTE_*` vão para a cor 7 (preto) e voltam à cor de antes, também quando o `-PUBLISH` falha. Falha de cor ou de PDF não desfaz as folhas: saem os avisos e a linha «desenhada/refeita», e o erro vem depois, com cada camada que não mudou (`não mudou a cor da camada X: motivo`) ou não voltou (`a cor da camada X não voltou: motivo`). A mensagem de cor que não muda termina em «; o PDF não foi gerado». Desenho sem salvar: só avisa.
+- Avisos (`aviso: …`, sem repetição): corte desatualizado (rode `TRS_ARMADURACORTEREFAZER`); pranchas que mudaram por causa de outra (`a prancha P2 mudou` ou `as pranchas P2, P3 mudaram`; rode `TRS_ARMADURAPRANCHAREFAZER`); corte com mais de um viewport na prancha (ver acima); folha que não é mais usada e tem desenho seu (apague à mão); conjuntos que não estão em nenhuma prancha; posições sem barra no modelo fora das pranchas; quantidade ajustada de uma posição dividida entre pranchas (ou com parte fora delas), que não vale (a tabela sai com as barras do modelo, e o aviso diz isso).
+- Botões do grupo Armaduras: «Prancha», «Refazer prancha» e «Apagar prancha».
+- Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A60 (criar com PDF, layouts, viewports, `%PDF-`, cores de todas as camadas que já existiam iguais com uma `ARM_CORTE_*` pintada antes, e undo), A61 (viewport movido, refazer «Todas», reabrir, `-LAYOUT COPY` da folha que sai intacta no refazer e no apagar, apagar) e A62 (só com `TR_GABARITO_SFQ_IFC`: planta z = 3, prancha A1 com PDF no corte 1:50, A3 com um segundo corte em 1:100, cada uma abaixo de 30 s, e uma P3 A3 com o corte de 1:50 recusada «não cabe» com os handles iguais). `--guardar-pranchas PASTA` copia o .dwg e o .pdf dos casos A60 e A62.
+
+### Modo pela peça (Parte 7D2b)
+- `TRS_ARMADURAPRANCHA` sem seleção pergunta «Clique na peça armada, ou Enter para escolher os cortes já feitos». Clicar numa peça armada (BIM, ou do Revit pela aresta) abre a janela «prancha da peça»; com a peça pré-selecionada, ela abre direto. Enter leva ao modo antigo, pelos cortes já feitos.
+- Na janela da peça: nome (padrão: o nome da peça BIM, se livre; senão `P1`, `P2`…), formato Automático (padrão), A1, A2 ou A3, escala dos cortes (Automática, 1:20 a 1:100), PDF. Os cortes não se escolhem: são os que a armação pede (`cortes_da_peca`), mostrados como «Cortes automáticos: …».
+- Formato Automático: escolhe a menor folha entre A3, A2 e A1 que serve a todos os cortes da prancha; a mensagem final diz qual («prancha P1 desenhada: 1 folha(s) A2, 3 corte(s)»). Corte que não cabe (m4): pela janela, com escala fixa na A2 ou A3, «o corte X não cabe na folha F em 1:N; escolha uma escala menor, uma folha maior ou Automático»; com escala fixa na A1, «…; escolha uma escala menor ou Automática»; já em 1:100, na A1, «o corte X não cabe nem em 1:100 na folha A1; faça os cortes à mão com TRS_ARMADURACORTE», e na A2 ou A3, «o corte X não cabe na folha F nem em 1:100; escolha uma folha maior ou Automático»; com Automático, na A2 ou A3 «…; escolha uma folha maior» e na A1 a frase de fazer à mão. Pelos cortes de uma prancha, «…; faça outro corte com escala menor» mais a folha maior quando há (na A2, «ou use a folha A1»; na A3, «ou use a folha A2 ou A1»).
+- Peça que já tem prancha recusa com «a peça X já está na prancha Y; use TRS_ARMADURAPRANCHAREFAZER ou apague a prancha». Nome de corte que já está em outra prancha recusa e pede outro nome para a prancha. Um corte já existente com o mesmo nome é reaproveitado (inserção mantida) e a mensagem avisa «o corte X já existia: foi refeito na posição em que estava».
+- Peça do Revit: a prancha grava, na linha `E|<armacao>|<origem>|<nome>|<forma>`, a armação, a origem, o nome e a forma (`_forma` da armação, o texto da assinatura de 14 números; vazia no BIM). O número citado por uma prancha nunca vai para uma armação nova: ela recebe número maior que todos os citados (`maior_armacao_citada`, lido linha a linha das linhas `E` de todas as pranchas, mesmo quando o registro não se lê inteiro; `proximo_id_com`). Por isso o número da armação, com a forma ou o nome, prova a ligação. O `#id` do IFC muda quando o Revit reexporta, e o número do elemento (o fim do nome) pode ser de mais de um sólido: nenhum dos dois prova a peça sozinho. Ao refazer, a peça de hoje é achada assim: (a) a armação `Ifc` com conjunto no registro, de id igual ao da gravada e com a mesma forma ou o nome compatível (com número de elemento dos dois lados, o número igual; senão, o nome inteiro, vazio com vazio): é ela (o nome barra a vizinha que ficou com a armação de uma peça que saiu do IFC, porque o `TRS_ARMAR` por cima guarda o número); `mudou` é `true` se a forma dela não é a da gravada, e a prancha avisa «a prancha P1 passou a seguir a peça Y de hoje (a peça mudou no modelo)»; (b) senão, as armações com conjunto, nome compatível e forma igual à da gravada (a peça foi desarmada e armada de novo): só uma, ela, sem aviso; mais de uma, nenhuma; (c) senão, a peça não está mais armada, com o aviso de hoje. Custo aceito: peça desarmada, mudada no modelo e armada de novo sai «não está mais armada»; refaça a prancha (apague e crie de novo). Gravada sem forma casa só pelo (a). Armação do Revit que não se lê recusa o refazer, sem mudar o desenho, com a mensagem de ilegível. Criar e refazer gravam de volta a peça achada de hoje.
+- REFAZER com «refazer os cortes» troca o plano dos cortes `<prancha> <papel>` pelos propostos (inserção, escala e estilo ficam). Papel que a peça tem e a prancha não: aviso «a peça X agora pede o corte «…», que não está na prancha P1; para incluir, apague a prancha e crie de novo» (não cria). Peça que não está mais armada: aviso «a peça X não está mais armada; a prancha P1 ficou sem aço», e os cortes são refeitos com o plano gravado. Corte que a peça deixou de pedir, mas que segue na prancha: aviso «a peça X não pede mais o corte «Y», que segue na prancha Z». A armação de peça do Revit que não se lê recusa o refazer (sem mudar o desenho); no apagar, vira o aviso «não deu para conferir as outras pranchas». Refazer «Todas» refaz todas as pranchas gravadas, na ordem de criação; a prancha de peça que não está mais no desenho e cujos cortes saem vazios é pulada, com o aviso «a peça X não está mais no desenho; apague a prancha P1 com TRS_ARMADURAPRANCHAAPAGAR»; sozinha, ou se todas estão assim, a mesma frase é o erro, sem mudar nada. Corte refeito que sai vazio, porque a peça mudou e não o pede mais: erro «o corte X ficou sem desenho, porque a peça mudou; apague a prancha P1 com TRS_ARMADURAPRANCHAAPAGAR e crie de novo». Aviso de mudança (a peça mudou desde a armação) só para as pranchas alvo do pedido. Corte que o pedido não refaz (sem «refazer os cortes» e sem peça trocada) fica com a caixa que tem no desenho, como única opção (I4).
+- Desfazer (um undo) tira folhas, viewports, cortes e registro da prancha criada.
+- Aviso «há outro desenho na área do corte X; ele sai na prancha»: uma vez por corte, quando uma entidade do Model (de qualquer tipo, que não é deste corte, em camada que não está desligada nem congelada; camada que não está na tabela conta como ligada) entra mais de 1 mm na caixa do corte nos dois eixos; linha de espessura zero conta se toca a caixa encolhida 1 mm. Entidade dentro de definição de bloco não conta; o bloco inserido conta pela caixa da definição, com escala, giro e matriz de colunas e linhas (até 4 níveis de bloco dentro de bloco). Sólido 3D sem caixa vale pelos vértices da peça BIM dele (carimbo `TRSBIM`); sem peça, não avisa. Os cortes novos da fila não avisam entre si.
+- Escala fixa que não cabe na folha: nada muda (sem grupo de desfazer, sem evento, sem `set_dirty`). Coberto no FakeHost (`escala_fixa_que_nao_cabe_nao_muda_nada_e_nao_abre_grupo`); ainda sem roteiro de automação.
+
 ## Barra e conjunto (`TRS_BARRA`, Partes 1B, 3B1, 3B2 e 3C)
 - Abre a janela «TRSul: barra de armadura». A primeira linha, «Lançamento», escolhe o modo: **No contorno** (padrão;
-  campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U ou Estribo), aço
+  campo ausente ou de tipo errado também vale este) ou **Por cotas**. Depois vêm formato (Reta, L, U, Estribo ou Livre), aço
   (CA-50 ou CA-60), bitola (as 11 de `Bitola::TODAS`), cotas a, b e c (cm, padrão vazio), ganchos de início e de fim (Nenhum, 90°,
   135° ou 180°), cobrimento (cm, padrão 5), comprimento da peça (m, padrão vazio = uma barra só), espaçamento máximo
   (cm, padrão 15) e quantidade (vazia; se preenchida, vale no lugar do espaçamento). Números são texto: vírgula ou
   ponto decimal, espaços nas pontas. O texto de ajuda da janela resume as cotas de cada modo.
+- **Livre** (Parte 8A, só «No contorno»): clicar numa polilinha aberta de lados retos; ela é o eixo da barra (a barra
+  segue os cantos vivos, e o motor arredonda as dobras). Não usa cota nem gancho, não tem aviso de folga e a edição
+  refaz a barra pela polilinha, com vértice movido, acrescentado ou tirado.
 - **Peça de concreto no IFC** (Parte 5B, campo `nome_peca`, rótulo «Peça de concreto no IFC (nome; vazio = achar pela
   posição)»; padrão vazio): é o nome da peça BIM onde a barra vai no IFC. Até 60 caracteres, aparado; `|`, `;`, `=` e
   quebra de linha ou controle são recusados antes do clique («TRS_BARRA: nome da peça não pode ter …»). Fica guardado
@@ -981,7 +1077,8 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     vértice repetido seguido): o lado de referência (a partir de 0), `1` quando o clique ficou na metade do lado perto
     do vértice inicial (`0`: perto do fim), o número de vértices, o vértice mais perto do clique (onde o estribo começa)
     e `1` quando o contorno é anti-horário. Linha com outro número de campos (inclusive a âncora de 3 itens, da 3D2,
-    que nunca foi publicada) é ilegível.
+    que nunca foi publicada) é ilegível. No formato Livre a âncora é fixa, `0,1,<vértices da linha limpa>,0,0`, e a
+    edição não a usa enquanto o formato for Livre.
   - Número com `{}` (ida e volta exata); número que não é finito é recusado, na escrita e na leitura.
   - `TRS_BARRA` acrescenta a linha do conjunto novo e tira as linhas de ids que não estão mais no registro.
     `TRS_CONJUNTOAPAGAR` (apagar e limpeza) regrava sem os ids que saíram. Esquema diferente de 1, ou cabeçalho sem
@@ -1078,6 +1175,9 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     sai o que um lançamento novo daria com o mesmo clique original. Para Reta, L e U, o lado guardado (a metade em que o
     clique ficou); para o estribo, o vértice guardado. Assim, a edição sem mudança de nada dá sempre a mesma barra, e o
     estribo começa no mesmo canto em qualquer formato de contorno (trapézio, L, T, triângulo).
+  - **Formato Livre** (Parte 8A): a polilinha tem de estar aberta, e a edição a relê inteira, sem a âncora: vale vértice
+    movido, acrescentado ou tirado, e a polilinha revertida. Trocar de Livre para outro formato, ou o contrário, só serve
+    depois de fechar ou abrir a polilinha; senão sai «o contorno do conjunto não existe mais ou não serve (…)», e nada muda.
   - **Número N**: o id não muda. O número fica se só este conjunto o usa ou se a barra não mudou; passa ao número de
     outro conjunto igual, se a nova forma já existe; senão ganha número novo (regra da biblioteca, `substituir`).
   - **Desfazer**: a edição é um só grupo de desfazer («TRSul: editar conjunto»): um desfazer volta ao conjunto anterior,
@@ -1096,6 +1196,87 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
     `TRS_CONJUNTOEDITAR: N1, 30 × U Ø12.5 CA-50, …`), e o aviso de folga quando couber.
   - **De onde vem**: no Revit era selecionar o vergalhão e mudar as propriedades (a confirmar com o Edsãn).
 - **De onde vem**: no Revit, o conjunto de vergalhões com "Espaçamento máximo" ou "Número fixo" (nomes a confirmar com o Edsãn).
+
+## Converter barras do Revit (`TRS_ARMADURACONVERTER`, Parte C2)
+
+- **O que faz**: transforma as barras que vieram do Revit (posições da lista, desenhadas pelo `TRS_ARMADURA3D`) em
+  conjuntos modelados do TRSul, por posição inteira, sem mover barra e mantendo o N. As barras do Revit das posições
+  convertidas saem do desenho, e os conjuntos entram na lista de ferros e no IFC como qualquer conjunto.
+- **Comando**: com barras selecionadas, converte as posições delas. Sem seleção, pede «TRS_ARMADURACONVERTER: selecione
+  barras do Revit a converter e tecle Enter (Enter sem seleção = todas)». Alvos: as posições dos carimbos `ARMADURA_3D`
+  da seleção; seleção vazia: todas as posições não avulsas. Seleção com entidades e nenhuma barra do Revit: erro
+  «nenhuma barra do Revit na seleção (TRS_ARMADURA3D desenha as barras); nada mudou». Barra de posição que não está na
+  lista: contada e ignorada («<k> barra(s) de posição fora da lista»).
+- **O que fica como barra do Revit**: a posição que a conta recusa (arco, sem eixo, desvio acima da tolerância, barra não
+  plana, ajuste VAR., avulsa). A mensagem diz o motivo: «N61 fica como barra do Revit: a barra não é plana». Se nenhuma
+  posição converte, erro «nenhuma posição convertida; nada mudou».
+- **Undo**: tudo num grupo de desfazer «TRSul: converter barras do Revit». Um undo volta às barras do Revit. Se a base
+  recusar apagar (camada travada), nada muda no registro. Falha no meio: a mensagem traz o motivo e «desfaça (undo) para
+  voltar às barras do Revit». As barras são desenhadas mesmo que as do Revit não estivessem no desenho.
+- **Gravação**: marcas (abaixo), registro de conjuntos, lista de ferros e dados da janela. A janela do convertido tem alvo
+  `R`: o conjunto não tem lugar clicado, e a pose é a do registro. `TRS_CONJUNTOEDITAR` edita o conjunto convertido (abaixo,
+  «Editar conjunto convertido»). Antes de gravar, o `compor` tem de dar certo e o nº de barras tem de ser o mesmo de
+  antes; senão erro e nada muda.
+- **Marcas `ARMADURA_CONVERTIDOS`**: XRecord no dicionário `TRSUL_CIVIL`, código 70 = 1 e uma linha `V|…` por conjunto do
+  Revit convertido (ids dos conjuntos do TRSul, N do Revit, aço, bitola, comprimento unitário, nº de barras, caixa,
+  centro, pontas e espalhamento; formato em `aco_lista.md`). Marca viva é a que tem algum id no registro. Toda gravação
+  tira as mortas. Marca de conjunto apagado inteiro não vale: a barra do Revit volta na reimportação (parte apagada, abaixo,
+  não tira a marca). Outro esquema ou linha ilegível: erro «marcas de conversão ilegíveis (<motivo>)», e nada muda.
+- **Reimportação do IFC do Revit**: com IFC de N não gravado, os conjuntos que casam com marca viva saem da lista antes da
+  mescla, para não dobrar o aço: «<k> conjunto(s) do IFC já convertido(s) para o TRSul: não importado(s) de novo». Marca
+  viva que não casa (o Revit mudou ou tirou a barra) vira aviso com os N, «aviso: <k> conjunto(s) convertido(s) não
+  está(ão) igual(is) no IFC (N5, N7): …», e a barra do TRSul fica como estava. Casa pelo aço, bitola, comprimento unitário,
+  nº de barras, caixa, centro, espalhamento e pontas, a 1 mm; o N não conta. Entre os livres que casam, pega o de centro
+  mais próximo. O IFC com todas as barras convertidas grava a lista vazia (mais as avulsas) e não diz que o IFC não tem
+  armaduras. Com N gravado (o IFC do próprio TRSul), a conta de N já tirou os lançados, e a marca que não casa não sai
+  como aviso. Se um conjunto do N foi editado ou apagado depois de exportar, os outros, iguais no desenho, saem do
+  arquivo («<k> conjunto(s) do arquivo já estão iguais no desenho: não importado(s) de novo»); só entra a versão antiga do
+  que mudou, com o aviso de que o aço pode ter dobrado.
+- **Parte apagada de conjunto convertido**: apagar só parte dos conjuntos de uma conversão (`TRS_CONJUNTOAPAGAR`)
+  não traz a barra do Revit de volta, e a reimportação diz «aviso: parte de um conjunto convertido foi apagada (N5) e não
+  volta; para a barra do Revit voltar, apague o conjunto inteiro». Apagar o conjunto inteiro tira a marca, e a barra do
+  Revit volta.
+- **Ordem de gravação**: marcas, depois registro, depois lista. Falha nas marcas não grava registro nem lista.
+  Falha na criação das barras do TRSul apaga as que já foram criadas; se a base não apagar algumas, a mensagem diz
+  quantas ficaram no desenho sem conjunto. Saída com barras do Revit já apagadas marca o desenho como sujo, mesmo
+  quando a falha vem depois.
+- **Conjunto irregular vira vários**: no Revit há conjuntos de passo irregular, e a conversão divide cada um em 2 ou 3 de
+  passo regular. Assim, um conjunto do Revit pode virar mais de um conjunto do TRSul, e o corte (uma chamada por conjunto)
+  ganha chamadas com as mesmas barras. No SFQ, o corte em planta z = 3 vai de 205 para 219 chamadas (N41 +2, N52 +4,
+  N56 +8), com os mesmos 1140 pontos cortados e as mesmas 1040 barras em vista.
+- **Mensagens** (infos, nesta ordem): `TRS_ARMADURACONVERTER: <p> posição(ões) convertida(s), <c> conjunto(s), <b>
+  barra(s), <m> m, <kg> kg`; «N5: <k> barra(s) têm outra dobra e viraram N68»; «N5 passou a ser N7 (barra igual já
+  lançada)», com todos os N de destino («N7, N8») quando há mais de um; «N5: comprimento de 300 para 301 cm
+  (arredondamento)»; «N5: cota B de 364 para 365 cm (arredondamento)»; «peso total da lista: <antes> → <depois> kg»,
+  quando o peso muda mais de 0,005 kg. Cada tipo com no máximo 10 linhas e «e mais <k>».
+- **Editar conjunto convertido (`TRS_CONJUNTOEDITAR`)**: o conjunto convertido tem a janela com os dados da receita e
+  se edita como o do TRSul. Regras (`conjunto_editar_registro.rs`):
+  - Modo, plano e cota de referência não se trocam: a mensagem manda apagar e lançar de novo.
+  - Livre mantém a geometria do registro; gancho num Livre dá «o formato Livre não usa gancho». A janela não
+    conta os ganchos no formato, e mostra U também para a barra em Z (3 cotas, cantos de 90° para lados opostos), que a
+    lista chama de Livre; mudar uma cota mantém o Z.
+  - Trocar o formato (Reta, L, U, Estribo) remonta a receita: letras que não mudaram ficam com as cotas do registro, e o
+    sinal do desvio antigo vale.
+  - Mesmo formato: só as cotas que mudaram são trocadas; ganchos são recalculados se gancho ou bitola mudam.
+  - Lugar: se a 1ª cota muda e a forma tem canto antes e depois, o 1º canto fica parado e a ponta inicial anda. Na reta
+    (ou de reta para outro formato, e o contrário), a ponta inicial fica.
+  - Distribuição: refeita só se peça, espaçamento, quantidade ou cobrimento mudaram; quantidade mudada vale sobre o
+    espaçamento; quantidade apagada deixa valer o espaçamento, e espaçamento apagado, a quantidade. Número igual com
+    outra escrita («15» e «15,0») não é mudança. A peça digitada vale para a bitola nova. A 1ª barra não sai do lugar, e
+    as outras vão para o lado das demais. O campo «peça» é o vão entre a primeira e a última barra mais o diâmetro, e o
+    cobrimento começa em 0: depois de cada edição a janela volta a mostrar o vão real, o espaçamento real e o cobrimento
+    0, e não o que foi digitado.
+  - Cada conjunto de um convertido irregular (um por trecho de passo regular) se edita sozinho.
+- **Testes**: `armadura_converter::testes` (com `FakeHost`: seleção, recusas de apagar e de criar, reimportação, marcas
+  ilegíveis, janela). Roteiro `scripts/plugin_armaduras.py`: A70 (IFC sintético: converte, undo, refaz, reimporta e
+  `TRS_CONJUNTOAPAGAR` num convertido) e A71 (só com `TR_GABARITO_SFQ_IFC`: 66 posições, 546 conjuntos, 7.438 barras;
+  corte com 203 a 205 chamadas antes e mais 12 a 16 depois; 7.694 barras e 41.591,30 kg depois de salvar, reabrir e
+  reimportar). A72 (edição do convertido: sem mudança o registro, as barras e a janela ficam iguais; espaçamento 5 cm;
+  bitola Ø10, cada uma com undo; reimportar não traz a barra do Revit de volta) e A73 (só com `TR_GABARITO_SFQ_IFC`:
+  exporta o IFC do TRSul antes de converter, converte, reimporta; 7.438 + 256 = 7.694 barras e kg ±0,02 do 41.591,30), e
+  A74 (só com `TR_GABARITO_SFQ_IFC`: exporta o IFC do TRSul depois de converter, edita a bitola de um conjunto da N59 e um
+  da N46, com undo de uma edição antes; reimporta: entram só as barras dos dois, com o aviso de aço em dobro). Rodar A72 a
+  A74 com `--casos A72,A73,A74`.
 
 ## Testes
 - Conversões de leitura e escrita com documentos montados em memória.

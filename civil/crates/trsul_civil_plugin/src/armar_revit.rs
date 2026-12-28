@@ -168,7 +168,7 @@ pub(crate) fn padroes_para_outra_peca(
 }
 
 /// Texto que vai na linha para o sólido: `#803.0`.
-fn origem_do(peca: &PecaConcreto, k: usize) -> String {
+pub(crate) fn origem_do(peca: &PecaConcreto, k: usize) -> String {
     format!("{}.{k}", peca.id)
 }
 
@@ -196,8 +196,20 @@ pub(crate) fn nome_do_revit(nome: &str) -> String {
     format!("{inicio}{NOME_CORTE}{fim}")
 }
 
+/// Texto da forma guardada (`_forma`) de uma armação, como está nela; vazio se a armação não a tem (BIM).
+pub(crate) fn forma_texto(dados: &DadosPeca) -> String {
+    dados
+        .campos
+        .iter()
+        .find_map(|(chave, campo)| match campo {
+            CampoJanela::Texto(texto) if chave == CHAVE_FORMA => Some(texto.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// Forma guardada (`_forma`) de uma armação, se ela se lê.
-fn forma_de(dados: &DadosPeca) -> Option<Assinatura> {
+pub(crate) fn forma_de(dados: &DadosPeca) -> Option<Assinatura> {
     dados.campos.iter().find_map(|(chave, campo)| match campo {
         CampoJanela::Texto(texto) if chave == CHAVE_FORMA => Assinatura::de_texto(texto),
         _ => None,
@@ -230,7 +242,7 @@ pub(crate) fn sinais_de(pecas: &[PecaConcreto]) -> Sinais {
 }
 
 /// Cada sólido com assinatura: `(índice da peça, k, assinatura)`.
-fn cada_solido(sinais: &Sinais) -> impl Iterator<Item = (usize, usize, &Assinatura)> {
+pub(crate) fn cada_solido(sinais: &Sinais) -> impl Iterator<Item = (usize, usize, &Assinatura)> {
     sinais.iter().enumerate().flat_map(|(i, da_peca)| {
         da_peca
             .iter()
@@ -260,7 +272,7 @@ fn sobreposicao(a: [f64; 6], b: [f64; 6]) -> (f64, f64) {
 }
 
 /// Nome do Revit guardado numa armação (`_nome`), se há e não é vazio.
-fn nome_de(dados: &DadosPeca) -> Option<&str> {
+pub(crate) fn nome_de(dados: &DadosPeca) -> Option<&str> {
     dados.campos.iter().find_map(|(chave, campo)| match campo {
         CampoJanela::Texto(texto) if chave == CHAVE_NOME && !texto.is_empty() => {
             Some(texto.as_str())
@@ -405,7 +417,7 @@ fn orfas_do_lugar(
 /// `true` se há linha ILEGÍVEL deste sólido com conjunto no registro (ver [`armar_dwg::ilegivel_da_origem`]). A linha
 /// que não se lê pode ter a `_forma` legível: ela diz a peça mesmo que o número do IFC tenha mudado. Sem ela, vale a
 /// origem.
-fn ilegivel_do_solido(
+pub(crate) fn ilegivel_do_solido(
     lido: &Lido,
     registro: &RegistroConjuntos,
     origem: &OrigemPeca,
@@ -448,10 +460,19 @@ pub(crate) fn solido_da_armacao(
     dados: &DadosPeca,
     pecas: &[PecaConcreto],
 ) -> Result<(usize, usize), String> {
-    let sinais = sinais_de(pecas);
+    solido_da_armacao_com(dados, pecas, &sinais_de(pecas))
+}
+
+/// [`solido_da_armacao`] com as assinaturas já calculadas (`sinais` de `pecas`): a leitura de uma prancha de peça
+/// as usa para todas as armações do comando.
+pub(crate) fn solido_da_armacao_com(
+    dados: &DadosPeca,
+    pecas: &[PecaConcreto],
+    sinais: &Sinais,
+) -> Result<(usize, usize), String> {
     let sem_peca = || SEM_PECA.to_owned();
     let forma = forma_de(dados).ok_or_else(sem_peca)?;
-    let que_casam: Vec<(usize, usize)> = cada_solido(&sinais)
+    let que_casam: Vec<(usize, usize)> = cada_solido(sinais)
         .filter(|(_, _, sinal)| forma.mesma_peca(sinal))
         .map(|(i, k, _)| (i, k))
         .collect();
@@ -464,7 +485,7 @@ pub(crate) fn solido_da_armacao(
         })
         .or_else(|| que_casam.first())
         .copied()
-        .or_else(|| dono_da_orfa(dados, &forma, pecas, &sinais))
+        .or_else(|| dono_da_orfa(dados, &forma, pecas, sinais))
         .ok_or_else(sem_peca)
 }
 
