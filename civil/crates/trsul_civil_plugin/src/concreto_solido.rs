@@ -3,13 +3,17 @@
 //! A malha vem do próprio CAD: uma cópia do sólido é suavizada pelo `MESHSMOOTH`, lida e apagada, e a seleção
 //! volta a ser a de antes, também quando algo falha. Os planos das faces planas saem do ACIS (com a transformação
 //! do corpo, `placement`), e a assinatura do sólido (FNV-1a 64) diz se ele mudou depois da última leitura.
+//! A cópia entregue ao CAD sai com a translação do registro ACIS zerada (`zerar_translacao`); a translação
+//! é somada de volta aos vértices da malha. O sólido, a assinatura e o registro não mudam.
 //!
 //! Quem chama abre e fecha o grupo de desfazer: a extração não abre nem fecha grupo.
 
 use std::collections::{HashMap, HashSet};
 
 use civil_bim::{MAX_TRIANGULOS_SOLIDO, PlanoFace, SolidoPreparado, preparar_solido};
-use ocs_plugin_api::host::document::entities::acis::{SatDocument, SatPlaneSurface, SatToken};
+use ocs_plugin_api::host::document::entities::acis::{
+    SabWriter, SatDocument, SatPlaneSurface, SatPointer, SatToken,
+};
 use ocs_plugin_api::host::document::entities::{AcisData, Solid3D};
 use ocs_plugin_api::host::{CommandRequest, EntityType, Handle, HostApi};
 
@@ -188,8 +192,52 @@ pub(crate) fn extrair(
     preparado.map_err(|e| e.to_string())
 }
 
-/// Cria a cópia do sólido, suaviza com `MESHSMOOTH` e lê a malha que o CAD devolveu. A cópia e a malha ficam no
-/// desenho até `limpar` apagá-las (quem chama garante a limpeza, também com erro).
+/// Verdadeiro só se o documento tem um corpo e esse corpo aponta para o primeiro registro `transform`.
+/// Por quê: `placement` lê o primeiro `transform`, mas a base usa o que o corpo aponta. Se forem registros
+/// diferentes, zerar a translação do primeiro moveria a malha para o lugar errado, em silêncio.
+fn corpo_usa_o_primeiro_transform(documento: &SatDocument) -> bool {
+    let corpos = documento.bodies();
+    let [corpo] = corpos.as_slice() else {
+        return false;
+    };
+    let Some(primeiro) = documento
+        .records
+        .iter()
+        .find(|r| r.entity_type == "transform")
+    else {
+        return false;
+    };
+    corpo.transform() == SatPointer::new(primeiro.index)
+}
+
+/// Zera a translação do registro ACIS da cópia (matriz e escala ficam) e devolve a translação tirada, para somá-la
+/// de volta aos vértices da malha. A base não lê o ACIS girado com translação grande: o `MESHSMOOTH` recusa esse
+/// sólido («No objects could be converted to a mesh»). Sem registro `transform`, com ACIS que não se lê, com
+/// corpo que não usa o primeiro `transform` ou com translação nula, a cópia não muda e a devolvida é zero.
+/// A cópia mantém o formato do ACIS: binária continua SAB, texto continua SAT.
+fn zerar_translacao(copia: &mut Solid3D) -> [f64; 3] {
+    let Some(mut documento) = copia.acis_data.parse() else {
+        return [0.0; 3];
+    };
+    if !corpo_usa_o_primeiro_transform(&documento) {
+        return [0.0; 3];
+    }
+    let (matriz, translacao, escala) = documento.placement();
+    if !translacao.iter().any(|eixo| eixo.abs() > 0.0) {
+        return [0.0; 3];
+    }
+    documento.set_placement(matriz, [0.0; 3], escala);
+    if copia.acis_data.is_binary {
+        copia.set_sab_data(SabWriter::write(&documento));
+    } else {
+        copia.set_sat_document(&documento);
+    }
+    translacao
+}
+
+/// Cria a cópia do sólido, suaviza com `MESHSMOOTH` e lê a malha que o CAD devolveu. A cópia sai com a translação
+/// do ACIS zerada (`zerar_translacao`), e a malha volta com ela somada a cada vértice, para ficar no lugar do sólido.
+/// A cópia e a malha ficam no desenho até `limpar` apagá-las (quem chama garante a limpeza, também com erro).
 fn copia_suavizada(
     host: &mut dyn HostApi,
     solido: &Solid3D,
@@ -199,6 +247,7 @@ fn copia_suavizada(
     copia.common.handle = Handle::NULL;
     copia.history_handle = None;
     copia.common.extended_data = Default::default();
+    let [tx, ty, tz] = zerar_translacao(&mut copia);
     let c = host.add_entity(EntityType::Solid3D(copia));
     if c.is_null() {
         return Err("a camada do sólido está travada; destrave a camada".to_owned());
@@ -219,7 +268,11 @@ fn copia_suavizada(
         .collect();
     for entidade in novas {
         if let EntityType::Mesh(m) = entidade {
-            let vertices = m.vertices.iter().map(|p| [p.x, p.y, p.z]).collect();
+            let vertices = m
+                .vertices
+                .iter()
+                .map(|p| [p.x + tx, p.y + ty, p.z + tz])
+                .collect();
             let poligonos = m.faces.iter().map(|f| f.vertices.clone()).collect();
             return Ok((vertices, poligonos));
         }
@@ -265,10 +318,15 @@ fn limpar(host: &mut dyn HostApi, antes: &HashSet<u64>, selecao: &[Handle]) -> R
 }
 
 /// Texto do erro do `run_command`. Quando o CAD diz que comandos de script estão desligados, a mensagem é só a
-/// nossa, com a instrução (sem o texto em inglês da base).
+/// nossa, com a instrução (sem o texto em inglês da base). Quando o `MESHSMOOTH` não converte o sólido em malha,
+/// a mensagem diz o que fazer. A nossa mensagem não traz o inglês, mas a base ainda escreve o texto dela numa
+/// linha própria.
 fn mensagem_do_comando(texto: &str) -> String {
     if texto.contains("SCRIPTCOMMANDS") {
         "o CAD não roda comandos de script: ligue SCRIPTCOMMANDS (digite SCRIPTCOMMANDS e 1)"
+            .to_owned()
+    } else if texto.contains("could be converted to a mesh") {
+        "o CAD não conseguiu transformar este sólido em malha; refaça o sólido e tente de novo"
             .to_owned()
     } else {
         texto.to_owned()
@@ -305,7 +363,7 @@ fn arestas_sem_par(poligonos: &[Vec<usize>]) -> usize {
 mod testes {
     use super::*;
     use crate::teste_host::FakeHost;
-    use ocs_plugin_api::host::document::entities::acis::{SabWriter, SatDocument};
+    use ocs_plugin_api::host::document::entities::acis::{SabWriter, SatDocument, SatRecord};
     use ocs_plugin_api::host::document::types::Vector3;
 
     /// SAT com uma face plana na origem (normal +Z) e a transformação dada, em texto.
@@ -668,5 +726,397 @@ mod testes {
             erro.contains("1 entidade(s) nova(s), nenhuma malha"),
             "{erro}"
         );
+    }
+
+    /// Translação de UTM (metros) para os testes de cópia e de malha.
+    const TRANSLACAO_UTM: [f64; 3] = [650_000.0, 7_100_000.0, 412.5];
+
+    /// Confere dois números com tolerância (sem `==` em float).
+    fn perto(a: f64, b: f64, tolerancia: f64) -> bool {
+        (a - b).abs() <= tolerancia
+    }
+
+    /// Corpo de teste: um plano em (1,0,0) com normal +Z e a transformação dada, ligada ao corpo (como o CAD grava).
+    fn corpo(rotacao: [[f64; 3]; 3], translacao: [f64; 3], escala: f64) -> SatDocument {
+        let mut doc = SatDocument::new_body();
+        doc.add_plane_surface([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let indice = doc.add_transform(rotacao, translacao, escala);
+        doc.records[0].tokens[3] = SatToken::Pointer(SatPointer::new(indice));
+        doc
+    }
+
+    /// Translação (`placement`) de um ACIS que se lê.
+    fn translacao_de(acis: &AcisData) -> [f64; 3] {
+        acis.parse().expect("ACIS legível").placement().1
+    }
+
+    /// O mesmo corpo como ACIS de texto (SAT) e como binário (SAB, o que o desenho grava ao salvar).
+    fn sat_e_sab(doc: &SatDocument) -> [AcisData; 2] {
+        [
+            AcisData::from_sat(&doc.to_sat_string()),
+            AcisData::from_sab(SabWriter::write(doc)),
+        ]
+    }
+
+    #[test]
+    fn copia_entregue_ao_cad_sai_sem_translacao_em_sat_e_sab() {
+        for acis in sat_e_sab(&corpo(GIRO_90, TRANSLACAO_UTM, 2.0)) {
+            let original = solido_com(acis);
+            let mut host = FakeHost {
+                malha_suavizada: Some(cubo_suavizado()),
+                ..Default::default()
+            };
+            copia_suavizada(&mut host, &original, &HashSet::new()).expect("cópia suavizada");
+            let copia = host
+                .solido_suavizado
+                .clone()
+                .expect("o CAD recebeu a cópia");
+            let documento = copia.acis_data.parse().expect("cópia legível");
+            let (matriz, translacao, escala) = documento.placement();
+            for (linha, esperada) in matriz.iter().zip(GIRO_90.iter()) {
+                for (v, e) in linha.iter().zip(esperada.iter()) {
+                    assert!(perto(*v, *e, 1e-12), "{matriz:?}");
+                }
+            }
+            assert!(
+                translacao.iter().all(|v| perto(*v, 0.0, 1e-12)),
+                "{translacao:?}"
+            );
+            assert!(perto(escala, 2.0, 1e-12), "{escala}");
+            let planos_copia = ler_planos(&copia.acis_data);
+            let planos_original = ler_planos(&original.acis_data);
+            assert_eq!(planos_copia.len(), planos_original.len());
+            for (c, o) in planos_copia.iter().zip(planos_original.iter()) {
+                for eixo in 0..3 {
+                    assert!(perto(
+                        c.ponto[eixo],
+                        o.ponto[eixo] - TRANSLACAO_UTM[eixo],
+                        1e-6
+                    ));
+                    assert!(perto(c.normal[eixo], o.normal[eixo], 1e-6));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vertices_da_malha_voltam_com_a_translacao_em_sat_e_sab() {
+        for acis in sat_e_sab(&corpo(GIRO_90, TRANSLACAO_UTM, 2.0)) {
+            let mut host = FakeHost {
+                malha_suavizada: Some(cubo_suavizado()),
+                ..Default::default()
+            };
+            let (vertices, poligonos) =
+                copia_suavizada(&mut host, &solido_com(acis), &HashSet::new())
+                    .expect("cópia suavizada");
+            let v0 = vertices[0];
+            let v6 = vertices[6];
+            for eixo in 0..3 {
+                assert!(perto(v0[eixo], TRANSLACAO_UTM[eixo], 1e-6), "{v0:?}");
+            }
+            assert!(
+                perto(v6[0], 650_001.0, 1e-6)
+                    && perto(v6[1], 7_100_001.0, 1e-6)
+                    && perto(v6[2], 413.5, 1e-6),
+                "{v6:?}"
+            );
+            let esperados: Vec<Vec<usize>> = cubo_suavizado()
+                .faces
+                .into_iter()
+                .map(|f| f.vertices)
+                .collect();
+            assert_eq!(poligonos, esperados);
+        }
+    }
+
+    #[test]
+    fn original_fica_igual_depois_da_extracao_em_sat_e_sab() {
+        for acis in sat_e_sab(&corpo(GIRO_90, TRANSLACAO_UTM, 2.0)) {
+            let mut host = FakeHost::default();
+            let h = host.add_entity(EntityType::Solid3D(solido_com(acis.clone())));
+            host.set_selection(&[h]).ok();
+            host.malha_suavizada = Some(cubo_suavizado());
+            let entidades_antes = host.doc.entities().count();
+            let assinatura_antes = assinatura(&solido_com(acis.clone()));
+            // O resultado da conta não importa aqui: o que se confere é que o original não mudou.
+            let _ = extrair(&mut host, h, true);
+            let depois = host
+                .doc
+                .get_entity(h)
+                .and_then(|e| match e {
+                    EntityType::Solid3D(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .expect("o sólido original continua no desenho");
+            assert_eq!(depois.acis_data, acis);
+            assert_eq!(assinatura(&depois), assinatura_antes);
+            assert_eq!(host.doc.entities().count(), entidades_antes);
+            assert_eq!(host.selecao, vec![h]);
+        }
+    }
+
+    #[test]
+    fn malha_e_planos_do_cubo_casam_com_a_translacao_em_sat_e_sab() {
+        // Seis planos do cubo 1×1×1 na origem, transladados por UTM (sem giro nem escala).
+        let mut doc = SatDocument::new_body();
+        doc.add_plane_surface([0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        doc.add_plane_surface([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        doc.add_plane_surface([0.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        doc.add_plane_surface([0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+        doc.add_plane_surface([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        doc.add_plane_surface([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let indice = doc.add_transform(IDENTIDADE, TRANSLACAO_UTM, 1.0);
+        doc.records[0].tokens[3] = SatToken::Pointer(SatPointer::new(indice));
+        for acis in sat_e_sab(&doc) {
+            let mut host = FakeHost::default();
+            let h = host.add_entity(EntityType::Solid3D(solido_com(acis)));
+            host.set_selection(&[h]).ok();
+            host.malha_suavizada = Some(cubo_suavizado());
+            let extraido = extrair(&mut host, h, true).expect("extração do cubo com planos");
+            assert!(
+                perto(extraido.volume_m3, 1.0, 1e-6),
+                "{}",
+                extraido.volume_m3
+            );
+            let areas = extraido.areas;
+            assert!(
+                perto(areas.vertical, 4.0, 1e-6),
+                "vertical {}",
+                areas.vertical
+            );
+            assert!(perto(areas.topo, 1.0, 1e-6), "topo {}", areas.topo);
+            assert!(perto(areas.fundo, 1.0, 1e-6), "fundo {}", areas.fundo);
+            assert!(perto(areas.curva, 0.0, 1e-6), "curva {}", areas.curva);
+            for v in &extraido.malha.vertices {
+                for eixo in 0..3 {
+                    let minimo = TRANSLACAO_UTM[eixo];
+                    assert!(
+                        v[eixo] >= minimo - 1e-6 && v[eixo] <= minimo + 1.0 + 1e-6,
+                        "{v:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn translacao_nula_ou_sem_transformacao_nao_mexe_no_acis() {
+        let mut com_giro = solido_com(AcisData::from_sat(
+            &corpo(GIRO_90, [0.0; 3], 2.0).to_sat_string(),
+        ));
+        let antes = com_giro.acis_data.clone();
+        let devolvida = zerar_translacao(&mut com_giro);
+        assert!(devolvida.iter().all(|v| perto(*v, 0.0, 0.0)));
+        assert_eq!(com_giro.acis_data, antes);
+
+        let mut doc_sem_transform = SatDocument::new_body();
+        doc_sem_transform.add_plane_surface([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let mut sem = solido_com(AcisData::from_sat(&doc_sem_transform.to_sat_string()));
+        let antes_sem = sem.acis_data.clone();
+        let devolvida_sem = zerar_translacao(&mut sem);
+        assert!(devolvida_sem.iter().all(|v| perto(*v, 0.0, 0.0)));
+        assert_eq!(sem.acis_data, antes_sem);
+    }
+
+    #[test]
+    fn acis_ilegivel_nao_mexe_e_a_extracao_segue() {
+        for ilegivel in [AcisData::new(), AcisData::from_sab(vec![1, 2, 3])] {
+            let mut s = solido_com(ilegivel.clone());
+            let devolvida = zerar_translacao(&mut s);
+            assert!(devolvida.iter().all(|v| perto(*v, 0.0, 0.0)));
+            assert_eq!(s.acis_data, ilegivel);
+        }
+        let mut host = FakeHost::default();
+        let h = host.add_entity(EntityType::Solid3D(Solid3D::default()));
+        host.set_selection(&[h]).ok();
+        host.malha_suavizada = Some(cubo_suavizado());
+        let extraido = extrair(&mut host, h, true).expect("extração com ACIS vazio");
+        assert!(perto(extraido.volume_m3, 1.0, 1e-6));
+    }
+
+    #[test]
+    fn translacao_de_um_eixo_so_e_zerada_e_devolvida() {
+        for t in [[0.0, 0.0, 5.0], [0.0, 5.0, 0.0], [5.0, 0.0, 0.0]] {
+            let mut s = solido_com(AcisData::from_sat(
+                &corpo(IDENTIDADE, t, 1.0).to_sat_string(),
+            ));
+            let devolvida = zerar_translacao(&mut s);
+            assert!(
+                devolvida
+                    .iter()
+                    .zip(t.iter())
+                    .all(|(a, b)| perto(*a, *b, 1e-12)),
+                "{devolvida:?}"
+            );
+            let documento = s.acis_data.parse().expect("cópia legível");
+            let (_, translacao_nova, _) = documento.placement();
+            assert!(
+                translacao_nova.iter().all(|v| perto(*v, 0.0, 1e-12)),
+                "{translacao_nova:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recusa_de_malha_do_cad_vira_mensagem_e_o_desenho_volta_limpo() {
+        let mensagem_cad = "MESHSMOOTH: No objects could be converted to a mesh.";
+        assert_eq!(
+            mensagem_do_comando(mensagem_cad),
+            "o CAD não conseguiu transformar este sólido em malha; refaça o sólido e tente de novo"
+        );
+        let mut host = FakeHost::default();
+        let h = host.add_entity(EntityType::Solid3D(Solid3D::default()));
+        host.set_selection(&[h]).ok();
+        host.erro_suavizacao = Some(mensagem_cad.into());
+        let antes = host.doc.entities().count();
+        let erro = extrair(&mut host, h, true).err().unwrap_or_default();
+        assert_eq!(
+            erro,
+            "o CAD não conseguiu transformar este sólido em malha; refaça o sólido e tente de novo"
+        );
+        assert!(host.solido_suavizado.is_some());
+        assert_eq!(host.doc.entities().count(), antes);
+        assert_eq!(host.selecao, vec![h]);
+    }
+
+    /// Dois números por eixo, dentro de `tolerancia` (sem `==` em float).
+    fn perto_de(a: [f64; 3], b: [f64; 3], tolerancia: f64) -> bool {
+        a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| perto(*x, *y, tolerancia))
+    }
+
+    #[test]
+    fn n1_copia_mantem_o_formato_do_acis() {
+        let [sat, sab] = sat_e_sab(&corpo(GIRO_90, TRANSLACAO_UTM, 2.0));
+        let mut binaria = solido_com(sab);
+        let devolvida = zerar_translacao(&mut binaria);
+        assert!(perto_de(devolvida, TRANSLACAO_UTM, 1e-12), "{devolvida:?}");
+        assert!(binaria.acis_data.is_binary);
+        assert!(!binaria.acis_data.sab_data.is_empty());
+        assert!(binaria.acis_data.sat_data.is_empty());
+        assert!(perto_de(translacao_de(&binaria.acis_data), [0.0; 3], 1e-12));
+
+        let mut texto = solido_com(sat);
+        let devolvida_sat = zerar_translacao(&mut texto);
+        assert!(
+            perto_de(devolvida_sat, TRANSLACAO_UTM, 1e-12),
+            "{devolvida_sat:?}"
+        );
+        assert!(!texto.acis_data.is_binary);
+        assert!(!texto.acis_data.sat_data.is_empty());
+        assert!(texto.acis_data.sab_data.is_empty());
+        assert!(perto_de(translacao_de(&texto.acis_data), [0.0; 3], 1e-12));
+    }
+
+    #[test]
+    fn n2_hash_no_texto_so_sab_mantem_os_registros() {
+        let mut doc = SatDocument::new_body();
+        // Atributo com «#» no texto: o leitor de SAT corta o registro no «#»; o SAB lê o texto inteiro.
+        let mut atributo = SatRecord::new(1, "name_attrib-gen-attrib");
+        atributo
+            .tokens
+            .push(SatToken::String("Peca # tipo 3".into()));
+        doc.records.insert(1, atributo);
+        doc.add_plane_surface([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let indice = doc.add_transform(GIRO_90, TRANSLACAO_UTM, 2.0);
+        doc.records[0].tokens[3] = SatToken::Pointer(SatPointer::new(indice));
+        doc.header.num_records = doc.records.len();
+        let registros = doc.records.len();
+        let mut s = solido_com(AcisData::from_sab(SabWriter::write(&doc)));
+        let devolvida = zerar_translacao(&mut s);
+        assert!(perto_de(devolvida, TRANSLACAO_UTM, 1e-6), "{devolvida:?}");
+        let depois = s.acis_data.parse().expect("SAB legível");
+        assert_eq!(depois.records.len(), registros);
+        // O SAB guarda o texto como bytes: um byte de tamanho (13) e depois o texto inteiro, com o «#».
+        let texto_lido: Vec<u8> = match &depois.records[1].tokens[0] {
+            SatToken::Sab { data, .. } => data.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(texto_lido.get(1..), Some(&b"Peca # tipo 3"[..]));
+        assert!(perto_de(translacao_de(&s.acis_data), [0.0; 3], 1e-12));
+        assert_eq!(ler_planos(&s.acis_data).len(), 1);
+    }
+
+    #[test]
+    fn n3_transform_solto_nao_mexe_em_sat_e_sab() {
+        let mut doc = SatDocument::new_body();
+        doc.add_plane_surface([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        doc.add_transform(IDENTIDADE, [100.0, 200.0, 50.0], 1.0);
+        for acis in sat_e_sab(&doc) {
+            let antes = acis.clone();
+            let mut s = solido_com(acis);
+            let devolvida = zerar_translacao(&mut s);
+            assert!(perto_de(devolvida, [0.0; 3], 0.0), "{devolvida:?}");
+            assert_eq!(s.acis_data, antes);
+        }
+    }
+
+    #[test]
+    fn n4_dois_transforms_com_o_corpo_no_segundo_nao_mexe_em_sat_e_sab() {
+        let mut doc = SatDocument::new_body();
+        doc.add_plane_surface([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        doc.add_transform(IDENTIDADE, [100.0, 200.0, 50.0], 1.0);
+        let segundo = doc.add_transform(GIRO_90, TRANSLACAO_UTM, 2.0);
+        doc.records[0].tokens[3] = SatToken::Pointer(SatPointer::new(segundo));
+        for acis in sat_e_sab(&doc) {
+            let antes = acis.clone();
+            let mut s = solido_com(acis);
+            let devolvida = zerar_translacao(&mut s);
+            assert!(perto_de(devolvida, [0.0; 3], 0.0), "{devolvida:?}");
+            assert_eq!(s.acis_data, antes);
+        }
+    }
+
+    #[test]
+    fn n5_dois_corpos_nao_mexe_em_sat_e_sab() {
+        let mut doc = corpo(GIRO_90, TRANSLACAO_UTM, 2.0);
+        let mut outro_corpo = SatRecord::new(doc.records.len() as i32, "body");
+        for _ in 0..4 {
+            outro_corpo.tokens.push(SatToken::Pointer(SatPointer::NULL));
+        }
+        doc.records.push(outro_corpo);
+        doc.header.num_records = doc.records.len();
+        for acis in sat_e_sab(&doc) {
+            let antes = acis.clone();
+            let mut s = solido_com(acis);
+            let devolvida = zerar_translacao(&mut s);
+            assert!(perto_de(devolvida, [0.0; 3], 0.0), "{devolvida:?}");
+            assert_eq!(s.acis_data, antes);
+        }
+    }
+
+    #[test]
+    fn n6_translacao_negativa_com_decimais_volta_nos_oito_vertices() {
+        let t = [-650_000.123, 7_100_000.457, -12.345];
+        for acis in sat_e_sab(&corpo(GIRO_90, t, 2.0)) {
+            let mut host = FakeHost {
+                malha_suavizada: Some(cubo_suavizado()),
+                ..Default::default()
+            };
+            let (vertices, _) = copia_suavizada(&mut host, &solido_com(acis), &HashSet::new())
+                .expect("cópia suavizada");
+            let cubo: Vec<[f64; 3]> = cubo_suavizado()
+                .vertices
+                .iter()
+                .map(|p| [p.x, p.y, p.z])
+                .collect();
+            assert_eq!(vertices.len(), cubo.len());
+            for (v, c) in vertices.iter().zip(cubo.iter()) {
+                let esperado = [c[0] + t[0], c[1] + t[1], c[2] + t[2]];
+                assert!(perto_de(*v, esperado, 1e-6), "{v:?} != {esperado:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn n7_translacao_negativa_sozinha_e_zerada() {
+        let t = [0.0, -0.25, 0.0];
+        for acis in sat_e_sab(&corpo(IDENTIDADE, t, 1.0)) {
+            let mut s = solido_com(acis);
+            let devolvida = zerar_translacao(&mut s);
+            assert!(perto_de(devolvida, t, 1e-12), "{devolvida:?}");
+            assert!(perto_de(translacao_de(&s.acis_data), [0.0; 3], 1e-12));
+        }
     }
 }

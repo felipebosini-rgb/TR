@@ -122,6 +122,7 @@ Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto
 - COPY leva o concreto junto: os quantitativos recusam o desenho até você rodar `TRS_CONCRETO` na cópia com outro nome.
 - Se o sólido de concreto sai do desenho (ERASE, ou UNION que o refez), os comandos que leem o concreto recusam na primeira vez e rodam na segunda: se foi UNION, rode `TRS_CONCRETO` no sólido novo; se apagou de propósito, repita o comando. Se o original saiu e a cópia ficou no lugar, a cópia passa a valer como o concreto e o aviso diz isso uma vez. O sólido que a UNION cria não é concreto: rode `TRS_CONCRETO` nele.
 - Peça levada à aba de papel, ou com malha que o CAD não fecha, recusa os comandos com o nome dela: volte o sólido ao Model, refaça-o, ou tire o concreto com `TRS_CONCRETOREMOVER`.
+- Se o CAD não transforma o sólido em malha («o CAD não conseguiu transformar este sólido em malha»), refaça o sólido e rode `TRS_CONCRETO` de novo.
 - `TRS_CONCRETOREMOVER` tira o concreto e deixa o sólido no desenho.
 - Um sólido de concreto não pode ter o mesmo nome de peça BIM (`TRS_PILAR`, `TRS_VIGA`…) nem estar em camada travada (destrave a camada antes).
 - Sólido numa aba de papel (layout) é recusado: o concreto vale só no espaço do modelo; mova o sólido para o Model.
