@@ -118,6 +118,8 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Paralelo do sólido livre | `PARALELO_SOLIDO` | 1e-9 (adimensional) | normal paralela ao plano, horizontal e limite de 45° (suave ou íngreme) do sólido livre (`civil_bim::livre`) |
 | Vertical do sólido livre | `VERTICAL_SOLIDO` | 1e-6 (adimensional) | `\|nz\|` até isto é face vertical do sólido livre (`civil_bim::livre`) |
 | Ruído da coordenada do sólido livre | `RUIDO_COORDENADA` | 8 (adimensional, × `f64::EPSILON` × `max(maior \|coordenada\|, diagonal)` × maior lado) | vértice quase na reta de uma face sem orelha válida sai da triangulação, se a área dupla dele cabe no ruído (`civil_bim::livre`) |
+| Folga do aviso de detalhamento | `FOLGA_AVISO_CM` | 0,02 cm | medida passa do limite de um aviso de detalhamento só se passar por mais que isto; a peça do Revit tem 4 casas em metro (`aco_lista::avisos`) |
+| Folga relativa do aviso | `FOLGA_RELATIVA_AVISO` | 1e-9 (adimensional) | taxa e área de aço dos avisos de detalhamento, com a mesma folga nos dois lados do limite (`aco_lista::avisos`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

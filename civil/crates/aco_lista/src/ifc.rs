@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::{PI, TAU};
 
-use aco_catalogo::{Aco, Bitola, excede_comprimento_padrao};
+use aco_catalogo::{Aco, Bitola, aviso_aco_bitola, excede_comprimento_padrao};
 use civil_base::tol;
 
 use crate::{ErroLista, ListaDeFerros, PosicaoLista, decodificar_literal_step, normalizar_formato};
@@ -523,7 +523,8 @@ pub fn ler_ifc_armaduras_com_origem(conteudo: &str) -> Result<(ListaDeFerros, bo
 
     let mut conjuntos_lidos: Vec<Conjunto> = Vec::with_capacity(rebar_ids.len());
     let mut avisos: Vec<String> = Vec::new();
-    let mut bitolas_avisadas: BTreeSet<Bitola> = BTreeSet::new();
+    // Um aviso por combinação de aço e bitola que não existem juntos (ver `aviso_aco_bitola`).
+    let mut combinacoes_avisadas: BTreeSet<(Aco, Bitola)> = BTreeSet::new();
     // Unidades e georreferência, lidas uma vez: se faltar uma delas, todo conjunto sai sem eixo.
     let base_eixo = fatores_unidade(&entities)
         .and_then(|(fa, fc)| georreferencia(&entities, fc).map(|geo| (fa, fc, geo)));
@@ -566,11 +567,12 @@ pub fn ler_ifc_armaduras_com_origem(conteudo: &str) -> Result<(ListaDeFerros, bo
         };
         let aco = Aco::de_texto_ifc(texto_aco);
 
-        if !bitola.dentro_nbr7480() && bitolas_avisadas.insert(bitola) {
-            avisos.push(format!(
-                "Bitola fora da NBR 7480 padrão: Ø{} mm",
-                bitola.texto_mm()
-            ));
+        // Só avisa quando o arquivo escreve o aço (CA-50 ou CA-60): aço ausente ou desconhecido não avisa.
+        if Aco::escrito_no_ifc(texto_aco).is_some()
+            && let Some(aviso) = aviso_aco_bitola(aco, bitola)
+            && combinacoes_avisadas.insert((aco, bitola))
+        {
+            avisos.push(aviso);
         }
         if excede_comprimento_padrao(len_cm_int) {
             avisos.push(format!("Barra com comprimento > 12 m ({len_cm_int} cm)"));

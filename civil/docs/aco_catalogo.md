@@ -7,8 +7,14 @@ a partir de cotas externas.
 Depende apenas de `civil_base` e da biblioteca padrão (`#![forbid(unsafe_code)]`).
 
 ## Funcionalidades
-- `Aco` (`CA50`, `CA60`) e inferência a partir de descrições IFC.
-- `Bitola` (`5`, `6,3`, `8`, `10`, `12,5`, `16`, `20`, `22` [fora da NBR 7480 padrão, aceita com aviso], `25`, `32`, `40` mm), com massa linear nominal (kg/m) e pino de dobra (`5Ø` para CA-50 `< Ø20`, `8Ø` para CA-50 `>= Ø20`, `6Ø` para CA-60).
+- `Aco` (`CA50`, `CA60`) e inferência a partir de descrições IFC. `Aco::escrito_no_ifc` lê o texto do IFC
+  (`SteelGrade` ou `ObjectType`) sem diferenciar maiúsculas: `CA-60`, `CA60` ou `CA 60` dão CA-60 (olhados
+  primeiro); `CA-50`, `CA50` ou `CA 50` dão CA-50; o resto dá `None`. `Aco::de_texto_ifc` é o mesmo texto
+  com `None` virando CA-50.
+- `Bitola` (`5`, `6,3`, `8`, `10`, `12,5`, `16`, `20`, `22`, `25`, `32`, `40` mm), com massa linear nominal (kg/m) e pino de dobra (`5Ø` para CA-50 `< Ø20`, `8Ø` para CA-50 `>= Ø20`, `6Ø` para CA-60).
+- `aviso_aco_bitola(aco, bitola)`: aviso de aço e bitola que não existem juntos (NBR 7480, 4.1): CA-60 acima
+  de Ø10 mm e CA-50 abaixo de Ø6,3 mm. `None` para as combinações normais. Quem monta a lista de ferros usa
+  isto na posição avulsa e na leitura do IFC (ver `aco_lista`).
 - Cálculo de comprimento pelo eixo em cm: `comprimento_eixo_reta_cm`, `comprimento_eixo_l_cm`, `comprimento_eixo_u_cm` e `comprimento_eixo_estribo_cm`.
 - Sinalização de barras com comprimento acima de 12 m (`COMPRIMENTO_MAXIMO_PADRAO_CM = 1200`).
 
@@ -34,8 +40,6 @@ caminho inverso (eixo para cotas): são outras partes.
 |---|---|---|
 | Barra | `Bitola::pino_dobra_cm` (Tabela 9.1) | `8Ø` / `4Ø` / `2Ø` |
 | Estribo | Tabela 9.2: Ø até 10 mm `3Ø`; CA-50 com 10 < Ø < 20 `5Ø`; CA-50 com Ø >= 20 `8Ø`; CA-60 acima de 10 mm sem pino (`SemPinoNaNorma`) | `max(10Ø; 7 cm)` / `max(5Ø; 5 cm)` / `max(5Ø; 5 cm)` |
-
-  A CONFERIR na norma: 2Ø do gancho de barra a 180°; no gancho de estribo, o mínimo de 5 cm e o caso de 180° (os demais valores foram conferidos em 21/12/2026).
 
 - **Motor**: `eixo_plano(&Receita, raio, Ø)` devolve o `EixoPlano` (segmentos, retos incluindo as
   pontas dos ganchos, comprimento). `EixoPlano::polilinha` (arcos em partes iguais por passo),

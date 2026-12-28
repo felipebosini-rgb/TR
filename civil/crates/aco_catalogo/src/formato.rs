@@ -127,8 +127,6 @@ pub fn raio_eixo_cm(bitola: Bitola, aco: Aco, uso: UsoDobra) -> Result<f64, Erro
 ///
 /// Barra (9.4.2.3): 90° = `8Ø`; 135° = `4Ø`; 180° = `2Ø`.
 /// Estribo (9.4.6.1): 90° = `max(10Ø, 7 cm)`; 135° e 180° = `max(5Ø, 5 cm)`.
-///
-/// A CONFERIR na norma: 2Ø do gancho de barra a 180°; no gancho de estribo, o mínimo de 5 cm e o caso de 180° (os demais valores foram conferidos em 21/12/2026).
 #[must_use]
 pub fn ponta_gancho_cm(bitola: Bitola, uso: UsoDobra, angulo: AnguloGancho) -> f64 {
     let d = bitola.diametro_cm();
