@@ -167,6 +167,7 @@ pub fn gerar_malha(elemento: &ElementoBim) -> Result<MalhaBim, ErroBim> {
             *espessura_parede,
             *espessura_laje,
         ),
+        ElementoBim::SolidoLivre { malha, .. } => Ok(malha.clone()),
     }
 }
 
@@ -178,7 +179,12 @@ pub fn volume_malha_fechada(malha: &MalhaBim) -> Result<f64, ErroBim> {
             mensagem: "malha sem faces triangulares".to_owned(),
         });
     }
-    let Some(&origem) = malha.vertices.first() else {
+    // Origem: o primeiro vértice USADO pela primeira face (um vértice solto na lista não entra na conta).
+    let Some(&origem) = malha
+        .faces_triangulares
+        .first()
+        .and_then(|&[i, _, _]| malha.vertices.get(i))
+    else {
         return Err(ErroBim::GeometriaDegenerada {
             mensagem: "malha sem vértices".to_owned(),
         });
@@ -568,4 +574,52 @@ fn gerar_malha_bueiro(
         vertices,
         faces_triangulares: faces,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes_volume_origem {
+    use super::*;
+
+    /// Caixa 4×3×2 em UTM, com um vértice solto na origem (o primeiro da lista, sem face). As coordenadas de UTM são
+    /// fracionárias: com inteiros os produtos são exatos e a origem não muda a conta; com 0,1 o arredondamento sai.
+    #[test]
+    fn vertice_solto_na_origem_nao_mexe_no_volume_de_peca_em_utm() {
+        let (x0, y0) = (650_000.1, 7_000_000.1);
+        let mut vertices = vec![[0.0, 0.0, 0.0]];
+        for (x, y, z) in [
+            (0.0, 0.0, 0.0),
+            (4.0, 0.0, 0.0),
+            (4.0, 3.0, 0.0),
+            (0.0, 3.0, 0.0),
+            (0.0, 0.0, 2.0),
+            (4.0, 0.0, 2.0),
+            (4.0, 3.0, 2.0),
+            (0.0, 3.0, 2.0),
+        ] {
+            vertices.push([x0 + x, y0 + y, z]);
+        }
+        let tri: [[usize; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [1, 2, 6],
+            [1, 6, 5],
+            [0, 4, 7],
+            [0, 7, 3],
+        ];
+        let faces_triangulares: Vec<[usize; 3]> =
+            tri.iter().map(|&[a, b, c]| [a + 1, b + 1, c + 1]).collect();
+        let malha = MalhaBim {
+            vertices,
+            faces_triangulares,
+        };
+        let volume = volume_malha_fechada(&malha).expect("volume");
+        assert!((volume.abs() - 24.0).abs() < 1e-6, "volume {volume}");
+    }
 }

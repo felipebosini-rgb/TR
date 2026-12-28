@@ -114,6 +114,10 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Ângulo da conversão | `ANGULO_CONVERSAO` | 0,1° | desvio de canto de barras do mesmo grupo de conversão (`aco_lista::converter`) |
 | Marca da conversão | `CAIXA_CONVERSAO_M` | 1e-3 m (1 mm) | cada número da caixa envolvente, do centro, do espalhamento e de cada ponta que casa um conjunto do Revit com a lista (`aco_lista::converter`, `tirar_convertidos`) |
 | Regularização da conversão | `REGULARIZACAO_AJUSTE_CONVERSAO` | 1e-9 (fração do traço) | sistema 3×3 do ajuste rígido: barra reta tem giro livre em torno do próprio eixo (`aco_lista::converter`) |
+| Plano do sólido livre | `PLANO_SOLIDO_RELATIVA` | 1e-6 (adimensional) | vértice no plano de uma face e cota do fundo do sólido livre, vezes `max(diagonal da caixa, 1 m)` (`civil_bim::livre`) |
+| Paralelo do sólido livre | `PARALELO_SOLIDO` | 1e-9 (adimensional) | normal paralela ao plano, horizontal e limite de 45° (suave ou íngreme) do sólido livre (`civil_bim::livre`) |
+| Vertical do sólido livre | `VERTICAL_SOLIDO` | 1e-6 (adimensional) | `\|nz\|` até isto é face vertical do sólido livre (`civil_bim::livre`) |
+| Ruído da coordenada do sólido livre | `RUIDO_COORDENADA` | 8 (adimensional, × `f64::EPSILON` × `max(maior \|coordenada\|, diagonal)` × maior lado) | vértice quase na reta de uma face sem orelha válida sai da triangulação, se a área dupla dele cabe no ruído (`civil_bim::livre`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

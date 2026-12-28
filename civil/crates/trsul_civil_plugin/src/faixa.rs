@@ -22,6 +22,7 @@ use crate::bim_prancha;
 use crate::cava;
 use crate::cava_volumes;
 use crate::concreto_3d;
+use crate::concreto_comando;
 use crate::conjunto_apagar;
 use crate::conjunto_editar;
 use crate::conjunto_sincronizar;
@@ -324,6 +325,20 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/bim_projeto.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_BIM_CONCRETO",
+                rotulo: "Concreto",
+                comando: concreto_comando::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/bim_concreto.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_CONCRETO_REMOVER",
+                rotulo: "Remover concreto",
+                comando: concreto_comando::COMANDO_REMOVER,
+                grande: false,
+                icone: include_bytes!("../assets/icons/bim_concreto_remover.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_BIM_QUANTITATIVOS",
                 rotulo: "Quantitativos",
                 comando: bim::COMANDO_QUANTITATIVOS,
@@ -596,8 +611,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 4, 21]);
-        assert_eq!(contagens.iter().sum::<usize>(), 56);
+        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 6, 21]);
+        assert_eq!(contagens.iter().sum::<usize>(), 58);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -689,6 +704,8 @@ mod tests {
                 "BIM",
                 &[
                     ("Projeto BIM", bim::COMANDO_BIM),
+                    ("Concreto", concreto_comando::COMANDO),
+                    ("Remover concreto", concreto_comando::COMANDO_REMOVER),
                     ("Quantitativos", bim::COMANDO_QUANTITATIVOS),
                     ("Prancha BIM", bim_prancha::COMANDO_BIM_PRANCHA),
                     ("Exportar IFC", bim::COMANDO_EXPORTAR_IFC),

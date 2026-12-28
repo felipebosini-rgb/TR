@@ -28,6 +28,7 @@ use civil_bim::{MalhaBim, gerar_malha};
 use ocs_plugin_api::host::{HostApi, XRecordEntry, XRecordValue};
 
 use crate::bim;
+use crate::concreto_registro;
 use crate::projeto_dwg::DICIONARIO;
 
 /// Nome do XRecord do concreto no dicionário `TRSUL_CIVIL`.
@@ -166,13 +167,15 @@ pub(crate) fn malha_para_peca(id: &str, tipo: &str, malha: &MalhaBim) -> PecaCon
 
 /// Peças BIM do projeto ativo como concreto, e os avisos das que não saem. Sem projeto BIM, vazio.
 pub(crate) fn pecas_bim(host: &dyn HostApi) -> (Vec<PecaConcreto>, Vec<String>) {
+    // Sem XRecord do projeto, só o concreto de sólido livre (TRS_CONCRETO) traz peça.
+    let sem_livres = concreto_registro::ids_livres(host).is_empty();
     match bim::ler_projeto_xrecord(host) {
-        Ok(None) => (Vec::new(), Vec::new()),
+        Ok(None) if sem_livres => (Vec::new(), Vec::new()),
         Err(motivo) => (
             Vec::new(),
             vec![format!("peças BIM fora do corte: {motivo}")],
         ),
-        Ok(Some(_)) => {
+        Ok(_) => {
             let projeto = match bim::carregar_projeto_ativo(host) {
                 Ok(projeto) => projeto,
                 Err(motivo) => {
@@ -242,7 +245,7 @@ pub(crate) fn linhas_avisos_concreto(avisos: &[String]) -> Vec<String> {
 
 /// `true` se o DWG cortaria a string em silêncio (acima de 65 535 unidades UTF-16, acadrust `cc68c44`).
 /// Número muito pequeno ou muito grande sai por extenso no `Display`, por isso conta o texto final.
-fn texto_grande_demais(entrada: &XRecordEntry) -> bool {
+pub(crate) fn texto_grande_demais(entrada: &XRecordEntry) -> bool {
     matches!(&entrada.value, XRecordValue::String(texto) if texto.encode_utf16().count() > usize::from(u16::MAX))
 }
 

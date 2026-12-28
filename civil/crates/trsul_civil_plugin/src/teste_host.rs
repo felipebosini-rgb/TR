@@ -58,6 +58,10 @@ pub(crate) struct FakeHost {
     pub(crate) falha_remocao: bool,
     /// `solid_operation` falha com erro simulado.
     pub(crate) falha_solido: bool,
+    /// Valor de `INSUNITS` (`None` = a variável não existe no desenho).
+    pub(crate) insunits: Option<f64>,
+    /// `delete_xrecord` falha para este nome (o registro fica).
+    pub(crate) falha_apagar_xrecord: Option<String>,
     /// `set_selection` falha (a seleção da base não muda; ex.: a janela de seleção recusa).
     pub(crate) falha_selecao: bool,
     /// Operações de sólido recebidas por `solid_operation`, na ordem.
@@ -145,6 +149,10 @@ pub(crate) struct FakeHost {
     pub(crate) recusa_troca_para: Option<String>,
     /// `CTAB` não existe para o host (`system_variable` devolve `None`), como um host que não diz a aba.
     pub(crate) sem_ctab: bool,
+    /// Malha que `MESHSMOOTH` devolve no lugar do sólido selecionado (o CAD apaga o original e põe a malha).
+    pub(crate) malha_suavizada: Option<ocs_plugin_api::host::document::entities::Mesh>,
+    /// `MESHSMOOTH` responde este erro e não mexe no desenho (a cópia fica para a limpeza).
+    pub(crate) erro_suavizacao: Option<String>,
 }
 
 /// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
@@ -312,6 +320,9 @@ impl HostApi for FakeHost {
     fn bump_geometry(&mut self) {}
 
     fn system_variable(&self, name: &str) -> Option<HostSettingValue> {
+        if name == "INSUNITS" {
+            return self.insunits.map(HostSettingValue::Number);
+        }
         (name == "CTAB" && !self.sem_ctab).then(|| {
             HostSettingValue::Text(self.aba_ativa.clone().unwrap_or_else(|| "Model".to_owned()))
         })
@@ -579,6 +590,9 @@ impl HostApi for FakeHost {
 
     fn delete_xrecord(&mut self, _dictionary_path: &[&str], name: &str) -> Result<XRecord, String> {
         self.eventos.push(format!("delete_xrecord:{name}"));
+        if self.falha_apagar_xrecord.as_deref() == Some(name) {
+            return Err(format!("apagar «{name}» recusado (simulado)"));
+        }
         let entradas = self
             .xrecords
             .remove(name)
@@ -604,7 +618,23 @@ impl HostApi for FakeHost {
                 .map(|l| (l.name.clone(), l.color))
                 .collect();
         }
+        let suavizar =
+            matches!(&request, CommandRequest::RunQuiet { line } if line == "MESHSMOOTH");
         self.comandos.push(request);
+        if suavizar && self.fila_comando.is_empty() {
+            if let Some(erro) = self.erro_suavizacao.clone() {
+                return Ok(CommandOutcome {
+                    error: Some(erro),
+                    ..CommandOutcome::default()
+                });
+            }
+            if let (Some(malha), Some(&alvo)) = (self.malha_suavizada.clone(), self.selecao.first())
+            {
+                self.doc.remove_entity(alvo);
+                let _ = self.doc.add_entity(EntityType::Mesh(malha));
+            }
+            return Ok(CommandOutcome::default());
+        }
         if let Some(arquivo) = &self.arquivo_do_comando {
             std::fs::write(arquivo, b"%PDF-1.4\n").map_err(|e| e.to_string())?;
         }
