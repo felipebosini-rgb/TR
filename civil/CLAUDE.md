@@ -10,13 +10,18 @@ Papéis, aprovação e contrato de tarefa seguem a FABLE (skill `fable-coding`) 
   força, canal de desvio); atalhos iguais aos do Civil 3D.
 
 ## Quem programa
-- O Fable dirige e escreve o plano. O Opus em esforço alto revisa todo plano, antes de ele
+- O Fable escreve o plano com o Felipe. O Opus em esforço alto revisa todo plano, antes de ele
   ir ao Felipe, e todo código.
-- Toda programação é feita pelo Haiku em esforço alto, a partir de briefing fechado (esforço
+- Depois do ok, outro Opus em esforço alto lê o código e escreve o contrato do Haiku,
+  consultando um Fable sempre que necessário (pergunta fechada, sem mudar o plano;
+  regra que não está escrita vai ao Felipe). O
+  contrato segue a seção "Contrato para o Haiku" da skill `fable-coding` e sai sem decisão
+  em aberto. O revisor nunca é quem escreveu o contrato.
+- Toda programação é feita pelo Haiku em esforço alto, a partir do contrato fechado (esforço
   médio só para tela sem conta numérica crítica). Testes e documentação também são do Haiku
   em esforço alto.
-- Nunca trocar o programador de modelo. Rodadas de correção da mesma tarefa: na 3ª, briefing
-  novo e consolidado; na 5ª, dividir a tarefa, sem zerar a contagem; na 8ª, parar e
+- Nunca trocar o programador de modelo. Rodadas de correção da mesma tarefa: na 3ª, o Opus
+  consulta o Fable e escreve um contrato novo; na 5ª, divide a tarefa, sem zerar a contagem; na 8ª, parar e
   perguntar ao Felipe.
 
 ## O que ler
