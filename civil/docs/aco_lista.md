@@ -286,7 +286,7 @@ mesma ordem das regiões e das comparações. Tudo em cm no plano do contorno; c
   alguma barra, com as dobras, passa de 12 m (`aco_catalogo::COMPRIMENTO_MAXIMO_PADRAO_CM`), a direção
   é refeita com a largura reservada de 2Ø e cada barra longa sai em peças. A 1ª peça cabe com a dobra
   da ponta inicial; a última leva a dobra da ponta final; entre elas, traspasses. O traspasse é o
-  digitado, arredondado a 0,01 cm. As peças ficam a ∓Ø/2 da linha. Nas linhas alternadas (`alternada`),
+  pedido, arredondado a 0,01 cm. As peças ficam a ∓Ø/2 da linha. Nas linhas alternadas (`alternada`),
   as emendas vão e voltam (ida e volta), com salto de 2 linhas. `emendas` conta as emendas. Uma linha
   é coincidente (`emendas_coincidentes`, contada em linhas e não em emendas) quando alguma das suas
   emendas cai a menos de `AFASTAMENTO_EMENDA` (1,2) traspasse, menos 0,01 cm, de uma emenda da linha de
@@ -295,6 +295,12 @@ mesma ordem das regiões e das comparações. Tudo em cm no plano do contorno; c
   (a penúltima, quando a perna é comprida demais) fica menor que o traspasse mais o ajuste da dobra
   inicial, dá `Traspasse`. Se a segunda passada (2Ø) não comporta duas barras lado a lado na emenda, dá
   `EmendaNaoCabe`. Traspasse que arredonda para 0,00 também dá `ValorInvalido`.
+  Proporção na seção (`mais_da_metade_na_secao`, da passada que vale, a 2Ø): em cada centro `x` de emenda,
+  `emendadas` são as linhas com um centro a menos de `AFASTAMENTO_EMENDA · traspasse − 0,01` cm de `x` (faixa
+  aberta), e `barras` são as linhas com um trecho que contém `x` (fechado) mais as emendadas. Cada linha conta
+  uma vez por seção, mesmo com duas emendas perto (`unir`). `contagem_nas_secoes` faz isso por busca binária,
+  `n log n`, sem laço entre centros; a regra é `traspasse::proporcao`. `barra_longa` é o `longa` da primeira
+  passada: existe com ou sem emenda.
 - Agrupamento (`GrupoDeBarras`): barras de linhas seguidas formam um grupo quando têm o mesmo início
   (até 0,05 mm, `tol::MEIO_DECIMO_MM`), a mesma cota (até 0,05 mm), o mesmo comprimento em centésimos,
   as mesmas pontas (`PontaDaBarra`: `Borda`, `Abertura` ou `Emenda`) e o mesmo salto. O passo entre
@@ -310,7 +316,7 @@ mesma ordem das regiões e das comparações. Tudo em cm no plano do contorno; c
   um `NovoConjunto` com distribuição de início 0, passo e n; cobrimento e aço do pedido. Conjunto
   dobrado passa por `formato::eixo_plano`. Em `ConjuntoDaMalha`, `oposta` e `segunda_direcao` dizem a
   face e a direção. `ResumoDirecao` traz linhas, barras por face, curtos, linhas vazias, emendas e
-  linhas coincidentes por face.
+  linhas coincidentes por face, e os campos `mais_da_metade_na_secao` e `barra_longa` (copiados de `BarrasDaDirecao`).
 - Dobras de cada face: a perna vai até o cobrimento da outra face quando `perna_cm` é `None`. Com duas
   direções, a camada externa fica a `cobrimento` da face; só a interna fica a `cobrimento + Ø` da
   externa (`externa_e_a_2` escolhe qual é a externa).
@@ -621,7 +627,7 @@ eixos) sai em metros no 3D, pela pose.
       fica abaixo da base, e o eixo da curva fica a pelo menos `c + Øv/2` do canto que a face faz com a base
       (`folga_canto`);
     - horizontal: no plano da face, com cobrimento `c + Øv`; a 1ª e a última ficam a `c + Øv` da base e do
-      coroamento, na vertical (eixo em `c + Øv + Øh/2`); emenda por traspasse acima de 12 m quando há traspasse digitado. A espessura passada à
+      coroamento, na vertical (eixo em `c + Øv + Øh/2`); emenda por traspasse acima de 12 m quando há traspasse pedido. A espessura passada à
       malha é `et + Øv`, só para a conferência dela;
     - espessura: `min(et, eb)·cos(alfa) ≥ 2c + Σ(Øv + Øh)` das faces armadas, com o cobrimento entrando duas
       vezes. A seção mais fina manda, também quando o topo é mais grosso que a base. Vertical com mais de
@@ -663,7 +669,7 @@ eixos) sai em metros no 3D, pela pose.
   - (c) as pernas das duas faces da laje ocupam o mesmo lugar (o limite da Parte 4);
   - (d) pilar com fileira em U na base conflita com o arranque (o plugin trata);
   - (e) nenhuma barra fora da malha com traspasse é dividida acima de 12 m (vertical, arranque, malha da sapata
-    isolada, horizontal sem traspasse); na laje e na sapata do muro, sem traspasse digitado, a barra sai inteira acima de 12 m;
+    isolada, horizontal sem traspasse); na laje e na sapata do muro, sem traspasse pedido, a barra sai inteira acima de 12 m;
   - (f) dentro da projeção do pilar vale o cobrimento do pilar;
   - (g) o estribo do arranque pode atravessar a perna da malha (dobra na borda) com o pilar junto à borda, até
     cerca de 1,3 cm;
@@ -689,6 +695,45 @@ eixos) sai em metros no 3D, pela pose.
   `peca_malha_revisao.rs` ou com os testes de `peca_malha.rs`, exceto os equivalentes (X10, X39 e X43 da revisão).
 - Mudança em `peca.rs`: só a extração de `receita_do_estribo` (`pub(crate)`), usada pela 6A e pela 6B, sem mudança
   de comportamento.
+
+## Módulo `traspasse` (normas, Parte 2)
+
+Conta pura (`aco_lista::traspasse`), sem pânico, em cm e MPa: o traspasse calculado das emendas. Trata da barra
+tracionada na tensão máxima (As,calc/As,ef = 1), porque o programa não calcula esforço. Quem tem aço sobrando
+digita um traspasse menor e recebe o aviso `TRASPASSE_CURTO`. As barras da emenda ficam encostadas (vão livre
+zero), então o acréscimo do vão entre barras emendadas não entra. Não é dimensionamento: não confere esforço,
+armadura transversal na emenda nem emenda comprimida.
+
+- **Itens da NBR 6118:2023 de cada conta**: resistência média à tração, 8.2.5 (a expressão muda acima de 50 MPa;
+  fctd = 0,7 fctm/γc, com γc = 1,4); coeficiente η1 da Tabela 8.2 da edição de 2023 (CA-50 2,25, CA-60 1,00);
+  aderência, 9.3.1 (barra com mais de 45° é boa; senão, peça com menos de 60 cm é boa se o topo das barras está
+  a até 30 cm do fundo, e de 60 cm em diante, se está a 30 cm ou mais do topo); tensão de aderência, 9.3.2.1, com
+  η2 (boa 1,0; má 0,7) e η3 (1,0 até Ø32; (132 − Ø)/100 acima); comprimento básico ℓb = (Ø/4)(fyd/fbd), com
+  fyd = fyk/1,15 e no mínimo 25 Ø, 9.4.2.4; traspasse ℓ0t = α·ℓb, 9.5.2.2.1 e Tabela 9.4, com α = 1,8 até metade
+  das barras da seção emendada e 2,0 acima disso; emenda por traspasse só até Ø32, 9.5.2.
+- **Mínimos**: 0,3 α ℓb, 15 Ø e 20 cm (9.5.2.2.1). Hoje nunca mandam, porque α·ℓb ≥ 25 Ø dá 45 Ø. Ficam no código
+  pela clareza; mutantes neles são equivalentes aceitos.
+- **Proporção na seção** (`proporcao(emendadas, barras)`, `AteMetade` ou `AcimaDeMetade`): até metade é
+  `2·emendadas ≤ barras`. Em seção com 10 barras ou mais, a barra ímpar não conta, e vale também
+  `2·emendadas ≤ barras + 1`. Porquê da folga de 10 barras (plano, seção 2): em 21 linhas alternadas, 11 emendam;
+  a barra ímpar é sobra da contagem numa faixa larga, e sem a folga lajes iguais teriam traspasses diferentes por
+  uma linha. A conta sai em `u64`, então o dobro não estoura.
+- **Aderência** (`aderencia(seno, altura, topo)`): `seno` é o seno do ângulo da barra com a horizontal. A folga do
+  ângulo é `tol::ANGULO` sobre √½; a da distância de 30 cm é `tol::HV` (1e-6). `cm_inteiro` sobe com a folga
+  `tol::FOLGA_ARREDONDAMENTO_CORTE` (1e-9): 68,0000000005 dá 68; 68,0001 dá 69.
+- **Bitola e fck**: `emenda_por_traspasse` é `bitola ≤ Ø32`, pela ordem de `Bitola`. `traspasse_exato_cm` confere
+  primeiro o fck (finito, de 15 a 90 MPa) e depois a bitola. `ErroTraspasse` tem `Display` em português.
+  `comprimento_basico_cm` vale também para Ø40, que só não se emenda.
+- **Traspasse pedido** (`Traspasse`): `Calcular` (padrão, campo vazio), `NaoEmendar` (0) e `Digitado(cm)`. A
+  biblioteca não sabe quem o escolheu; a janela do plugin faz o mapeamento.
+- **Dourados**: `tests/traspasse_dourado.rs` com `tests/dados/traspasse_dourado.txt` (cópia sem edição de
+  `prototipo/dourado.txt`, a saída de `traspasse.py`: 1 320 linhas `L`, das quais 120 sem traspasse; 522 `A`;
+  220 `B`; 147 `M`) e `tests/dados/secao_casos.txt` (`prototipo/secao.txt`, 16 casos com as duas passadas).
+  `tests/dados/malha_secao.txt` (mais da metade e barra longa dos 360 casos de `malha_dourado`, do gerente) é
+  conferido em `tests/malha_dourado.rs`. `tests/traspasse_regras.rs` cobre as fronteiras, as contas à mão, as
+  folgas da aderência, os casos acima de 300 cm, os avisos, a mensagem de `EmendaNaoCabe`, o resumo de `armar` e
+  o trapézio de 6 001 linhas em menos de 1 s. A contagem por fronteiras é conferida, em `malha.rs`, contra a conta
+  direta em 300 malhas sorteadas.
 
 ## Módulo `avisos` (normas, Parte 1)
 
@@ -730,7 +775,14 @@ inválida (número não finito, medida ou brita não positiva, cobrimento negati
 | `AcoFioGrosso` (`ACO_FIO_GROSSO`) | CA-60 acima de Ø10 mm | NBR 7480, 4.1 |
 | `AcoBarraFina` (`ACO_BARRA_FINA`) | CA-50 abaixo de Ø6,3 mm | NBR 7480, 4.1 |
 | `CobrimentoBarra` (`COB_BARRA`) | cobrimento até a face da barra abaixo do Ø dela (dentro do estribo, c + Øt) | 7.4.7.5 |
+| `TraspasseCurto` (`TRASPASSE_CURTO`) | traspasse digitado abaixo do calculado para a barra na tensão máxima (cm inteiro), com a folga de 0,02 cm; só em bitola que se emenda | 9.5.2.2 |
+| `TraspasseBitola` (`TRASPASSE_BITOLA`) | barra acima de Ø32 mm com mais de 12 m, que não se emenda por traspasse: use luva ou solda (mm) | 9.5.2 |
 
+- **Traspasse** (`avisos_do_traspasse(&DadosDoTraspasse)`, no máximo um aviso): uma direção já armada, com aço,
+  bitola, fck, aderência, proporção, traspasse digitado (`Option<f64>`, em cm), emendas e `barra_longa`. Ø40
+  longa dá `TraspasseBitola` (40 e 32) seja qual for o digitado, as emendas ou o fck. Nas bitolas que se emendam,
+  `TraspasseCurto` só com digitado finito e positivo, emendas e digitado abaixo do exato (folga
+  `tol::FOLGA_AVISO_CM`); o limite é o cm inteiro do exato, e o fyk é o de `avisos` (`fyk`, `pub(crate)`).
 - **Folgas**: a medida passa do máximo quando `valor > limite + tol::FOLGA_AVISO_CM` (0,02 cm) e fica abaixo do
   mínimo quando `valor < limite − tol::FOLGA_AVISO_CM`. Taxa e área de aço usam `tol::FOLGA_RELATIVA_AVISO`
   (1e-9, relativa). O Ø do estribo e o da barra longitudinal se comparam sem folga (`dt < dl/4`).
@@ -750,7 +802,7 @@ inválida (número não finito, medida ou brita não positiva, cobrimento negati
 - **Dourado**: `tests/avisos_dourado.rs` com `tests/dados/avisos_dourado.txt`, cópia sem edição do dourado do
   protótipo (`regras.py dourado`, a saída do oráculo v2): 4 057 casos (57 fixos e 4 000 sorteados), 8 322
   avisos, siglas exatas e valor e limite com 1e-9 relativa, e a contagem por sigla. `tests/avisos_regras.rs`
-  cobre os textos dos 24 códigos, as fronteiras de número, `razao` e `piores`, a entrada inválida, a peça
+  cobre os textos dos 26 códigos, as fronteiras de número, `razao` e `piores`, a entrada inválida, a peça
   30 × 40 com brita de 38 mm, o texto do aço igual ao do catálogo, a ordem dos códigos e a principal da face.
 
 ## Forma do concreto (Parte 6D1)

@@ -17,6 +17,10 @@ use aco_catalogo::formato::{AnguloGancho, UsoDobra, ponta_gancho_cm};
 use aco_catalogo::{Aco, Bitola, aviso_aco_bitola};
 use civil_base::tol;
 
+use crate::traspasse::{
+    Aderencia, Proporcao, cm_inteiro, emenda_por_traspasse, traspasse_exato_cm,
+};
+
 /// Lado maior acima de tantas vezes o menor: pilar-parede (NBR 6118, 18.4.1 e 18.5).
 const PILAR_PAREDE_VEZES_LADO: f64 = 5.0;
 /// Barra longitudinal mínima do pilar: 10 mm, em cm (NBR 6118, 18.4.2.1).
@@ -131,6 +135,12 @@ pub enum CodigoAviso {
     AcoBarraFina,
     /// Cobrimento até a face da barra menor que o diâmetro dela.
     CobrimentoBarra,
+    /// Traspasse digitado abaixo do calculado para a barra na tensão máxima (NBR 6118, 9.5.2.2).
+    /// Valor e limite em cm; o limite é o cm inteiro do calculado.
+    TraspasseCurto,
+    /// Barra acima de Ø32 mm com mais de 12 m: não se emenda por traspasse (NBR 6118, 9.5.2).
+    /// Valor e limite em mm (diâmetro da barra e maior Ø que se emenda).
+    TraspasseBitola,
 }
 
 impl CodigoAviso {
@@ -162,6 +172,8 @@ impl CodigoAviso {
             Self::AcoFioGrosso => "ACO_FIO_GROSSO",
             Self::AcoBarraFina => "ACO_BARRA_FINA",
             Self::CobrimentoBarra => "COB_BARRA",
+            Self::TraspasseCurto => "TRASPASSE_CURTO",
+            Self::TraspasseBitola => "TRASPASSE_BITOLA",
         }
     }
 
@@ -178,6 +190,7 @@ impl CodigoAviso {
                 | Self::SapataGanchoCurto
                 | Self::AcoBarraFina
                 | Self::CobrimentoBarra
+                | Self::TraspasseCurto
         )
     }
 
@@ -198,7 +211,8 @@ impl CodigoAviso {
 /// Um aviso: código da regra, valor medido e limite, na unidade do código.
 ///
 /// Unidades: cm para comprimento, % para taxa, cm² para área de pele, contagem para barras soltas,
-/// mm para os dois códigos de aço (`AcoFioGrosso`, `AcoBarraFina`).
+/// mm para os dois códigos de aço (`AcoFioGrosso`, `AcoBarraFina`) e para `TraspasseBitola`;
+/// cm para `TraspasseCurto`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aviso {
     /// Código da regra.
@@ -306,6 +320,12 @@ impl Aviso {
             }
             CodigoAviso::CobrimentoBarra => format!(
                 "cobrimento de {v} cm até a face da barra; o mínimo é {l} cm, o diâmetro dela (NBR 6118, 7.4.7.5)"
+            ),
+            CodigoAviso::TraspasseCurto => format!(
+                "traspasse de {v} cm; o calculado para a barra na tensão máxima é {l} cm (NBR 6118, 9.5.2.2)"
+            ),
+            CodigoAviso::TraspasseBitola => format!(
+                "barra de Ø{v} mm com mais de 12 m ficou inteira; acima de Ø{l} mm não se emenda por traspasse: use luva ou solda (NBR 6118, 9.5.2)"
             ),
         }
     }
@@ -472,6 +492,72 @@ pub struct DadosSapata {
     pub dobrada: bool,
     /// Arranques do pilar, se houver (têm o aço da sapata na barra).
     pub arranque: Option<DadosArranque>,
+}
+
+/// Dados do traspasse de uma direção de barras, já armada (normas, Parte 2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DadosDoTraspasse {
+    /// Categoria do aço.
+    pub aco: Aco,
+    /// Bitola da barra.
+    pub bitola: Bitola,
+    /// fck do concreto, em MPa.
+    pub fck_mpa: f64,
+    /// Aderência da barra.
+    pub aderencia: Aderencia,
+    /// Proporção de barras emendadas na seção (a medida na malha armada).
+    pub proporcao: Proporcao,
+    /// Traspasse digitado, em cm; `None` = calculado, ou sem emenda.
+    pub digitado_cm: Option<f64>,
+    /// Emendas da direção, numa face.
+    pub emendas: u32,
+    /// Barra com mais de 12 m, com as dobras (`ResumoDirecao::barra_longa`).
+    pub barra_longa: bool,
+}
+
+/// Avisos do traspasse de uma direção de barras: no máximo um. Não impede nada.
+///
+/// Bitola que não se emenda (Ø40): `TraspasseBitola` com o Ø da barra e 32 mm, se a barra é longa,
+/// seja qual for o digitado, as emendas ou o fck; senão, nada. Nas bitolas que se emendam,
+/// `TraspasseCurto` só com traspasse digitado finito e positivo, emendas e digitado abaixo do
+/// exato (folga de `tol::FOLGA_AVISO_CM`); o limite é o cm inteiro do exato. fck fora da faixa:
+/// lista vazia.
+#[must_use]
+pub fn avisos_do_traspasse(dados: &DadosDoTraspasse) -> Vec<Aviso> {
+    if !emenda_por_traspasse(dados.bitola) {
+        if !dados.barra_longa {
+            return Vec::new();
+        }
+        return vec![Aviso {
+            codigo: CodigoAviso::TraspasseBitola,
+            valor: dados.bitola.diametro_mm(),
+            limite: Bitola::D32.diametro_mm(),
+        }];
+    }
+    let Some(digitado) = dados.digitado_cm.filter(|d| d.is_finite() && *d > 0.0) else {
+        return Vec::new();
+    };
+    if dados.emendas == 0 {
+        return Vec::new();
+    }
+    let Ok(exato) = traspasse_exato_cm(
+        dados.aco,
+        dados.bitola,
+        dados.fck_mpa,
+        dados.aderencia,
+        dados.proporcao,
+    ) else {
+        return Vec::new();
+    };
+    if digitado < exato - tol::FOLGA_AVISO_CM {
+        vec![Aviso {
+            codigo: CodigoAviso::TraspasseCurto,
+            valor: digitado,
+            limite: cm_inteiro(exato),
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Avisos de um pilar, na ordem de [`CodigoAviso`].
@@ -862,8 +948,9 @@ fn todos_finitos(xs: &[f64]) -> bool {
     xs.iter().all(|x| x.is_finite())
 }
 
-/// Resistência característica do aço, em MPa.
-fn fyk(aco: Aco) -> f64 {
+/// Resistência característica do aço, em MPa. `pub(crate)`: o traspasse (`crate::traspasse`) usa
+/// o mesmo fyk, sem repetir 500 e 600.
+pub(crate) fn fyk(aco: Aco) -> f64 {
     match aco {
         Aco::CA50 => FYK_CA50,
         Aco::CA60 => FYK_CA60,

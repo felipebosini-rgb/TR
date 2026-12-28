@@ -16,6 +16,7 @@
 //! `cortes_da_peca`: cortes automáticos de uma peça só com as barras dela (Parte 7D1).
 //! `folha`: arranjo da folha da prancha (A1/A3): cortes em escala, detalhes e tabelas (Parte 7B).
 //! `avisos`: avisos de detalhamento de pilar, viga, laje, parede, muro e sapata (normas, Parte 1).
+//! `traspasse`: traspasse calculado das emendas (normas, Parte 2).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
@@ -35,6 +36,7 @@ pub mod malha;
 pub mod peca;
 pub mod peca_malha;
 pub mod prancha;
+pub mod traspasse;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};

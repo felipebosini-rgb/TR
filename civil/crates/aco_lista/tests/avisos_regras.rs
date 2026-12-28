@@ -25,7 +25,7 @@ fn perto(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-12
 }
 
-/// Os 24 códigos na ordem da tabela 4.4, com um valor e um limite de exemplo e o texto que o
+/// Os 26 códigos na ordem da tabela 4.4, com um valor e um limite de exemplo e o texto que o
 /// guia manda sair.
 fn casos_de_texto() -> Vec<(Aviso, &'static str)> {
     vec![
@@ -124,6 +124,14 @@ fn casos_de_texto() -> Vec<(Aviso, &'static str)> {
         (
             av(CodigoAviso::CobrimentoBarra, 3.63, 4.0),
             "cobrimento de 3,6 cm até a face da barra; o mínimo é 4 cm, o diâmetro dela (NBR 6118, 7.4.7.5)",
+        ),
+        (
+            av(CodigoAviso::TraspasseCurto, 60.0, 85.0),
+            "traspasse de 60 cm; o calculado para a barra na tensão máxima é 85 cm (NBR 6118, 9.5.2.2)",
+        ),
+        (
+            av(CodigoAviso::TraspasseBitola, 40.0, 32.0),
+            "barra de Ø40 mm com mais de 12 m ficou inteira; acima de Ø32 mm não se emenda por traspasse: use luva ou solda (NBR 6118, 9.5.2)",
         ),
     ]
 }
@@ -509,6 +517,8 @@ fn siglas_e_ordem() {
         CodigoAviso::AcoFioGrosso,
         CodigoAviso::AcoBarraFina,
         CodigoAviso::CobrimentoBarra,
+        CodigoAviso::TraspasseCurto,
+        CodigoAviso::TraspasseBitola,
     ];
     let siglas: Vec<&str> = tabela.iter().map(|c| c.sigla()).collect();
     assert_eq!(
@@ -538,6 +548,8 @@ fn siglas_e_ordem() {
             "ACO_FIO_GROSSO",
             "ACO_BARRA_FINA",
             "COB_BARRA",
+            "TRASPASSE_CURTO",
+            "TRASPASSE_BITOLA",
         ]
     );
     // Na ordem do enum (Ord deriva da ordem das variantes) e sem repetição.
@@ -547,7 +559,7 @@ fn siglas_e_ordem() {
     let mut unicos = siglas.clone();
     unicos.sort_unstable();
     unicos.dedup();
-    assert_eq!(unicos.len(), 24);
+    assert_eq!(unicos.len(), 26);
 }
 
 #[test]

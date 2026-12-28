@@ -250,3 +250,50 @@ fn dourado_bate_com_o_prototipo_caso_a_caso() {
         assert_eq!(fora, caso.fora, "caso {}: aberturas fora", i + 1);
     }
 }
+
+/// Mais da metade na seção e barra longa dos 360 casos, do gerente (`prototipo/gerente/
+/// secao_dos_casos.py`): uma linha por `K`, na mesma ordem, com o nome, 0/1 de cada e o pior par.
+/// Só as duas colunas 0/1 são comparadas. Espera 9 casos com mais da metade e 114 com barra longa.
+#[test]
+fn secao_e_barra_longa_dos_360_casos() {
+    const SECAO: &str = include_str!("dados/malha_secao.txt");
+    let esperados: Vec<Vec<&str>> = SECAO
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.split('|').collect())
+        .collect();
+    assert_eq!(
+        esperados.len(),
+        CASOS_ESPERADOS,
+        "linhas do malha_secao.txt"
+    );
+    let mut mais_da_metade = 0usize;
+    let mut barra_longa = 0usize;
+    let mut i = 0usize;
+    for linha in DOURADO.lines() {
+        let campos: Vec<&str> = linha.split('|').collect();
+        if campos.first().copied() != Some("K") {
+            continue;
+        }
+        let esperado = &esperados[i];
+        assert_eq!(esperado[0], campos[1], "caso {}: nome", i + 1);
+        let (contorno, aberturas, pedido) = caso_de(&campos);
+        let r = barras_da_direcao(&contorno, &aberturas, &pedido)
+            .unwrap_or_else(|e| panic!("caso {}: {e:?}", i + 1));
+        let mais = esperado[1] == "1";
+        let longa = esperado[2] == "1";
+        assert_eq!(
+            r.mais_da_metade_na_secao,
+            mais,
+            "caso {}: mais da metade",
+            i + 1
+        );
+        assert_eq!(r.barra_longa, longa, "caso {}: barra longa", i + 1);
+        mais_da_metade += usize::from(mais);
+        barra_longa += usize::from(longa);
+        i += 1;
+    }
+    assert_eq!(i, CASOS_ESPERADOS, "casos do dourado");
+    assert_eq!(mais_da_metade, 9, "casos com mais da metade");
+    assert_eq!(barra_longa, 114, "casos com barra longa");
+}

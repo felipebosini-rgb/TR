@@ -12,7 +12,7 @@
 //! meio de um lado reto não o parte); os extremos de cada linha seguem o lado quase paralelo.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::FRAC_PI_2;
 use std::fmt;
 
@@ -24,6 +24,7 @@ use crate::conjunto::NovoConjunto;
 use crate::encosto::{
     Distribuicao, ErroEncosto, MAX_BARRAS_CONJUNTO, RegraDistribuicao, distribuir, limpar_contorno,
 };
+use crate::traspasse::{Proporcao, proporcao};
 use crate::{Aco, Bitola};
 
 /// Teto de barras da armadura de área (todas as faces e direções), conferido antes de montar os
@@ -101,7 +102,7 @@ impl fmt::Display for ErroMalha {
             Self::NaoCabe => write!(f, "a peça não comporta a barra com o cobrimento"),
             Self::EmendaNaoCabe => write!(
                 f,
-                "a peça comporta uma barra, mas não duas lado a lado na emenda; diminua a bitola ou o cobrimento, ou deixe o traspasse vazio"
+                "a peça comporta uma barra, mas não duas lado a lado na emenda; diminua a bitola ou o cobrimento, ou digite 0 no traspasse para não emendar"
             ),
             Self::EspessuraInsuficiente => {
                 write!(f, "a espessura não comporta as duas camadas de barras")
@@ -214,6 +215,10 @@ pub struct BarrasDaDirecao {
     /// Linhas com alguma emenda a menos de 1,2 traspasse de uma emenda da linha de cima ou de
     /// baixo (só nas alternadas; zero nas outras).
     pub emendas_coincidentes: u32,
+    /// `true` se, na seção de alguma emenda, mais da metade das barras tem emenda (`traspasse::proporcao`). Sem emenda, `false`.
+    pub mais_da_metade_na_secao: bool,
+    /// `true` se alguma barra, com as dobras, passa de 12 m; existe com ou sem emenda.
+    pub barra_longa: bool,
 }
 
 /// Faces da peça em que a malha é colocada.
@@ -317,6 +322,10 @@ pub struct ResumoDirecao {
     pub emendas_por_face: u32,
     /// Linhas com emenda coincidente com a linha de cima ou de baixo, da direção, em cada face.
     pub coincidentes_por_face: u32,
+    /// `true` se, na seção de alguma emenda, mais da metade das barras tem emenda (`traspasse::proporcao`). Sem emenda, `false`.
+    pub mais_da_metade_na_secao: bool,
+    /// `true` se alguma barra, com as dobras, passa de 12 m; existe com ou sem emenda.
+    pub barra_longa: bool,
 }
 
 /// Resultado da armadura de área: conjuntos (direção 1 e depois 2, face do contorno e depois a
@@ -1148,6 +1157,171 @@ fn emendas_coincidentes(centros: &BTreeMap<u32, Vec<f64>>, traspasse: f64) -> u3
     linhas
 }
 
+/// Intervalo de uma linha numa seção, em cm. A fronteira é fechada no trecho da barra e aberta na
+/// faixa de uma emenda (`|x − centro| < limite`).
+#[derive(Debug, Clone, Copy)]
+struct Intervalo {
+    ini: f64,
+    ini_fechado: bool,
+    fim: f64,
+    fim_fechado: bool,
+}
+
+/// Une os intervalos que se cruzam ou se tocam num ponto que os dois contêm. Assim a união de uma
+/// linha vira intervalos disjuntos, e cada um conta uma vez. Fronteira aberta contra aberta, no
+/// mesmo ponto, não se une: o ponto não está em nenhum dos dois.
+fn unir(mut intervalos: Vec<Intervalo>) -> Vec<Intervalo> {
+    intervalos.sort_by(|a, b| {
+        a.ini
+            .total_cmp(&b.ini)
+            .then_with(|| b.ini_fechado.cmp(&a.ini_fechado))
+    });
+    let mut saida: Vec<Intervalo> = Vec::with_capacity(intervalos.len());
+    for it in intervalos {
+        let absorvido = saida.last_mut().is_some_and(|atual| absorve(atual, &it));
+        if !absorvido {
+            saida.push(it);
+        }
+    }
+    saida
+}
+
+/// Estende `atual` com `it` se os dois se cruzam ou se tocam num ponto que contêm; `true` nesse
+/// caso.
+fn absorve(atual: &mut Intervalo, it: &Intervalo) -> bool {
+    let encosta = match it.ini.partial_cmp(&atual.fim) {
+        Some(Ordering::Less) => true,
+        Some(Ordering::Equal) => atual.fim_fechado && it.ini_fechado,
+        _ => false,
+    };
+    if !encosta {
+        return false;
+    }
+    match it.fim.partial_cmp(&atual.fim) {
+        Some(Ordering::Greater) => {
+            atual.fim = it.fim;
+            atual.fim_fechado = it.fim_fechado;
+        }
+        Some(Ordering::Equal) => atual.fim_fechado |= it.fim_fechado,
+        _ => {}
+    }
+    true
+}
+
+/// Fronteiras de intervalos disjuntos, ordenadas e separadas em abertas e fechadas. Quantos
+/// contêm um ponto sai de uma conta de inícios menos fins, por busca binária.
+#[derive(Debug, Default)]
+struct Fronteiras {
+    ini_fechado: Vec<f64>,
+    ini_aberto: Vec<f64>,
+    fim_fechado: Vec<f64>,
+    fim_aberto: Vec<f64>,
+}
+
+impl Fronteiras {
+    fn acrescenta(&mut self, it: &Intervalo) {
+        if it.ini_fechado {
+            self.ini_fechado.push(it.ini);
+        } else {
+            self.ini_aberto.push(it.ini);
+        }
+        if it.fim_fechado {
+            self.fim_fechado.push(it.fim);
+        } else {
+            self.fim_aberto.push(it.fim);
+        }
+    }
+
+    fn ordena(&mut self) {
+        for lista in [
+            &mut self.ini_fechado,
+            &mut self.ini_aberto,
+            &mut self.fim_fechado,
+            &mut self.fim_aberto,
+        ] {
+            lista.sort_by(|a, b| a.total_cmp(b));
+        }
+    }
+
+    /// Quantos intervalos contêm `x`: os que começam até `x` (aberto: antes dele) menos os que
+    /// acabam antes de `x` (aberto: até ele). Quem acaba antes de `x` também começou, então a
+    /// conta não fica negativa.
+    fn contem(&self, x: f64) -> usize {
+        let comecaram = self.ini_fechado.partition_point(|&v| v <= x)
+            + self.ini_aberto.partition_point(|&v| v < x);
+        let acabaram = self.fim_fechado.partition_point(|&v| v < x)
+            + self.fim_aberto.partition_point(|&v| v <= x);
+        comecaram.saturating_sub(acabaram)
+    }
+}
+
+/// Barras e emendas em cada seção de emenda (protótipo `secao.py`, `medir`): para cada centro `x`
+/// de `centros`, na ordem do mapa, devolve `(emendadas, barras)`. Emendadas: linhas com algum
+/// centro a menos de `limite = AFASTAMENTO_EMENDA · traspasse − CASA_CENTESIMO_CM` de `x`. Barras:
+/// linhas com um trecho que contém `x`, mais as emendadas. Cada linha conta uma vez. Sem laço
+/// entre centros: a faixa é aberta e o trecho é fechado, e as fronteiras são contadas por busca
+/// binária (`n log n`).
+fn contagem_nas_secoes(
+    segmentos: &[Segmento],
+    centros: &BTreeMap<u32, Vec<f64>>,
+    traspasse: f64,
+) -> Vec<(u32, u32)> {
+    let limite = AFASTAMENTO_EMENDA * traspasse - CASA_CENTESIMO_CM;
+    let mut faixas_da_linha: BTreeMap<u32, Vec<Intervalo>> = BTreeMap::new();
+    for (linha, cs) in centros {
+        let faixas = faixas_da_linha.entry(*linha).or_default();
+        for c in cs {
+            faixas.push(Intervalo {
+                ini: c - limite,
+                ini_fechado: false,
+                fim: c + limite,
+                fim_fechado: false,
+            });
+        }
+    }
+    let mut trechos_da_linha: BTreeMap<u32, Vec<Intervalo>> = BTreeMap::new();
+    for s in segmentos {
+        trechos_da_linha
+            .entry(s.linha)
+            .or_default()
+            .push(Intervalo {
+                ini: s.t0,
+                ini_fechado: true,
+                fim: s.t0 + s.comprimento,
+                fim_fechado: true,
+            });
+    }
+    let linhas: BTreeSet<u32> = faixas_da_linha
+        .keys()
+        .chain(trechos_da_linha.keys())
+        .copied()
+        .collect();
+    let mut faixas = Fronteiras::default();
+    let mut barras = Fronteiras::default();
+    for linha in linhas {
+        let faixa = unir(faixas_da_linha.remove(&linha).unwrap_or_default());
+        for it in &faixa {
+            faixas.acrescenta(it);
+        }
+        let mut tudo = trechos_da_linha.remove(&linha).unwrap_or_default();
+        tudo.extend(faixa);
+        for it in unir(tudo) {
+            barras.acrescenta(&it);
+        }
+    }
+    faixas.ordena();
+    barras.ordena();
+    let mut saida: Vec<(u32, u32)> = Vec::new();
+    for cs in centros.values() {
+        for &x in cs {
+            let emendadas = u32::try_from(faixas.contem(x)).unwrap_or(u32::MAX);
+            let total = u32::try_from(barras.contem(x)).unwrap_or(u32::MAX);
+            saida.push((emendadas, total));
+        }
+    }
+    saida
+}
+
 /// Agrupa as peças em grupos (protótipo `agrupar`): uma peça entra no primeiro grupo, na ordem de
 /// criação, cuja última linha é a sua linha menos o salto, e que casa: mesmo salto, início a até
 /// 0,05 mm, mesmo comprimento em centésimos, mesmas pontas e mesma cota (0,05 mm). Só os grupos
@@ -1356,6 +1530,9 @@ pub fn barras_da_direcao(
         Some(emenda) if emenda.alternada => emendas_coincidentes(&centros, traspasse_usado),
         _ => 0,
     };
+    let mais_da_metade_na_secao = contagem_nas_secoes(&r.segmentos, &centros, traspasse_usado)
+        .into_iter()
+        .any(|(emendadas, barras)| proporcao(emendadas, barras) == Proporcao::AcimaDeMetade);
     let grupos = agrupar(&pecas, r.passo, r.linhas)
         .into_iter()
         .map(|g| GrupoDeBarras {
@@ -1378,6 +1555,8 @@ pub fn barras_da_direcao(
         linhas_vazias: r.vazias,
         emendas,
         emendas_coincidentes: coincidentes,
+        mais_da_metade_na_secao,
+        barra_longa: longa,
     })
 }
 
@@ -1676,6 +1855,8 @@ pub fn armar(pedido: &PedidoMalha, plano: &PlanoMalha) -> Result<Malha, ErroMalh
             linhas_vazias: bar.linhas_vazias,
             emendas_por_face: bar.emendas,
             coincidentes_por_face: bar.emendas_coincidentes,
+            mais_da_metade_na_secao: bar.mais_da_metade_na_secao,
+            barra_longa: bar.barra_longa,
         });
     }
     Ok(Malha { conjuntos, resumos })
@@ -1719,5 +1900,103 @@ mod testes {
         assert_eq!(emendas_coincidentes(&centros, 60.0), 0);
         centros.insert(1, vec![100.0 + 71.98]);
         assert_eq!(emendas_coincidentes(&centros, 60.0), 2);
+    }
+
+    /// Sorteio congruente de 64 bits, fixo: a mesma sequência a cada rodada, sem `rand`.
+    struct Sorteio(u64);
+
+    impl Sorteio {
+        fn prox(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        /// Inteiro em `[a, b]`.
+        fn entre(&mut self, a: u64, b: u64) -> u64 {
+            a + self.prox() % (b - a + 1)
+        }
+    }
+
+    #[test]
+    fn contagem_nas_secoes_igual_a_direta() {
+        // Conta escrita do jeito direto (laço duplo, só aqui): a faixa é aberta e o trecho é
+        // fechado, como na contagem por fronteiras.
+        let mut sorteio = Sorteio(20_261_228);
+        let mut testadas = 0u32;
+        let mut acima = 0u32;
+        for _ in 0..300 {
+            let linhas = sorteio.entre(1, 25) as u32;
+            let alternada = sorteio.prox().is_multiple_of(2);
+            let traspasse = sorteio.entre(30, 300) as f64;
+            let acrescimo = [0.0, 40.0, 250.0][sorteio.entre(0, 2) as usize];
+            let dobras = Dobras {
+                borda: DobraDaPonta {
+                    acrescimo_cm: acrescimo,
+                    ajuste_cm: acrescimo / 40.0,
+                },
+                abertura: DobraDaPonta::default(),
+            };
+            let mut segmentos: Vec<Segmento> = Vec::new();
+            for k in 0..linhas {
+                let mut t0 = 0.0;
+                for _ in 0..sorteio.entre(1, 3) {
+                    t0 += sorteio.entre(1, 200) as f64;
+                    let comprimento = sorteio.entre(30, 3030) as f64;
+                    segmentos.push(Segmento {
+                        linha: k,
+                        w: f64::from(k) * 10.0,
+                        t0,
+                        comprimento,
+                        ponta0: PontaDaBarra::Borda,
+                        ponta1: PontaDaBarra::Borda,
+                    });
+                    t0 += comprimento;
+                }
+            }
+            let mut emendas = 0u32;
+            let mut centros: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+            if expandir(
+                &segmentos,
+                traspasse,
+                alternada,
+                1.0,
+                dobras,
+                &mut emendas,
+                &mut centros,
+            )
+            .is_err()
+            {
+                continue;
+            }
+            testadas += 1;
+            let obtido = contagem_nas_secoes(&segmentos, &centros, traspasse);
+            let limite = AFASTAMENTO_EMENDA * traspasse - CASA_CENTESIMO_CM;
+            let mut direto: Vec<(u32, u32)> = Vec::new();
+            for cs in centros.values() {
+                for &x in cs {
+                    let mut em_n = 0u32;
+                    let mut total = 0u32;
+                    for k in centros.keys() {
+                        let faixa = centros[k].iter().any(|&c| c - limite < x && x < c + limite);
+                        let trecho = segmentos
+                            .iter()
+                            .any(|s| s.linha == *k && s.t0 <= x && x <= s.t0 + s.comprimento);
+                        em_n += u32::from(faixa);
+                        total += u32::from(faixa || trecho);
+                    }
+                    direto.push((em_n, total));
+                }
+            }
+            assert_eq!(obtido, direto, "malha {testadas}");
+            acima += obtido
+                .iter()
+                .filter(|&&(e, b)| proporcao(e, b) == Proporcao::AcimaDeMetade)
+                .count() as u32;
+        }
+        assert!(testadas >= 200, "malhas testadas: {testadas}");
+        assert!(acima > 100, "seções acima da metade: {acima}");
     }
 }

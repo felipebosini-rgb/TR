@@ -1,0 +1,17 @@
+# caso | t usado | passadas | linhas | emendas | vizinhas coincidentes | mais da metade (com t usado) | pior emendadas/barras
+S01 laje 15x4 alternada | 68 | [68] | 28 | 28 | 0 | False | 14/28
+S02 idem todas | 76 | [76] | 28 | 28 | 0 | True | 28/28
+S03 laje 11 linhas | 68 | [68] | 11 | 11 | 0 | False | 6/11
+S04 laje 9 linhas | 76 | [68, 76] | 9 | 9 | 0 | True | 5/9
+S05 faixa 3 linhas | 76 | [68, 76] | 3 | 3 | 0 | True | 2/3
+S06 L braco 45 | 76 | [68, 76] | 21 | 3 | 0 | True | 2/3
+S07 L braco 75 | 76 | [68, 76] | 21 | 5 | 0 | True | 3/5
+S08 vao 11x1,5 | 76 | [68, 76] | 21 | 10 | 0 | True | 6/10
+S08b vao 11x1,5 a 80 | 76 | [68, 76] | 21 | 10 | 0 | True | 6/10
+S09 23 m coincide | 76 | [68, 76] | 28 | 28 | 28 | True | 28/28
+S10 22 m boa nao coincide | 68 | [68] | 28 | 28 | 0 | False | 14/28
+S11 22,5 m ma coincide | 108 | [97, 108] | 28 | 28 | 28 | True | 28/28
+S12 30 m Ø25 | 170 | [170] | 21 | 42 | 0 | False | 11/21
+S13 trapezio | 84 | [76, 84] | 28 | 30 | 5 | True | 17/28
+S14 9 m sem emenda | None | [68] | 28 | 0 | 0 | False | 0/1
+S15 L braco 45 em UTM | 76 | [68, 76] | 21 | 3 | 0 | True | 2/3
