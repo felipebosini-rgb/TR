@@ -712,7 +712,7 @@ fn pilar_do_revit(id: &str, nome: &str, altura: f64) -> PecaConcreto {
 
 #[test]
 fn clique_em_aresta_do_revit_armada_devolve_a_peca_com_nome_e_vertices() {
-    let _t = crate::armar::testes::trava();
+    let _t = crate::armar_revit::testes::trava();
     let mut host = host_com_revit(&[pilar_do_revit("#1", "Pilar P1:12", 3.0)]);
     let aresta = aresta_do_revit(&host, "#1");
     armar_aresta_do_revit(&mut host, aresta);
@@ -736,7 +736,7 @@ fn clique_em_aresta_do_revit_sem_armacao_pede_o_trs_armar() {
 
 #[test]
 fn clique_em_aresta_do_revit_que_mudou_devolve_o_aviso() {
-    let _t = crate::armar::testes::trava();
+    let _t = crate::armar_revit::testes::trava();
     let mut host = host_com_revit(&[pilar_do_revit("#1", "Pilar P1:12", 3.0)]);
     let aresta = aresta_do_revit(&host, "#1");
     armar_aresta_do_revit(&mut host, aresta);
@@ -801,7 +801,7 @@ fn conjuntos_da_peca_separa_duas_pecas_iguais() {
 
 #[test]
 fn canto_livre_com_pilar_revit_armado_passa_do_concreto() {
-    let _t = crate::armar::testes::trava();
+    let _t = crate::armar_revit::testes::trava();
     let mut host = host_com_revit(&[pilar_do_revit("#1", "Pilar P1:12", 3.0)]);
     let aresta = aresta_do_revit(&host, "#1");
     armar_aresta_do_revit(&mut host, aresta);
@@ -1319,6 +1319,7 @@ fn laje_so_com_malha_inferior(host: &mut FakeHost, topo: f64) -> Handle {
 /// R-O (7D2e): os cortes da laje com só a malha inferior ficam na janela do concreto (cota de cima até o topo + 0,10 m).
 #[test]
 fn r_o_laje_so_com_malha_inferior_nao_passa_do_topo_do_concreto() {
+    let _t = crate::armar::testes::trava();
     let mut host = FakeHost::default();
     let handle = laje_so_com_malha_inferior(&mut host, 10.0);
     let lista = ler_lista_completa(&host, "").expect("lista");
@@ -1346,6 +1347,7 @@ fn r_o_laje_so_com_malha_inferior_nao_passa_do_topo_do_concreto() {
 /// R-A (7D2e): barra cujo conjunto o registro não tem não é peça armada, mesmo que a armação de faixa o cubra.
 #[test]
 fn r_a_barra_de_conjunto_que_o_registro_nao_tem_nao_e_peca() {
+    let _t = crate::armar::testes::trava();
     let mut host = FakeHost::default();
     let _pilar = armar_pilar(&mut host, "P1", 10.0);
     let mut registro = ler_registro(&host).expect("registro");

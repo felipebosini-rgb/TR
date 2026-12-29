@@ -38,14 +38,15 @@ type V3 = [f64; 3];
 static TRAVA: Mutex<()> = Mutex::new(());
 
 /// Trava dos testes deste módulo e do `TRS_ARMAR` (o clique guardado também é global).
-fn trava() -> (
+/// Ordem fixa: R (esta), depois A (`armar::testes::trava`). Quem usa o caminho do Revit fora daqui segura esta função.
+pub(crate) fn trava() -> (
     std::sync::MutexGuard<'static, ()>,
     std::sync::MutexGuard<'static, ()>,
 ) {
-    let a = trava_armar();
     let b = TRAVA
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let a = trava_armar();
     (a, b)
 }
 
