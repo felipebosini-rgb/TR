@@ -16,9 +16,12 @@
 //! `prancha`: aço de cada prancha, por conjunto de barras e sobra fora das pranchas (Parte 7A).
 //! `cortes_da_peca`: cortes automáticos de uma peça só com as barras dela (Parte 7D1).
 //! `folha`: arranjo da folha da prancha (A1/A3): cortes em escala, detalhes e tabelas (Parte 7B).
+//! `avisos`: avisos de detalhamento de pilar, viga, laje, parede, muro e sapata (normas, Parte 1).
+//! `traspasse`: traspasse calculado das emendas (normas, Parte 2).
 //! Depende apenas de `civil_base`, `aco_catalogo` e da biblioteca padrão.
 #![forbid(unsafe_code)]
 
+pub mod avisos;
 pub mod chamadas;
 pub mod concreto;
 pub mod conjunto;
@@ -36,13 +39,16 @@ pub mod malha;
 pub mod peca;
 pub mod peca_malha;
 pub mod prancha;
+pub mod traspasse;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
-pub use aco_catalogo::{Aco, Bitola, ErroCatalogo, excede_comprimento_padrao, formato};
+pub use aco_catalogo::{
+    Aco, Bitola, ErroCatalogo, aviso_aco_bitola, excede_comprimento_padrao, formato,
+};
 pub use chamadas::{
     Barra3D, ChamadaAgrupada, CotaExterna, DetalheDobrado, ElementoCorte, ErroChamada, PlanoCorte,
     TipoDobra, agrupar_chamadas, formatar_etiqueta_detalhe, formatar_texto_chamada,
@@ -497,7 +503,7 @@ fn mesclar_par(
 pub struct ListaDeFerros {
     /// Posições da lista, com numeração estável `N1..Nn`.
     pub posicoes: Vec<PosicaoLista>,
-    /// Avisos gerados na leitura ou inclusão (ex.: bitola fora da NBR 7480, barra > 12 m).
+    /// Avisos gerados na leitura ou inclusão (ex.: aço e bitola que não existem juntos, barra > 12 m).
     pub avisos: Vec<String>,
 }
 
@@ -533,11 +539,8 @@ impl ListaDeFerros {
         if nova.c_unt_cm == 0 {
             return Err(ErroLista::ComprimentoInvalido);
         }
-        if !nova.bitola.dentro_nbr7480() {
-            self.avisos.push(format!(
-                "Bitola fora da NBR 7480 padrão: Ø{} mm",
-                nova.bitola.texto_mm()
-            ));
+        if let Some(aviso) = aviso_aco_bitola(nova.aco, nova.bitola) {
+            self.avisos.push(aviso);
         }
         if excede_comprimento_padrao(nova.c_unt_cm) {
             self.avisos.push(format!(
@@ -2843,5 +2846,168 @@ END-ISO-10303-21;
         ]);
         let (com_piso_1, _) = ListaDeFerros::default().mesclar_reimportacao_com_piso(nova, 1);
         assert_eq!(numeros(&com_piso_1), vec![2, 3]);
+    }
+
+    /// Avisos de aço e bitola (os que começam com «CA-»), na ordem em que saíram.
+    fn avisos_de_aco(lista: &ListaDeFerros) -> Vec<&str> {
+        lista
+            .avisos
+            .iter()
+            .map(String::as_str)
+            .filter(|a| a.starts_with("CA-"))
+            .collect()
+    }
+
+    #[test]
+    fn ifc_avisa_aco_e_bitola_uma_vez() {
+        // Em cm (IFCSIUNIT centi): duas barras CA-60 Ø12,5 (um aviso só) e uma CA-50 Ø5.
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[
+                BarraSint {
+                    id: 2,
+                    obj: "",
+                    steel: "'CA-60'",
+                    diametro: "1.25",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+                BarraSint {
+                    id: 3,
+                    obj: "",
+                    steel: "'CA-60'",
+                    diametro: "1.25",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+                BarraSint {
+                    id: 5,
+                    obj: "",
+                    steel: "'CA-50/CA-60'",
+                    diametro: "1.6",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+                BarraSint {
+                    id: 4,
+                    obj: "",
+                    steel: "'ca 50'",
+                    diametro: "0.5",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+            ],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(
+            avisos_de_aco(&lista),
+            vec![
+                "CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+                "CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)",
+                "CA-60 com Ø16 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+            ]
+        );
+    }
+
+    #[test]
+    fn ifc_sem_aco_escrito_nao_avisa() {
+        // Sem aço escrito (`$` e obj vazio, ou `S500`) não avisa, mesmo com Ø5. CA-50 Ø22 é normal.
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[
+                BarraSint {
+                    id: 2,
+                    obj: "",
+                    steel: "$",
+                    diametro: "0.5",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+                BarraSint {
+                    id: 3,
+                    obj: "",
+                    steel: "'S500'",
+                    diametro: "0.5",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+                BarraSint {
+                    id: 4,
+                    obj: "",
+                    steel: "'CA-50'",
+                    diametro: "2.2",
+                    comprimento: "185.",
+                    itens: 21,
+                    forma: None,
+                    cotas: &[],
+                },
+            ],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert!(avisos_de_aco(&lista).is_empty(), "{:?}", lista.avisos);
+        assert!(
+            !lista.avisos.iter().any(|a| a.starts_with("Bitola")),
+            "{:?}",
+            lista.avisos
+        );
+    }
+
+    #[test]
+    fn ifc_aco_no_objecttype_avisa() {
+        // Sem SteelGrade (`$`), o ObjectType «CA-50» conta como texto do aço: Ø5 avisa.
+        let ifc = ifc_sintetico(
+            "#10=IFCSIUNIT(*,.LENGTHUNIT.,.CENTI.,.METRE.);\n",
+            &[BarraSint {
+                id: 2,
+                obj: "CA-50",
+                steel: "$",
+                diametro: "0.5",
+                comprimento: "185.",
+                itens: 21,
+                forma: None,
+                cotas: &[],
+            }],
+        );
+        let lista = ler_ifc_armaduras(&ifc).expect("ifc válido");
+        assert_eq!(
+            avisos_de_aco(&lista),
+            vec!["CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)"]
+        );
+    }
+
+    #[test]
+    fn avulsa_avisa_aco_e_bitola() {
+        let nova = |aco: Aco, bitola: Bitola| NovaAvulsa {
+            aco,
+            bitola,
+            quantidade: 1,
+            c_unt_cm: 100,
+            formato: String::from("00"),
+            parametros_cm: Vec::new(),
+        };
+        let mut lista = ListaDeFerros::default();
+        lista
+            .adicionar_avulsa(nova(Aco::CA60, Bitola::D12_5))
+            .expect("avulsa válida");
+        lista
+            .adicionar_avulsa(nova(Aco::CA60, Bitola::D12_5))
+            .expect("avulsa válida");
+        lista
+            .adicionar_avulsa(nova(Aco::CA50, Bitola::D22))
+            .expect("avulsa válida");
+        let aviso = "CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)".to_string();
+        assert_eq!(lista.avisos, vec![aviso.clone(), aviso]);
     }
 }

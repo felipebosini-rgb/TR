@@ -18,6 +18,7 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_concreto::ler_concreto_dwg;
 use crate::armar::{self, Anterior, Gravado};
+use crate::armar_avisos;
 use crate::armar_dwg::{self, DadosPeca, Lido, OrigemPeca, TipoArmacao};
 use crate::armar_ifc::{self, Assinatura, SolidoIfc};
 use crate::armar_peca::{self, Campo};
@@ -26,6 +27,7 @@ use crate::concreto_3d::{self, NAO_CONFERE, Parte};
 use crate::conjunto_dwg;
 use crate::conjunto_janela::{self, CampoJanela};
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Passo interno: abre a janela da outra receita escolhida, sem gravar.
 pub(crate) const COMANDO_RECEITA: &str = "TRS_ARMAR_REVIT_RECEITA";
@@ -60,9 +62,9 @@ const NOME_INICIO: usize = 35;
 /// Reticências entre o início e o fim do nome cortado.
 const NOME_CORTE: &str = "…";
 /// Texto da ajuda da placa em pé (a laje deitada usa a de `armar::ajuda_de`).
-const AJUDA_PLACA_EM_PE: &str = "Placa em pé: a direção 1 é horizontal com ângulo 0. Malha nos dois lados (o nome do lado diz para que eixo ele olha), em volta dos vãos; traspasse 0 = sem emenda.";
+const AJUDA_PLACA_EM_PE: &str = "Placa em pé: a direção 1 é horizontal com ângulo 0. Malha nos dois lados (o nome do lado diz para que eixo ele olha), em volta dos vãos; o traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda. Com fôrma deslizante, digite o traspasse: o calculado sai curto.";
 /// Texto da ajuda da parede.
-const AJUDA_PAREDE: &str = "Parede: verticais por fora e horizontais por dentro em cada lado (o nome do lado diz para que eixo ele olha), sem pé na fundação. Traspasse 0 = sem emenda.";
+const AJUDA_PAREDE: &str = "Parede: verticais por fora e horizontais por dentro em cada lado (o nome do lado diz para que eixo ele olha), sem pé na fundação. O traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda.";
 
 /// Pedido de troca de receita, entre a janela e o passo que abre a janela nova.
 #[derive(Debug, Clone)]
@@ -149,6 +151,8 @@ pub(crate) fn padroes_para_outra_peca(
     destino_e_do_revit: bool,
 ) -> Vec<(String, CampoJanela)> {
     let mut campos = sem_chaves_do_revit(&dados.campos);
+    // Peça nova nunca herda número de traspasse (serve também às peças BIM); o fck guardado passa para a próxima.
+    traspasse_plano::para_outra_peca(&mut campos);
     if destino_e_do_revit || matches!(dados.origem, OrigemPeca::Ifc(_)) {
         let tabela = armar_peca::padroes_da_tabela(&armar_peca::campos_do(dados.tipo));
         let padrao = tabela
@@ -1104,8 +1108,8 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
     {
         return Err(format!("{COMANDO}: {MUDOU_NA_JANELA}"));
     }
-    let (conjuntos, curtos) =
-        armar_ifc::conta_com_curtos(&s, tipo, &resposta.campos).map_err(com_prefixo)?;
+    let conta = armar_ifc::conta_com_curtos(&s, tipo, &resposta.campos).map_err(com_prefixo)?;
+    let curtos = conta.curtos;
     let mut campos = resposta.campos.clone();
     campos.push((
         CHAVE_FORMA.to_owned(),
@@ -1122,7 +1126,7 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         &origem,
         tipo,
         &campos,
-        &conjuntos,
+        &conta.conjuntos,
     )
     .map_err(com_prefixo)?;
     let mut linhas = armar::mensagens(
@@ -1130,14 +1134,28 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         tipo,
         armar_ifc::nome_da_receita(&s, tipo),
         &gravado,
-        conjuntos.len(),
+        conta.conjuntos.len(),
     );
+    // Peça do Revit não tem fck próprio: não há aviso de fck, só a linha do calculado com o da janela.
+    if let Some(traspasses) = &conta.traspasses {
+        linhas.extend(traspasse_plano::linha_do_calculado(
+            COMANDO,
+            traspasses.fck_mpa,
+            &traspasses.direcoes,
+        ));
+    }
     if curtos > 0 {
         linhas.push(format!(
             "{COMANDO}: {curtos} trecho(s) menor(es) que {} cm não armado(s) (a peça é estreita nessa direção, ou o vão está perto da borda); se precisar deles, use TRS_BARRA",
             barra::cota_texto(armar_peca::MINIMO_TRECHO_CM)
         ));
     }
+    linhas.extend(armar_avisos::linhas_de_uma(
+        tipo,
+        armar_ifc::nome_da_receita(&s, tipo),
+        &texto_do_solido(&s),
+        &conta.avisos,
+    ));
     Ok(linhas)
 }
 

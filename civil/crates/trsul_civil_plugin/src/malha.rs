@@ -27,6 +27,7 @@ use crate::malha_plano::{
     TEXTOS_FACES, TEXTOS_PLANO, TEXTOS_PONTA,
 };
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Comando de lançamento.
 pub(crate) const COMANDO: &str = "TRS_MALHA";
@@ -197,6 +198,12 @@ pub(crate) fn janela_malha(
         )))
         .with_row(DialogRow::single(campo_texto(
             padroes,
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
             ID_TRASPASSE1,
             ROTULO_TRASPASSE1,
             "",
@@ -273,8 +280,12 @@ fn textos(lista: &[&str]) -> Vec<String> {
     lista.iter().map(|t| (*t).to_owned()).collect()
 }
 
-/// Janela do `TRS_MALHA`: ao confirmar, guarda o pedido (ou o erro) e segue para o clique no contorno.
-pub(crate) struct JanelaMalha;
+/// Janela do `TRS_MALHA`: ao confirmar, guarda o pedido (ou o erro) e segue para o clique no contorno. Lembra só o
+/// campo `fck` da última malha do desenho (`padroes`); o resto abre no padrão.
+pub(crate) struct JanelaMalha {
+    /// Padrões da janela: vazio, ou só o campo `fck` (ver `padroes_do_ultimo`).
+    pub padroes: Vec<(String, CampoJanela)>,
+}
 
 impl InteractiveCommand for JanelaMalha {
     fn prompt(&self) -> String {
@@ -286,7 +297,7 @@ impl InteractiveCommand for JanelaMalha {
     }
 
     fn modal_dialog(&self) -> Option<DialogDef> {
-        Some(janela_malha(TITULO_JANELA, &[], false))
+        Some(janela_malha(TITULO_JANELA, &self.padroes, false))
     }
 
     fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
@@ -314,9 +325,29 @@ fn pedido_da_janela(mapa: &HashMap<String, DialogValue>) -> Result<Pedido, Strin
     })
 }
 
-/// Abre `TRS_MALHA`: a janela.
+/// Abre `TRS_MALHA`: a janela, com o fck da última malha do desenho.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaMalha));
+    let padroes = padroes_do_ultimo(host);
+    host.start_interactive(Box::new(JanelaMalha { padroes }));
+}
+
+/// Só o campo `fck` da malha de maior `ordem` do desenho. Sem malha, sem o campo ou sem leitura, nada (a janela abre
+/// com 25).
+fn padroes_do_ultimo(host: &dyn HostApi) -> Vec<(String, CampoJanela)> {
+    let Ok(lido) = malha_dwg::ler(host) else {
+        return Vec::new();
+    };
+    lido.legiveis
+        .iter()
+        .max_by_key(|malha| malha.ordem)
+        .and_then(|malha| {
+            malha
+                .campos
+                .iter()
+                .find(|(id, _)| id == traspasse_plano::ID_FCK)
+        })
+        .map(|(id, campo)| vec![(id.clone(), campo.clone())])
+        .unwrap_or_default()
 }
 
 /// Passo `TRS_MALHA_CONTORNO`: valida o que a janela guardou (erros saem antes do clique) e pede o clique no contorno.
@@ -804,7 +835,24 @@ pub(crate) fn lancar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<Stri
         ordem: None,
     };
     let gravado = gravar(host, g, &conta)?;
-    mensagens(e, &conta, &gravado, COMANDO)
+    let mut linhas = mensagens(e, &conta, &gravado, COMANDO)?;
+    linhas.extend(avisos_de_bitola(e));
+    Ok(linhas)
+}
+
+/// Avisos de aço e bitola das direções da malha: uma linha por bitola distinta, em ordem crescente (NBR 7480, 4.1). Não
+/// vão em `mensagens`, que `malha_editar` também usa.
+fn avisos_de_bitola(e: &Escolhas) -> Vec<String> {
+    let mut bitolas: Vec<aco_lista::Bitola> = std::iter::once(e.direcao_1.bitola)
+        .chain(e.direcao_2.map(|direcao| direcao.bitola))
+        .collect();
+    bitolas.sort_by(|a, b| a.diametro_mm().total_cmp(&b.diametro_mm()));
+    bitolas.dedup();
+    bitolas
+        .into_iter()
+        .filter_map(|bitola| aco_lista::aviso_aco_bitola(e.aco, bitola))
+        .map(|texto| format!("TRS_MALHA: aviso: {texto}"))
+        .collect()
 }
 
 /// Mensagem final e avisos de uma malha gravada. Na vista vertical, a final termina com a referência usada; e as
@@ -818,12 +866,17 @@ pub(crate) fn mensagens(
     let resumo = malha_plano::resumo_de(&gravado.registro, &gravado.ids, &conta.malha)?;
     let mut linhas = vec![malha_plano::mensagem(
         comando,
-        e,
         conta,
         &resumo,
         gravado.referencia.as_ref(),
     )];
+    linhas.extend(traspasse_plano::linha_do_calculado(
+        comando,
+        e.fck_mpa,
+        &conta.direcoes,
+    ));
     linhas.extend(malha_plano::avisos(e, conta, &resumo));
+    linhas.extend(malha_plano::avisos_do_traspasse(comando, conta));
     if gravado.copiadas > 0 {
         linhas.push(malha_plano::aviso_copiadas(gravado.copiadas));
     }
@@ -1135,5 +1188,77 @@ pub(crate) mod testes {
         );
         assert_eq!(r, Err(TEXTO_VENCIDO.to_owned()));
         assert_eq!(total_de_barras(&host), 0);
+    }
+
+    /// Parte 1B: `TRS_MALHA` avisa uma vez por bitola distinta das direções, em ordem crescente de diâmetro.
+    #[test]
+    fn n01_trs_malha_um_aviso_por_bitola_distinta() {
+        type Caso = (Vec<(&'static str, DialogValue)>, Vec<&'static str>);
+        let casos: [Caso; 4] = [
+            (
+                vec![
+                    (ID_BITOLA1, escolha(0)),
+                    (ID_BITOLA2, escolha(0)),
+                    (ID_ESPACAMENTO2, texto("20")),
+                    (ID_PONTA_BORDA, escolha(1)),
+                ],
+                vec!["CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)"],
+            ),
+            (
+                vec![
+                    (ID_ACO, escolha(1)),
+                    (ID_BITOLA1, escolha(4)),
+                    (ID_BITOLA2, escolha(5)),
+                    (ID_ESPACAMENTO2, texto("20")),
+                    (ID_PONTA_BORDA, escolha(1)),
+                ],
+                vec![
+                    "CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+                    "CA-60 com Ø16 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+                ],
+            ),
+            // A direção 1 com a bitola maior: a ordem das linhas segue crescente.
+            (
+                vec![
+                    (ID_ACO, escolha(1)),
+                    (ID_BITOLA1, escolha(5)),
+                    (ID_BITOLA2, escolha(4)),
+                    (ID_ESPACAMENTO2, texto("20")),
+                    (ID_PONTA_BORDA, escolha(1)),
+                ],
+                vec![
+                    "CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+                    "CA-60 com Ø16 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)",
+                ],
+            ),
+            (
+                vec![
+                    (ID_ACO, escolha(1)),
+                    (ID_BITOLA1, escolha(0)),
+                    (ID_BITOLA2, escolha(3)),
+                    (ID_ESPACAMENTO2, texto("20")),
+                    (ID_PONTA_BORDA, escolha(1)),
+                ],
+                vec![],
+            ),
+        ];
+        for (pares, avisos) in casos {
+            let mut host = FakeHost::default();
+            let (c, a) = laje_a1(&mut host);
+            let linhas = lancar(&mut host, &pedido(&pares, c, vec![a])).expect("lança");
+            assert!(host.erros.is_empty(), "{:?}", host.erros);
+            let esperados: Vec<String> = avisos
+                .iter()
+                .map(|t| format!("TRS_MALHA: aviso: {t}"))
+                .collect();
+            let fim = linhas.len() - esperados.len();
+            assert_eq!(linhas[fim..], esperados[..], "{linhas:?}");
+            assert!(
+                linhas[..fim]
+                    .iter()
+                    .all(|l| !l.starts_with("TRS_MALHA: aviso")),
+                "{linhas:?}"
+            );
+        }
     }
 }

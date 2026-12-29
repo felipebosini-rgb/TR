@@ -34,18 +34,34 @@ impl Aco {
         }
     }
 
+    /// Categoria de aço escrita no texto do `SteelGrade` ou `ObjectType` do IFC, sem diferenciar
+    /// maiúsculas: `CA-60`, `CA60` ou `CA 60` dão CA-60 (olhados primeiro); `CA-50`, `CA50` ou
+    /// `CA 50` dão CA-50; qualquer outro texto dá `None`.
+    #[must_use]
+    pub fn escrito_no_ifc(texto: &str) -> Option<Self> {
+        let maiusculo = texto.to_ascii_uppercase();
+        if ["CA-60", "CA60", "CA 60"]
+            .into_iter()
+            .any(|padrao| maiusculo.contains(padrao))
+        {
+            Some(Self::CA60)
+        } else if ["CA-50", "CA50", "CA 50"]
+            .into_iter()
+            .any(|padrao| maiusculo.contains(padrao))
+        {
+            Some(Self::CA50)
+        } else {
+            None
+        }
+    }
+
     /// Infere a categoria de aço a partir do texto do `SteelGrade` ou `ObjectType` do IFC.
     ///
-    /// Só `CA-60`, `CA60` ou `CA 60` (sem diferenciar maiúsculas) viram CA-60; o resto é CA-50.
+    /// Só `CA-60`, `CA60` ou `CA 60` (sem diferenciar maiúsculas) viram CA-60; o resto é CA-50
+    /// (ver [`Aco::escrito_no_ifc`] para o caso em que o texto não diz o aço).
     #[must_use]
     pub fn de_texto_ifc(texto: &str) -> Self {
-        let maiusculo = texto.to_ascii_uppercase();
-        if maiusculo.contains("CA-60") || maiusculo.contains("CA60") || maiusculo.contains("CA 60")
-        {
-            Self::CA60
-        } else {
-            Self::CA50
-        }
+        Self::escrito_no_ifc(texto).unwrap_or(Self::CA50)
     }
 }
 
@@ -72,7 +88,7 @@ pub enum Bitola {
     D16,
     /// Ø 20,0 mm (2,466 kg/m).
     D20,
-    /// Ø 22,0 mm (2,984 kg/m — bitola fora da NBR 7480 padrão, aceita com aviso).
+    /// Ø 22,0 mm (2,984 kg/m).
     D22,
     /// Ø 25,0 mm (3,853 kg/m).
     D25,
@@ -140,14 +156,6 @@ impl Bitola {
         }
     }
 
-    /// Indica se a bitola faz parte da série normalizada padrão da NBR 7480.
-    ///
-    /// A bitola de 22 mm existe em catálogos antigos/especiais e é aceita com aviso.
-    #[must_use]
-    pub const fn dentro_nbr7480(self) -> bool {
-        !matches!(self, Self::D22)
-    }
-
     /// Texto compacto da bitola em milímetros com vírgula decimal quando fracionária
     /// (ex.: `"5"`, `"6,3"`, `"12,5"`).
     #[must_use]
@@ -208,6 +216,25 @@ impl Bitola {
 impl fmt::Display for Bitola {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.texto_mm())
+    }
+}
+
+/// Aviso de aço e bitola que não existem juntos (NBR 7480, 4.1): CA-60 acima de Ø10 mm e CA-50
+/// abaixo de Ø6,3 mm. `None` quando a combinação é normal.
+#[must_use]
+pub fn aviso_aco_bitola(aco: Aco, bitola: Bitola) -> Option<String> {
+    match aco {
+        Aco::CA60 if bitola > Bitola::D10 => Some(format!(
+            "CA-60 com Ø{} mm; o fio CA-60 vai até Ø{} mm (NBR 7480, 4.1)",
+            bitola.texto_mm(),
+            Bitola::D10.texto_mm()
+        )),
+        Aco::CA50 if bitola < Bitola::D6_3 => Some(format!(
+            "CA-50 com Ø{} mm; a barra CA-50 começa em Ø{} mm (NBR 7480, 4.1)",
+            bitola.texto_mm(),
+            Bitola::D6_3.texto_mm()
+        )),
+        _ => None,
     }
 }
 
@@ -386,11 +413,56 @@ mod testes {
     }
 
     #[test]
-    fn bitola_22_aceita_mas_fora_da_nbr7480() {
+    fn bitola_22_reconhecida_e_sem_aviso() {
         let b22 = Bitola::de_mm(22.0).expect("Ø22 deve ser reconhecida");
         assert_eq!(b22, Bitola::D22);
-        assert!(!b22.dentro_nbr7480());
-        assert!(Bitola::D12_5.dentro_nbr7480());
+        assert_eq!(aviso_aco_bitola(Aco::CA50, Bitola::D22), None);
+    }
+
+    #[test]
+    fn aco_escrito_no_ifc() {
+        assert_eq!(Aco::escrito_no_ifc("CA-60"), Some(Aco::CA60));
+        assert_eq!(Aco::escrito_no_ifc("ca60"), Some(Aco::CA60));
+        assert_eq!(Aco::escrito_no_ifc("Aço CA 60"), Some(Aco::CA60));
+        assert_eq!(Aco::escrito_no_ifc("ca 50"), Some(Aco::CA50));
+        assert_eq!(Aco::escrito_no_ifc("CA50"), Some(Aco::CA50));
+        assert_eq!(Aco::escrito_no_ifc(""), None);
+        assert_eq!(Aco::escrito_no_ifc("$"), None);
+        assert_eq!(Aco::escrito_no_ifc("S500"), None);
+        assert_eq!(Aco::de_texto_ifc(""), Aco::CA50);
+        assert_eq!(Aco::de_texto_ifc("$"), Aco::CA50);
+        assert_eq!(Aco::de_texto_ifc("S500"), Aco::CA50);
+    }
+
+    #[test]
+    fn aviso_de_aco_e_bitola() {
+        let com_aviso_ca60 = [
+            Bitola::D12_5,
+            Bitola::D16,
+            Bitola::D20,
+            Bitola::D22,
+            Bitola::D25,
+            Bitola::D32,
+            Bitola::D40,
+        ];
+        for bitola in Bitola::TODAS {
+            let fio = aviso_aco_bitola(Aco::CA60, bitola);
+            let barra = aviso_aco_bitola(Aco::CA50, bitola);
+            assert_eq!(
+                fio.is_some(),
+                com_aviso_ca60.contains(&bitola),
+                "CA-60 Ø{bitola}"
+            );
+            assert_eq!(barra.is_some(), bitola == Bitola::D5, "CA-50 Ø{bitola}");
+        }
+        assert_eq!(
+            aviso_aco_bitola(Aco::CA60, Bitola::D12_5).as_deref(),
+            Some("CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)")
+        );
+        assert_eq!(
+            aviso_aco_bitola(Aco::CA50, Bitola::D5).as_deref(),
+            Some("CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)")
+        );
     }
 
     #[test]

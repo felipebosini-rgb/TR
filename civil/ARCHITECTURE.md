@@ -141,6 +141,8 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Vazio relativo do corte | `EMPATE_VAZIO_CORTE` | 1e-6 (adimensional) | empate relativo do vazio na posição arredondada a 5 cm (`aco_lista::forma_cotas`, S5) |
 | Escala mínima da cota | `ESCALA_MIN_COTA` | 1e-3 (adimensional, 1:N com N de 1e-3) | escala de `cotar` abaixo disto sai `EscalaInvalida` (`aco_lista::forma_cotas`, M2) |
 | Escala máxima da cota | `ESCALA_MAX_COTA` | 1e6 (adimensional, 1:1 000 000) | escala de `cotar` acima disto sai `EscalaInvalida` (`aco_lista::forma_cotas`, M2) |
+| Folga do aviso de detalhamento | `FOLGA_AVISO_CM` | 0,02 cm | medida passa do limite de um aviso de detalhamento só se passar por mais que isto; a peça do Revit tem 4 casas em metro (`aco_lista::avisos`) |
+| Folga relativa do aviso | `FOLGA_RELATIVA_AVISO` | 1e-9 (adimensional) | taxa e área de aço dos avisos de detalhamento, com a mesma folga nos dois lados do limite (`aco_lista::avisos`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.

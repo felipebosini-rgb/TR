@@ -7,8 +7,8 @@
 //! [`PARALELO_CAPSULA`], [`PERFIL_VISTA`], [`FUNDO_CONTORNO_VISTA`], [`TRECHO_COBERTO_VISTA`],
 //! [`NULO_VISTA`], [`VERTICAL_VISTA`] e [`EMPATE_FRENTE`], [`PARALELAS_VISTA`], [`RASANTE_VISTA`],
 //! [`FOLGA_CIRCULO`], [`CORDA_CIRCULO`] e [`TANGENTE_CUME_VISTA`], e [`DIRECAO_COTA`] e [`EMPATE_COTA`]
-//! (em cossenos), [`EMPATE_VAZIO_CORTE`] (fração do vazio) e [`ESCALA_MIN_COTA`] e
-//! [`ESCALA_MAX_COTA`] (escala 1:N), que são adimensionais.
+//! (em cossenos), [`EMPATE_VAZIO_CORTE`] (fração do vazio), [`ESCALA_MIN_COTA`] e
+//! [`ESCALA_MAX_COTA`] (escala 1:N) e [`FOLGA_RELATIVA_AVISO`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -231,6 +231,11 @@ pub const VERTICAL_SOLIDO: f64 = 1e-6;
 /// vezes o maior lado. Abaixo disso, o vértice está na reta (a coordenada tem só as casas do f64 que ela
 /// tem) e a triangulação o tira de uma face sem orelha, em vez de recusar o sólido.
 pub const RUIDO_COORDENADA: f64 = 8.0;
+/// Folga, em centímetros, da comparação de uma medida com o limite de um aviso de detalhamento (`aco_lista::avisos`): a peça lida do
+/// Revit tem 4 casas em metro. O valor só avisa se passa do limite por mais que isto.
+pub const FOLGA_AVISO_CM: f64 = 0.02;
+/// Folga relativa (adimensional) da taxa e da área de aço nos avisos de detalhamento (`aco_lista::avisos`).
+pub const FOLGA_RELATIVA_AVISO: f64 = 1e-9;
 
 /// Raio, normal ou eixo de superfície abaixo disto é nulo, em metros: é o `MIN` do protótipo de
 /// superfície (`aco_lista::forma_vista`). Vale para validar a superfície e para o ápice do cone e o
@@ -589,6 +594,8 @@ mod testes {
         );
         assert_eq!(PONTO_REPETIDO_PERFIL_IFC.to_bits(), 1e-9_f64.to_bits());
         assert_eq!(EMPATE_FRACAO.to_bits(), 1e-9_f64.to_bits());
+        assert_eq!(FOLGA_AVISO_CM.to_bits(), 0.02_f64.to_bits());
+        assert_eq!(FOLGA_RELATIVA_AVISO.to_bits(), 1e-9_f64.to_bits());
     }
 
     #[test]

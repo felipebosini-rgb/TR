@@ -2169,3 +2169,364 @@ fn varias_bim_depois_de_bim_mantem_o_angulo() {
 
 mod estado;
 mod revisao;
+
+/// Parte 1B: as quatro receitas da peça do Revit, cada uma com os seus avisos, a brita gravada onde ela vale e sem o texto do solo.
+#[test]
+fn n01_peca_do_revit_quatro_receitas_com_avisos() {
+    let _t = trava_armar();
+    let o: V3 = [687123.0, 8154321.0, 800.0];
+    type Caso = (
+        &'static str,
+        V3,
+        Vec<(&'static str, DialogValue)>,
+        &'static [&'static str],
+    );
+    let casos: [Caso; 4] = [
+        (
+            "pilar",
+            [0.3, 0.4, 3.0],
+            vec![("cobrimento", txt("2")), ("estribo_esp", txt("20"))],
+            &["estribos a cada 19,7 cm; o máximo é 15 cm"],
+        ),
+        (
+            "viga",
+            [5.0, 0.2, 0.7],
+            vec![],
+            &["armadura de pele de 0 cm² por face; o mínimo é 1,4 cm²"],
+        ),
+        (
+            "laje",
+            [5.0, 4.0, 0.10],
+            vec![
+                ("cobrimento", txt("2")),
+                ("inf_esp1", txt("25")),
+                ("inf_esp2", txt("25")),
+            ],
+            &["principais a cada 24,7 cm; o máximo é 20 cm"],
+        ),
+        (
+            "parede",
+            [5.0, 0.12, 3.0],
+            vec![
+                ("cobrimento", txt("2")),
+                ("mais_v_esp", txt("30")),
+                ("menos_h_esp", txt("40")),
+            ],
+            &[
+                "principais a cada 29,1 cm; o máximo é 20 cm",
+                "secundárias a cada 36,6 cm; o máximo é 33 cm",
+            ],
+        ),
+    ];
+    for (receita, m, pares, avisos) in casos {
+        let p = peca("#1", "Peça de teste", vec![caixa(o, m, 0.0)], Vec::new());
+        let mut h = host_com(std::slice::from_ref(&p));
+        let handle = aresta(&h, "#1", Parte::Solido(0));
+        armar(&mut h, handle, &pares);
+        assert!(h.erros.is_empty(), "{receita}: {:?}", h.erros);
+        let saida: Vec<String> = h
+            .infos
+            .iter()
+            .filter(|t| t.starts_with("TRS_ARMAR"))
+            .cloned()
+            .collect();
+        // Artigo, nome da receita e nome da peça; os avisos na ordem, logo antes da frase final.
+        let artigo = if receita == "pilar" { "no" } else { "na" };
+        let prefixo = format!("TRS_ARMAR: aviso {artigo} {receita} «Peça de teste»: ");
+        let dos_avisos: Vec<&String> = saida.iter().filter(|t| t.contains(": aviso ")).collect();
+        assert_eq!(dos_avisos.len(), avisos.len(), "{receita}: {saida:?}");
+        for (linha, aviso) in dos_avisos.iter().zip(avisos) {
+            assert!(
+                linha.starts_with(&prefixo) && linha.contains(aviso),
+                "{receita}: {saida:?}"
+            );
+        }
+        assert_eq!(
+            saida.last().map(String::as_str),
+            Some("TRS_ARMAR: os avisos não substituem o dimensionamento"),
+            "{receita}: {saida:?}"
+        );
+        assert!(
+            !saida.iter().any(|t| t.contains("junto da fundação")),
+            "{receita}: {saida:?}"
+        );
+        let linhas = linhas_ifc(&h);
+        assert_eq!(linhas.len(), 1, "{receita}");
+        let brita = campo_de(&linhas[0], "brita");
+        match receita {
+            "pilar" | "viga" => assert_eq!(brita.as_deref(), Some("19"), "{receita}"),
+            _ => assert_eq!(brita, None, "{receita}"),
+        }
+    }
+}
+
+/// Parte 1B: na placa em pé, a face conferida é a da janela, também quando as faces da peça saem trocadas.
+#[test]
+fn n02_placa_em_pe_confere_a_face_ligada_nos_dois_sentidos() {
+    let _t = trava_armar();
+    let d16 = aco_lista::Bitola::TODAS
+        .iter()
+        .position(|b| *b == aco_lista::Bitola::D16)
+        .expect("Ø16");
+    for giro in [0.0, 0.4, std::f64::consts::PI, std::f64::consts::PI + 0.4] {
+        for (ligada, desligada, bitola) in
+            [("inf", "sup", "inf_bitola1"), ("sup", "inf", "sup_bitola1")]
+        {
+            let caso = format!("giro {giro}, face {ligada}");
+            let p = peca(
+                "#1",
+                "Peça de teste",
+                vec![caixa([687123.0, 8154321.0, 800.0], [5.0, 0.2, 3.0], giro)],
+                Vec::new(),
+            );
+            let mut h = host_com(std::slice::from_ref(&p));
+            let handle = aresta(&h, "#1", Parte::Solido(0));
+            armar(&mut h, handle, &[("receita", opcao(3))]);
+            let mut janela = h.janela_aberta.take().expect("janela da placa");
+            h.infos.clear();
+            confirmar(
+                &mut h,
+                &mut janela,
+                &[
+                    ("cobrimento", txt("1")),
+                    (ligada, opcao(0)),
+                    (desligada, opcao(1)),
+                    (bitola, opcao(d16)),
+                ],
+            );
+            assert!(h.erros.is_empty(), "{caso}: {:?}", h.erros);
+            let avisos: Vec<&String> = h.infos.iter().filter(|t| t.contains(": aviso ")).collect();
+            assert_eq!(
+                avisos,
+                [
+                    "TRS_ARMAR: aviso na placa «Peça de teste»: cobrimento de 1 cm até a face da barra; o mínimo é 1,6 cm, o diâmetro dela (NBR 6118, 7.4.7.5)"
+                ],
+                "{caso}: {:?}",
+                h.infos
+            );
+        }
+    }
+}
+
+/// Arma uma caixa do Revit (um sólido). Com `receita`, a janela troca para essa receita primeiro (sem gravar) e só
+/// então grava com os `pares`. Devolve o host.
+fn armar_caixa_revit(
+    o: V3,
+    m: V3,
+    giro: f64,
+    nome: &str,
+    receita: Option<usize>,
+    pares: &[(&str, DialogValue)],
+) -> FakeHost {
+    let p = peca("#1", nome, vec![caixa(o, m, giro)], Vec::new());
+    let mut h = host_com(std::slice::from_ref(&p));
+    let handle = aresta(&h, "#1", Parte::Solido(0));
+    let mut janela = clicar(&mut h, handle).expect("janela aberta");
+    if let Some(indice) = receita {
+        confirmar(&mut h, &mut janela, &[("receita", opcao(indice))]);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        janela = h.janela_aberta.take().expect("janela da receita");
+    }
+    confirmar(&mut h, &mut janela, pares);
+    h
+}
+
+/// Linhas do calculado (`traspasse calculado com fck …`) das mensagens do host.
+fn calculados_revit(h: &FakeHost) -> Vec<String> {
+    h.infos
+        .iter()
+        .filter(|m| m.contains("traspasse calculado com fck"))
+        .map(|m| m[m.find("traspasse calculado").unwrap_or(0)..].to_owned())
+        .collect()
+}
+
+/// Soma das barras do registro gravado.
+fn barras_gravadas(h: &FakeHost) -> u32 {
+    conjunto_dwg::ler_registro(h)
+        .expect("registro")
+        .conjuntos
+        .iter()
+        .map(|c| c.distribuicao.n)
+        .sum()
+}
+
+#[test]
+fn revit_traspasse_calculado() {
+    let _t = trava();
+    let origem: V3 = [687123.0, 8154321.0, 800.0];
+    // Laje 15 × 4 × 0,4 com as duas faces: Ø10 de 68 a 97 cm, 10 conjuntos e 314 barras.
+    let h = armar_caixa_revit(origem, [15.0, 4.0, 0.4], 0.0, "Peça", None, &[]);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(
+        conjunto_dwg::ler_registro(&h)
+            .expect("registro")
+            .conjuntos
+            .len(),
+        10
+    );
+    assert_eq!(barras_gravadas(&h), 314);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"]
+    );
+    // Só a face de baixo (68 cm) e só a de cima (97 cm).
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 4.0, 0.4],
+        0.0,
+        "Peça",
+        None,
+        &[("sup", opcao(1))],
+    );
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 cm"]
+    );
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 4.0, 0.4],
+        0.0,
+        "Peça",
+        None,
+        &[("inf", opcao(1))],
+    );
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Parede 15 × 0,2 × 3 (receita padrão): Má, 97 cm, 266 barras.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 3.0], 0.0, "Peça", None, &[]);
+    assert_eq!(barras_gravadas(&h), 266);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Parede 15 × 0,2 × 0,31 (receita 2, parede): Boa, 76 cm.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 0.31], 0.0, "Peça", Some(2), &[]);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 76 cm"]
+    );
+    // Placa em pé 15 × 0,2 × 3 (receita 3, placa): 97 cm, 286 barras.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 3.0], 0.0, "Peça", Some(3), &[]);
+    assert_eq!(barras_gravadas(&h), 286);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Placa em pé 15 × 0,2 × 14 girada 0,4: 16 conjuntos, 780 barras, 68 a 97 cm.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 14.0], 0.4, "Peça", Some(3), &[]);
+    assert_eq!(
+        conjunto_dwg::ler_registro(&h)
+            .expect("registro")
+            .conjuntos
+            .len(),
+        16
+    );
+    assert_eq!(barras_gravadas(&h), 780);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"]
+    );
+    // Parede com traspasse 60 e fck 20: aviso na parede, com o calculado de 113 cm.
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 0.2, 3.0],
+        0.0,
+        "Peça",
+        None,
+        &[("traspasse", txt("60")), ("fck", txt("20"))],
+    );
+    assert!(
+        h.infos.iter().any(|m| m.starts_with("TRS_ARMAR: aviso na parede «Peça»: traspasse de 60 cm; o calculado para a barra na tensão máxima é 113 cm")),
+        "{:?}",
+        h.infos
+    );
+    // Os campos gravados: o fck 25 e o traspasse vazio.
+    let h = armar_caixa_revit(origem, [15.0, 4.0, 0.4], 0.0, "Peça", None, &[]);
+    let linhas = linhas_ifc(&h);
+    assert_eq!(campo_de(&linhas[0], "fck").as_deref(), Some("25"));
+    assert_eq!(campo_de(&linhas[0], "traspasse").as_deref(), Some(""));
+}
+
+#[test]
+fn revit_desenho_antigo_sem_a_chave_do_fck() {
+    let _t = trava();
+    // #1 armada com 60; a linha guardada perde o fck (desenho antigo).
+    let a = peca(
+        "#1",
+        "A",
+        vec![caixa([0.0; 3], [15.0, 4.0, 0.4], 0.0)],
+        Vec::new(),
+    );
+    let b = peca(
+        "#2",
+        "B",
+        vec![caixa([30.0, 0.0, 0.0], [15.0, 4.0, 0.4], 0.0)],
+        Vec::new(),
+    );
+    let mut h = host_com(&[a, b]);
+    armar_aresta(
+        &mut h,
+        "#1",
+        Parte::Solido(0),
+        &[("traspasse", txt("60")), ("fck", txt("30"))],
+    );
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let mostra = |h: &mut FakeHost, id: &str| {
+        let janela = clicar_aresta(h, id, Parte::Solido(0)).expect("janela");
+        let mapa = mapa_padrao(janela.as_ref());
+        ["fck", "traspasse"].map(|c| match mapa.get(c) {
+            Some(DialogValue::Text(t)) => t.clone(),
+            outro => panic!("{c}: {outro:?}"),
+        })
+    };
+    // A mesma peça mostra o que guardou; a outra lembra o fck, e o traspasse vem vazio.
+    assert_eq!(mostra(&mut h, "#1"), ["30", "60"]);
+    assert_eq!(mostra(&mut h, "#2"), ["30", ""]);
+    for e in h
+        .xrecords
+        .get_mut(armar_dwg::NOME_PECAS)
+        .expect("linhas")
+        .iter_mut()
+    {
+        if let ocs_plugin_api::host::XRecordValue::String(linha) = &mut e.value {
+            assert!(linha.contains("fck=t:30;"), "{linha}");
+            *linha = linha.replace("fck=t:30;", "");
+        }
+    }
+    assert_eq!(mostra(&mut h, "#1"), ["25", "60"]);
+    assert_eq!(mostra(&mut h, "#2"), ["25", ""]);
+    // Rearmar sem mexer: 60 segue 60, e o aviso é o do fck 25.
+    h.infos.clear();
+    armar_aresta(&mut h, "#1", Parte::Solido(0), &[]);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(
+        h.infos[1..],
+        [
+            "TRS_ARMAR: aviso na laje «A»: traspasse de 60 cm; o calculado para a barra na tensão máxima é 97 cm (NBR 6118, 9.5.2.2)",
+            "TRS_ARMAR: os avisos não substituem o dimensionamento",
+        ]
+    );
+}
+
+#[test]
+fn medida_no_limite_dos_30_cm_na_placa() {
+    let _t = trava();
+    let o: V3 = [687_123.0, 8_154_321.0, 800.0];
+    // Cobrimento 3: 33 cm é boa, 34 é má, na laje deitada e na placa em pé (receita 3).
+    for (m, receita, texto) in [
+        ([15.0, 4.0, 0.33], None, "Ø10 68 cm"),
+        ([15.0, 4.0, 0.34], None, "Ø10 68 a 97 cm"),
+        ([15.0, 0.2, 0.33], Some(3), "Ø10 76 cm"),
+        ([15.0, 0.2, 0.34], Some(3), "Ø10 108 cm"),
+    ] {
+        let h = armar_caixa_revit(o, m, 0.0, "Peça", receita, &[]);
+        assert_eq!(
+            calculados_revit(&h),
+            [format!("traspasse calculado com fck 25 MPa: {texto}")],
+            "{m:?} {:?}",
+            h.erros
+        );
+    }
+}

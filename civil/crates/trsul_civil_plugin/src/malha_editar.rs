@@ -18,6 +18,7 @@ use crate::malha::{self, Gravacao, HINT_UNDO};
 use crate::malha_dwg::{self, DadosMalha};
 use crate::malha_plano::{self, Escolhas};
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Comando de edição.
 pub(crate) const COMANDO_EDITAR: &str = "TRS_MALHAEDITAR";
@@ -177,6 +178,12 @@ impl InteractiveCommand for JanelaEditarMalha {
 /// campo digitado no lançamento não valeu, e mostrá-lo enganaria.
 fn padroes_da_edicao(dados: &DadosMalha) -> Vec<(String, CampoJanela)> {
     let mut padroes = dados.campos.clone();
+    if !padroes
+        .iter()
+        .any(|(chave, _)| chave == traspasse_plano::ID_FCK)
+    {
+        zera_traspasse_antigo(&mut padroes);
+    }
     if let Some(r) = &dados.referencia {
         padroes.retain(|(chave, _)| chave != malha_plano::ID_COTA_REF);
         let cota = r.cota_m.to_string().replace('.', ",");
@@ -186,6 +193,21 @@ fn padroes_da_edicao(dados: &DadosMalha) -> Vec<(String, CampoJanela)> {
         ));
     }
     padroes
+}
+
+/// Malha de antes do fck: o traspasse vazio queria dizer «não emendar», e agora vazio é «calcular». Então o que não é
+/// número nos dois traspasses vira «0», para a edição manter o que a malha fazia.
+fn zera_traspasse_antigo(padroes: &mut [(String, CampoJanela)]) {
+    for (chave, campo) in padroes.iter_mut() {
+        let traspasse = chave.as_str() == malha_plano::ID_TRASPASSE1
+            || chave.as_str() == malha_plano::ID_TRASPASSE2;
+        let CampoJanela::Texto(texto) = campo else {
+            continue;
+        };
+        if traspasse && texto.trim().replace(',', ".").parse::<f64>().is_err() {
+            *texto = "0".to_owned();
+        }
+    }
 }
 
 /// Edição a partir do mapa da janela (as escolhas ficam com o erro, se houver, para sair no desenho).

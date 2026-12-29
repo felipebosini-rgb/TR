@@ -1962,3 +1962,75 @@ mod revisao {
         assert!(solido_ifc(&peca_de(viga, vec![vao]), 0).is_err());
     }
 }
+
+/// `usado_cm` de cada direção da conta da placa, arredondado (cm), com a janela `campos` dada.
+fn usados_da_placa(s: &SolidoIfc, campos: &[(String, CampoJanela)]) -> Vec<Option<i64>> {
+    let conta = conta_placa(s, &mapa_de_campos(campos)).expect("conta da placa");
+    conta
+        .traspasses
+        .expect("traspasses da placa")
+        .direcoes
+        .iter()
+        .map(|r| r.usado_cm.map(|v| v.round() as i64))
+        .collect()
+}
+
+#[test]
+fn placa_por_face_e_direcao() {
+    let mut s = Sorteio(0x6D2A_00B1);
+    // Laje 15 × 4 × 0,4 deitada: a face de baixo (Boa) dá 68 cm, a de cima (Má) 97 cm, nas duas direções.
+    let deitada = solido_de(
+        &Entrada::caixa([0.0; 3], rot_z(0.0), [15.0, 4.0, 0.4]),
+        &mut s,
+    );
+    let campos = padroes(&deitada, TipoArmacao::Laje);
+    assert_eq!(
+        usados_da_placa(&deitada, &campos),
+        [Some(68), Some(68), Some(97), Some(97)]
+    );
+    // A mesma placa virada à mão: o reconhecimento sempre dá w para cima, então a virada se testa com o w trocado de
+    // sinal. As faces trocam de valor.
+    let mut virada = solido_de(
+        &Entrada::caixa([0.0; 3], rot_z(0.0), [15.0, 4.0, 0.4]),
+        &mut s,
+    );
+    virada.placa.w = esc(-1.0, virada.placa.w);
+    let campos = padroes(&virada, TipoArmacao::Laje);
+    assert_eq!(
+        usados_da_placa(&virada, &campos),
+        [Some(97), Some(97), Some(68), Some(68)]
+    );
+    // Só a face de baixo (68) e só a de cima (97).
+    let mut so_inf = padroes(&deitada, TipoArmacao::Laje);
+    ajusta(&mut so_inf, "sup", CampoJanela::Indice(1));
+    assert!(
+        usados_da_placa(&deitada, &so_inf)
+            .iter()
+            .all(|v| *v == Some(68))
+    );
+    let mut so_sup = padroes(&deitada, TipoArmacao::Laje);
+    ajusta(&mut so_sup, "inf", CampoJanela::Indice(1));
+    assert!(
+        usados_da_placa(&deitada, &so_sup)
+            .iter()
+            .all(|v| *v == Some(97))
+    );
+    // Em pé 15 × 14 × 0,2, com o ângulo da direção 1: 0 e 44 dão 97 e 68 nas duas faces; 46 e 90, 68 e 97.
+    let em_pe = solido_de(
+        &Entrada::caixa([0.0; 3], rot_z(0.0), [15.0, 0.2, 14.0]),
+        &mut s,
+    );
+    // Cada face tem (direção 1, direção 2): as duas faces saem iguais.
+    for (angulo, dir1, dir2) in [
+        ("0", 97, 68),
+        ("44", 97, 68),
+        ("46", 68, 97),
+        ("90", 68, 97),
+    ] {
+        let mut campos = padroes(&em_pe, TipoArmacao::Laje);
+        ajusta(&mut campos, "angulo", CampoJanela::Texto(angulo.to_owned()));
+        let usados = usados_da_placa(&em_pe, &campos);
+        let esperado = [Some(dir1), Some(dir2), Some(dir1), Some(dir2)];
+        assert_eq!(usados, esperado, "ângulo {angulo}");
+    }
+}
