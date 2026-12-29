@@ -1,0 +1,503 @@
+# Dourado das cotas da prancha de fôrma: gerado por exporta2b.py do protótipo do diretor (etapa 2B, 28/12/2026). Não editar.
+# A malha é a de ../forma_vista/<mesmo nome>.txt, ou as linhas V, T, S daqui | C eixo plano da_borda marcado vazio de ate (de, ate: da borda; - = sem vazio): corte sugerido
+# L tipo x y z: ponto de locação | F escala z0: folha (planta, teto, frente, lateral, cortes sugeridos; planta e teto levam as marcas dos marcados)
+# D nome: desenho | O cx cy r: círculo | K eixo posição tipo: cadeia (m, no desenho) | Q eixo de ate mm lugar total texto: cota
+# N nivel y y_da_marca texto: elevação | T tipo x1 y1 x2 y2: traço (mm) | X vertical x0 y0 x1 y1 texto: letra (mm) | W livre x y texto: Ø, ponto do contorno
+# M nome nx ny: marca de corte | g, h x1 y1 x2 y2: trecho grosso, fino da marca
+V 0 0 0
+V 5 0 0
+V 5 0 0.97
+V 4.97 0 1
+V 0.03 0 1
+V 0 0 0.97
+V 0 -3 0
+V 5 -3 0
+V 5 -3 0.97
+V 4.97 -3 1
+V 0.03 -3 1
+V 0 -3 0.97
+T 0 5 4 0
+T 0 4 3 0
+T 0 3 2 0
+T 2 1 0 0
+T 11 6 7 1
+T 11 7 8 1
+T 11 8 9 1
+T 9 10 11 1
+T 6 0 1 2
+T 1 7 6 2
+T 7 1 2 3
+T 2 8 7 3
+T 8 2 3 4
+T 3 9 8 4
+T 9 3 4 5
+T 4 10 9 5
+T 10 4 5 6
+T 5 11 10 6
+T 11 5 0 7
+T 0 6 11 7
+S plano 0.0 -0.0 0.0 0.0 1.0 0.0
+S plano 0.0 -3.0 0.0 0.0 -1.0 0.0
+S plano 0.0 -0.0 0.0 0.0 0.0 -1.0
+S plano 5.0 -0.0 0.0 1.0 0.0 0.0
+S plano 5.0 -0.0 0.97 0.7071067811865448 0.0 0.70710678118655
+S plano 4.97 -0.0 1.0 0.0 0.0 1.0
+S plano 0.03 -0.0 1.0 -0.7071067811865479 0.0 0.7071067811865472
+S plano 0.0 -0.0 0.0 -1.0 0.0 0.0
+C 0 -2.5 2.5 1 0 - -
+C 1 -1.5 1.5 1 0 - -
+C 2 -0.5 0.5 0 0 - -
+L canto 0 -3 0
+L canto 5 0 0
+F 20 -3.25
+D planta
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 500
+Q 1 0 1 3000 linha 0 300
+T extensao 0 -1.5 0 -10.5
+T extensao 250 -1.5 250 -10.5
+T cota 0 -9 250 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 249.1161165 -9.8838835 250.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 150 -10.5 150
+T cota -9 0 -9 150
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 149.1161165 -8.1161165 150.8838835
+X 0 122.5625 -8.5 127.4375 -6 500
+X 1 -12 72.5625 -9.5 77.4375 300
+M A -1 0
+g 125 -22.5 125 -13.5
+g 125 153.8838835 125 162.8838835
+h 125 -13.5 125 -9
+h 125 -5.5 125 153.8838835
+M B 0 1
+g -24 75 -15 75
+g 253.8838835 75 262.8838835 75
+h -15 75 -12.5 75
+h -9 75 253.8838835 75
+D teto
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 3000 linha 0 (300)
+T extensao 0 -1.5 0 -10.5
+T extensao 250 -1.5 250 -10.5
+T cota 0 -9 250 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 249.1161165 -9.8838835 250.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 150 -10.5 150
+T cota -9 0 -9 150
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 149.1161165 -8.1161165 150.8838835
+X 0 120.9375 -8.5 129.0625 -6 (500)
+X 1 -12 70.9375 -9.5 79.0625 (300)
+M A -1 0
+g 125 -22.5 125 -13.5
+g 125 153.8838835 125 162.8838835
+h 125 -13.5 125 -9
+h 125 -5.5 125 153.8838835
+M B 0 1
+g -24 75 -15 75
+g 253.8838835 75 262.8838835 75
+h -15 75 -12.5 75
+h -9 75 253.8838835 75
+D frente
+K 0 0 extremo
+K 0 5 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 1000 linha 0 100
+N -3.25 0 0 EL. -3,25
+N -2.25 50 50 EL. -2,25
+T extensao 0 -1.5 0 -10.5
+T extensao 250 -1.5 250 -10.5
+T cota 0 -9 250 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 249.1161165 -9.8838835 250.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 50 -10.5 50
+T cota -9 0 -9 50
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 49.1161165 -8.1161165 50.8838835
+T extensao 251.5 0 253 0
+T extensao 253 0 257 0
+T extensao 257 0 261 0
+T seta 259 0 258 1
+T seta 259 0 260 1
+T chamada 259 0 259 3
+T referencia 259 3 274.125 3
+T extensao 251.5 50 253 50
+T extensao 253 50 257 50
+T extensao 257 50 261 50
+T seta 259 50 258 51
+T seta 259 50 260 51
+T chamada 259 50 259 53
+T referencia 259 53 274.125 53
+X 0 120.9375 -8.5 129.0625 -6 (500)
+X 1 -12 22.5625 -9.5 27.4375 100
+X 0 259.5 3.5 274.125 6 EL. -3,25
+X 0 259.5 53.5 274.125 56 EL. -2,25
+D lateral
+K 0 -3 extremo
+K 0 0 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 3000 linha 0 (300)
+Q 1 0 1 1000 linha 0 (100)
+N -3.25 0 0 EL. -3,25
+N -2.25 50 50 EL. -2,25
+T extensao 0 -1.5 0 -10.5
+T extensao 150 -1.5 150 -10.5
+T cota 0 -9 150 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 149.1161165 -9.8838835 150.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 50 -10.5 50
+T cota -9 0 -9 50
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 49.1161165 -8.1161165 50.8838835
+T extensao 151.5 0 153 0
+T extensao 153 0 157 0
+T extensao 157 0 161 0
+T seta 159 0 158 1
+T seta 159 0 160 1
+T chamada 159 0 159 3
+T referencia 159 3 174.125 3
+T extensao 151.5 50 153 50
+T extensao 153 50 157 50
+T extensao 157 50 161 50
+T seta 159 50 158 51
+T seta 159 50 160 51
+T chamada 159 50 159 53
+T referencia 159 53 174.125 53
+X 0 70.9375 -8.5 79.0625 -6 (300)
+X 1 -12 20.9375 -9.5 29.0625 (100)
+X 0 159.5 3.5 174.125 6 EL. -3,25
+X 0 159.5 53.5 174.125 56 EL. -2,25
+D A-A
+K 0 -3 extremo
+K 0 0 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 3000 linha 0 (300)
+Q 1 0 1 1000 linha 0 (100)
+N -3.25 0 0 EL. -3,25
+N -2.25 50 50 EL. -2,25
+T extensao 0 -1.5 0 -10.5
+T extensao 150 -1.5 150 -10.5
+T cota 0 -9 150 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 149.1161165 -9.8838835 150.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 50 -10.5 50
+T cota -9 0 -9 50
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 49.1161165 -8.1161165 50.8838835
+T extensao 151.5 0 153 0
+T extensao 153 0 157 0
+T extensao 157 0 161 0
+T seta 159 0 158 1
+T seta 159 0 160 1
+T chamada 159 0 159 3
+T referencia 159 3 174.125 3
+T extensao 151.5 50 153 50
+T extensao 153 50 157 50
+T extensao 157 50 161 50
+T seta 159 50 158 51
+T seta 159 50 160 51
+T chamada 159 50 159 53
+T referencia 159 53 174.125 53
+X 0 70.9375 -8.5 79.0625 -6 (300)
+X 1 -12 20.9375 -9.5 29.0625 (100)
+X 0 159.5 3.5 174.125 6 EL. -3,25
+X 0 159.5 53.5 174.125 56 EL. -2,25
+D B-B
+K 0 0 extremo
+K 0 5 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 1000 linha 0 (100)
+N -3.25 0 0 EL. -3,25
+N -2.25 50 50 EL. -2,25
+T extensao 0 -1.5 0 -10.5
+T extensao 250 -1.5 250 -10.5
+T cota 0 -9 250 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 249.1161165 -9.8838835 250.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 50 -10.5 50
+T cota -9 0 -9 50
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 49.1161165 -8.1161165 50.8838835
+T extensao 251.5 0 253 0
+T extensao 253 0 257 0
+T extensao 257 0 261 0
+T seta 259 0 258 1
+T seta 259 0 260 1
+T chamada 259 0 259 3
+T referencia 259 3 274.125 3
+T extensao 251.5 50 253 50
+T extensao 253 50 257 50
+T extensao 257 50 261 50
+T seta 259 50 258 51
+T seta 259 50 260 51
+T chamada 259 50 259 53
+T referencia 259 53 274.125 53
+X 0 120.9375 -8.5 129.0625 -6 (500)
+X 1 -12 20.9375 -9.5 29.0625 (100)
+X 0 259.5 3.5 274.125 6 EL. -3,25
+X 0 259.5 53.5 274.125 56 EL. -2,25
+D C-C
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 3000 linha 0 (300)
+T extensao 0 -1.5 0 -10.5
+T extensao 250 -1.5 250 -10.5
+T cota 0 -9 250 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 249.1161165 -9.8838835 250.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 150 -10.5 150
+T cota -9 0 -9 150
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 149.1161165 -8.1161165 150.8838835
+X 0 120.9375 -8.5 129.0625 -6 (500)
+X 1 -12 70.9375 -9.5 79.0625 (300)
+F 200 104.7554
+D planta
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 500
+Q 1 0 1 3000 linha 0 300
+T extensao 0 -1.5 0 -10.5
+T extensao 25 -1.5 25 -10.5
+T cota 0 -9 25 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 24.1161165 -9.8838835 25.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 15 -10.5 15
+T cota -9 0 -9 15
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 14.1161165 -8.1161165 15.8838835
+X 0 10.0625 -8.5 14.9375 -6 500
+X 1 -12 5.0625 -9.5 9.9375 300
+M A -1 0
+g 12.5 -22.5 12.5 -13.5
+g 12.5 18.8838835 12.5 27.8838835
+h 12.5 -13.5 12.5 -9
+h 12.5 -5.5 12.5 18.8838835
+M B 0 1
+g -24 7.5 -15 7.5
+g 28.8838835 7.5 37.8838835 7.5
+h -15 7.5 -12.5 7.5
+h -9 7.5 28.8838835 7.5
+D teto
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 3000 linha 0 (300)
+T extensao 0 -1.5 0 -10.5
+T extensao 25 -1.5 25 -10.5
+T cota 0 -9 25 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 24.1161165 -9.8838835 25.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 15 -10.5 15
+T cota -9 0 -9 15
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 14.1161165 -8.1161165 15.8838835
+X 0 8.4375 -8.5 16.5625 -6 (500)
+X 1 -12 3.4375 -9.5 11.5625 (300)
+M A -1 0
+g 12.5 -22.5 12.5 -13.5
+g 12.5 18.8838835 12.5 27.8838835
+h 12.5 -13.5 12.5 -9
+h 12.5 -5.5 12.5 18.8838835
+M B 0 1
+g -24 7.5 -15 7.5
+g 28.8838835 7.5 37.8838835 7.5
+h -15 7.5 -12.5 7.5
+h -9 7.5 28.8838835 7.5
+D frente
+K 0 0 extremo
+K 0 5 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 1000 prolongada 0 100
+N 104.7554 0 0 EL. 104,755
+N 105.7554 5 7 EL. 105,755
+T extensao 0 -1.5 0 -10.5
+T extensao 25 -1.5 25 -10.5
+T cota 0 -9 25 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 24.1161165 -9.8838835 25.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 5 -10.5 5
+T cota -9 0 -9 11.125
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 4.1161165 -8.1161165 5.8838835
+T extensao 26.5 0 28 0
+T extensao 28 0 32 0
+T extensao 32 0 36 0
+T seta 34 0 33 1
+T seta 34 0 35 1
+T chamada 34 0 34 3
+T referencia 34 3 52.375 3
+T extensao 26.5 5 28 5
+T extensao 28 5 32 7
+T extensao 32 7 36 7
+T seta 34 7 33 8
+T seta 34 7 35 8
+T chamada 34 7 34 10
+T referencia 34 10 52.375 10
+X 0 8.4375 -8.5 16.5625 -6 (500)
+X 1 -12 6.25 -9.5 11.125 100
+X 0 34.5 3.5 52.375 6 EL. 104,755
+X 0 34.5 10.5 52.375 13 EL. 105,755
+D lateral
+K 0 -3 extremo
+K 0 0 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 3000 linha 0 (300)
+Q 1 0 1 1000 prolongada 0 (100)
+N 104.7554 0 0 EL. 104,755
+N 105.7554 5 7 EL. 105,755
+T extensao 0 -1.5 0 -10.5
+T extensao 15 -1.5 15 -10.5
+T cota 0 -9 15 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 14.1161165 -9.8838835 15.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 5 -10.5 5
+T cota -9 0 -9 14.375
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 4.1161165 -8.1161165 5.8838835
+T extensao 16.5 0 18 0
+T extensao 18 0 22 0
+T extensao 22 0 26 0
+T seta 24 0 23 1
+T seta 24 0 25 1
+T chamada 24 0 24 3
+T referencia 24 3 42.375 3
+T extensao 16.5 5 18 5
+T extensao 18 5 22 7
+T extensao 22 7 26 7
+T seta 24 7 23 8
+T seta 24 7 25 8
+T chamada 24 7 24 10
+T referencia 24 10 42.375 10
+X 0 3.4375 -8.5 11.5625 -6 (300)
+X 1 -12 6.25 -9.5 14.375 (100)
+X 0 24.5 3.5 42.375 6 EL. 104,755
+X 0 24.5 10.5 42.375 13 EL. 105,755
+D A-A
+K 0 -3 extremo
+K 0 0 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 3000 linha 0 (300)
+Q 1 0 1 1000 prolongada 0 (100)
+N 104.7554 0 0 EL. 104,755
+N 105.7554 5 7 EL. 105,755
+T extensao 0 -1.5 0 -10.5
+T extensao 15 -1.5 15 -10.5
+T cota 0 -9 15 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 14.1161165 -9.8838835 15.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 5 -10.5 5
+T cota -9 0 -9 14.375
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 4.1161165 -8.1161165 5.8838835
+T extensao 16.5 0 18 0
+T extensao 18 0 22 0
+T extensao 22 0 26 0
+T seta 24 0 23 1
+T seta 24 0 25 1
+T chamada 24 0 24 3
+T referencia 24 3 42.375 3
+T extensao 16.5 5 18 5
+T extensao 18 5 22 7
+T extensao 22 7 26 7
+T seta 24 7 23 8
+T seta 24 7 25 8
+T chamada 24 7 24 10
+T referencia 24 10 42.375 10
+X 0 3.4375 -8.5 11.5625 -6 (300)
+X 1 -12 6.25 -9.5 14.375 (100)
+X 0 24.5 3.5 42.375 6 EL. 104,755
+X 0 24.5 10.5 42.375 13 EL. 105,755
+D B-B
+K 0 0 extremo
+K 0 5 extremo
+K 1 0 extremo
+K 1 1 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 1000 prolongada 0 (100)
+N 104.7554 0 0 EL. 104,755
+N 105.7554 5 7 EL. 105,755
+T extensao 0 -1.5 0 -10.5
+T extensao 25 -1.5 25 -10.5
+T cota 0 -9 25 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 24.1161165 -9.8838835 25.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 5 -10.5 5
+T cota -9 0 -9 14.375
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 4.1161165 -8.1161165 5.8838835
+T extensao 26.5 0 28 0
+T extensao 28 0 32 0
+T extensao 32 0 36 0
+T seta 34 0 33 1
+T seta 34 0 35 1
+T chamada 34 0 34 3
+T referencia 34 3 52.375 3
+T extensao 26.5 5 28 5
+T extensao 28 5 32 7
+T extensao 32 7 36 7
+T seta 34 7 33 8
+T seta 34 7 35 8
+T chamada 34 7 34 10
+T referencia 34 10 52.375 10
+X 0 8.4375 -8.5 16.5625 -6 (500)
+X 1 -12 6.25 -9.5 14.375 (100)
+X 0 34.5 3.5 52.375 6 EL. 104,755
+X 0 34.5 10.5 52.375 13 EL. 105,755
+D C-C
+K 0 0 extremo
+K 0 5 extremo
+K 1 -3 extremo
+K 1 0 extremo
+Q 0 0 1 5000 linha 0 (500)
+Q 1 0 1 3000 linha 0 (300)
+T extensao 0 -1.5 0 -10.5
+T extensao 25 -1.5 25 -10.5
+T cota 0 -9 25 -9
+T tique -0.8838835 -9.8838835 0.8838835 -8.1161165
+T tique 24.1161165 -9.8838835 25.8838835 -8.1161165
+T extensao -1.5 0 -10.5 0
+T extensao -1.5 15 -10.5 15
+T cota -9 0 -9 15
+T tique -9.8838835 -0.8838835 -8.1161165 0.8838835
+T tique -9.8838835 14.1161165 -8.1161165 15.8838835
+X 0 8.4375 -8.5 16.5625 -6 (500)
+X 1 -12 3.4375 -9.5 11.5625 (300)

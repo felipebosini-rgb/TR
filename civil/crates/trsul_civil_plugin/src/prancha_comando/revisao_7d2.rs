@@ -19,6 +19,7 @@ use ocs_plugin_api::host::{
     CommandStep, EntityType, Handle, HostApi, InteractiveCommand, XDataValue,
 };
 
+use super::testes::trava;
 use super::*;
 use crate::armadura_concreto::gravar_concreto_dwg;
 use crate::bim::criar_elemento;
@@ -26,10 +27,6 @@ use crate::canal_escrita::APP_XDATA;
 use crate::concreto_3d::{self, Parte};
 use crate::conjunto_dwg;
 use crate::teste_host::FakeHost;
-
-fn trava() -> std::sync::MutexGuard<'static, ()> {
-    crate::armar::testes::trava()
-}
 
 fn txt(t: &str) -> DialogValue {
     DialogValue::Text(t.to_owned())

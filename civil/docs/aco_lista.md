@@ -1096,3 +1096,85 @@ modelados, e tira da lista os conjuntos já convertidos. Porta o `converter.py` 
   `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula). `sfq_corte_z3_antes_e_depois_da_conversao` confere o corte
   em z = 3 nas duas listas (205 e 219 chamadas; 1140 pontos e 1040 em vista; soma por N igual, salvo a troca de N de 28
   barras).
+
+## Vistas da prancha de fôrma (Etapas 2A e 2B)
+
+Desenha a peça de fôrma (malha fechada, medida pela Parte 1) em vista com linhas visíveis e ocultas, em corte por plano (com a área), com as linhas e os cumes para as cotas, e em planta de teto (`planta_de_teto`, M8). Módulo `aco_lista::forma_vista`, porte de `prototipo/forma_vistas.py`.
+
+```rust
+let pc = PecaForma::nova(&malha)?;                      // medidas da peça (Parte 1)
+let r = pc.referencial();                               // V1 e V2
+let plano = pc.plano_local(olhar, 4.0)?;                // plano do arquivo -> plano local
+let v = pc.vista(&r, &PedidoDeVista { olhar, plano: Some(plano), ocultas: true })?;
+```
+
+Regras (linhas do protótipo; `plano` do pedido já é local):
+- V1 referencial: frente = maior face plana vertical; empate por centro de massa e distância; peça simétrica usa a normal mais perto de -Y, depois de -X.
+- V2 planta: olhar para baixo, direita = e0, cima = e1 (norte = `norte_na_planta`).
+- V3 corte: vértice com `d·p - plano <= 0` é de cá; a seção sai da malha (K1): cada aresta cortada tem um ponto na grade de 1 µm, calculado de cá para lá; segmento orientado pelo triângulo; par contrário se anula; laço fino (até 4 µm) sai. Malha que não fecha dá `SecaoAberta`; vazio sem dono dá `VazioForaDoConcreto`.
+- V4 vista além: recorte em `d·p >= plano`; o que cai dentro da seção, ou a até 2 mm dela, some.
+- V5 lado alto: `+1` lado de cá à esquerda da linha, `-1` à direita, `0` sem degrau.
+- A1 aresta: entre triângulos de faces diferentes (malha aberta ou sólidos que se tocam também).
+- A2 viva ou lisa: ângulo entre normais exatas acima de 0,1° em uma ponta (5° com face aproximada); lisa não se desenha.
+- A3 contorno aparente das faces curvas: troca de sinal de `normal·olhar`; o zero conta como de costas.
+- A4 cada ponto do contorno sai da corda e vai para a superfície. Numa face aproximada (sem leitor exato) o ponto fica na corda (`h = 0`).
+- A5 teste de visibilidade com o segmento afastado `2·flecha + 0,01 mm`.
+- A6 ponto que chega em aresta viva vai para a curva comum às duas faces (cilindro com 2R exato).
+- V6 cobertura: a linha é coberta pelos triângulos (encolhidos 0,01 mm); se sobrou trecho visível, uma segunda passada com a linha deslocada 2e-5 m para cada lado, sem triângulos de perfil e com fundo de 1 mm, fecha a fresta de emenda (K2).
+- A7 segmentos emendados e simplificados (Douglas-Peucker, 0,05 mm); o lado alto de cada trecho sai da normal da A5 e do próprio trecho, não da maioria (K3).
+- A8 o corte é feito na malha: num plano que não passa pelos vértices, o nó da seção fica dentro da corda, até uma flecha para dentro do concreto. Só para as COTAS (`linhas`), cada nó vai para a superfície exata SEM SAIR DO PLANO (A9) e o laço é simplificado com folga `RETO_CONTORNO_VISTA` (maior flecha da peça, se alguma face é aproximada), a partir do vértice mais longe do meio da CAIXA do laço (empate `EMPATE_LACO_VISTA`). Desenho, hachura e área usam o laço da malha.
+- A9 nó exato (rodada 2): para cada nó do corte, `PASSOS` (4) passos de distância com sinal à superfície (`com_sinal`: cone dos dois lados do ápice, esfera, toro, spline; `None` sem leitor ou normal indefinida). Em cada passo, para se o resíduo cai abaixo de `PARADO_NO_EXATO` (1e-9 m) ou no último passo; o par `(m, h)` sai por triângulo. Face aproximada: `h = 0`. Se o resultado sai do nó inicial (`res > ini`), volta à malha. O ponto inicial é o do primeiro triângulo da lista.
+- A10 cumes (só para as cotas): ponto em que uma linha CURVA é extrema no eixo `k` do papel (0 horizontal, 1 vertical). Normal do cume: a da superfície no ponto final (`mf`); `|m| < RASANTE_VISTA` em qualquer ponta não dá cume. A corda do cume usa o comprimento 3D e a tangente é escalada `fa = na·L3/L` (M2). A folga é `2·flecha + RETO_CONTORNO_VISTA + CUME_REPETIDO_VISTA` (M3). Vale nas arestas vivas curvas (tangente = produto das duas normais) e nos segmentos do corte em face curva (tangente = perpendicular de `m`). Tangentes das pontas com sinais contrários em `k`: o ponto sai da cúbica de Hermite com essas tangentes; tangente nula numa ponta (`|t_k| <= TANGENTE_CUME_VISTA`): o ponto é a ponta. Só fica o cume a até `2·flecha + RETO_CONTORNO_VISTA + CUME_REPETIDO_VISTA` (a mesma folga M3, `cumes_do_desenho`) de uma linha de `linhas`; o sentido (+1 o lado alto está em +k) sai dela. (A corda de curva que K1 da cota usa é outra conta: a 2 flechas + `CUME_REPETIDO_VISTA`.) Repetidos a menos de `CUME_REPETIDO_VISTA` saem uma vez.
+- M8 planta de teto (`planta_de_teto`): a vista para +Z espelhada em `x`; `direita` é `−r`, `cima` é `u`. O sentido de cada linha fica e o lado alto troca de sinal; o cume do eixo horizontal troca de sentido.
+
+Limites conhecidos:
+- Tomada vista pelo eixo: três círculos quase iguais (cantos de 0,5 mm) saem um sobre o outro; no papel é uma linha.
+- Superfície sem leitor (cone elíptico, offset, revolução em spline): normal média da malha e limite de 5°; pode perder quina suave nessas faces.
+- Peça girada: a grade de 1 µm pode trocar a célula de um vértice-limite e mudar uma cadeia oculta ou um vértice de contorno (área do corte até ~2e-6 m²).
+- Polígono regular de 12 lados ou mais conta como círculo (M8); com 11 não conta (G5).
+- Corte quase tangente a uma face curva (M4): o nó pode cair fora da superfície; a área e os cumes dali são aproximados.
+- Loft de través: a superfície de loft é lida pela malha, sem leitor exato, e vale o limite acima.
+- Círculos (G4/G5, `circulos`): a busca liga os lados por BFS a partir de cada nó e só anda por lado de corda. Aceite: arco de 600 segmentos abaixo de 0,2 s e o pior desenho dos dourados abaixo de 10 ms, em `--release`. Arco de 6 000 cordas não é desenho (o laço é simplificado a 0,05 mm) e leva alguns segundos; o algoritmo não muda por isso.
+
+Testes: `tests/forma_vista_peca.rs` (Parte 1), `tests/forma_vista_dourado.rs` (39 peças, 251 desenhos, `grandes` com a variável abaixo), `tests/forma_vista_giros.rs` (16 peças giradas e levadas a UTM) e `tests/forma_vista_cumes.rs` (cumes da tomada, da galeria e do nariz, reta sem cume, desenho sem mudança com giro com olhar fixo, abertura da tomada em dois cortes, teto igual à vista da peça espelhada em z; o lado alto do teto segue `teto_lado_alto`), `tests/forma_vista_regras.rs` (planos no limite, cunha, caimento, lado alto, tempo). `tests/forma_vista_revisao.rs` (varredura de cortes da tomada, lado alto pela conta independente, faces trocadas, casos de `tests/dados/forma_vista/revisao/`: vale, bloco sobre laje e aleta de 200 µm; tempo em release). `TR_FORMA_VISTA_GRANDES` aponta para a pasta com `esfera.txt` e `toro.txt`; sem a variável o teste passa sem fazer nada. O tempo (100 mil triângulos) roda com `cargo test --release -- --ignored tempo`.
+
+## Cotas da prancha de fôrma (Parte 2B)
+
+Só conta: devolve traços e letras em mm de papel, com a origem no canto de baixo à esquerda da caixa do desenho. Nada é desenhado aqui (o plugin é a 2C). Módulo `aco_lista::forma_cotas`, porte de `prototipo/sugerir.py` (S1 a S6) e `prototipo/forma_cotas.py` (K0 a K11), com `pecas2b.py::desenhos_da_folha` para a ordem dos desenhos.
+
+```rust
+let pc = PecaForma::nova(&malha)?;
+let r = pc.referencial();
+let cortes = sugerir_cortes(&pc, &r);                  // [A-A, B-B, C-C]
+let folha = cotar(&[DesenhoDaFolha { vista: &v, cortes: &marcas }], 50.0, z0, &r)?;
+let pontos = locacao(&pc, &r);                         // LOCAL, sem a origem da peça
+let texto = quadro(volume_m3, forma_m2, Some(25.0));   // «Concreto C25», «12,35 m³»
+```
+
+Regras (linhas do protótipo; tolerâncias em `civil_base::tol`):
+- K0 caixa: extremos de `visiveis`, `linhas`, cumes e círculos. LIM = maior entre 10 cm e 5 % da maior medida da caixa, com teto de 50 cm (`LIM_MAX`): sem o teto, um recorte de 1,40 m some numa laje de 30 m.
+- K1 candidatas no eixo `k` (0 horizontal, 1 vertical): retas perpendiculares a `k` (que não sejam lado de círculo nem corda de curva), com o comprimento como peso; quinas de duas retas compridas (peso LIM); cumes do eixo `k` fora de círculo inteiro (peso LIM, com sentido e faixa de 2 cm).
+- K2 em ordem de posição, quem está a menos de 1 mm da PRIMEIRA do grupo entra nele; a posição é a do cume, se há; senão a da candidata de maior peso. Nunca a média.
+- K3 sempre entram: os extremos, as aberturas (a peça cai e depois sobe, com 2 cm e 1 mm em comum), as saliências estreitas (sobe e depois cai, de 10 cm até LIM) e o centro de cada círculo. Os FUNDOS (`pares`): uma faixa que casa com um par de aberturas ou saliências do outro eixo entra sempre (fixa); se o par vai de lado a lado da caixa (1 mm de tolerância nas bordas), é de topo: entra antes de K4, com peso de 10 cm, e só se fica a 10 cm ou mais de toda posição já escolhida (não a LIM).
+- K4 os ressaltos entram do mais pesado para o mais leve, com peso >= 10 cm (`LIM_ABS`, não LIM) e a LIM de distância de toda posição já escolhida, menos as de eixo de círculo, de que basta 1 mm (`JUNTA_COTA`). Largura de pilar pequeno e fundo de ranhura entram por aqui ou por K3, nunca pelo limite de 5 %.
+- K5 medida em mm inteiros, `floor(mm + 0,5 + 0,002)`. Texto em cm, sem casa se múltiplo de 10. Cadeia fechada (`fechar_cadeia`): a parcial de maior erro acerta de 1 em 1 mm no sentido que falta; nenhuma cota a mais de 1 mm da real. Medida já cotada num desenho anterior repete o número de lá, e não é mexida, a menos que a cadeia não feche assim.
+- K6 lugar do número: na linha; prolongado (último intervalo); ou em chamada até a fileira `f` (1 + 4f na horizontal, 4f na vertical), decidida do último para o primeiro. Letra de 2,5 mm de altura e 0,65 de largura por caractere, contando parênteses e `largura` em caracteres.
+- K7 elevações (só se o «cima» do papel é o Z): «EL. 109,00», uma por posição da cadeia vertical; a marca sobe de 7 mm quando junta.
+- K8 parênteses: na total com mais de uma parcial e na medida já cotada num desenho anterior, mas só se o número é o mesmo (`j[i] == un[i]`); um número que mudou não leva parênteses. `ja` recebe as medidas novas só depois de cotar os dois eixos do desenho.
+- K9 Ø: um rótulo por diâmetro (círculos agrupados pelo texto do diâmetro, na ordem do primeiro): «Ø5», ou «48 x Ø5» com mais de um. Chamada do contorno para fora, na primeira posição de `lugares_do_diametro` em que a letra (com 0,4 mm de folga) não toca linha nem letra de outra cota. Sem posição livre, não há letra nem chamada (`livre` falso); o ponto fica no primeiro círculo.
+- K10 marca de corte: reta do plano no papel, só para corte perpendicular ao desenho. Traço grosso de 9 mm para fora da caixa com 3 mm de folga; fino entre as pontas, interrompido a 0,5 mm de cada letra.
+- K11 locação: vértices da base (a até 1 mm do Z mais baixo) em que duas arestas vivas dobram mais de 30 graus; com dois ou mais, o de menor e o de maior `x + y` (empate: menor x). Sem eles, se a caixa dos círculos da base cobre a caixa da base (1 mm nos dois eixos), a base é de círculos: os centros de menor e de maior `x + y` (empate: menor x); se os dois coincidem, o segundo é o centro mais distante do primeiro; se todos coincidem, um centro só (`Centro`). Sem nada disso, duas pontas (`Ponta`) nos meios de dois lados opostos da caixa da base, no lado mais comprido.
+- K12 quadro: «Concreto C25» (fck inteiro sem casa; senão uma casa; fck fora de 5 a 150 MPa sai só «Concreto») e «Fôrma»; valores com 2 casas, vírgula, meio para cima; «-» se não é número válido ou se volume ou área passa de 1e9.
+- Entradas ruins: `cotar` recusa com `ValorInvalido` z0 e coordenadas (visíveis, ocultas, linhas, cumes, regiões, flecha) não finitas ou acima de 1e6 m; direções só precisam ser finitas. `texto_cm` e `texto_elevacao` dão «-» para o que não é número válido. `fechar_cadeia` recusa posições não estritamente crescentes, não finitas, acima de 1e6 m, e `ja` ou total fora de 0 a 2e9 (`CadeiaNaoFecha`).
+- S1 a S3 sugestão: a seção é medida em 200 posições iguais em e0, e1 e e2 (vazio = casco convexo menos o concreto, pela malha, na grade de 1 µm); sem vazio de 1 cm², o corte vai ao meio.
+- S4 com vazio: trecho mais comprido de posições seguidas com vazio >= 98 % do máximo (empate: o primeiro); pontas por bisseção até 0,1 mm, arredondadas ao milímetro da borda; o corte vai no meio do trecho.
+- S5 a posição é arredondada a 5 cm da borda, se continuar dentro do trecho e se o vazio ali não é menor que o do meio do trecho (tolerância relativa de 1e-6, `EMPATE_VAZIO_CORTE`); um trecho sem vazio (máximo abaixo de 1e-4) não compara. Um tubo cortado fora do eixo mostra a corda, não o diâmetro, e fica no meio.
+- S6 olhar: perpendicular a e0 olha para -e0; perpendicular a e1 para +e1; o horizontal (e2) olha para baixo. A-A e B-B vêm marcados; C-C não.
+
+Limites conhecidos:
+- A conferência de letra cruzada é por amostra (a cada 0,05 mm) e vale para as 43 peças do dourado em 1:20, 1:50, 1:100 e 1:200 (folga de 0,3 mm para toda linha; Ø com 0,4 mm entre a chamada e as letras de outra origem). Não é garantia geral.
+- M6: `fechar` confia no número já cotado (`ja`): uma medida de um desenho anterior que não fecha a cadeia é esquecida, não corrigida. M9: a espelhada a 1 mm é aceita como está.
+- Pendências de diretor (não resolvidas aqui): M2 (cadeia de 30 trechos, sem «30 x 10») e M3; I6 (laje sobre pilares: corte não coberto pela correção 3).
+- O corte sugerido e as cotas conferem só contra o dourado do protótipo; não há conta independente da seção nos testes.
+
+Testes: `tests/forma_cotas_dourado.rs` (43 peças de `tests/dados/forma_cotas/`, um teste por arquivo: C, L, F com planta, teto, frente, lateral e cortes; a malha vem do próprio arquivo de cotas quando ele a tem; círculos e eixos casados como conjunto, pois a ordem é a do grafo do Python); `tests/forma_cotas_regras.rs` (tabela `ESPERADO` das 9 peças nos giros 0, 37,437 e 30,05 com UTM; C7 do revisor a 1:50; textos e elevação; cadeias sorteadas; número já cotado; letras cruzadas nas 43 peças a 1:20, 1:50, 1:100 e 1:200; origens, posições, `linha_mm` e letras conferidas por conta à parte; `caixa_mm` com as marcas; entradas ruins e sorteio de 5000 vistas sem pânico; deslocamento; galeria; laje com viga no teto; locação; quadro; erros; determinismo; tempo). Testes internos de `forma_cotas/lugares.rs` (cadeias sorteadas com letras e elevações juntas, pela cópia do verificador em `tests/forma_cotas_comum`) e de `forma_cotas/cadeia.rs` (`sobrepoe` com 1 mm). O tempo de `sugerir_cortes` roda com `cargo test --release -- --ignored sugerir_cortes_tempo`.

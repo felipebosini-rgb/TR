@@ -1,0 +1,82 @@
+# Dourado das vistas da prancha de fôrma: gerado por exporta.py do protótipo do diretor (etapas 2A e 2B, 28/12/2026). Não editar.
+# V x y z | T a b c face | S tipo parâmetros | PECA volume abertas vivas flecha aproximadas | REF e0 e1 e2 (9 números) empate simetrica area
+# (area - = sem face plana vertical) | D nome olhar(3) plano|- area|- | v, o x1 y1 x2 y2: visível, oculta | l x1 y1 x2 y2 alto
+# u x y k s: cume no eixo k, sentido s (A10) | c x y x y ...: cadeia oculta | f, z x y x y ...: contorno de fora da região, vazio da última região | E nome olhar(3) plano: tem de dar SecaoAberta
+V 0 0 0
+V 6 0 0
+V 0 0 3
+V 0 -4 0
+V 6 -4 0
+V 0 -4 3
+T 2 1 0 0
+T 3 4 5 1
+T 3 0 1 2
+T 1 4 3 2
+T 4 1 2 3
+T 2 5 4 3
+T 5 2 0 4
+T 0 3 5 4
+S plano 0.0 -0.0 0.0 0.0 1.0 0.0
+S plano 0.0 -4.0 0.0 0.0 -1.0 0.0
+S plano 0.0 -0.0 0.0 0.0 0.0 -1.0
+S plano 6.0 -0.0 0.0 0.4472135954999579 0.0 0.8944271909999159
+S plano 0.0 -0.0 0.0 -1.0 0.0 0.0
+PECA 36.0 0 9 0.0 0
+REF 0.0 -1.0 0.0 1.0 -0.0 -0.0 0.0 0.0 1.0 1 0 12.0
+D planta 0.0 0.0 -1.0 - -
+v 0 0 0 6
+v 0 0 4 0
+v 0 6 4 6
+v 4 0 4 6
+l 0 0 4 0 1
+l 4 0 4 6 1
+l 0 0 0 6 -1
+l 0 6 4 6 -1
+D frente 1.0 -0.0 -0.0 - -
+v 0 0 0 3
+v 0 0 4 0
+v 0 3 4 3
+v 4 0 4 3
+l 0 0 4 0 1
+l 4 0 4 3 1
+l 0 0 0 3 -1
+l 0 3 4 3 -1
+D lateral -0.0 1.0 -0.0 - -
+v 0 0 0 3
+v 0 0 6 0
+v 0 3 6.0000001 0
+l 0 0 6 0 1
+l 0 0 0 3 -1
+l 0 3 6.0000001 0 -1
+D A-A -0.0 1.0 -0.0 -2.0 9.0
+l 0 3 0 0 1
+l 0 0 6 0 1
+l 6 0 0 3 1
+f 0 0 6 0 0 3
+D B-B 1.0 -0.0 -0.0 3.0 6.0
+l 0 1.5 0 0 1
+l 0 0 4 0 1
+l 4 0 4 1.5 1
+l 4 1.5 0 1.5 1
+f 0 0 4 0 4 1.5 0 1.5
+D C-C -0.0 -0.0 -1.0 -1.5 12.0
+v 0 3.002 0 6
+v 0 6 4 6
+v 4 3.002 4 6
+l 4 3.002 4 6 1
+l 0 3.002 0 6 -1
+l 0 6 4 6 -1
+l 0 3 0 0 1
+l 0 0 4 0 1
+l 4 0 4 3 1
+l 4 3 0 3 1
+f 0 0 4 0 4 3 0 3
+D ponta 1.0 0.0 0.0 6.0 0.0
+v 0 0 4 0
+l 0 0 4 0 1
+D alto 1.0 0.0 0.0 0.0 12.0
+l 0 3 0 0 1
+l 0 0 4 0 1
+l 4 0 4 3 1
+l 4 3 0 3 1
+f 0 0 4 0 4 3 0 3

@@ -118,6 +118,29 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Paralelo do sólido livre | `PARALELO_SOLIDO` | 1e-9 (adimensional) | normal paralela ao plano, horizontal e limite de 45° (suave ou íngreme) do sólido livre (`civil_bim::livre`) |
 | Vertical do sólido livre | `VERTICAL_SOLIDO` | 1e-6 (adimensional) | `\|nz\|` até isto é face vertical do sólido livre (`civil_bim::livre`) |
 | Ruído da coordenada do sólido livre | `RUIDO_COORDENADA` | 8 (adimensional, × `f64::EPSILON` × `max(maior \|coordenada\|, diagonal)` × maior lado) | vértice quase na reta de uma face sem orelha válida sai da triangulação, se a área dupla dele cabe no ruído (`civil_bim::livre`) |
+| Arestas lisas da vista de fôrma | `ARESTA_LISA_GRAUS` | 0,1 grau | ângulo entre normais exatas acima do qual a aresta é viva (`aco_lista::forma_vista`, A2) |
+| Arestas lisas aproximadas | `ARESTA_LISA_APROXIMADA_GRAUS` | 5 graus | o mesmo limite quando uma das faces tem normal aproximada (`aco_lista::forma_vista`, A2) |
+| Linha mínima da vista | `LINHA_MINIMA_VISTA` | 1e-3 m | comprimento mínimo de linha visível desenhada (`aco_lista::forma_vista`) |
+| Linha oculta mínima | `OCULTA_MINIMA_VISTA` | 5e-3 m | comprimento mínimo de linha oculta desenhada (`aco_lista::forma_vista`) |
+| Junto ao corte da vista | `JUNTO_AO_CORTE_VISTA` | 2e-3 m | distância do contorno da seção abaixo da qual a linha da vista some (`aco_lista::forma_vista`, V4) |
+| Cobertura da vista | `COBERTURA_VISTA` | 1e-5 m | folga com que o triângulo cobre a linha no teste de visibilidade (`aco_lista::forma_vista`, A5) |
+| Empate da frente da vista | `EMPATE_FRENTE` | 1e-3 (fração da área) | empate de área entre faces para escolher a frente (`aco_lista::forma_vista`, V1) |
+| Junta da cobertura da vista | `JUNTA_VISTA` | 2e-5 m | deslocamento da linha, para cada lado do papel, na segunda passada de cobertura (`aco_lista::forma_vista`, V6) |
+| Fundo da junta da vista | `FUNDO_JUNTA_VISTA` | 1e-3 m | o que está a mais disto na frente cobre a linha na segunda passada (`aco_lista::forma_vista`, V6) |
+| Triângulo de perfil da vista | `PERFIL_JUNTA_VISTA` | 0,02 (adimensional) | triângulo quase de perfil fica de fora da segunda passada (`aco_lista::forma_vista`, V6) |
+| Laço fino da seção | `LACO_FINO_EM_QUANTA` | 2 (casas) | laço com área ≤ 2 × perímetro (menos de 4 µm) sai da seção (`aco_lista::forma_vista`, V3) |
+| Folgas internas das vistas de fôrma | demais `*_VISTA`, `DIRECAO_FRENTE`, `PLANO_FRENTE`, `CENTRO_FRENTE` | em metros ou adimensional, cada uma com docstring | limpeza, perfil, cobertura de trecho, vertical, centro e empates internos das Partes 2A1 e 2A2 (`aco_lista::forma_vista`) |
+| Junta das cotas | `JUNTA_COTA` | 1e-3 m (1 mm) | faixas e pontos que se juntam (sobreposição, fundo, lado a lado) e casa do milímetro no arredondamento da cota (`aco_lista::forma_cotas`) |
+| Empate das cotas | `EMPATE_COTA` | 1e-6 m (1 µm) | folga de empate e arredondamentos das cotas (`aco_lista::forma_cotas`) |
+| Meio milímetro das cotas | `MEIO_COTA_MM` | 0,002 mm | folga do meio do milímetro na medida da cota (`aco_lista::forma_cotas`) |
+| Nó das cotas | `NO_COTA` | 1e-4 m (0,1 mm) | solda dos nós das cotas e perpendicular da cadeia (`aco_lista::forma_cotas`) |
+| Vazio mínimo do corte | `VAZIO_MIN_CORTE` | 1e-4 m² (1 cm²) | vazio mínimo de uma seção do corte sugerido (`aco_lista::forma_cotas`, S1) |
+| Bisseção do corte | `BISSECAO_CORTE` | 1e-4 m (0,1 mm) | precisão da bisseção das pontas do trecho de corte (`aco_lista::forma_cotas`, S4) |
+| Caixa paralela das cotas | `PARALELO_CAIXA` | 1e-12 m | segmento paralelo a um eixo da caixa: direção nula (`aco_lista::forma_cotas`) |
+| Direção da cota | `DIRECAO_COTA` | 1e-9 (adimensional) | direção nula de uma reta contra um eixo (`aco_lista::forma_cotas`) |
+| Vazio relativo do corte | `EMPATE_VAZIO_CORTE` | 1e-6 (adimensional) | empate relativo do vazio na posição arredondada a 5 cm (`aco_lista::forma_cotas`, S5) |
+| Escala mínima da cota | `ESCALA_MIN_COTA` | 1e-3 (adimensional, 1:N com N de 1e-3) | escala de `cotar` abaixo disto sai `EscalaInvalida` (`aco_lista::forma_cotas`, M2) |
+| Escala máxima da cota | `ESCALA_MAX_COTA` | 1e6 (adimensional, 1:1 000 000) | escala de `cotar` acima disto sai `EscalaInvalida` (`aco_lista::forma_cotas`, M2) |
 | Folga do aviso de detalhamento | `FOLGA_AVISO_CM` | 0,02 cm | medida passa do limite de um aviso de detalhamento só se passar por mais que isto; a peça do Revit tem 4 casas em metro (`aco_lista::avisos`) |
 | Folga relativa do aviso | `FOLGA_RELATIVA_AVISO` | 1e-9 (adimensional) | taxa e área de aço dos avisos de detalhamento, com a mesma folga nos dois lados do limite (`aco_lista::avisos`) |
 

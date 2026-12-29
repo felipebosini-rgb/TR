@@ -12,6 +12,7 @@ use ocs_plugin_api::host::{
     CommandStep, EntityType, Handle, HostApi, InteractiveCommand, XDataValue, XRecordValue,
 };
 
+use super::testes::trava;
 use super::*;
 use crate::armadura_concreto::gravar_concreto_dwg;
 use crate::armadura_corte_comando::{insercao_e_movidas, ler_cortes, prever_corte};
@@ -20,10 +21,6 @@ use crate::canal_escrita::APP_XDATA;
 use crate::concreto_3d::{self, Parte};
 use crate::prancha_desenho::testes::{mover_corte, mover_entidade};
 use crate::teste_host::FakeHost;
-
-fn trava() -> std::sync::MutexGuard<'static, ()> {
-    crate::armar::testes::trava()
-}
 
 fn opc(i: usize) -> DialogValue {
     DialogValue::Choice {
