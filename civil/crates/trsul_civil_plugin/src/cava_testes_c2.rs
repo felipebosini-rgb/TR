@@ -3,6 +3,7 @@
 //! ficam em `cava_testes_c` (`pub(crate)`).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ocs_plugin_api::dialog::{DialogResponse, DialogValue};
@@ -12,7 +13,9 @@ use ocs_plugin_api::host::{
 };
 
 use crate::cava_contorno::PegaContornos;
-use crate::cava_desenho::{executar_pedido, superficies_com_nome};
+use crate::cava_desenho::{
+    PASTA_TEMPORARIA_DE_TESTE, caminho_temporario, executar_pedido, superficies_com_nome,
+};
 use crate::cava_janela::{
     JanelaEscolherCava, PENDENTE_EXECUTAR, abrir, contexto_da_janela, despachar, executar, padroes,
 };
@@ -191,11 +194,28 @@ fn m8_nome_com_entidades_xml_cria_a_superficie_com_o_nome_exato() {
 
 // ───────────────────────────── M-4: LandXML temporário ─────────────────────────────
 
+/// Troca a pasta dos LandXML temporários do teste e a devolve ao padrão (`None`) ao sair, mesmo se o
+/// teste falhar.
+struct PastaDeTesteGuarda;
+
+impl PastaDeTesteGuarda {
+    fn trocar_por(pasta: PathBuf) -> Self {
+        PASTA_TEMPORARIA_DE_TESTE.with(|atual| *atual.borrow_mut() = Some(pasta));
+        Self
+    }
+}
+
+impl Drop for PastaDeTesteGuarda {
+    fn drop(&mut self) {
+        PASTA_TEMPORARIA_DE_TESTE.with(|atual| *atual.borrow_mut() = None);
+    }
+}
+
 /// M-4: se o arquivo temporário do LandXML não pode ser gravado, a superfície é recusada (aviso e
 /// faces 3D), e o registro fica gravado. Provoca a falha do `std::fs::write` (o ramo de gravação do
-/// arquivo temporário), com um diretório no caminho do arquivo. O ramo do `escrever` do LandXML (que
-/// também vira `Recusada` depois do M-4) não dá para provocar com o `FakeHost`: só falha com número
-/// não finito, e isso exige mudar o cálculo. Fica sem teste, como diz o relatório r2.
+/// arquivo temporário) pondo a pasta dos temporários num caminho que não existe. O ramo do `escrever`
+/// do LandXML (que também vira `Recusada` depois do M-4) não dá para provocar com o `FakeHost`: só
+/// falha com número não finito, e isso exige mudar o cálculo. Fica sem teste, como diz o relatório r2.
 #[test]
 fn m4_falha_no_landxml_temporario_recusa_a_superficie() {
     let _t = trava();
@@ -204,10 +224,10 @@ fn m4_falha_no_landxml_temporario_recusa_a_superficie() {
     let p = p1(&mut h);
     let mut pedido = pedido_com(&h, &Cfg::nova("Cava 77", &[p]));
     pedido.registro = Some("CAVA_77".to_owned());
-    let caminho = std::env::temp_dir().join("trsul-cava-CAVA_77.xml");
-    std::fs::create_dir_all(&caminho).unwrap();
+    let inexistente =
+        std::env::temp_dir().join(format!("trsul-m4-inexistente-{}", std::process::id()));
+    let _guarda = PastaDeTesteGuarda::trocar_por(inexistente);
     let resultado = executar_pedido(&mut h, pedido);
-    let _ = std::fs::remove_dir(&caminho);
     assert!(resultado.is_some());
     assert!(h.erros.is_empty(), "{:?}", h.erros);
     assert!(
@@ -219,6 +239,73 @@ fn m4_falha_no_landxml_temporario_recusa_a_superficie() {
     assert!(h.xrecords.contains_key("CAVA_77"));
     assert!(contar(&h, "CAVA_MALHA") > 0);
     assert!(superficies_com_nome(&h.doc, "Cava 77 - escavação").is_empty());
+}
+
+/// O LandXML temporário tem nome único: o registro, o sufixo, o pid e um número, e termina em `.xml`.
+/// Duas chamadas com o mesmo registro não dão o mesmo caminho.
+#[test]
+fn temporario_tem_nome_unico() {
+    let pid = std::process::id();
+    let primeiro = caminho_temporario("CAVA_01", "");
+    let segundo = caminho_temporario("CAVA_01", "");
+    assert_ne!(primeiro, segundo);
+    let nome = primeiro
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let prefixo = format!("trsul-cava-CAVA_01-{pid}-");
+    assert!(nome.starts_with(&prefixo), "{nome}");
+    assert!(nome.ends_with(".xml"), "{nome}");
+    let final_ = caminho_temporario("CAVA_01", "-final");
+    let nome_final = final_
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let prefixo_final = format!("trsul-cava-CAVA_01-final-{pid}-");
+    assert!(nome_final.starts_with(&prefixo_final), "{nome_final}");
+}
+
+/// Dois desenhos abertos (dois `FakeHost`), cada um com a sua `CAVA_01`: cada gravação usa o seu
+/// LandXML temporário, com caminhos diferentes, e nenhum deles existe depois do import.
+#[test]
+fn duas_cavas_01_nao_dividem_o_temporario() {
+    let _t = trava();
+    let mut caminhos: Vec<PathBuf> = Vec::new();
+    for _ in 0..2 {
+        let mut h = FakeHost::default();
+        terreno(&mut h);
+        let p = p1(&mut h);
+        h.importa_superficie = true;
+        let mut pedido = pedido_com(&h, &Cfg::nova("Cava A", &[p]));
+        pedido.registro = Some("CAVA_01".to_owned());
+        let resultado = executar_pedido(&mut h, pedido);
+        assert!(resultado.is_some());
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        assert_eq!(superficies_com_nome(&h.doc, "Cava A - escavação").len(), 1);
+        let lidos: Vec<PathBuf> = h
+            .comandos
+            .iter()
+            .filter_map(|c| match c {
+                CommandRequest::Run { line } => line
+                    .strip_prefix("LANDXMLIMPORT \"")
+                    .and_then(|r| r.strip_suffix('"'))
+                    .map(PathBuf::from),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lidos.len(), 1, "{:?}", h.comandos);
+        caminhos.extend(lidos);
+    }
+    assert_eq!(caminhos.len(), 2, "{caminhos:?}");
+    assert_ne!(caminhos.first(), caminhos.get(1));
+    for caminho in &caminhos {
+        let nome = caminho
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        assert!(nome.starts_with("trsul-cava-CAVA_01-"), "{nome}");
+        assert!(!caminho.exists(), "{}", caminho.display());
+    }
 }
 
 // ───────────────────────────── M-5: mutantes que faltavam ─────────────────────────────
