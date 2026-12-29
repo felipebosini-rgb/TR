@@ -3,12 +3,18 @@ name: Web build check
 # The web bundle is only built when a release is published (pages.yml), so a
 # desktop-only call in shared code can sit on main unnoticed until the next
 # release fails at the wasm step. Type-check the web target on every change
-# instead; this is a check, not a bundle build, so it stays fast.
+# outside civil/ instead; this is a check, not a bundle build, so it stays fast.
 
+# Changes made only under civil/ do not trigger this workflow.
 on:
   push:
     branches: [main]
+    paths-ignore: ['civil/**', '.github/workflows/civil-*.yml']
   pull_request:
+    paths-ignore: ['civil/**', '.github/workflows/civil-*.yml']
+  schedule:
+    - cron: '37 6 * * 1,4'
+  workflow_dispatch:
 
 permissions:
   contents: read

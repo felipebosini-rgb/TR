@@ -33,5 +33,24 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 debug = "line-tables-only"
+# Contas e dependências no nível 1: os testes numéricos em nível 0 levavam a maior parte
+# do tempo. O nível 1 mantém debug-assertions e overflow-checks. Estes seis ficam em 0,
+# porque otimizar custa mais do que o teste ganha. Não usar o curinga "*": ele otimiza
+# também as ferramentas de compilação.
+opt-level = 1
+[profile.dev.build-override]
+opt-level = 0
+[profile.dev.package.aco_catalogo]
+opt-level = 0
+[profile.dev.package.aco_lista]
+opt-level = 0
+[profile.dev.package.civil_bim]
+opt-level = 0
+[profile.dev.package.civil_cli]
+opt-level = 0
+[profile.dev.package.trsul_civil_plugin]
+opt-level = 0
+[profile.dev.package.civil_xlsx]
+opt-level = 0
 [profile.test]
 debug = "line-tables-only"

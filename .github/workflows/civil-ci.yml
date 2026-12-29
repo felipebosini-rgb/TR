@@ -34,6 +34,13 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
 
+      # A action não põe o perfil de compilação na chave: o hash do Cargo.toml entra nela.
+      - name: Cache das dependências compiladas
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: civil
+          key: ${{ hashFiles('civil/Cargo.toml') }}
+
       - name: Instalar IfcOpenShell, pytest e openpyxl (validação do IFC e do xlsx)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
@@ -43,5 +50,5 @@ jobs:
 
       - name: Rodar civil/ci.sh
         env:
-          CIVIL_JOBS: 2
+          CIVIL_JOBS: 4
         run: bash civil/ci.sh

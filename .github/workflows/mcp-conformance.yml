@@ -14,10 +14,16 @@ name: MCP conformance
 #   asserted at unit level (legacy_list_results_carry_sep2549_ttl) and by
 #   direct stdio probes: this CLI normalizes result envelopes on output.
 
+# Changes made only under civil/ do not trigger this workflow.
 on:
   push:
     branches: [main]
+    paths-ignore: ['civil/**', '.github/workflows/civil-*.yml']
   pull_request:
+    paths-ignore: ['civil/**', '.github/workflows/civil-*.yml']
+  schedule:
+    - cron: '27 6 * * 1,4'
+  workflow_dispatch:
 
 permissions:
   contents: read
