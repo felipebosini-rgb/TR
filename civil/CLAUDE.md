@@ -49,6 +49,7 @@ Cobrado por máquina, não por revisão (o revisor não gasta tempo com isto):
 - Rodar por crate: `cargo clippy -p <crate> --all-targets -j 3 -- -D warnings` e
   `cargo test -p <crate> -j 3`. Suíte inteira só no fim da tarefa ou no CI.
 - Verificação completa: `cd civil && ./ci.sh` (o clippy roda com `--all-targets` e `-j 3`).
+- O `ci.sh` usa o `cargo nextest` (0.9.151) quando instalado; cada teste roda em processo próprio, então arquivo temporário de teste leva `std::process::id()` no nome.
 
 ## O que o revisor olha
 - Fronteira com a base respeitada.
