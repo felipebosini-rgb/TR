@@ -16,6 +16,20 @@ use ocs_plugin_api::host::{CommandStep, EntityType, Handle, InteractiveCommand, 
 /// Os estados `PENDENTE_*` são globais: os testes que os usam rodam um de cada vez.
 static TRAVA: Mutex<()> = Mutex::new(());
 
+/// Trava única de quem chega à prancha e ao TRS_ARMAR: P (esta), depois R e A (`armar_revit`). Ordem global: P, R, A.
+/// Nenhum teste pode segurar R ou A e depois pedir P.
+pub(super) fn trava() -> (
+    std::sync::MutexGuard<'static, ()>,
+    (
+        std::sync::MutexGuard<'static, ()>,
+        std::sync::MutexGuard<'static, ()>,
+    ),
+) {
+    let p = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let ra = crate::armar_revit::testes::trava();
+    (p, ra)
+}
+
 fn prancha(nome: &str, cortes: &[&str]) -> PranchaGravada {
     PranchaGravada {
         nome: nome.into(),
@@ -242,6 +256,7 @@ fn resposta_da_janela_le_cortes_marcados_formato_e_textos() {
 
 #[test]
 fn despachar_sem_corte_gravado_so_da_a_mensagem() {
+    let _t = trava();
     let mut h = FakeHost::default();
     despachar(&mut h);
     assert_eq!(
@@ -262,6 +277,7 @@ fn despachar_com_cortes_abre_a_janela_de_criar() {
 
 #[test]
 fn refazer_e_apagar_sem_prancha_so_dao_a_mensagem() {
+    let _t = trava();
     let mut h = FakeHost::default();
     despachar_refazer(&mut h);
     despachar_apagar(&mut h);
@@ -565,7 +581,7 @@ fn pilar_armado(host: &mut FakeHost, id: &str, x: f64) -> Handle {
 
 #[test]
 fn pilar_bim_pelo_clique_abre_a_peca_e_desenha_a_prancha_automatica() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let p1 = pilar_armado(&mut host, "P1", 10.0);
     despachar(&mut host);
@@ -617,7 +633,7 @@ fn pilar_bim_pelo_clique_abre_a_peca_e_desenha_a_prancha_automatica() {
 
 #[test]
 fn clique_em_peca_que_ja_tem_prancha_recusa_com_a_prancha() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let p1 = pilar_armado(&mut host, "P1", 10.0);
     let escolha = |host: &mut FakeHost| {
@@ -651,7 +667,7 @@ fn clique_em_peca_que_ja_tem_prancha_recusa_com_a_prancha() {
 
 #[test]
 fn enter_no_clique_da_peca_vai_para_os_cortes_gravados() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let _p1 = pilar_armado(&mut host, "P1", 10.0);
     despachar(&mut host);
@@ -665,7 +681,7 @@ fn enter_no_clique_da_peca_vai_para_os_cortes_gravados() {
 
 #[test]
 fn pedido_de_peca_vencido_nao_abre_a_janela() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let p1 = pilar_armado(&mut host, "P1", 10.0);
     if let Ok(mut guarda) = PENDENTE_PECA.lock() {
@@ -685,7 +701,7 @@ fn pedido_de_peca_vencido_nao_abre_a_janela() {
 
 #[test]
 fn prancha_de_peca_que_repete_o_nome_pede_outro_nome_padrao() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let p1 = pilar_armado(&mut host, "P1", 10.0);
     let registro = RegistroPranchas {
@@ -731,7 +747,7 @@ fn escala_de_indice_dois_e_a_segunda_escala_fixa() {
 
 #[test]
 fn pilar_bim_sem_prancha_leva_o_proprio_nome_da_peca() {
-    let _t = crate::armar::testes::trava();
+    let _t = trava();
     let mut host = FakeHost::default();
     let p7 = pilar_armado(&mut host, "P7", 10.0);
     let peca = prancha_peca::peca_do_clique(&host, p7).expect("peça");
@@ -941,8 +957,7 @@ fn insercao_do_corte(host: &FakeHost, nome: &str) -> [f64; 2] {
 
 #[test]
 fn fluxo_inteiro_pela_porta_da_frente_para_cada_tipo_de_peca() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let tipos: Vec<(&str, ElementoBim)> = vec![
         ("pilar", pilar_com_altura("P1", 10.0, 3.0)),
         ("viga", viga_de_teste("V1", 4.0)),
@@ -1014,8 +1029,7 @@ fn fluxo_inteiro_pela_porta_da_frente_para_cada_tipo_de_peca() {
 
 #[test]
 fn escala_fixa_que_nao_cabe_nao_muda_nada_e_nao_abre_grupo() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     // Viga de 30 m a 1:20 numa folha A3 não cabe.
     let viga = armar_elemento(&mut host, viga_de_teste("V1", 30.0));
@@ -1057,8 +1071,7 @@ fn escala_fixa_que_nao_cabe_nao_muda_nada_e_nao_abre_grupo() {
 
 #[test]
 fn escala_fixa_que_cabe_grava_a_escala_nos_cortes_da_peca() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     let passo = pedido_pela_porta(
@@ -1096,8 +1109,7 @@ fn escala_fixa_que_cabe_grava_a_escala_nos_cortes_da_peca() {
 
 #[test]
 fn refazer_depois_de_rearmar_mantem_corte_texto_e_viewport_movidos() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     criar_prancha_pelo_clique(&mut host, pilar, &[]);
@@ -1172,8 +1184,7 @@ fn refazer_depois_de_rearmar_mantem_corte_texto_e_viewport_movidos() {
 
 #[test]
 fn peca_apagada_e_refazer_avisa_que_a_prancha_ficou_sem_aco() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     criar_prancha_pelo_clique(&mut host, pilar, &[]);
@@ -1198,8 +1209,7 @@ fn peca_apagada_e_refazer_avisa_que_a_prancha_ficou_sem_aco() {
 
 #[test]
 fn pre_selecao_de_peca_armada_abre_a_janela_sem_pedir_o_clique() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     host.set_selection(&[pilar]).expect("seleção");
@@ -1213,8 +1223,7 @@ fn pre_selecao_de_peca_armada_abre_a_janela_sem_pedir_o_clique() {
 
 #[test]
 fn corte_orfao_de_prancha_apagada_e_refeito_na_prancha_nova() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     criar_prancha_pelo_clique(&mut host, pilar, &[]);
@@ -1242,8 +1251,7 @@ fn corte_orfao_de_prancha_apagada_e_refeito_na_prancha_nova() {
 
 #[test]
 fn corte_homonimo_em_outra_prancha_recusa_a_criacao() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P2", 10.0, 3.0));
     gravar_registro_de_teste(&mut host, &registro(vec![prancha("P9", &["P2 elevação"])]));
@@ -1263,8 +1271,7 @@ fn corte_homonimo_em_outra_prancha_recusa_a_criacao() {
 
 #[test]
 fn editar_prancha_de_peca_desmarcando_o_aco_da_peca_solta_a_peca() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     criar_prancha_pelo_clique(&mut host, pilar, &[]);
@@ -1307,8 +1314,7 @@ fn editar_prancha_de_peca_desmarcando_o_aco_da_peca_solta_a_peca() {
 
 #[test]
 fn cortes_da_peca_nova_ficam_em_fila_a_direita_do_canto_livre_sem_se_tocar() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     let pilar = armar_elemento(&mut host, pilar_com_altura("P1", 10.0, 3.0));
     let canto = crate::prancha_peca::canto_livre(&host);
@@ -1340,8 +1346,7 @@ fn cortes_da_peca_nova_ficam_em_fila_a_direita_do_canto_livre_sem_se_tocar() {
 
 #[test]
 fn formato_automatico_grava_o_formato_escolhido_e_a_escala_do_corte_longo() {
-    let _t = crate::armar::testes::trava();
-    let _trava = TRAVA.lock().unwrap_or_else(PoisonError::into_inner);
+    let _t = trava();
     let mut host = FakeHost::default();
     // Viga de 12 m: a elevação não cabe em 1:20 numa A3; o automático escolhe a menor folha que serve.
     let viga = armar_elemento(&mut host, viga_de_teste("V1", 12.0));
