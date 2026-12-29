@@ -6,10 +6,10 @@ JOBS="${CIVIL_JOBS:-3}"
 BASE_REV="${BASE_REV:-5b40868}"
 echo "== $(rustc --version) | base ${BASE_REV}"
 git -C .. cat-file -e "${BASE_REV}^{commit}" || { echo "ERRO: BASE_REV ${BASE_REV} ausente (clone raso? rode git fetch --deepen)"; exit 1; }
-# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B, .github/workflows/civil-ci.yml e src/app/tool_windows.rs, exceção aprovada pelo Felipe em 17/12/2026: janela de diálogo limitada à área útil da tela; crates/ocs_mcp/src/mcp_http.rs, correção pedida pelo Felipe em 22/12/2026: a resposta encerra a conexão; crates/ocs_mcp/src/mcp.rs, idem: cada captura usa a própria pasta temporária) difere da base fixada (D6)
-if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs' ':(exclude)crates/ocs_mcp/src/mcp.rs'; then
+# Guarda: nada fora de civil/ (exceto .github/workflows/civil-release.yml da Parte 1B, .github/workflows/civil-ci.yml e src/app/tool_windows.rs, exceção aprovada pelo Felipe em 17/12/2026: janela de diálogo limitada à área útil da tela; crates/ocs_mcp/src/mcp_http.rs, correção pedida pelo Felipe em 22/12/2026: a resposta encerra a conexão; crates/ocs_mcp/src/mcp.rs, idem: cada captura usa a própria pasta temporária; .github/workflows/ci.yml, .github/workflows/mcp-conformance.yml e .github/workflows/web-check.yml, aprovada pelo Felipe em 29/12/2026: a base só é testada quando muda, sem macOS) difere da base fixada (D6)
+if ! git -C .. diff --quiet "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs' ':(exclude)crates/ocs_mcp/src/mcp.rs' ':(exclude).github/workflows/ci.yml' ':(exclude).github/workflows/mcp-conformance.yml' ':(exclude).github/workflows/web-check.yml'; then
   echo "ERRO: arquivos fora de civil/ mudaram"
-  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs' ':(exclude)crates/ocs_mcp/src/mcp.rs'
+  git -C .. diff --name-only "${BASE_REV}" -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs' ':(exclude)crates/ocs_mcp/src/mcp_http.rs' ':(exclude)crates/ocs_mcp/src/mcp.rs' ':(exclude).github/workflows/ci.yml' ':(exclude).github/workflows/mcp-conformance.yml' ':(exclude).github/workflows/web-check.yml'
   exit 1
 fi
 if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil' ':(exclude).github/workflows/civil-release.yml' ':(exclude).github/workflows/civil-ci.yml' ':(exclude)src/app/tool_windows.rs')" ]; then
@@ -19,9 +19,11 @@ if [ -n "$(git -C .. ls-files --others --exclude-standard -- . ':(exclude)civil'
 fi
 cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit("/",1)[-1] for m in tomllib.load(open("Cargo.toml","rb"))["workspace"]["members"]))')
 cargo clippy --workspace --all-targets --locked -j "$JOBS" -- -D warnings
+# Execução local repetida: um IFC velho poderia ser validado no lugar do que o teste deixou de gerar.
+rm -rf "${CARGO_TARGET_DIR:-target}/tmp/ifc_validacao"
 cargo test   --workspace --locked -j "$JOBS"
 if python3 -I -c 'import ifcopenshell, _pytest' 2>/dev/null; then
-  python3 -I scripts/validar_ifc.py "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/*.ifc "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/conjuntos/*.ifc
+  printf '%s\0' "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/*.ifc "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/conjuntos/*.ifc | xargs -0 -n 1 -P "$JOBS" python3 -I scripts/validar_ifc.py
 elif [ -n "${CI:-}" ]; then
   echo "ERRO: IfcOpenShell ausente no CI (pip install ifcopenshell==0.9.0.post1 pytest; o pytest é exigido pelas regras EXPRESS)"; exit 1
 else
