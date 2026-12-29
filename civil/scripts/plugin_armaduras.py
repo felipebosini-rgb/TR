@@ -115,7 +115,7 @@ Com ``--casos A28,A40`` roda só esses casos (padrão: todos).
   reimportação do «Só as lançadas» de um desenho com a lista sintética do A1 (A27: nada novo, quadro igual). Os .ifc
   desses casos, e o .ifc da A30, vão ao validador com ``--guardar-ifc``; ``--validar-ifc`` roda o validador (só ele importa o
   IfcOpenShell).
-- A28 a A32 (Parte 6E2, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32).
+- A28 a A34 (Parte 6E2, 1B e 2B, ``TRS_ARMAR`` no CAD real): pilar P1 armado e rearmado (contagens, caixa de 3 cm, topo, handles, undo, ``TRS_ARMARAPAGAR`` com o pilar selecionado) (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1, laje L1 e muro M1 com a caixa do cobrimento, ``TRS_LISTAFERROS`` e a exportação IFC pelo nome (A30); sapata S1 com arranque do pilar P1 (janela, aviso, topo a 1,30 m e as duas peças independentes) (A31); recusas: clique numa linha, pilar circular, ``TRS_CONJUNTOEDITAR`` numa barra de armação, e salvar, reabrir e desfazer sem nada feito (A32); avisos de detalhamento, brita e cobrimento da sapata (A33, Parte 1B); traspasse calculado, digitado e com o fck da janela na laje e na malha (A34, Parte 2B).
 - A40 a A43 (Parte 6C3 r3, ``TRS_ARMAR`` em várias peças): três pilares pela pré-seleção, uma janela «armar 3 pilares», 75 barras, 25 por pilar na caixa dele, seleção vazia no fim, undo e reabrir (A40); sem pré-seleção, com Enter durante o clique, duas ações de seleção, estribo 12 e cancel (A41); um pilar de 0,50 m que não cabe, com a seleção de P3, a porta da frente e a mistura de pilar com sapata (A42); duas sapatas com arranque «Sim», o aviso B, o p_n do clique e a seleção de todos os handles do desenho com o tempo (A43).
 - A50 a A54 (Parte 6D2b r2, ``TRS_ARMADURAIFC`` e ``TRS_CONCRETO3D`` no CAD real): IFC gerado em UTM (pilar, viga, parede com janela, laje em L; coordenadas locais e ``ePSet_MapConversion``): S = 54 e V = 12 linhas pela conta das medidas, rodar de novo não duplica, undo (A50); ``TRS_ARMAR`` na aresta do pilar (título, barras na caixa de 3 cm); na viga, «Receita» trocada para parede abre a janela da parede sem gravar, rearmar de volta a viga tira a parede, dois undos (A51); parede com janela (placa): nenhuma barra cruza o vão, barras dos dois lados, ``TRS_ARMARAPAGAR`` pela aresta tira só a parede (A52); salvar, reabrir, rearmar pela barra com estribo guardado, IFC renumerado (aresta antiga «não confere», outro número avisa, o total não dobra, o número novo fica gravado), pilar aumentado e renumerado rearma sem dobrar, e exportação com o grupo «Pilar P1» (A53); só com ``TR_GABARITO_SFQ_IFC`` (senão «pulado»): o IFC do cliente importa e ``TRS_CONCRETO3D`` roda em menos de 20 s com 2 200 arestas, arma laje, parede com vão e parede, e ``TRS_ARMARAPAGAR`` com a seleção de tudo leva menos de 20 s e deixa 0 barras; nada do arquivo sai na saída (A54).
 - A60 a A62 (Parte 7C2, ``TRS_ARMADURAPRANCHA`` no CAD): A60, sintético com dois cortes salvo em .dwg, prancha P1 A1
@@ -2471,7 +2471,8 @@ def a16(base: Base, tmp: Path, ctx: dict) -> str:
     (100,6; 200,8), cota 50): 148 barras em 16 conjuntos, ponto a ponto contra o oráculo da A2 (±1e-5 m), cada
     vértice na reta de A com direção (0,6; 0,8), e a mensagem termina com a referência; b) «mesma referência» no
     mesmo desenho: 148 barras novas, de novo iguais à A2; c) laje 20 × 4 m com traspasse de 70 cm na direção 1: 310
-    barras em 10 conjuntos, 27 emendas por face e a lista com N1 a N6."""
+    barras em 10 conjuntos, 27 emendas por face, a lista com N1 a N6 e a linha «TRS_MALHA: aviso na direção 1: traspasse
+    de 70 cm; o calculado para a barra na tensão máxima é 85 cm» (Parte 2B)."""
     novo(base)
     contorno = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in CONTORNO_A1_MALHA], 7.0)
     abertura = cria_polilinha(base, [(x + 50.0, y + 30.0) for x, y in ABERTURA_A1_MALHA], 0.0)
@@ -2511,14 +2512,20 @@ def a16(base: Base, tmp: Path, ctx: dict) -> str:
     if "148 barras em 16 conjuntos" not in msg_mesma or not msg_mesma.endswith(
             "; referência A (100,000; 200,000), cota 50,000 m"):
         raise Falha(f"«mesma referência» sem a da A2 no fim: «{msg_mesma[-160:]}»")
-    novas = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in antes_mesma]
-    ponto_a_ponto_mesma = confere_oraculo("A2 (mesma referência)", novas, ORACULO_A2)
+    barras_novas = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in antes_mesma]
+    ponto_a_ponto_mesma = confere_oraculo("A2 (mesma referência)", barras_novas, ORACULO_A2)
 
     novo(base)
     laje = cria_polilinha(base, CONTORNO_A7_MALHA, ELEV_MALHA)
+    antes_16c = historico(base)
     msg_l = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA + ["traspasse1=70"], laje, [])
     if "310 barras em 10 conjuntos" not in msg_l or "27 emenda(s) de 70 cm por face" not in msg_l:
         raise Falha(f"laje A7 sem 310 barras em 10 conjuntos e 27 emendas de 70 cm: «{msg_l}»")
+    # Parte 2B: o aviso do traspasse digitado (70) abaixo do calculado (85) sai depois da mensagem final.
+    time.sleep(0.3)
+    exige_linha(novas(antes_16c, historico(base)),
+                "TRS_MALHA: aviso na direção 1: traspasse de 70 cm; o calculado para a barra na tensão máxima é 85 cm",
+                "A16 (c) aviso do traspasse")
     textos_l = textos_da_lista(base)
     posicoes_na_lista(textos_l, total_de_n(msg_l))
     maior = maior_c_unt(base)
@@ -3314,10 +3321,13 @@ def confere_campo_na_janela(base: Base, campo: str, esperado: str, rotulo: str) 
 
 
 def arma_peca(base: Base, handle: str, ponto: list[float], titulo: str, campos: list[str],
-              inspeciona: Callable[[], None] | None = None) -> tuple[str, list[str]]:
+              inspeciona: Callable[[], None] | None = None,
+              trechos: tuple[str, ...] = TRECHOS_ARMAR) -> tuple[str, list[str]]:
     """``TRS_ARMAR`` pelo clique (handle e ponto) na peça ou numa barra dela; espera a janela «titulo», manda os
-    campos dados e o submit. ``inspeciona`` roda com a janela aberta, antes do submit. Devolve a mensagem final e as
-    linhas novas do history."""
+    campos dados e o submit. ``inspeciona`` roda com a janela aberta, antes do submit. ``trechos``: o que a mensagem
+    final traz; estreite quando a abertura da janela já escreve um aviso que casa com a lista padrão (sapata sobre
+    pilar que «ainda não tem armação»). Devolve a mensagem final e as linhas novas do history, com as que saem depois
+    dela (os avisos de detalhamento)."""
     antes = historico(base)
     abre_comando(base, COMANDO_ARMAR)
     time.sleep(0.5)
@@ -3329,7 +3339,8 @@ def arma_peca(base: Base, handle: str, ponto: list[float], titulo: str, campos: 
     if inspeciona is not None:
         inspeciona()
     acao(base, "submit")
-    final = espera_texto(base, antes, TRECHOS_ARMAR, PRAZO_PADRAO)
+    final = espera_texto(base, antes, trechos, PRAZO_PADRAO)
+    time.sleep(0.3)
     fecha_janela_se_aberta(base)
     return final, novas(antes, historico(base))
 
@@ -3560,6 +3571,12 @@ def barras_das_ids(barras: list[dict], ids: set[str]) -> list[dict]:
     return [b for k in sorted(ids) for b in grupos.get(k, [])]
 
 
+def sem_aviso_de_armacao(linhas: list[str], rotulo: str) -> None:
+    """Nenhuma linha nova do history com «: aviso n» (aviso de uma peça) ou «: aviso em» (de várias)."""
+    if any(": aviso n" in linha or ": aviso em" in linha for linha in linhas):
+        raise Falha(f"{rotulo}: saiu aviso de detalhamento que não cabe aqui: {linhas[-4:]}")
+
+
 def a31(base: Base, tmp: Path, ctx: dict) -> str:
     """A31 (Parte 6E2, sapata com arranque): S1 com base na origem (topo em z = 0,70: 0 + 0,30 + 0,40) e P1 sobre ela
     (base em z = 0,70, 0,30 × 0,40 × 3,00), P1 armado com long_n 3: 21 + 3 + 3 = 27 barras. TRS_ARMAR na sapata: a
@@ -3574,8 +3591,15 @@ def a31(base: Base, tmp: Path, ctx: dict) -> str:
     cria_elemento(base, COMANDO_PILAR, TITULO_PILAR,
                   ["id=P1", "x=0", "y=0", "z=0.7", "largura=0.30", "profundidade=0.40", "altura=3"], "P1")
     h_p = handle_da_peca(base, "P1")
-    final_p, _ = arma_peca(base, h_p, [0.0, 0.2, 2.0], "TRSul: armar pilar P1", ["long_n=3"])
+
+    def le_pilar() -> None:
+        confere_campo_na_janela(base, "cobrimento", "4,5", "A31 pilar")
+        confere_campo_na_janela(base, "brita", "19", "A31 pilar")
+
+    final_p, linhas_p = arma_peca(base, h_p, [0.0, 0.2, 2.0], "TRSul: armar pilar P1", ["long_n=3"],
+                                  inspeciona=le_pilar)
     exige_texto(final_p, "pilar P1 armado: 3 conjunto(s), 27 barra(s)", "A31 pilar")
+    sem_aviso_de_armacao(linhas_p, "A31 pilar")
     ids_p = set(conjuntos_de(conjunto_no_desenho(base)))
 
     h_s = handle_da_peca(base, "S1")
@@ -3583,11 +3607,14 @@ def a31(base: Base, tmp: Path, ctx: dict) -> str:
     def le_janela() -> None:
         confere_campo_na_janela(base, "arranque", "Sim", "A31")
         confere_campo_na_janela(base, "p_n", "3", "A31")
+        confere_campo_na_janela(base, "p_cobrimento", "4,5", "A31")
+        confere_campo_na_janela(base, "m_dobra", "Dobradas a 90° para cima", "A31")
 
     final_s, linhas = arma_peca(base, h_s, [0.9, 0.0, 0.15], "TRSul: armar sapata S1", [], inspeciona=le_janela)
     if not any("arranque preenchido com as barras do pilar P1" in linha for linha in linhas):
         raise Falha(f"sem o aviso «arranque preenchido com as barras do pilar P1»: {linhas[-4:]}")
     exige_texto(final_s, "sapata S1 armada:", "A31 sapata")
+    sem_aviso_de_armacao([linha for linha in linhas if "arranque preenchido" not in linha], "A31 sapata")
     todas = conjunto_no_desenho(base)
     ids_s = set(conjuntos_de(todas)) - ids_p
     barras_s = barras_das_ids(todas, ids_s)
@@ -3604,9 +3631,10 @@ def a31(base: Base, tmp: Path, ctx: dict) -> str:
 
     # Rearmar o pilar (mesmos campos): a sapata fica como está (mesmos conjuntos, mesma contagem).
     barra_p = barras_das_ids(todas, ids_p)[0]
-    final_rp, _ = arma_peca(base, str(barra_p["handle"]), vertices_de(barra_p)[0], "TRSul: rearmar pilar P1",
-                            ["long_n=3"])
+    final_rp, linhas_rp = arma_peca(base, str(barra_p["handle"]), vertices_de(barra_p)[0], "TRSul: rearmar pilar P1",
+                                    ["long_n=3"])
     exige_texto(final_rp, "pilar P1 rearmado: 3 conjunto(s), 27 barra(s)", "A31 rearmar pilar")
+    sem_aviso_de_armacao(linhas_rp, "A31 rearmar pilar")
     todas2 = conjunto_no_desenho(base)
     ids_p2 = set(conjuntos_de(todas2)) - ids_s
     if set(conjuntos_de(barras_das_ids(todas2, ids_s))) != ids_s or len(barras_das_ids(todas2, ids_s)) != n_sapata:
@@ -3621,6 +3649,7 @@ def a31(base: Base, tmp: Path, ctx: dict) -> str:
     exige_texto(final_rs, "sapata S1 rearmada:", "A31 rearmar sapata")
     if any("arranque preenchido" in linha for linha in linhas_rs):
         raise Falha("a sapata já armada puxou o pilar de novo (aviso «arranque preenchido»)")
+    sem_aviso_de_armacao(linhas_rs, "A31 rearmar sapata")
     todas3 = conjunto_no_desenho(base)
     ids_s3 = set(conjuntos_de(todas3)) - ids_p2
     if len(barras_das_ids(todas3, ids_s3)) != n_sapata or len(todas3) - n_sapata != 27:
@@ -3759,6 +3788,186 @@ def caixa_pilar_encolhida(x: float) -> list[tuple[float, float]]:
 
 def barras_na_caixa(barras: list[dict], caixa: list[tuple[float, float]]) -> list[dict]:
     return [b for b in barras if all(dentro_da_caixa(p, caixa, TOL_CAIXA_A28_M) for p in vertices_de(b))]
+
+
+TRECHO_BRITA_ZERO = "Brita: dimensão máxima (mm): o valor tem de ser maior que zero"
+
+
+def le_erro_do_envio(base: Base, handle: str, ponto: list[float], titulo: str, campos: list[str], trecho: str) -> str:
+    """Abre a janela pelo clique, manda os campos e o submit sem julgar a resposta: o erro sai no ``error`` da resposta
+    do submit ou no history. Devolve o texto que traz ``trecho``; a janela não pode ficar aberta."""
+    antes = historico(base)
+    abre_comando(base, COMANDO_ARMAR)
+    time.sleep(0.5)
+    entrada_comando(base, f"clique na peça ({titulo})", kind="entity", handle=handle, point=ponto)
+    if not espera_titulo(base, titulo, PRAZO_JANELA):
+        raise Falha(f"a janela «{titulo}» não abriu em {PRAZO_JANELA:g} s")
+    for campo in campos:
+        acao(base, campo)
+    resposta = manda_acao(base, "submit")
+    time.sleep(0.5)
+    erro = str(resposta.get("error", "")) if resposta.get("ok") is not True else ""
+    if trecho not in erro:
+        erro = espera_texto(base, antes, (trecho,), PRAZO_PADRAO)
+    fecha_janela_se_aberta(base)
+    return erro
+
+
+def a33(base: Base, tmp: Path, ctx: dict) -> str:
+    """A33 (Parte 1B, avisos de detalhamento no CAD). (a) Pilar P1 0,30 × 0,40 × 3,00 na origem, estribo_esp 30 e zonas
+    135/135: «pilar P1 armado: 4 conjunto(s), 34 barra(s)», «estribos a cada 23,4 cm; o máximo é 15 cm» e a frase final.
+    (b) Rearmar com brita 38: «brita de 38 mm; o máximo é 36 mm», 34 barras. (c) Rearmar com brita 0 e submit: o erro
+    «Brita: dimensão máxima (mm): o valor tem de ser maior que zero»; as 34 barras seguem com os mesmos handles. (d) Sapata
+    S2 de 0,90 em x = 10 com pilar P2 0,30 × 0,30 × 3 em z = 0,8: com as pontas dobradas recusa com «com as pontas da malha
+    retas a sapata aceita estas barras» e nada novo no desenho; com m_dobra=Retas, «sapata S2 armada: 5 conjunto(s),
+    20 barra(s)» e «malha com pontas retas». As linhas de aviso saem depois da mensagem final: lê-se o history depois de
+    esperar 0,3 s."""
+    novo(base)
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR,
+                  ["id=P1", "x=0", "y=0", "z=0", "largura=0.30", "profundidade=0.40", "altura=3"], "P1")
+    h_p = handle_da_peca(base, "P1")
+    ponto_p = [0.0, 0.2, 1.5]
+
+    antes_a = historico(base)
+    final_a, _ = arma_peca(base, h_p, ponto_p, "TRSul: armar pilar P1",
+                           ["estribo_esp=30", "zona_ini_comp=135", "zona_fim_comp=135"])
+    exige_texto(final_a, "pilar P1 armado: 4 conjunto(s), 34 barra(s)", "A33 (a)")
+    time.sleep(0.3)
+    linhas_a = novas(antes_a, historico(base))
+    exige_linha(linhas_a, "estribos a cada 23,4 cm; o máximo é 15 cm", "A33 (a) estribo")
+    exige_linha(linhas_a, "TRS_ARMAR: os avisos não substituem o dimensionamento", "A33 (a) frase final")
+
+    antes_b = historico(base)
+    final_b, _ = arma_peca(base, h_p, ponto_p, "TRSul: rearmar pilar P1", ["brita=38"])
+    exige_texto(final_b, "pilar P1 rearmado: 4 conjunto(s), 34 barra(s)", "A33 (b)")
+    time.sleep(0.3)
+    exige_linha(novas(antes_b, historico(base)), "brita de 38 mm; o máximo é 36 mm", "A33 (b) brita")
+    if len(conjunto_no_desenho(base)) != 34:
+        raise Falha(f"A33 (b): {len(conjunto_no_desenho(base))} barras depois de rearmar com brita 38 (esperadas 34)")
+
+    handles_antes = sorted(str(b["handle"]) for b in conjunto_no_desenho(base))
+    erro_c = le_erro_do_envio(base, h_p, ponto_p, "TRSul: rearmar pilar P1", ["brita=0"], TRECHO_BRITA_ZERO)
+    if TRECHO_BRITA_ZERO not in erro_c:
+        raise Falha(f"A33 (c): sem o erro da brita 0: {erro_c!r}")
+    time.sleep(0.3)
+    if sorted(str(b["handle"]) for b in conjunto_no_desenho(base)) != handles_antes:
+        raise Falha("A33 (c): a recusa mexeu nas barras (os handles mudaram)")
+
+    cria_elemento(base, COMANDO_SAPATA, TITULO_SAPATA,
+                  ["id=S2", "x=10", "y=0", "z=0", "largura_x=0.9", "largura_y=0.9", "altura_base=0.5",
+                   "altura_pescoco=0.3", "topo_x=0.3", "topo_y=0.3"], "S2")
+    cria_elemento(base, COMANDO_PILAR, TITULO_PILAR,
+                  ["id=P2", "x=10", "y=0", "z=0.8", "largura=0.30", "profundidade=0.30", "altura=3"], "P2")
+    h_s2 = handle_da_peca(base, "S2")
+    ponto_s2 = [10.45, 0.0, 0.15]  # na face +X do bloco (x = 10 + 0,90 / 2)
+    n_antes_d = len(conjunto_no_desenho(base))
+    erro_d = le_erro_do_envio(base, h_s2, ponto_s2, "TRSul: armar sapata S2", [],
+                              "com as pontas da malha retas a sapata aceita estas barras")
+    if "com as pontas da malha retas a sapata aceita estas barras" not in erro_d:
+        raise Falha(f"A33 (d): a recusa não traz a dica das pontas retas: {erro_d!r}")
+    time.sleep(0.3)
+    if len(conjunto_no_desenho(base)) != n_antes_d:
+        raise Falha("A33 (d): a recusa criou barras")
+
+    antes_d = historico(base)
+    final_d, _ = arma_peca(base, h_s2, ponto_s2, "TRSul: armar sapata S2", ["m_dobra=Retas"],
+                            trechos=("armada:", "nada mudou", "não cabe", "recusou"))
+    exige_texto(final_d, "sapata S2 armada: 5 conjunto(s), 20 barra(s)", "A33 (d) sapata")
+    time.sleep(0.3)
+    exige_linha(novas(antes_d, historico(base)), "malha com pontas retas", "A33 (d) aviso da malha")
+    return ("A33: (a) 34 barras em 4 conjuntos e «estribos a cada 23,4 cm» com a frase final; (b) brita 38 com "
+            "«brita de 38 mm», 34 barras; (c) brita 0 recusada com os handles iguais; (d) sapata S2 recusada com as "
+            "pontas dobradas, «sapata S2 armada: 5 conjunto(s), 20 barra(s)» com pontas retas")
+
+
+def a34(base: Base, tmp: Path, ctx: dict) -> str:
+    """A34 (Parte 2B, traspasse calculado no CAD). Laje L1 15 × 4 m, espessura 0,2 m, fck 25, Ø10 c/15 nas duas faces.
+    (a) Janela com «fck» 25 e «traspasse» vazio; «laje L1 armada: 10 conjunto(s), 314 barra(s)», «traspasse calculado com
+    fck 25 MPa: Ø10 68 cm» e nenhum aviso novo. (b) Rearmar com traspasse=60 e fck=30: 10 conjuntos e 314 barras; «o fck
+    digitado (30 MPa) é maior que o da peça L1 (25 MPa); confira»; «traspasse de 60 cm; o calculado para a barra na tensão
+    máxima é 61 cm»; a frase final; nenhuma linha «traspasse calculado». (c) A janela volta com «fck» 25 e «traspasse» 60;
+    fck=91 é recusado com «o valor tem de estar entre 15 e 90» e os handles das 314 barras não mudam. (d) Traspasse=0:
+    «laje L1 rearmada: 4 conjunto(s), 258 barra(s)», sem «traspasse calculado» e sem «aviso». (e) Desenho novo, a laje
+    CONTORNO_A7_MALHA com fck=30: «310 barras em 10 conjuntos», «27 emenda(s) de 76 cm por face» e «TRS_MALHA: traspasse
+    calculado com fck 30 MPa: Ø12,5 76 cm»; editar com traspasse1=60: «27 emenda(s) de 60 cm por face» e «TRS_MALHAEDITAR:
+    aviso na direção 1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 76 cm». As linhas além da final
+    saem depois dela: guarde o historico antes, espere 0,3 s e use novas."""
+    campos_laje = ["id=L1", "x=0", "y=0", "largura_x=15", "largura_y=4", "cota_topo=13", "espessura=0.2", "fck_mpa=25"]
+    ponto_l1 = [7.5, 2.0, 12.9]
+    titulo_armar = "TRSul: armar laje L1"
+    titulo_rearmar = "TRSul: rearmar laje L1"
+    trechos_laje = ("armada:", "rearmada:", "nada mudou", "não cabe", "recusou")
+
+    novo(base)
+    cria_laje(base, campos_laje)
+    h_l1 = handle_da_peca(base, "L1")
+
+    def janela_padrao() -> None:
+        confere_campo_na_janela(base, "fck", "25", "A34 (a) fck")
+        confere_campo_na_janela(base, "traspasse", "", "A34 (a) traspasse")
+
+    antes_a = historico(base)
+    final_a, _ = arma_peca(base, h_l1, ponto_l1, titulo_armar, [], inspeciona=janela_padrao, trechos=trechos_laje)
+    exige_texto(final_a, "laje L1 armada: 10 conjunto(s), 314 barra(s)", "A34 (a)")
+    time.sleep(0.3)
+    linhas_a = novas(antes_a, historico(base))
+    exige_linha(linhas_a, "traspasse calculado com fck 25 MPa: Ø10 68 cm", "A34 (a) calculado")
+    if any("aviso" in linha for linha in linhas_a):
+        raise Falha(f"A34 (a): aviso novo sem traspasse digitado: {linhas_a[-6:]}")
+
+    antes_b = historico(base)
+    final_b, _ = arma_peca(base, h_l1, ponto_l1, titulo_rearmar, ["traspasse=60", "fck=30"], trechos=trechos_laje)
+    exige_texto(final_b, "laje L1 rearmada: 10 conjunto(s), 314 barra(s)", "A34 (b)")
+    time.sleep(0.3)
+    linhas_b = novas(antes_b, historico(base))
+    exige_linha(linhas_b, "o fck digitado (30 MPa) é maior que o da peça L1 (25 MPa); confira", "A34 (b) fck")
+    exige_linha(linhas_b, "traspasse de 60 cm; o calculado para a barra na tensão máxima é 61 cm", "A34 (b) curto")
+    exige_linha(linhas_b, "TRS_ARMAR: os avisos não substituem o dimensionamento", "A34 (b) frase final")
+    if any("traspasse calculado" in linha for linha in linhas_b):
+        raise Falha(f"A34 (b): saiu a linha do calculado com traspasse digitado: {linhas_b[-6:]}")
+
+    handles_c = sorted(str(b.get("handle")) for b in conjunto_no_desenho(base))
+    if len(handles_c) != 314:
+        raise Falha(f"A34 (c): {len(handles_c)} barras antes da recusa (esperadas 314)")
+    abre_janela_por_clique(base, h_l1, ponto_l1, titulo_rearmar, "A34 (c)", inspeciona=lambda: (
+        confere_campo_na_janela(base, "fck", "25", "A34 (c) fck"),
+        confere_campo_na_janela(base, "traspasse", "60", "A34 (c) traspasse")))
+    erro_c = le_erro_do_envio(base, h_l1, ponto_l1, titulo_rearmar, ["fck=91"], "o valor tem de estar entre 15 e 90")
+    if "o valor tem de estar entre 15 e 90" not in erro_c:
+        raise Falha(f"A34 (c): sem o erro do fck 91: {erro_c!r}")
+    time.sleep(0.3)
+    if sorted(str(b.get("handle")) for b in conjunto_no_desenho(base)) != handles_c:
+        raise Falha("A34 (c): a recusa mexeu nas barras (os handles mudaram)")
+
+    antes_d = historico(base)
+    final_d, _ = arma_peca(base, h_l1, ponto_l1, titulo_rearmar, ["traspasse=0", "fck=25"], trechos=trechos_laje)
+    exige_texto(final_d, "laje L1 rearmada: 4 conjunto(s), 258 barra(s)", "A34 (d)")
+    time.sleep(0.3)
+    linhas_d = novas(antes_d, historico(base))
+    if any("traspasse calculado" in linha or "aviso" in linha for linha in linhas_d):
+        raise Falha(f"A34 (d): traspasse 0 com linha do calculado ou aviso: {linhas_d[-6:]}")
+
+    novo(base)
+    laje_a7 = cria_polilinha(base, CONTORNO_A7_MALHA, ELEV_MALHA)
+    antes_e = historico(base)
+    msg_e = lanca_malha(base, ["plano=0"] + CAMPOS_BASE_MALHA + ["fck=30"], laje_a7, [])
+    if "310 barras em 10 conjuntos" not in msg_e or "27 emenda(s) de 76 cm por face" not in msg_e:
+        raise Falha(f"A34 (e): malha sem 310 barras em 10 conjuntos e 27 emendas de 76 cm: «{msg_e}»")
+    time.sleep(0.3)
+    exige_linha(novas(antes_e, historico(base)),
+                "TRS_MALHA: traspasse calculado com fck 30 MPa: Ø12,5 76 cm", "A34 (e) calculado")
+    barra_e = conjunto_no_desenho(base)[0]
+    antes_ed = historico(base)
+    msg_ed = edita_malha(base, "A7 (e)", barra_e, ["traspasse1=60"])
+    if "310 barras" not in msg_ed or "27 emenda(s) de 60 cm por face" not in msg_ed:
+        raise Falha(f"A34 (e): edição sem 310 barras e 27 emendas de 60 cm: «{msg_ed}»")
+    time.sleep(0.3)
+    exige_linha(novas(antes_ed, historico(base)),
+                "TRS_MALHAEDITAR: aviso na direção 1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 76 cm",
+                "A34 (e) aviso da edição")
+    return ("A34: (a) laje L1 com «Ø10 68 cm» e sem aviso; (b) fck 30 e traspasse 60 com o aviso do fck, o aviso do "
+            "traspasse (61 cm) e a frase final; (c) janela com 25 e 60, fck 91 recusado com os handles iguais; (d) "
+            "traspasse 0 com 4 conjuntos e 258 barras; (e) malha de 20 × 4 com «Ø12,5 76 cm» e a edição com o aviso de 76 cm")
 
 
 def exige_linha(linhas: list[str], trecho: str, rotulo: str) -> str:
@@ -4066,6 +4275,7 @@ def a43(base: Base, tmp: Path, ctx: dict) -> str:
     if not espera_titulo(base, "TRSul: armar 2 sapatas", PRAZO_JANELA):
         raise Falha(f"A43: a janela «armar 2 sapatas» não abriu em {PRAZO_JANELA:g} s")
     confere_campo_na_janela(base, "arranque", "Sim", "A43")
+    confere_campo_na_janela(base, "p_cobrimento", "4,5", "A43")
     acao(base, "p_n=4")
     acao(base, "submit")
     espera_texto(base, antes, ("sapatas armadas",), PRAZO_PADRAO)
@@ -4074,6 +4284,8 @@ def a43(base: Base, tmp: Path, ctx: dict) -> str:
     linhas = novas(antes, historico(base))
     aviso_b = exige_linha(linhas, "pilar em cima ainda sem armação, arranque com as barras digitadas (confira): S2",
                           "A43 aviso B")
+    if any(": aviso n" in linha or ": aviso em" in linha for linha in linhas):
+        raise Falha(f"A43: saiu aviso de detalhamento (: aviso n / : aviso em) que não cabe aqui: {linhas[-4:]}")
     if any("sem pilar retangular" in linha for linha in linhas):
         raise Falha("A43: saiu o aviso A (sem pilar), que não cabe aqui")
     if any("há pilar em cima e a sapata está sem arranque" in linha for linha in linhas):
@@ -6547,6 +6759,10 @@ CASOS: list[tuple[str, str, Callable[[Base, Path, dict], str]]] = [
     ("A32", "recusas: clique numa linha dá erro e nada muda; pilar circular dá «Pilar Circular ainda não tem armação padrão» "
             "sem janela; TRS_CONJUNTOEDITAR numa barra de armação manda usar TRS_ARMAR; salvar, reabrir e undo sem nada "
             "feito mantém as 25 barras", a32),
+    ("A33", "avisos de detalhamento (Parte 1B): pilar com estribo a cada 23,4 cm e frase final; brita 38 com aviso e "
+            "brita 0 recusada sem mexer no desenho; sapata S2 de 0,90 recusada com pontas dobradas e aceita com retas", a33),
+    ("A34", "traspasse calculado (Parte 2B): laje com «Ø10 68 cm», digitado 60 com fck 30 e aviso, fck 91 recusado com os "
+            "handles iguais, traspasse 0; malha 20 × 4 com 76 cm e a edição com aviso de 76 cm", a34),
     ("A40", "três pilares pela pré-seleção: janela «armar 3 pilares» sem clique, 75 barras (25 na caixa de cada), seleção "
             "vazia; undo tira as 75; refazer, salvar e reabrir: 75; clique em P2 abre «rearmar pilar P2»", a40),
     ("A41", "sem pré-seleção: Enter durante o clique, duas ações de seleção e Enter abrem a janela dos 3; estribo 12 troca "

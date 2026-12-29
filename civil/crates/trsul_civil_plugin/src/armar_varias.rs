@@ -7,14 +7,16 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use aco_lista::avisos::{Aviso, CodigoAviso};
 use aco_lista::conjunto::{NovoConjunto, RegistroConjuntos};
 use civil_bim::ElementoBim;
 use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow};
 use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armar;
+use crate::armar_avisos;
 use crate::armar_dwg::{self, DadosPeca, Lido, OrigemPeca, TipoArmacao};
-use crate::armar_peca::{self, Sobre};
+use crate::armar_peca::{self, Sobre, Traspasses};
 use crate::armar_revit::{self, DoRevit};
 use crate::barra::cota_texto;
 use crate::bim;
@@ -22,6 +24,7 @@ use crate::conjunto_dwg;
 use crate::conjunto_janela::{self, CampoJanela};
 use crate::malha_plano;
 use crate::projeto::vencido;
+use crate::traspasse_plano::{self, Resolvida};
 
 /// Passo interno: o Enter do clique da peça abre a seleção das peças do mesmo tipo.
 pub(crate) const COMANDO_SELECIONAR: &str = "TRS_ARMAR_SELECIONAR";
@@ -56,6 +59,9 @@ const MOTIVO_ILEGIVEL: &str =
     "a armação guardada não se lê; apague as barras com TRS_CONJUNTOAPAGAR e arme de novo";
 /// Texto da última linha da janela de sapatas.
 const TEXTO_SAPATAS: &str = "Várias sapatas com arranque: cada uma usa a seção do pilar que está em cima dela, e as barras dele se ele está armado. Os campos «Pilar» valem para as barras de pilar ainda sem armação e para a sapata sem pilar em cima.";
+/// Linha da janela quando há pilar novo sobre sapata: o cobrimento sugerido é o do solo e vale para todos.
+const TEXTO_SOLO: &str =
+    "Há pilar novo sobre sapata: o cobrimento sugerido é o de junto da fundação e vale para todos.";
 /// Frase depois da gravação, quando as que ficaram de fora seguem selecionadas.
 const FRASE_SELECAO: &str = "TRS_ARMAR: as não armadas ficaram selecionadas; rode TRS_ARMAR para armá-las com outros valores";
 
@@ -113,7 +119,8 @@ struct Candidata {
     tipo: TipoArmacao,
 }
 
-/// Peça que vai para o desenho: campos já por peça, conjuntos novos, a armação anterior dela e o aviso da sapata.
+/// Peça que vai para o desenho: campos já por peça, conjuntos novos, a armação anterior dela, o aviso da sapata e os avisos
+/// de detalhamento da armação nova.
 struct Servida {
     id: String,
     origem: OrigemPeca,
@@ -121,6 +128,11 @@ struct Servida {
     conjuntos: Vec<NovoConjunto>,
     anterior: Option<DadosPeca>,
     aviso: Option<AvisoSapata>,
+    avisos: Vec<Aviso>,
+    /// Traspasses resolvidos da peça (só laje, placa, parede e muro).
+    traspasses: Option<Traspasses>,
+    /// fck da peça, em MPa (só com traspasse).
+    fck_peca: Option<f64>,
 }
 
 /// Peças da seleção: o id BIM de cada uma (com o handle que a trouxe) e as peças do Revit (sólidos da seleção).
@@ -467,7 +479,41 @@ fn abrir_varias(host: &mut dyn HostApi, bim: &[(String, Handle)], ifc: &[String]
         .filter(|c| tem_armacao(&lido, &registro, &c.id))
         .map(|c| c.id.clone())
         .collect();
-    let padroes = padroes_de_varias(tipo, &candidatas, &projeto, &lido, &registro);
+    let mut padroes = padroes_de_varias(tipo, &candidatas, &projeto, &lido, &registro);
+    // Pilar novo sobre sapata: o cobrimento do lote é o maior do solo (ver `cobrimento_do_lote`).
+    let cobrimento = if tipo == TipoArmacao::Pilar {
+        cobrimento_do_lote(&candidatas, &projeto, &lido, &registro, &padroes)
+    } else {
+        None
+    };
+    let do_solo = cobrimento.is_some();
+    if let Some(cobrimento) = cobrimento {
+        armar::define(&mut padroes, "cobrimento", cobrimento);
+    }
+    // Com traspasse: o fck da janela é o menor das peças; se elas têm valores diferentes, a janela diz isso numa linha.
+    let mut fck_info = None;
+    if armar_peca::tem_traspasse(tipo) {
+        let fcks: Vec<f64> = candidatas
+            .iter()
+            .map(|c| c.elemento.material().fck_mpa)
+            .collect();
+        let menor = fcks.iter().copied().fold(f64::INFINITY, f64::min);
+        let maior = fcks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if menor.is_finite() && maior.is_finite() {
+            armar::define(
+                &mut padroes,
+                traspasse_plano::ID_FCK,
+                traspasse_plano::fck_na_janela(menor),
+            );
+            if cota_texto(menor) != cota_texto(maior) {
+                fck_info = Some(format!(
+                    "As peças têm fck de {} a {} MPa: o sugerido é o menor e vale para todas.",
+                    cota_texto(menor),
+                    cota_texto(maior)
+                ));
+            }
+        }
+    }
     let com_varios: Vec<String> = candidatas
         .iter()
         .filter(|c| {
@@ -490,6 +536,8 @@ fn abrir_varias(host: &mut dyn HostApi, bim: &[(String, Handle)], ifc: &[String]
         ja_armadas,
         fora,
         padroes,
+        do_solo,
+        fck_info,
     }));
 }
 
@@ -517,7 +565,7 @@ fn padroes_de_varias(
             None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
         },
     };
-    // Todas já armadas como sapata: valem os campos guardados, como no clique (a sapata armada não puxa o pilar de novo).
+    // Todas já armadas no tipo: valem os campos guardados, como no clique (a sapata armada não puxa o pilar de novo).
     let todas_armadas = candidatas.iter().all(|c| {
         armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(c.id.clone()))
             .is_some_and(|a| a.tipo == tipo)
@@ -532,6 +580,13 @@ fn padroes_de_varias(
             CampoJanela::Indice(0)
         };
         armar::define(&mut padroes, "arranque", arranque);
+        // O cobrimento do arranque é o maior entre o lembrado e 4,5 (junto da fundação).
+        let lembrado = armar::valor_de(&padroes, "p_cobrimento").cloned();
+        armar::define(
+            &mut padroes,
+            "p_cobrimento",
+            armar_peca::cobrimento_no_solo(lembrado.as_ref()),
+        );
         let topos: Vec<(f64, f64)> = candidatas
             .iter()
             .filter_map(|c| match &c.elemento {
@@ -554,16 +609,62 @@ fn padroes_de_varias(
             );
         }
     }
+    // Peça nova nunca herda número de traspasse: só vazio ou 0 (a janela guardada vale se todas já estão armadas).
+    if !todas_armadas {
+        traspasse_plano::para_outra_peca(&mut padroes);
+    }
     padroes
 }
 
-/// Janela de várias peças: os campos do tipo com os padrões, e, no alto, as peças, as já armadas e as de fora.
+/// Cobrimento do lote de pilares: para cada pilar, o de junto da fundação (`cobrimento_sobre_sapata`) se ele ainda não
+/// está armado e há sapata embaixo; senão, o que está em `padroes` (o lembrado). Vale o MAIOR número (no empate, o primeiro;
+/// texto que não é número não entra). Só devolve `Some` se há ao menos um pilar novo sobre sapata: aí o valor vale para todos.
+fn cobrimento_do_lote(
+    candidatas: &[Candidata],
+    projeto: &[ElementoBim],
+    lido: &Lido,
+    registro: &RegistroConjuntos,
+    padroes: &[(String, CampoJanela)],
+) -> Option<CampoJanela> {
+    let lembrado = armar::valor_de(padroes, "cobrimento");
+    let mut novo_sobre_sapata = false;
+    let mut melhor: Option<(f64, CampoJanela)> = None;
+    for candidata in candidatas {
+        let sobre_sapata = !armar_peca::sapatas_sob(projeto, &candidata.elemento).is_empty();
+        let valor = if sobre_sapata && !tem_armacao(lido, registro, &candidata.id) {
+            novo_sobre_sapata = true;
+            armar::cobrimento_sobre_sapata(lido, registro, projeto, &candidata.elemento, lembrado)
+        } else {
+            lembrado.cloned()
+        };
+        let Some(valor) = valor else {
+            continue;
+        };
+        let Some(numero) = armar_peca::numero_do_campo(Some(&valor)) else {
+            continue;
+        };
+        if melhor.as_ref().is_none_or(|(maior, _)| numero > *maior) {
+            melhor = Some((numero, valor));
+        }
+    }
+    if novo_sobre_sapata {
+        melhor.map(|(_, valor)| valor)
+    } else {
+        None
+    }
+}
+
+/// Janela de várias peças: os campos do tipo com os padrões, e, no alto, as peças, as já armadas e as de fora. `do_solo`:
+/// há pilar novo sobre sapata, e a última linha diz que o cobrimento é o do solo.
 struct JanelaVarias {
     tipo: TipoArmacao,
     ids: Vec<String>,
     ja_armadas: Vec<String>,
     fora: Vec<(String, String)>,
     padroes: Vec<(String, CampoJanela)>,
+    do_solo: bool,
+    /// Linha do fck quando as peças têm valores diferentes (a última da janela).
+    fck_info: Option<String>,
 }
 
 impl JanelaVarias {
@@ -603,6 +704,18 @@ impl JanelaVarias {
         if self.tipo == TipoArmacao::Sapata {
             def = def.with_row(DialogRow::single(DialogControl::InfoText {
                 text: TEXTO_SAPATAS.into(),
+                align_h: None,
+            }));
+        }
+        if self.do_solo {
+            def = def.with_row(DialogRow::single(DialogControl::InfoText {
+                text: TEXTO_SOLO.into(),
+                align_h: None,
+            }));
+        }
+        if let Some(texto) = &self.fck_info {
+            def = def.with_row(DialogRow::single(DialogControl::InfoText {
+                text: texto.clone(),
                 align_h: None,
             }));
         }
@@ -797,21 +910,27 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
         } else {
             (pedido.campos.clone(), None)
         };
-        match armar_peca::conta_da_peca(&projeto, elemento, pedido.tipo, &campos) {
-            Ok(conjuntos) if !conjuntos.is_empty() => {
+        let apoio = armar::apoio_do_pilar(&lido, &registro, &projeto, elemento);
+        match armar_peca::conta_da_peca(&projeto, elemento, pedido.tipo, &campos, apoio) {
+            Ok(conta) if !conta.conjuntos.is_empty() => {
                 let anterior = armar_dwg::armacao_da_origem(&lido, &registro, &origem).cloned();
                 let aviso = aviso.or_else(|| {
                     let sem_arranque = pedido.tipo == TipoArmacao::Sapata
                         && sem_arranque_com_pilar(&projeto, elemento, &campos, anterior.as_ref());
                     sem_arranque.then_some(AvisoSapata::PilarSemArranque)
                 });
+                let fck_peca =
+                    armar_peca::tem_traspasse(pedido.tipo).then(|| elemento.material().fck_mpa);
                 servidas.push(Servida {
                     id: id.clone(),
                     origem,
                     campos,
-                    conjuntos,
+                    conjuntos: conta.conjuntos,
                     anterior,
                     aviso,
+                    avisos: conta.avisos,
+                    traspasses: conta.traspasses,
+                    fck_peca,
                 });
             }
             Ok(_) => fora_exec.push((id.clone(), "nenhum conjunto".to_owned())),
@@ -897,10 +1016,14 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
     if copiadas > 0 {
         linhas.push(armar::aviso_de_copias(copiadas));
     }
+    linhas.extend(linhas_do_traspasse(pedido.tipo, &servidas));
     let todas = fora_total(pedido, &fora_exec);
     linhas.extend(linhas_de_fora(&todas, &|id: &str, motivo: &str| {
         tinha_armacao(&lido, &antes, id, motivo)
     }));
+    // Avisos novos: depois das de fora e antes da frase da seleção.
+    let houve_aviso = servidas.iter().any(|s| !s.avisos.is_empty());
+    linhas.extend(linhas_de_avisos(pedido.tipo, &servidas));
 
     let ids_fora: Vec<String> = todas.iter().map(|(id, _)| id.clone()).collect();
     let solidos = solidos_de(&*host, &ids_fora);
@@ -953,7 +1076,115 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
             sem_arranque.join(", ")
         ));
     }
+    // A frase final vem por último, e só se houve aviso novo.
+    if houve_aviso {
+        linhas.push(armar_avisos::FRASE_FINAL.to_owned());
+    }
     Ok(linhas)
+}
+
+/// As linhas de traspasse do lote, depois do resumo e das cópias: uma linha do calculado com as direções de todas as peças,
+/// e uma linha do fck se ele é maior que o de alguma peça (uma peça: o nome e o fck dela; várias: a contagem e a lista).
+fn linhas_do_traspasse(tipo: TipoArmacao, servidas: &[Servida]) -> Vec<String> {
+    let Some(fck) = servidas
+        .iter()
+        .find_map(|s| s.traspasses.as_ref())
+        .map(|t| t.fck_mpa)
+    else {
+        return Vec::new();
+    };
+    let direcoes: Vec<&Resolvida> = servidas
+        .iter()
+        .filter_map(|s| s.traspasses.as_ref())
+        .flat_map(|t| t.direcoes.iter())
+        .collect();
+    let mut linhas: Vec<String> = traspasse_plano::linha_do_calculado(COMANDO, fck, direcoes)
+        .into_iter()
+        .collect();
+    let maiores: Vec<&Servida> = servidas
+        .iter()
+        .filter(|s| {
+            s.fck_peca
+                .is_some_and(|da_peca| traspasse_plano::fck_maior(fck, da_peca))
+        })
+        .collect();
+    let de_quem = match maiores.as_slice() {
+        [] => None,
+        [unica] => Some(format!(
+            "da peça {} ({} MPa)",
+            unica.id,
+            cota_texto(unica.fck_peca.unwrap_or(fck))
+        )),
+        varias => {
+            let nomes: Vec<String> = varias.iter().map(|s| s.id.clone()).collect();
+            Some(format!(
+                "de {} ({})",
+                contagem(tipo, varias.len()),
+                lista(&nomes)
+            ))
+        }
+    };
+    if let Some(de_quem) = de_quem {
+        linhas.push(traspasse_plano::aviso_do_fck(fck, &de_quem));
+    }
+    linhas
+}
+
+/// `true` se `a` é pior que `b` (do mesmo código): a maior razão. Num mínimo com valor zero a razão é infinita nos dois, e
+/// o pior é o que pede mais.
+fn e_pior(a: &Aviso, b: &Aviso) -> bool {
+    let (ra, rb) = (a.razao(), b.razao());
+    ra > rb || (ra.is_infinite() && rb.is_infinite() && a.limite > b.limite)
+}
+
+/// Avisos novos das peças servidas, um grupo por código, na ordem do código (sem a frase final). Uma peça: «aviso no pilar
+/// P1: …». Várias: «aviso em 13 pilares (P1, … e mais 1), no pior caso: …», com o pior valor; sem «, no pior caso» se o texto
+/// é o mesmo em todas.
+fn linhas_de_avisos(tipo: TipoArmacao, servidas: &[Servida]) -> Vec<String> {
+    let codigos: BTreeSet<CodigoAviso> = servidas
+        .iter()
+        .flat_map(|s| s.avisos.iter().map(|a| a.codigo))
+        .collect();
+    let mut linhas = Vec::new();
+    for codigo in codigos {
+        let por_peca: Vec<(&str, Aviso)> = servidas
+            .iter()
+            .filter_map(|s| {
+                s.avisos
+                    .iter()
+                    .find(|a| a.codigo == codigo)
+                    .map(|a| (s.id.as_str(), *a))
+            })
+            .collect();
+        let Some(primeiro) = por_peca.first().copied() else {
+            continue;
+        };
+        let (_, pior) = por_peca.iter().fold(primeiro, |melhor, atual| {
+            if e_pior(&atual.1, &melhor.1) {
+                *atual
+            } else {
+                melhor
+            }
+        });
+        let texto = pior.texto();
+        if let [(id, _)] = por_peca.as_slice() {
+            linhas.push(format!(
+                "{COMANDO}: aviso {} {} {id}: {texto}",
+                armar_avisos::artigo(tipo),
+                tipo.texto()
+            ));
+        } else {
+            let ids: Vec<String> = por_peca.iter().map(|(id, _)| (*id).to_owned()).collect();
+            let mesmo = por_peca.iter().all(|(_, aviso)| aviso.texto() == texto);
+            let sufixo = if mesmo { "" } else { ", no pior caso" };
+            linhas.push(format!(
+                "{COMANDO}: aviso em {} ({}){sufixo}: {texto}",
+                contagem(tipo, por_peca.len()),
+                lista(&ids)
+            ));
+        }
+    }
+    linhas
 }
 
 /// Passo `TRS_ARMAR_SELECIONAR` (interno, pelo Enter do clique da peça): pede as peças do mesmo tipo.

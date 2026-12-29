@@ -14,6 +14,7 @@ use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogResponse, DialogRow
 use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 
 use crate::armadura_3d::criar_em_lotes;
+use crate::armar_avisos::{self, Apoio};
 use crate::armar_dwg::{self, DadosPeca, OrigemPeca, TipoArmacao};
 use crate::armar_peca::{
     self, CAMPOS_DO_PILAR_NO_ARRANQUE, Campo, Controle, Opcoes, PONTAS_TEXTO, Sobre,
@@ -28,6 +29,7 @@ use crate::conjunto_janela::{self, CampoJanela};
 use crate::malha::{self, HINT_UNDO};
 use crate::malha_plano;
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Comando de armação de peça.
 pub(crate) const COMANDO: &str = "TRS_ARMAR";
@@ -57,13 +59,13 @@ pub(crate) fn ajuda_de(tipo: TipoArmacao) -> &'static str {
             "Viga: fileiras inferior e superior (retas ou em U), pele e estribos. Peça com menos de 50 cm livres é recusada."
         }
         TipoArmacao::Laje => {
-            "Laje: a direção 1 corre ao longo de X com ângulo 0 (o ângulo a gira no plano). Malha na face de baixo e na de cima; traspasse 0 = sem emenda; as pontas nas bordas podem ser dobradas a 90° para dentro."
+            "Laje: a direção 1 corre ao longo de X com ângulo 0 (o ângulo a gira no plano). Malha na face de baixo e na de cima; o traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda; as pontas nas bordas podem ser dobradas a 90° para dentro."
         }
         TipoArmacao::Sapata => {
             "Sapata: malha inferior nas duas direções, sem traspasse. Arranque: o pilar sobre a sapata, com as barras da armação dele se ela existe; a espera é medida do topo da sapata. Pilar na borda da sapata não tem arranque padrão."
         }
         TipoArmacao::Muro => {
-            "Muro: faces esquerda (olhando do início para o fim) e direita, com verticais (pé dentro da sapata) e horizontais; malha superior e inferior da sapata, com transversais na direção 1. Traspasse 0 = sem emenda."
+            "Muro: faces esquerda (olhando do início para o fim) e direita, com verticais (pé dentro da sapata) e horizontais; malha superior e inferior da sapata, com transversais na direção 1. O traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda."
         }
         TipoArmacao::Parede => "",
     }
@@ -217,7 +219,7 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
     }
     // A armação guardada só vale de padrão (e só faz «rearmar» no título) se é do tipo atual da peça: id igual com
     // outro tipo abre como peça nova. Ao gravar, a armação antiga dessa origem sai de qualquer modo (ver `gravar`).
-    let (padroes, rearmar, avisos) =
+    let (mut padroes, rearmar, avisos) =
         match armar_dwg::armacao_da_origem(&lido, &registro, &origem).filter(|a| a.tipo == tipo) {
             Some(armada) => (
                 armar_revit::sem_chaves_do_revit(&armada.campos),
@@ -232,14 +234,35 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
                         padroes_da_sapata(&lido, &registro, &projeto, &elemento, lembrada);
                     (padroes, false, avisos)
                 } else {
-                    let padroes = match lembrada {
+                    let mut padroes = match lembrada {
                         Some(campos) => campos,
                         None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
                     };
+                    // Pilar novo sobre sapata: o cobrimento é o de junto da fundação (ver `cobrimento_sobre_sapata`).
+                    if tipo == TipoArmacao::Pilar {
+                        let lembrado = valor_de(&padroes, "cobrimento").cloned();
+                        if let Some(cobrimento) = cobrimento_sobre_sapata(
+                            &lido,
+                            &registro,
+                            &projeto,
+                            &elemento,
+                            lembrado.as_ref(),
+                        ) {
+                            define(&mut padroes, "cobrimento", cobrimento);
+                        }
+                    }
                     (padroes, false, Vec::new())
                 }
             }
         };
+    // O fck da janela é o da peça (sempre, também ao rearmar); o que o usuário digitou dele não é lembrado.
+    if armar_peca::tem_traspasse(tipo) {
+        define(
+            &mut padroes,
+            traspasse_plano::ID_FCK,
+            traspasse_plano::fck_na_janela(elemento.material().fck_mpa),
+        );
+    }
     Ok(JanelaArmar {
         id,
         tipo,
@@ -254,6 +277,72 @@ pub(crate) fn define(padroes: &mut Vec<(String, CampoJanela)>, id: &str, valor: 
     match padroes.iter_mut().find(|(chave, _)| chave == id) {
         Some((_, campo)) => *campo = valor,
         None => padroes.push((id.to_owned(), valor)),
+    }
+}
+
+/// Valor de um campo guardado, pelo id.
+pub(crate) fn valor_de<'a>(
+    padroes: &'a [(String, CampoJanela)],
+    id: &str,
+) -> Option<&'a CampoJanela> {
+    padroes
+        .iter()
+        .find(|(chave, _)| chave == id)
+        .map(|(_, valor)| valor)
+}
+
+/// A primeira sapata sob o pilar que tem armação do tipo sapata com arranque (`arranque` = Sim), se há. É a que guarda o
+/// cobrimento do arranque, e a que faz a emenda no pé do pilar.
+fn sapata_com_arranque<'a>(
+    lido: &'a armar_dwg::Lido,
+    registro: &RegistroConjuntos,
+    projeto: &[ElementoBim],
+    pilar: &ElementoBim,
+) -> Option<&'a DadosPeca> {
+    armar_peca::sapatas_sob(projeto, pilar)
+        .into_iter()
+        .find_map(|sapata| {
+            armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(sapata.id().to_owned()))
+                .filter(|armada| {
+                    armada.tipo == TipoArmacao::Sapata
+                        && valor_de(&armada.campos, "arranque") == Some(&CampoJanela::Indice(1))
+                })
+        })
+}
+
+/// Cobrimento que o pilar novo sobre uma sapata do projeto sugere: `None` sem sapata embaixo; com a sapata armada com
+/// arranque, o `p_cobrimento` guardado dela; senão, o maior entre o lembrado e 4,5 (ver `cobrimento_no_solo`).
+pub(crate) fn cobrimento_sobre_sapata(
+    lido: &armar_dwg::Lido,
+    registro: &RegistroConjuntos,
+    projeto: &[ElementoBim],
+    pilar: &ElementoBim,
+    lembrado: Option<&CampoJanela>,
+) -> Option<CampoJanela> {
+    if armar_peca::sapatas_sob(projeto, pilar).is_empty() {
+        return None;
+    }
+    Some(
+        sapata_com_arranque(lido, registro, projeto, pilar)
+            .and_then(|armada| valor_de(&armada.campos, "p_cobrimento").cloned())
+            .unwrap_or_else(|| armar_peca::cobrimento_no_solo(lembrado)),
+    )
+}
+
+/// O que há sob o pilar, para os avisos: sapata embaixo (`sobre_sapata`) e sapata armada com arranque (`emenda_no_pe`). Para
+/// peça que não é pilar retangular, não há nada sob ela.
+pub(crate) fn apoio_do_pilar(
+    lido: &armar_dwg::Lido,
+    registro: &RegistroConjuntos,
+    projeto: &[ElementoBim],
+    peca: &ElementoBim,
+) -> Apoio {
+    if !matches!(peca, ElementoBim::PilarRetangular { .. }) {
+        return Apoio::default();
+    }
+    Apoio {
+        sobre_sapata: !armar_peca::sapatas_sob(projeto, peca).is_empty(),
+        emenda_no_pe: sapata_com_arranque(lido, registro, projeto, peca).is_some(),
     }
 }
 
@@ -294,6 +383,13 @@ fn padroes_da_sapata(
         Some(campos) => campos,
         None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(TipoArmacao::Sapata)),
     };
+    // O cobrimento do arranque é o maior entre o lembrado e 4,5 (junto da fundação). Um pilar armado em cima o sobrepõe.
+    let lembrado_arranque = valor_de(&padroes, "p_cobrimento").cloned();
+    define(
+        &mut padroes,
+        "p_cobrimento",
+        armar_peca::cobrimento_no_solo(lembrado_arranque.as_ref()),
+    );
     // O arranque e a seção são desta sapata, nunca da última armada: sem pilar, «Não» e o topo dela.
     define(&mut padroes, "arranque", CampoJanela::Indice(0));
     if let ElementoBim::SapataIsolada { topo_x, topo_y, .. } = sapata {
@@ -553,10 +649,35 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
     let elemento = elemento_com_id(&projeto, &resposta.id)?;
     armar_dwg::validar_id_peca(&resposta.id)?;
     let tipo = armar_peca::tipo_da_peca(&elemento)?;
-    let conjuntos = armar_peca::conta_da_peca(&projeto, &elemento, tipo, &resposta.campos)?;
+    // O desenho se lê antes da conta: o que há sob o pilar (sapata armada com arranque) vem dele.
+    let lido = armar_dwg::ler(host).map_err(|m| format!("{COMANDO}: {m}; nada mudou"))?;
+    let registro =
+        conjunto_dwg::ler_registro(host).map_err(|m| format!("{COMANDO}: {m}; nada mudou"))?;
+    let apoio = apoio_do_pilar(&lido, &registro, &projeto, &elemento);
+    let conta = armar_peca::conta_da_peca(&projeto, &elemento, tipo, &resposta.campos, apoio)?;
     let origem = OrigemPeca::Bim(resposta.id.clone());
-    let gravado = gravar(host, &origem, tipo, &resposta.campos, &conjuntos)?;
-    let mut linhas = mensagens(&resposta.id, tipo, tipo.texto(), &gravado, conjuntos.len());
+    let gravado = gravar(host, &origem, tipo, &resposta.campos, &conta.conjuntos)?;
+    let mut linhas = mensagens(
+        &resposta.id,
+        tipo,
+        tipo.texto(),
+        &gravado,
+        conta.conjuntos.len(),
+    );
+    if let Some(traspasses) = &conta.traspasses {
+        linhas.extend(traspasse_plano::linha_do_calculado(
+            COMANDO,
+            traspasses.fck_mpa,
+            &traspasses.direcoes,
+        ));
+        let fck_peca = elemento.material().fck_mpa;
+        if traspasse_plano::fck_maior(traspasses.fck_mpa, fck_peca) {
+            linhas.push(traspasse_plano::aviso_do_fck(
+                traspasses.fck_mpa,
+                &format!("da peça {} ({} MPa)", resposta.id, cota_texto(fck_peca)),
+            ));
+        }
+    }
     // Depois da mensagem final: a sapata cujo arranque não casa com o pilar de cima avisa. O pilar é lido agora, com o
     // desenho já gravado; se a leitura falha, sai sem o aviso de barras.
     let do_pilar = campos_do_pilar_de_cima(host, &projeto, &elemento);
@@ -566,6 +687,12 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         &resposta.campos,
         gravado.rearmou,
         do_pilar.as_deref(),
+    ));
+    linhas.extend(armar_avisos::linhas_de_uma(
+        tipo,
+        tipo.texto(),
+        &resposta.id,
+        &conta.avisos,
     ));
     Ok(linhas)
 }

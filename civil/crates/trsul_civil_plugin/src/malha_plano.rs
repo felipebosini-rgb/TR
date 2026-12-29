@@ -11,6 +11,7 @@ use aco_lista::formato::{self, UsoDobra};
 use aco_lista::malha::{
     self, DirecaoMalha, ErroMalha, FacesDaMalha, Malha, PedidoMalha, PlanoMalha,
 };
+use aco_lista::traspasse::{Aderencia, Traspasse, emenda_por_traspasse};
 use aco_lista::{Aco, Bitola, excede_comprimento_padrao};
 use civil_base::{Ponto2, tol};
 use ocs_plugin_api::dialog::DialogValue;
@@ -18,6 +19,7 @@ use ocs_plugin_api::host::EntityType;
 
 use crate::barra::{cota_texto, decimal};
 use crate::barra_contorno::{self, Referencia};
+use crate::traspasse_plano::{self, Resolvida};
 
 /// Fator de centímetros por metro (o contorno do desenho vem em metros, a biblioteca trabalha em cm).
 const CM_POR_M: f64 = 100.0;
@@ -77,11 +79,9 @@ pub(crate) const ROTULO_ESPACAMENTO1: &str = "Direção 1: espaçamento máximo 
 pub(crate) const ROTULO_ESPACAMENTO2: &str =
     "Direção 2 (a 90°): espaçamento máximo (cm); vazio = sem direção 2";
 /// Rótulo do traspasse da direção 1.
-pub(crate) const ROTULO_TRASPASSE1: &str =
-    "Direção 1: traspasse da emenda (cm); vazio = não emendar barra maior que 12 m";
+pub(crate) const ROTULO_TRASPASSE1: &str = "Direção 1: traspasse das emendas (cm; vazio = calcular pela bitola e pelo fck; 0 = não emendar)";
 /// Rótulo do traspasse da direção 2.
-pub(crate) const ROTULO_TRASPASSE2: &str =
-    "Direção 2: traspasse da emenda (cm); vazio = não emendar barra maior que 12 m";
+pub(crate) const ROTULO_TRASPASSE2: &str = "Direção 2: traspasse das emendas (cm; vazio = calcular pela bitola e pelo fck; 0 = não emendar)";
 /// Rótulo do comprimento da dobra.
 pub(crate) const ROTULO_PERNA: &str =
     "Comprimento da dobra (cm); vazio = até o cobrimento da outra face";
@@ -185,6 +185,10 @@ pub(crate) struct Escolhas {
     pub minimo_cm: f64,
     /// `true`: emendas alternadas entre barras vizinhas.
     pub alternadas: bool,
+    /// fck da peça, em MPa (a janela; 25 sem o campo).
+    pub fck_mpa: f64,
+    /// Pedido do traspasse de cada direção (calcular, não emendar ou digitado), na ordem 1 e 2.
+    pub traspasses: [Traspasse; 2],
     /// Só na edição: `true` = «Escolher de novo» nas aberturas.
     pub escolher_aberturas: bool,
 }
@@ -286,8 +290,11 @@ pub(crate) fn escolhas_de(
             ));
         }
     };
-    let traspasse1 = traspasse_de(mapa, ID_TRASPASSE1, ROTULO_TRASPASSE1, comando)?;
-    let traspasse2 = traspasse_de(mapa, ID_TRASPASSE2, ROTULO_TRASPASSE2, comando)?;
+    let fck_mpa = traspasse_plano::fck_de(mapa, comando)?;
+    let traspasse1 =
+        traspasse_plano::traspasse_de(mapa, ID_TRASPASSE1, ROTULO_TRASPASSE1, comando)?;
+    let traspasse2 =
+        traspasse_plano::traspasse_de(mapa, ID_TRASPASSE2, ROTULO_TRASPASSE2, comando)?;
     let alternadas = escolha_de(mapa, ID_EMENDAS, &[true, false], true);
     let externa_e_a_2 = escolha_de(mapa, ID_EXTERNA, &[false, true], false);
     let dobra_borda = escolha_de(mapa, ID_PONTA_BORDA, &[false, true], false);
@@ -310,15 +317,16 @@ pub(crate) fn escolhas_de(
     }
     let escolher_aberturas = edicao && escolha_de(mapa, ID_ABERTURAS, &[false, true], false);
 
+    // Só o digitado vai à direção; o calculado e o «não emendar» saem do resolvedor (`traspasse_plano`).
     let direcao_1 = DirecaoMalha {
         bitola: bitola1,
         regra: RegraDistribuicao::Espacamento(espacamento1),
-        traspasse_cm: traspasse1,
+        traspasse_cm: traspasse_plano::digitado(traspasse1),
     };
     let direcao_2 = espacamento2.map(|s| DirecaoMalha {
         bitola: bitola2,
         regra: RegraDistribuicao::Espacamento(s),
-        traspasse_cm: traspasse2,
+        traspasse_cm: traspasse_plano::digitado(traspasse2),
     });
     let dobra = dobra_borda || dobra_abertura;
     if dobra {
@@ -348,23 +356,9 @@ pub(crate) fn escolhas_de(
         minimo_cm,
         alternadas,
         escolher_aberturas,
+        fck_mpa,
+        traspasses: [traspasse1, traspasse2],
     })
-}
-
-/// Traspasse opcional: vazio = sem emenda; digitado tem de ser maior que zero.
-fn traspasse_de(
-    mapa: &HashMap<String, DialogValue>,
-    id: &str,
-    rotulo: &str,
-    comando: &str,
-) -> Result<Option<f64>, String> {
-    match numero_de(mapa, id, rotulo, comando)? {
-        None => Ok(None),
-        Some(v) if v > 0.0 => Ok(Some(v)),
-        Some(_) => Err(format!(
-            "{comando}: {rotulo}: o valor tem de ser maior que zero"
-        )),
-    }
 }
 
 /// Pedido da biblioteca, com o contorno e as aberturas já no plano (cm).
@@ -487,6 +481,8 @@ pub(crate) struct Conta {
     pub malha: Malha,
     /// Quantas aberturas caem fora do contorno (sem efeito).
     pub fora: usize,
+    /// Traspasse de cada direção (1 e depois 2): o usado, o pedido e o aviso.
+    pub direcoes: Vec<Resolvida>,
 }
 
 /// Tradução do erro da biblioteca, com o prefixo do comando.
@@ -494,7 +490,30 @@ fn traduz(erro: &ErroMalha, comando: &str) -> String {
     format!("{comando}: {erro}")
 }
 
-/// Faz a conta da malha. O contorno e as aberturas vêm em cm absolutos (no plano do desenho); a elevação em m.
+/// Aderência de cada direção da malha (9.3.1). Vertical: pelo seno de cada direção e a altura do contorno em Z. Planta:
+/// a peça sobe (a face de cima é a oposta) ou desce (a de cima é a do contorno); a direção tem um traspasse só, então
+/// vale a pior face usada: a de cima, se a malha a usa; senão a de baixo, que é sempre boa.
+fn aderencias_da_malha(e: &Escolhas, contorno: &[Ponto2], plano: &PlanoMalha) -> [Aderencia; 2] {
+    let c = e.cobrimento_cm;
+    if e.plano.vertical() {
+        let (direcao_1, direcao_2) = traspasse_plano::em_pe(contorno, e.angulo_rad, plano, c);
+        return [direcao_1, direcao_2];
+    }
+    let de_cima = match e.plano {
+        PlanoJanela::PlantaDesce => FacesDaMalha::Contorno,
+        _ => FacesDaMalha::Oposta,
+    };
+    let usa_de_cima = e.faces == FacesDaMalha::Ambas || e.faces == de_cima;
+    let ad = if usa_de_cima {
+        traspasse_plano::horizontais(e.espessura_cm, c)
+    } else {
+        Aderencia::Boa
+    };
+    [ad, ad]
+}
+
+/// Faz a conta da malha. O contorno e as aberturas vêm em cm absolutos (no plano do desenho); a elevação em m. O traspasse
+/// de cada direção vem do resolvedor (`traspasse_plano`): calculado, não emendar ou digitado.
 pub(crate) fn conta(
     e: &Escolhas,
     contorno_cm: &[Ponto2],
@@ -508,9 +527,54 @@ pub(crate) fn conta(
     let fora = malha::aberturas_fora(&contorno, &aberturas)
         .map_err(|erro| traduz(&erro, comando))?
         .len();
-    let pedido = pedido_de(e, contorno, aberturas);
-    let malha = malha::armar(&pedido, &plano).map_err(|erro| traduz(&erro, comando))?;
-    Ok(Conta { malha, fora })
+    let ads = aderencias_da_malha(e, &contorno, &plano);
+    let mut direcoes = vec![traspasse_plano::Direcao {
+        bitola: e.direcao_1.bitola,
+        aderencia: ads[0],
+        pedido: e.traspasses[0],
+    }];
+    if let Some(d2) = e.direcao_2 {
+        direcoes.push(traspasse_plano::Direcao {
+            bitola: d2.bitola,
+            aderencia: ads[1],
+            pedido: e.traspasses[1],
+        });
+    }
+    let emendas = traspasse_plano::Emendas {
+        aco: e.aco,
+        fck_mpa: e.fck_mpa,
+        alternadas: e.alternadas,
+    };
+    let base = pedido_de(e, contorno.clone(), aberturas);
+    let (malha, direcoes) = traspasse_plano::resolver(
+        &emendas,
+        &direcoes,
+        |erro: &ErroMalha| matches!(erro, ErroMalha::Traspasse),
+        |valores: &[Option<f64>]| {
+            let mut pedido = base.clone();
+            pedido.direcao_1.traspasse_cm = valores.first().copied().flatten();
+            if let Some(d2) = pedido.direcao_2.as_mut() {
+                d2.traspasse_cm = valores.get(1).copied().flatten();
+            }
+            let malha = malha::armar(&pedido, &plano)?;
+            let resumos = (0..valores.len())
+                .map(|i| {
+                    malha
+                        .resumos
+                        .iter()
+                        .find(|r| r.segunda_direcao == (i == 1))
+                        .copied()
+                })
+                .collect();
+            Ok((malha, resumos))
+        },
+    )
+    .map_err(|recusa| recusa.texto(comando, |erro| traduz(&erro, comando)))?;
+    Ok(Conta {
+        malha,
+        fora,
+        direcoes,
+    })
 }
 
 /// Um conjunto gravado da malha, com o que a mensagem e os avisos precisam.
@@ -585,10 +649,10 @@ pub(crate) fn faixas(posicoes: &[u32]) -> String {
         .join(", ")
 }
 
-/// Mensagem final de uma malha: barras, conjuntos, posições, massa e uma parte por direção.
+/// Mensagem final de uma malha: barras, conjuntos, posições, massa e uma parte por direção (o diâmetro e o traspasse
+/// usado saem da conta).
 pub(crate) fn mensagem(
     comando: &str,
-    e: &Escolhas,
     conta: &Conta,
     resumo: &[ResumoConjunto],
     referencia: Option<&Referencia>,
@@ -610,23 +674,19 @@ pub(crate) fn mensagem(
         .resumos
         .iter()
         .filter_map(|r| {
-            let (numero, direcao) = if r.segunda_direcao {
-                (2, e.direcao_2)
-            } else {
-                (1, Some(e.direcao_1))
-            };
-            let direcao = direcao?;
+            let numero = if r.segunda_direcao { 2 } else { 1 };
+            let direcao = conta.direcoes.get(numero - 1)?;
             let mut parte = format!(
                 "direção {numero}: Ø{}, {} linhas a cada {} cm",
                 direcao.bitola.diametro_mm(),
                 r.linhas,
                 decimal(r.passo_cm, 1)
             );
-            if let Some(traspasse) = direcao.traspasse_cm.filter(|_| r.emendas_por_face > 0) {
+            if let Some(usado) = direcao.usado_cm.filter(|_| r.emendas_por_face > 0) {
                 parte.push_str(&format!(
                     ", {} emenda(s) de {} cm por face",
                     r.emendas_por_face,
-                    cota_texto(traspasse)
+                    cota_texto(usado)
                 ));
             }
             Some(parte)
@@ -671,21 +731,29 @@ pub(crate) fn avisos(e: &Escolhas, conta: &Conta, resumo: &[ResumoConjunto]) -> 
             conta.fora
         ));
     }
+    // Só a direção com traspasse 0 e bitola que emenda: a de Ø40 tem o aviso de bitola (`avisos_do_traspasse`).
     let sem_emenda: u32 = resumo
         .iter()
         .filter(|r| {
-            let traspasse = if r.segunda_direcao {
-                e.direcao_2.and_then(|d| d.traspasse_cm)
+            let pedido = if r.segunda_direcao {
+                e.traspasses[1]
             } else {
-                e.direcao_1.traspasse_cm
+                e.traspasses[0]
             };
-            traspasse.is_none() && excede_comprimento_padrao(r.comprimento_cm.round() as u32)
+            let bitola = if r.segunda_direcao {
+                e.direcao_2.map(|d| d.bitola)
+            } else {
+                Some(e.direcao_1.bitola)
+            };
+            pedido == Traspasse::NaoEmendar
+                && bitola.is_some_and(emenda_por_traspasse)
+                && excede_comprimento_padrao(r.comprimento_cm.round() as u32)
         })
         .map(|r| r.n)
         .sum();
     if sem_emenda > 0 {
         linhas.push(format!(
-            "{sem_emenda} barra(s) com mais de 12 m: digite o traspasse para emendar"
+            "{sem_emenda} barra(s) com mais de 12 m: com traspasse 0 elas não emendam; deixe o campo vazio para o programa calcular"
         ));
     }
     let coincidentes: u32 = conta
@@ -710,6 +778,20 @@ pub(crate) fn avisos(e: &Escolhas, conta: &Conta, resumo: &[ResumoConjunto]) -> 
         linhas.push("a dobra passa do cobrimento da outra face".to_owned());
     }
     linhas
+}
+
+/// Avisos do traspasse de cada direção (um por direção que tem aviso): «{comando}: aviso na direção N: {texto}».
+pub(crate) fn avisos_do_traspasse(comando: &str, conta: &Conta) -> Vec<String> {
+    conta
+        .direcoes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| {
+            d.aviso
+                .as_ref()
+                .map(|aviso| format!("{comando}: aviso na direção {}: {}", i + 1, aviso.texto()))
+        })
+        .collect()
 }
 
 /// Conjuntos do registro que a malha usa, pelo id, para a edição e o apagar.
@@ -835,11 +917,25 @@ pub(crate) mod testes {
     }
 
     #[test]
-    fn traspasse_zero_e_erro_e_vazio_nao_emenda() {
-        assert!(erro_de(&[(ID_TRASPASSE1, texto("0"))]).contains("maior que zero"));
-        let e =
+    fn traspasse_vazio_calcula_e_zero_nao_emenda() {
+        let vazio =
+            escolhas_de(&mapa(&[(ID_TRASPASSE1, texto(""))]), "TRS_MALHA", false).expect("ok");
+        assert_eq!(
+            vazio.traspasses[0],
+            aco_lista::traspasse::Traspasse::Calcular
+        );
+        assert!(vazio.direcao_1.traspasse_cm.is_none());
+        let zero =
+            escolhas_de(&mapa(&[(ID_TRASPASSE1, texto("0"))]), "TRS_MALHA", false).expect("ok");
+        assert_eq!(
+            zero.traspasses[0],
+            aco_lista::traspasse::Traspasse::NaoEmendar
+        );
+        assert!(zero.direcao_1.traspasse_cm.is_none());
+        let setenta =
             escolhas_de(&mapa(&[(ID_TRASPASSE1, texto("70"))]), "TRS_MALHA", false).expect("ok");
-        assert_eq!(e.direcao_1.traspasse_cm, Some(70.0));
+        assert_eq!(setenta.direcao_1.traspasse_cm, Some(70.0));
+        assert!(erro_de(&[(ID_TRASPASSE1, texto("-1"))]).contains("não pode ser negativo"));
     }
 
     #[test]

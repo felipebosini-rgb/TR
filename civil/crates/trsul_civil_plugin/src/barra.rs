@@ -1468,6 +1468,10 @@ fn desenhar_montagem(
     if let Some(aviso) = aviso_janela {
         host.push_info(&aviso);
     }
+    // Aço e bitola que não existem juntos (NBR 7480, 4.1): um aviso, e a barra segue como está.
+    if let Some(texto) = aco_lista::aviso_aco_bitola(e.aco, e.bitola) {
+        host.push_info(&format!("TRS_BARRA: aviso: {texto}"));
+    }
     true
 }
 
@@ -2931,6 +2935,44 @@ mod testes {
             consumir().is_none(),
             "o pedido vai dentro do passo de clique, não no PENDENTE"
         );
+    }
+
+    /// Parte 1B: `TRS_BARRA` avisa a barra fora da faixa do aço (CA-60 acima de Ø10 e CA-50 abaixo de Ø6,3); CA-60 de Ø5 não avisa.
+    #[test]
+    fn n01_trs_barra_avisa_aco_e_bitola_fora_da_faixa() {
+        let _t = trava();
+        let casos: [(Aco, Bitola, Option<&str>); 3] = [
+            (
+                Aco::CA60,
+                Bitola::D12_5,
+                Some("CA-60 com Ø12,5 mm; o fio CA-60 vai até Ø10 mm (NBR 7480, 4.1)"),
+            ),
+            (
+                Aco::CA50,
+                Bitola::D5,
+                Some("CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)"),
+            ),
+            (Aco::CA60, Bitola::D5, None),
+        ];
+        for (aco, bitola, texto) in casos {
+            let mut host = FakeHost::default();
+            let e = esc(Formato::L, aco, bitola, 120.0, 30.0, 0.0, None, None);
+            desenhar(&mut host, &e, [0.0, 0.0, 0.0], Vec::new());
+            assert!(host.erros.is_empty(), "{:?}", host.erros);
+            match texto {
+                Some(t) => assert_eq!(
+                    host.infos.last().map(String::as_str),
+                    Some(format!("TRS_BARRA: aviso: {t}").as_str()),
+                    "{:?}",
+                    host.infos
+                ),
+                None => assert!(
+                    !host.infos.iter().any(|m| m.contains("NBR 7480")),
+                    "{:?}",
+                    host.infos
+                ),
+            }
+        }
     }
 }
 

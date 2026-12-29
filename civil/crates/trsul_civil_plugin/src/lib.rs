@@ -13,6 +13,7 @@ mod armadura_corte;
 mod armadura_corte_comando;
 mod armaduras;
 mod armar;
+mod armar_avisos;
 mod armar_dwg;
 mod armar_ifc;
 mod armar_peca;
@@ -132,6 +133,7 @@ mod sondas_cava;
 mod sondas_corpo;
 #[cfg(test)]
 mod teste_host;
+mod traspasse_plano;
 mod usar_desenho;
 mod volumes;
 

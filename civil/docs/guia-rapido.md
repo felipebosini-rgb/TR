@@ -172,7 +172,7 @@ Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto
 
 - Gancho do Revit: no Revit é «Armadura de área»; aqui é `TRS_MALHA`.
 - Botão «Malha» (grupo Armaduras): janela com o plano (planta sobe ou desce, ou vista vertical), cobrimento, faces,
-  aço, bitolas e espaçamentos das duas direções, traspasse das barras maiores que 12 m e as pontas.
+  aço, bitolas e espaçamentos das duas direções, fck, traspasse das barras maiores que 12 m (vazio = o programa calcula; 0 = não emendar) e as pontas.
 - Depois da janela: clique no contorno (polilinha fechada), selecione as aberturas (polilinhas ou círculos) e tecle
   Enter; Enter sem seleção = nenhuma abertura. Na vista vertical nova, indique R, A e B.
 - A linha de resultado diz quantas barras, conjuntos e kg saíram, e as faixas de N. Na vista vertical, ela termina com
@@ -201,9 +201,59 @@ Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto
   sem seleção, pede as peças e as barras. O sólido da peça não é apagado.
 - Limites: peça movida com MOVE não é vista (a armação fica no lugar dos parâmetros); cópia de peça BIM no desenho faz
   `TRS_ARMAR` recusar todas as peças até a cópia sair; pilar ou viga com menos de 50 cm livres é recusado; a armação padrão não é
-  dimensionamento: o engenheiro confere as barras, o cobrimento e as bitolas.
+  dimensionamento: o engenheiro confere as barras, o cobrimento e as bitolas (veja «Avisos de detalhamento», abaixo).
 - Várias peças do mesmo tipo de uma vez: selecione as peças antes do comando, ou tecle Enter em vez de clicar e selecione-as.
   Uma janela só vale para todas; as que não couberem ficam como estavam, com o motivo, e continuam selecionadas.
+
+### Avisos de detalhamento
+
+Depois de armar, o programa pode mostrar linhas «aviso no pilar P1: …», com o valor, o limite e o item da norma. O aviso não impede nada e
+não muda o desenho: quem decide é o engenheiro. Os avisos não substituem o dimensionamento.
+
+Por que cada regra existe:
+- Estribos do pilar muito afastados: o estribo impede a barra comprimida de entortar para fora; longe demais, a barra fica solta no meio.
+- Barra do pilar fina ou grossa demais: a fina entorta com facilidade; a grossa não cabe bem numa seção pequena.
+- Estribo fino para a barra: ele tem de aguentar o empurrão da barra que segura.
+- Vão livre pequeno entre barras: o concreto e a brita precisam passar, senão fica vazio dentro da peça.
+- Barras do pilar muito afastadas: um lado grande sem barra fica sem amarração.
+- Barra longe do canto do estribo: só o canto segura de verdade; as barras do meio pedem grampo suplementar.
+- Pouco aço no pilar: não cobre os esforços que o cálculo não vê. Aço demais: o concreto não entra, e na emenda as barras contam em dobro.
+- Pilar com um lado mais de 5 vezes o outro: trabalha como parede e pede conferência própria.
+- Cobrimento do pilar junto da fundação (4,5 cm): ali a umidade do solo ataca mais o aço.
+- Estribo grosso ou afastado na viga: o grosso não dobra bem em viga estreita; o afastado deixa passar a fissura inclinada.
+- Pele em viga com mais de 60 cm: sem ela, o lado alto da viga fissura no meio.
+- Barra da laje grossa ou muito afastada: abre fissura maior entre uma barra e outra. Basta uma direção cumprir o limite das barras principais.
+- Pontas da malha da sapata: a barra precisa de comprimento para ancorar perto da borda; a ponta dobrada dá isso.
+- Brita grande para o cobrimento: a pedra não passa entre a barra e a forma. A brita se digita na janela do pilar e da viga (padrão 19 mm).
+- Aço e bitola que não existem juntos: o fio CA-60 vai até 10 mm; a barra CA-50 começa em 6,3 mm.
+- Cobrimento menor que o diâmetro da barra: o concreto em volta não segura a barra e racha.
+- Traspasse curto: a força passa de uma barra para a outra pelo concreto entre elas; num trecho curto a emenda escorrega e a peça abre ali.
+- Barra acima de 32 mm com mais de 12 m: grossa demais para emendar encostada, ela racha o concreto em volta; use luva ou solda.
+
+O que não é conferido: na viga, o limite menor do estribo quando a força cortante é alta (20 cm e 0,3 da altura útil), os ramos do estribo, a relação entre vão
+e altura e o aço máximo; na laje, os 20 % da armadura principal na direção secundária; no pilar-parede, os 25 % da armadura transversal; na sapata, o
+fendilhamento com barra de 25 mm ou mais; o vão entre barras dentro da emenda; a peça do Revit não sabe se está sobre sapata; na emenda, os estribos e as barras que a atravessam, e o comprimento da espera do pilar. Fôrma deslizante não é tratada; nela a aderência é má, e o traspasse calculado sai curto: digite o valor.
+
+A sapata nova vem com as pontas dobradas. Se o bloco é baixo ou estreito e a mensagem recusar, use pontas retas, ou pé ou bitola menor. O pilar novo sobre uma
+sapata vem com cobrimento de 4,5 cm, ou o último que você usou, se for maior; em pilar estreito, pode ser preciso diminuir.
+
+### Traspasse das emendas
+
+A barra vem com 12 m. Quando a peça é maior, uma barra termina e a outra começa ao lado dela, e as duas correm juntas por um trecho: é o traspasse. Ele vale para laje,
+muro, parede, placa e `TRS_MALHA`.
+
+- Campo vazio: o programa calcula, e a mensagem diz quanto usou em cada bitola, por exemplo «traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm».
+- Campo com 0: a barra não é emendada, mesmo com mais de 12 m. Campo com número: vale o que você digitou; se é menor que o calculado, sai um aviso. Com valor digitado, o calculado do aviso vale para as emendas como ficaram; se mudar o valor, elas mudam de lugar e o aviso pode pedir um pouco mais. O campo vazio resolve isso.
+
+Por que o valor muda:
+- Barra mais grossa leva mais força e precisa de mais trecho. Concreto mais fraco segura menos: fck menor, traspasse maior.
+- Barra de cima, em peça alta, e barra deitada de parede: a água do concreto fresco sobe e deixa o concreto mais fraco embaixo da barra. Por isso a mesma bitola pode ter dois valores.
+- Mais da metade das barras emendadas no mesmo lugar: aquele ponto fica mais fraco, e o trecho aumenta.
+
+O cálculo supõe a barra trabalhando no máximo, porque o programa não calcula esforços. Se há aço sobrando, o engenheiro pode digitar um valor menor. O fck vem da própria peça do TRSul;
+na peça do Revit e no `TRS_MALHA`, confira o número: ele começa em 25, ou no último usado. Se a mensagem disser que o traspasse não cabe em barras de 12 m, use bitola menor.
+
+Desenho antigo não muda sozinho: ao rearmar, o traspasse guardado continua no campo; apague-o para o programa calcular. Malha antiga com o campo vazio abre com 0, porque era o que queria dizer.
 
 ## Peça do Revit (`TRS_CONCRETO3D` e `TRS_ARMAR`)
 

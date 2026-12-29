@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use aco_lista::avisos::{Aviso, piores};
 use aco_lista::conjunto::NovoConjunto;
 use aco_lista::encosto::RegraDistribuicao;
 use aco_lista::malha::{DirecaoMalha, ErroMalha, PlanoMalha};
@@ -16,18 +17,22 @@ use aco_lista::peca::{
     PoseDoPrisma, Prisma, ZonaDeEstribo, armar_prisma,
 };
 use aco_lista::peca_malha::{
-    self, BarrasDoPilar, ErroPecaMalha, FaceDaParede, Laje, MalhaDeFace, Muro, Parede, PedidoLaje,
-    PedidoMuro, PedidoParede, PedidoSapata, PilarSobreASapata, PoseDaPeca, Sapata,
+    self, BarrasDoPilar, ErroPecaMalha, FaceDaParede, Laje, MalhaDeFace, Muro, PapelArmado, Parede,
+    PecaArmada, PedidoLaje, PedidoMuro, PedidoParede, PedidoSapata, PilarSobreASapata, PoseDaPeca,
+    Sapata,
 };
+use aco_lista::traspasse::{Aderencia, Traspasse};
 use aco_lista::{Aco, Bitola};
 use civil_base::{Ponto2, tol};
 use civil_bim::ElementoBim;
 use ocs_plugin_api::dialog::DialogValue;
 
+use crate::armar_avisos::{self, Apoio};
 use crate::armar_dwg::TipoArmacao;
 use crate::barra::cota_texto;
 use crate::conjunto_janela::CampoJanela;
 use crate::malha_plano::{ACOS_MALHA, escolha_de, numero_de, positivo_de};
+use crate::traspasse_plano::{self, Emendas, Resolvida};
 
 /// Prefixo das mensagens deste comando.
 const COMANDO: &str = "TRS_ARMAR";
@@ -38,13 +43,21 @@ const CM_POR_M: f64 = 100.0;
 /// Comprimento mínimo de barra da laje, da parede e do muro, em cm: o padrão de «Não armar trecho menor que» do
 /// `TRS_MALHA` (o texto «30» de `malha.rs`, sem constante lá). Está aqui porque `malha*.rs` não muda nesta parte.
 pub(crate) const MINIMO_TRECHO_CM: f64 = 30.0;
+/// Rótulo da dimensão máxima da brita, em pilar e viga (mm).
+pub(crate) const ROTULO_BRITA: &str = "Brita: dimensão máxima (mm)";
+/// Brita padrão, em mm (e a de uma armação guardada sem o campo `brita`).
+pub(crate) const BRITA_PADRAO_MM: f64 = 19.0;
+/// Cobrimento mínimo do pilar junto da fundação, em cm (NBR 6118, Tabela 7.2, nota d): padrão do arranque da sapata e do
+/// pilar novo sobre ela.
+pub(crate) const COBRIMENTO_SOLO_CM: f64 = 4.5;
 /// Rótulo do número de barras por face da sapata (o pilar sobre ela).
 const ROTULO_P_N: &str =
     "Pilar: barras em cada face perpendicular à profundidade (inclui os cantos)";
 /// Rótulo das barras intermediárias da sapata (o pilar sobre ela).
 const ROTULO_P_INTER: &str = "Pilar: barras intermediárias em cada uma das outras duas faces";
-/// Rótulo do traspasse das emendas (laje, muro): 0 = não emendar.
-const ROTULO_TRASPASSE: &str = "Traspasse das emendas (cm; 0 = não emendar)";
+/// Rótulo do traspasse das emendas (laje, placa, parede, muro): vazio calcula, 0 não emenda.
+const ROTULO_TRASPASSE: &str =
+    "Traspasse das emendas (cm; vazio = calcular pela bitola e pelo fck; 0 = não emendar)";
 /// Maior inteiro aceito num campo de número de barras.
 const MAIOR_INTEIRO: u32 = 10_000;
 /// Rótulo do número de barras por face de um pilar (inclui os cantos).
@@ -181,6 +194,7 @@ pub(crate) fn campos_do_pilar() -> Vec<Campo> {
         "Espera acima do topo (cm; 0 = sem)",
         "0",
     ));
+    campos.push(Campo::texto("brita", ROTULO_BRITA, "19"));
     campos
 }
 
@@ -216,6 +230,7 @@ pub(crate) fn campos_da_viga() -> Vec<Campo> {
         Campo::texto("pele_n", "Pele: barras por lado (0 = sem)", "0"),
     ];
     campos.extend(campos_estribos("início", "fim"));
+    campos.push(Campo::texto("brita", ROTULO_BRITA, "19"));
     campos
 }
 
@@ -324,7 +339,12 @@ pub(crate) fn campos_da_placa(r: &RotulosPlaca) -> Vec<Campo> {
             "15",
         ),
         Campo::escolha("dobra", "Pontas nas bordas", Opcoes::DobraLaje, 0),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -353,12 +373,12 @@ pub(crate) fn campos_da_sapata() -> Vec<Campo> {
             "Malha inferior, direção 2 (barras ao longo de Y): espaçamento máximo (cm)",
             "15",
         ),
-        Campo::escolha("m_dobra", "Pontas da malha", Opcoes::DobraSapata, 0),
+        Campo::escolha("m_dobra", "Pontas da malha", Opcoes::DobraSapata, 1),
         Campo::escolha("arranque", "Arranques para o pilar", Opcoes::NaoSim, 0),
         // Padrão de tabela só para o caso de não haver sapata lembrada: a janela põe o topo da sapata (cm).
         Campo::texto("p_largura", "Pilar: largura da seção (cm)", "30"),
         Campo::texto("p_profundidade", "Pilar: profundidade da seção (cm)", "30"),
-        Campo::texto("p_cobrimento", "Pilar: cobrimento (cm)", "3"),
+        Campo::texto("p_cobrimento", "Pilar: cobrimento (cm)", "4,5"),
         bitola("p_bitola", "Pilar: bitola das barras", Bitola::D12_5),
         Campo::texto("p_n", ROTULO_P_N, "2"),
         Campo::texto("p_inter", ROTULO_P_INTER, "0"),
@@ -462,7 +482,12 @@ pub(crate) fn campos_do_muro() -> Vec<Campo> {
             "Sapata inferior, longitudinais: espaçamento máximo (cm)",
             "20",
         ),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -776,6 +801,18 @@ pub(crate) enum Sobre<'a> {
 /// com `tol::igual_comprimento`) e o centro da base dentro do retângulo do topo (com `tol::COMPRIMENTO` de folga).
 /// Quem não é sapata isolada não tem pilar sobre si.
 pub(crate) fn pilar_sobre<'a>(elementos: &'a [ElementoBim], sapata: &ElementoBim) -> Sobre<'a> {
+    let achados: Vec<&'a ElementoBim> = elementos.iter().filter(|e| apoia(sapata, e)).collect();
+    match (achados.first(), achados.len()) {
+        (None, _) => Sobre::Nenhum,
+        (Some(pilar), 1) => Sobre::Um(pilar),
+        _ => Sobre::Varios,
+    }
+}
+
+/// Se a sapata isolada `sapata` apoia o pilar retangular `pilar`: a base do pilar na cota do topo da sapata (com
+/// `tol::igual_comprimento`) e o centro da base dentro do retângulo do topo (com `tol::COMPRIMENTO` de folga). Peça que não
+/// é sapata isolada, ou que não é pilar retangular, não apoia nada.
+fn apoia(sapata: &ElementoBim, pilar: &ElementoBim) -> bool {
     let ElementoBim::SapataIsolada {
         centro_base,
         topo_x,
@@ -785,25 +822,52 @@ pub(crate) fn pilar_sobre<'a>(elementos: &'a [ElementoBim], sapata: &ElementoBim
         ..
     } = sapata
     else {
-        return Sobre::Nenhum;
+        return false;
+    };
+    let ElementoBim::PilarRetangular { base, .. } = pilar else {
+        return false;
     };
     let cota_topo = centro_base[2] + altura_base + altura_pescoco;
-    let achados: Vec<&'a ElementoBim> = elementos
-        .iter()
-        .filter(|e| match e {
-            ElementoBim::PilarRetangular { base, .. } => {
-                tol::igual_comprimento(base[2], cota_topo)
-                    && (base[0] - centro_base[0]).abs() <= topo_x / 2.0 + tol::COMPRIMENTO
-                    && (base[1] - centro_base[1]).abs() <= topo_y / 2.0 + tol::COMPRIMENTO
-            }
-            _ => false,
-        })
-        .collect();
-    match (achados.first(), achados.len()) {
-        (None, _) => Sobre::Nenhum,
-        (Some(pilar), 1) => Sobre::Um(pilar),
-        _ => Sobre::Varios,
+    tol::igual_comprimento(base[2], cota_topo)
+        && (base[0] - centro_base[0]).abs() <= topo_x / 2.0 + tol::COMPRIMENTO
+        && (base[1] - centro_base[1]).abs() <= topo_y / 2.0 + tol::COMPRIMENTO
+}
+
+/// As sapatas de `elementos` em que [`apoia`] vale para o pilar, na ordem do projeto.
+pub(crate) fn sapatas_sob<'a>(
+    elementos: &'a [ElementoBim],
+    pilar: &ElementoBim,
+) -> Vec<&'a ElementoBim> {
+    elementos.iter().filter(|s| apoia(s, pilar)).collect()
+}
+
+/// Valor de um campo guardado como número (vírgula ou ponto); `None` se não é número, ou se o campo é uma escolha.
+pub(crate) fn numero_do_campo(campo: Option<&CampoJanela>) -> Option<f64> {
+    match campo {
+        Some(CampoJanela::Texto(texto)) => numero_digitado(texto),
+        _ => None,
     }
+}
+
+/// Cobrimento que o pilar novo sobre sapata (ou a sapata nova sem pilar) sugere: o texto lembrado, como está, se é número
+/// maior que [`COBRIMENTO_SOLO_CM`]; senão `4,5`. Sem lembrança, `4,5`.
+pub(crate) fn cobrimento_no_solo(lembrado: Option<&CampoJanela>) -> CampoJanela {
+    match lembrado {
+        Some(campo @ CampoJanela::Texto(_))
+            if numero_do_campo(lembrado).is_some_and(|cm| cm > COBRIMENTO_SOLO_CM) =>
+        {
+            campo.clone()
+        }
+        _ => CampoJanela::Texto(cota_texto(COBRIMENTO_SOLO_CM)),
+    }
+}
+
+/// Dimensão máxima da brita, em mm, da janela: sem o campo `brita` (armação antiga), 19; com ele, positivo.
+pub(crate) fn brita_de(mapa: &HashMap<String, DialogValue>) -> Result<f64, String> {
+    if !mapa.contains_key("brita") {
+        return Ok(BRITA_PADRAO_MM);
+    }
+    positivo_de(mapa, "brita", ROTULO_BRITA, COMANDO)
 }
 
 /// Campos do pilar (à esquerda, na janela dele) copiados para o arranque da sapata (à direita, na janela dela).
@@ -941,19 +1005,48 @@ fn no_topo(medida_cm: f64, topo_cm: f64) -> f64 {
     }
 }
 
-/// Traspasse digitado: `None` para 0 (a direção não emenda); negativo é erro.
+/// Traspasse digitado da janela, só o número: confere antes o fck da peça. Vazio (calcular) e 0 (não emendar) dão `None`;
+/// o resolvedor de `traspasse_plano` põe o resto. Negativo e texto que não é número são erro.
 fn traspasse_de(mapa: &HashMap<String, DialogValue>) -> Result<Option<f64>, String> {
-    let valor = numero_de(mapa, "traspasse", ROTULO_TRASPASSE, COMANDO)?
-        .ok_or_else(|| format!("{COMANDO}: {ROTULO_TRASPASSE}: número inválido"))?;
-    if valor < 0.0 {
-        Err(format!(
-            "{COMANDO}: {ROTULO_TRASPASSE}: o valor não pode ser negativo"
-        ))
-    } else if valor > 0.0 {
-        Ok(Some(valor))
-    } else {
-        Ok(None)
-    }
+    traspasse_plano::fck_de(mapa, COMANDO)?;
+    let pedido = traspasse_plano::traspasse_de(
+        mapa,
+        traspasse_plano::ID_TRASPASSE,
+        ROTULO_TRASPASSE,
+        COMANDO,
+    )?;
+    Ok(traspasse_plano::digitado(pedido))
+}
+
+/// Emendas da peça (aço, fck e alternadas) e o pedido de traspasse da janela (calcular, não emendar ou digitado).
+pub(crate) fn emendas_de(
+    mapa: &HashMap<String, DialogValue>,
+    aco: Aco,
+    alternadas: bool,
+) -> Result<(Emendas, Traspasse), String> {
+    let fck_mpa = traspasse_plano::fck_de(mapa, COMANDO)?;
+    let pedido = traspasse_plano::traspasse_de(
+        mapa,
+        traspasse_plano::ID_TRASPASSE,
+        ROTULO_TRASPASSE,
+        COMANDO,
+    )?;
+    Ok((
+        Emendas {
+            aco,
+            fck_mpa,
+            alternadas,
+        },
+        pedido,
+    ))
+}
+
+/// Tipos que têm traspasse na janela: laje (e placa), muro e parede. Pilar, viga e sapata não emendam por aqui.
+pub(crate) const fn tem_traspasse(tipo: TipoArmacao) -> bool {
+    matches!(
+        tipo,
+        TipoArmacao::Laje | TipoArmacao::Muro | TipoArmacao::Parede
+    )
 }
 
 /// Uma direção da malha: bitola, espaçamento máximo (lido com o rótulo dado) e o traspasse dado.
@@ -1383,7 +1476,12 @@ pub(crate) fn campos_da_parede(r: &RotulosParede) -> Vec<Campo> {
             &format!("{n}, horizontais: espaçamento máximo (cm)"),
             "20",
         ),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -1421,7 +1519,7 @@ pub(crate) fn pedido_parede(
 }
 
 /// Só os `NovoConjunto` de um resultado da biblioteca de malha, na ordem dela.
-fn novos(conjuntos: Vec<peca_malha::ConjuntoArmado>) -> Vec<NovoConjunto> {
+pub(crate) fn novos(conjuntos: Vec<peca_malha::ConjuntoArmado>) -> Vec<NovoConjunto> {
     conjuntos.into_iter().map(|c| c.novo).collect()
 }
 
@@ -1466,57 +1564,204 @@ pub(crate) fn traduz_malha_laje(erro: ErroPecaMalha, dobra: bool) -> String {
     }
 }
 
-/// Erro da malha da sapata: sem barras que caibam, com arranque, a mensagem manda conferir a seção do pilar e o resto.
+/// Erro da malha da sapata: sem barras que caibam, com arranque, a mensagem manda conferir a seção do pilar e o resto. Estribo
+/// do arranque que não cabe na seção do pilar ganha a dica de cobrimento ou bitola do estribo.
 fn traduz_malha_sapata(erro: ErroPecaMalha, arranque: bool) -> String {
     match erro {
         ErroPecaMalha::NaoCabe if arranque => format!(
             "{COMANDO}: as barras não cabem: confira a seção do pilar, o cobrimento, as bitolas, o pé, a espera e a altura da sapata"
         ),
+        ErroPecaMalha::EstriboPequeno => format!(
+            "{}; diminua o cobrimento do pilar ou a bitola do estribo",
+            traduz_malha(ErroPecaMalha::EstriboPequeno)
+        ),
         outro => traduz_malha(outro),
+    }
+}
+
+/// Resultado da conta de uma peça, para gravar e mostrar: os conjuntos na ordem da biblioteca, os trechos curtos descartados
+/// (zero fora da peça do IFC) e os avisos de detalhamento (podem ser vazios).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Conta {
+    /// Conjuntos da armação, na ordem da biblioteca.
+    pub conjuntos: Vec<NovoConjunto>,
+    /// Trechos curtos descartados pelo comprimento mínimo.
+    pub curtos: u32,
+    /// Avisos de detalhamento: não impedem nada e não mudam o desenho.
+    pub avisos: Vec<Aviso>,
+    /// Traspasses da peça (fck e direções resolvidas), na malha; `None` em pilar, viga e sapata.
+    pub traspasses: Option<Traspasses>,
+}
+
+/// O que a mensagem do traspasse precisa: o fck da peça e as direções resolvidas (na ordem da biblioteca).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Traspasses {
+    /// fck da peça, em MPa.
+    pub fck_mpa: f64,
+    /// Direções resolvidas, na ordem da peça.
+    pub direcoes: Vec<Resolvida>,
+}
+
+impl Conta {
+    /// Conta de uma peça de malha: os conjuntos da peça, os trechos curtos, os avisos da peça e os das direções (o pior de
+    /// cada código, por `piores`), e os traspasses resolvidos.
+    pub(crate) fn com_malha(
+        peca: PecaArmada,
+        curtos: u32,
+        avisos: Vec<Aviso>,
+        fck_mpa: f64,
+        direcoes: Vec<Resolvida>,
+    ) -> Conta {
+        let todos = avisos
+            .into_iter()
+            .chain(direcoes.iter().filter_map(|d| d.aviso));
+        Conta {
+            conjuntos: novos(peca.conjuntos),
+            curtos,
+            avisos: piores(todos),
+            traspasses: Some(Traspasses { fck_mpa, direcoes }),
+        }
     }
 }
 
 /// Conta da armação de uma peça de qualquer tipo armado (pilar, viga, laje, sapata, muro): os `NovoConjunto` na ordem da
 /// biblioteca. `elementos` é o projeto ativo (o pilar sobre a sapata sai dele). Todo erro sai com o prefixo do comando, e
-/// nada é gravado aqui. Pilar e viga passam por [`conta`] (que devolve também o papel de cada conjunto).
+/// nada é gravado aqui. Pilar e viga passam pela conta da biblioteca e pelos avisos ([`conta_com_avisos`]). `apoio` diz o que
+/// há sob o pilar (sapata armada com arranque, ou só sapata); para as outras peças não importa.
 pub(crate) fn conta_da_peca(
     elementos: &[ElementoBim],
     elemento: &ElementoBim,
     tipo: TipoArmacao,
     campos: &[(String, CampoJanela)],
-) -> Result<Vec<NovoConjunto>, String> {
+    apoio: Apoio,
+) -> Result<Conta, String> {
     let mapa = mapa_de_campos(campos);
     match tipo {
-        TipoArmacao::Pilar | TipoArmacao::Viga => conta(elemento, tipo, campos)
-            .map(|conjuntos| conjuntos.into_iter().map(|c| c.novo).collect()),
+        TipoArmacao::Pilar | TipoArmacao::Viga => {
+            let (prisma, pose, pedido) = prisma_e_pedido(elemento, tipo, &mapa)?;
+            let brita_mm = brita_de(&mapa)?;
+            conta_com_avisos(tipo, &prisma, &pose, &pedido, brita_mm, apoio)
+        }
         TipoArmacao::Laje => {
             let (laje, plano) = laje_da_peca(elemento).ok_or_else(|| sem_armacao(elemento))?;
             let pedido = pedido_laje(&mapa)?;
             let dobra = escolha_de(&mapa, "dobra", &[false, true], false);
-            peca_malha::armar_laje(&laje, &pedido, &plano)
-                .map(|peca| novos(peca.conjuntos))
-                .map_err(|erro| traduz_malha_laje(erro, dobra))
+            let (emendas, pedido_traspasse) =
+                emendas_de(&mapa, pedido.aco, pedido.emendas_alternadas)?;
+            let (h, c) = (laje.espessura_cm, pedido.cobrimento_cm);
+            // Laje deitada: a face de cima é a oposta (9.3.1); a de baixo, boa.
+            let aderencia = |papel: PapelArmado, _segunda: bool| {
+                let (baixo, cima) = traspasse_plano::deitada(h, c);
+                if papel == PapelArmado::LajeOposta {
+                    cima
+                } else {
+                    baixo
+                }
+            };
+            let (peca, direcoes) = traspasse_plano::armar_peca(
+                &emendas,
+                pedido,
+                pedido_traspasse,
+                traspasse_plano::vagas_da_laje,
+                aderencia,
+                |p| peca_malha::armar_laje(&laje, p, &plano),
+            )
+            .map_err(|recusa| recusa.texto(COMANDO, |erro| traduz_malha_laje(erro, dobra)))?;
+            let avisos = armar_avisos::da_laje(laje.espessura_cm, &pedido, &peca);
+            Ok(Conta::com_malha(peca, 0, avisos, emendas.fck_mpa, direcoes))
         }
         TipoArmacao::Sapata => {
             let (sapata, pose) = sapata_da_peca(elemento).ok_or_else(|| sem_armacao(elemento))?;
             let sobre = pilar_sobre(elementos, elemento);
             let pedido = pedido_sapata(&mapa, sobre, &sapata, pose.origem_m)?;
             let arranque = pedido.pilar.is_some();
-            peca_malha::armar_sapata(&sapata, &pedido, &pose)
-                .map(|peca| novos(peca.conjuntos))
-                .map_err(|erro| traduz_malha_sapata(erro, arranque))
+            match peca_malha::armar_sapata(&sapata, &pedido, &pose) {
+                Ok(peca) => {
+                    let avisos = armar_avisos::da_sapata(&sapata, &pedido);
+                    Ok(Conta {
+                        conjuntos: novos(peca.conjuntos),
+                        curtos: 0,
+                        avisos,
+                        traspasses: None,
+                    })
+                }
+                Err(erro) => {
+                    // Com as pontas dobradas recusadas, vê se as retas passam: se passam, a mensagem diz isso.
+                    let mut retas = pedido;
+                    retas.malha.dobra_na_borda = false;
+                    let texto = traduz_malha_sapata(erro, arranque);
+                    if pedido.malha.dobra_na_borda
+                        && peca_malha::armar_sapata(&sapata, &retas, &pose).is_ok()
+                    {
+                        Err(format!(
+                            "{texto}; com as pontas da malha retas a sapata aceita estas barras: use pontas retas, ou diminua o pé ou a bitola da malha"
+                        ))
+                    } else {
+                        Err(texto)
+                    }
+                }
+            }
         }
         TipoArmacao::Muro => {
             let (muro, pose) = muro_da_peca(elemento)
                 .ok_or_else(|| sem_armacao(elemento))?
                 .map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
             let pedido = pedido_muro(&mapa)?;
-            peca_malha::armar_muro(&muro, &pedido, &pose)
-                .map(|peca| novos(peca.conjuntos))
-                .map_err(traduz_malha)
+            let (emendas, pedido_traspasse) =
+                emendas_de(&mapa, pedido.aco, pedido.emendas_alternadas)?;
+            let (altura, espessura_sapata, c) = (
+                muro.parede.altura_cm,
+                muro.espessura_sapata_cm,
+                pedido.cobrimento_cm,
+            );
+            // Horizontais do muro: a barra mais alta de todas (9.3.1); a malha superior da sapata fica no topo dela.
+            let aderencia = |papel: PapelArmado, _segunda: bool| match papel {
+                PapelArmado::ParedeMaisHorizontal | PapelArmado::ParedeMenosHorizontal => {
+                    traspasse_plano::horizontais(altura, c)
+                }
+                PapelArmado::SapataSuperior => traspasse_plano::horizontais(espessura_sapata, c),
+                _ => Aderencia::Boa,
+            };
+            let (peca, direcoes) = traspasse_plano::armar_peca(
+                &emendas,
+                pedido,
+                pedido_traspasse,
+                traspasse_plano::vagas_do_muro,
+                aderencia,
+                |p| peca_malha::armar_muro(&muro, p, &pose),
+            )
+            .map_err(|recusa| recusa.texto(COMANDO, traduz_malha))?;
+            let avisos = armar_avisos::do_muro(&muro, &pedido, &peca);
+            Ok(Conta::com_malha(peca, 0, avisos, emendas.fck_mpa, direcoes))
         }
         TipoArmacao::Parede => Err(sem_armacao(elemento)),
     }
+}
+
+/// Conta de pilar ou viga com os avisos: a biblioteca conta os conjuntos (a dica de pilar estreito sai dela), e os avisos
+/// saem da armação já contada. `brita_mm` é a brita da janela; `apoio`, o que há sob o pilar. Nada é gravado aqui.
+pub(crate) fn conta_com_avisos(
+    tipo: TipoArmacao,
+    prisma: &Prisma,
+    pose: &PoseDoPrisma,
+    pedido: &PedidoPrisma,
+    brita_mm: f64,
+    apoio: Apoio,
+) -> Result<Conta, String> {
+    let conjuntos = conta_do_prisma(tipo, prisma, pose, pedido)?;
+    let avisos = match tipo {
+        TipoArmacao::Pilar => {
+            armar_avisos::do_pilar(prisma, pose, pedido, &conjuntos, brita_mm, apoio)
+        }
+        TipoArmacao::Viga => armar_avisos::da_viga(prisma, pose, pedido, &conjuntos, brita_mm),
+        _ => Vec::new(),
+    };
+    Ok(Conta {
+        conjuntos: conjuntos.into_iter().map(|c| c.novo).collect(),
+        curtos: 0,
+        avisos,
+        traspasses: None,
+    })
 }
 
 /// Inteiro digitado num campo `Text`: só dígitos (sem sinal, sem parte decimal), entre `minimo` e [`MAIOR_INTEIRO`].
@@ -1740,15 +1985,14 @@ fn traduz(erro: ErroPeca) -> String {
     format!("{COMANDO}: {texto}")
 }
 
-/// Conta da armação de uma peça: o pedido da janela (campos guardados) na peça (elemento BIM), pela biblioteca.
-/// Todo erro sai com o prefixo do comando, e nada é gravado aqui.
-pub(crate) fn conta(
+/// Pedido de pilar ou viga com a peça BIM: a dimensão, a pose e o pedido da janela (campos guardados). Erro com o prefixo do
+/// comando para o que não tem armação padrão, ou para o campo que não lê.
+fn prisma_e_pedido(
     elemento: &ElementoBim,
     tipo: TipoArmacao,
-    campos: &[(String, CampoJanela)],
-) -> Result<Vec<ConjuntoDaPeca>, String> {
-    let mapa = mapa_de_campos(campos);
-    let (prisma, pose, pedido) = match tipo {
+    mapa: &HashMap<String, DialogValue>,
+) -> Result<(Prisma, PoseDoPrisma, PedidoPrisma), String> {
+    match tipo {
         TipoArmacao::Pilar => {
             let (prisma, pose) = prisma_do_pilar(elemento).ok_or_else(|| {
                 format!(
@@ -1756,7 +2000,7 @@ pub(crate) fn conta(
                     elemento.tipo().rotulo()
                 )
             })?;
-            (prisma, pose, pedido_pilar(&mapa)?)
+            Ok((prisma, pose, pedido_pilar(mapa)?))
         }
         TipoArmacao::Viga => {
             let (prisma, pose) = prisma_da_viga(elemento)
@@ -1767,21 +2011,35 @@ pub(crate) fn conta(
                     )
                 })?
                 .map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
-            (prisma, pose, pedido_viga(&mapa)?)
+            Ok((prisma, pose, pedido_viga(mapa)?))
         }
         TipoArmacao::Laje | TipoArmacao::Sapata | TipoArmacao::Muro | TipoArmacao::Parede => {
-            return Err(format!(
+            Err(format!(
                 "{COMANDO}: {} ainda não tem armação padrão",
                 elemento.tipo().rotulo()
-            ));
+            ))
         }
-    };
-    conta_do_prisma(&prisma, &pose, &pedido)
+    }
 }
 
-/// Miolo da armação de pilar e viga, igual para a peça BIM ([`conta`]) e para a peça do IFC (`armar_ifc`): recusa a
-/// peça curta demais e chama `armar_prisma`, com a tradução do erro. Nada é gravado aqui.
+/// Conta da armação de uma peça (pilar ou viga) pelo pedido da janela na peça BIM, sem avisos. Só os testes a usam; o
+/// comando usa [`conta_da_peca`]. Todo erro sai com o prefixo do comando, e nada é gravado aqui.
+#[cfg(test)]
+pub(crate) fn conta(
+    elemento: &ElementoBim,
+    tipo: TipoArmacao,
+    campos: &[(String, CampoJanela)],
+) -> Result<Vec<ConjuntoDaPeca>, String> {
+    let mapa = mapa_de_campos(campos);
+    let (prisma, pose, pedido) = prisma_e_pedido(elemento, tipo, &mapa)?;
+    conta_do_prisma(tipo, &prisma, &pose, &pedido)
+}
+
+/// Miolo da armação de pilar e viga, igual para a peça BIM ([`conta_com_avisos`]) e para a peça do IFC (`armar_ifc`): recusa
+/// a peça curta demais e chama `armar_prisma`, com a tradução do erro. Com pilar e erro de estribo que não cabe ou de barras
+/// que não cabem, a dica é a de pilar estreito (diminuir o cobrimento). Nada é gravado aqui.
 pub(crate) fn conta_do_prisma(
+    tipo: TipoArmacao,
     prisma: &Prisma,
     pose: &PoseDoPrisma,
     pedido: &PedidoPrisma,
@@ -1794,7 +2052,16 @@ pub(crate) fn conta_do_prisma(
             LIVRE_MINIMO_CM
         ));
     }
-    armar_prisma(prisma, pedido, pose).map_err(traduz)
+    armar_prisma(prisma, pedido, pose).map_err(|erro| {
+        let estreito = tipo == TipoArmacao::Pilar
+            && matches!(erro, ErroPeca::EstriboPequeno | ErroPeca::NaoCabe);
+        let texto = traduz(erro);
+        if estreito {
+            format!("{texto}; se o pilar é estreito, diminua o cobrimento")
+        } else {
+            texto
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1877,7 +2144,12 @@ mod testes {
                     padrao: 0,
                 },
             },
-            texto("traspasse", ROTULO_TRASPASSE, "60"),
+            texto(
+                traspasse_plano::ID_FCK,
+                traspasse_plano::ROTULO_FCK,
+                traspasse_plano::TEXTO_FCK_PADRAO,
+            ),
+            texto("traspasse", ROTULO_TRASPASSE, ""),
         ];
         assert_eq!(campos_da_laje(), esperado);
     }
@@ -2056,6 +2328,102 @@ mod testes {
         assert_eq!(tipo_da_peca(&laje), Ok(TipoArmacao::Laje));
     }
 
+    /// Sapata isolada 2 × 2, bloco 0,5, pescoço 0,3, topo 0,6 × 0,6 (na origem); topo na cota 0,8.
+    fn sapata_do_topo() -> ElementoBim {
+        ElementoBim::SapataIsolada {
+            id: "S1".to_owned(),
+            pavimento: "Térreo".to_owned(),
+            centro_base: [0.0, 0.0, 0.0],
+            largura_x: 2.0,
+            largura_y: 2.0,
+            altura_base: 0.5,
+            altura_pescoco: 0.3,
+            topo_x: 0.6,
+            topo_y: 0.6,
+            material: civil_bim::MaterialConcreto::padrao(),
+        }
+    }
+
+    /// Pilar retangular 0,30 × 0,40 com a base em `base`.
+    fn pilar_em(base: [f64; 3]) -> ElementoBim {
+        ElementoBim::PilarRetangular {
+            id: "P1".to_owned(),
+            pavimento: "Térreo".to_owned(),
+            base,
+            largura: 0.30,
+            profundidade: 0.40,
+            altura: 3.0,
+            rotacao_rad: 0.0,
+            material: civil_bim::MaterialConcreto::padrao(),
+        }
+    }
+
+    #[test]
+    fn cobrimento_no_solo_maior_vence() {
+        let texto = |t: &str| CampoJanela::Texto(t.to_owned());
+        let quatro_e_meio = CampoJanela::Texto("4,5".to_owned());
+        let casos = [
+            (Some(texto("3")), quatro_e_meio.clone()),
+            (Some(texto("4,5")), quatro_e_meio.clone()),
+            (Some(texto("6")), texto("6")),
+            (Some(texto("x")), quatro_e_meio.clone()),
+            (Some(texto("-1")), quatro_e_meio.clone()),
+            (None, quatro_e_meio.clone()),
+            (Some(CampoJanela::Indice(0)), quatro_e_meio.clone()),
+        ];
+        for (lembrado, esperado) in casos {
+            assert_eq!(
+                cobrimento_no_solo(lembrado.as_ref()),
+                esperado,
+                "{lembrado:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn brita_ausente_vale_19() {
+        let vazio: HashMap<String, DialogValue> = HashMap::new();
+        assert_eq!(brita_de(&vazio), Ok(19.0));
+    }
+
+    #[test]
+    fn sapatas_sob_e_o_inverso_de_pilar_sobre() {
+        let sapata = sapata_do_topo();
+        let casos = [
+            pilar_em([0.0, 0.0, 0.80]),
+            pilar_em([0.30, 0.0, 0.80]),
+            pilar_em([0.301, 0.0, 0.80]),
+            pilar_em([0.0, 0.0, 0.81]),
+            pilar_em([0.0, -0.30, 0.80]),
+            ElementoBim::PilarCircular {
+                id: "C1".to_owned(),
+                pavimento: "Térreo".to_owned(),
+                base: [0.0, 0.0, 0.80],
+                diametro: 0.30,
+                altura: 3.0,
+                material: civil_bim::MaterialConcreto::padrao(),
+            },
+        ];
+        for pilar in casos {
+            let elementos = vec![sapata.clone()];
+            let sob = sapatas_sob(&elementos, &pilar).len() == 1;
+            let achado = matches!(
+                pilar_sobre(std::slice::from_ref(&pilar), &sapata),
+                Sobre::Um(_)
+            );
+            assert_eq!(sob, achado, "{pilar:?}");
+        }
+        // A borda do topo (0,30) vale; 1 mm fora (0,301) e cota errada (0,81) não.
+        assert_eq!(
+            sapatas_sob(std::slice::from_ref(&sapata), &pilar_em([0.30, 0.0, 0.80])).len(),
+            1
+        );
+        assert!(
+            sapatas_sob(std::slice::from_ref(&sapata), &pilar_em([0.301, 0.0, 0.80])).is_empty()
+        );
+        assert!(sapatas_sob(std::slice::from_ref(&sapata), &pilar_em([0.0, 0.0, 0.81])).is_empty());
+    }
+
     #[test]
     fn tabela_do_pilar_e_da_viga_tem_os_ids_e_padroes_certos() {
         let pilar_campos = campos_do_pilar();
@@ -2076,6 +2444,7 @@ mod testes {
                 "zona_fim_comp",
                 "zona_fim_esp",
                 "espera",
+                "brita",
             ]
         );
         let mapa_padrao = mapa_de_campos(&padrao(&pilar_campos));
@@ -2094,7 +2463,7 @@ mod testes {
         );
         let viga_campos = campos_da_viga();
         let ids: Vec<&str> = viga_campos.iter().map(|c| c.id).collect();
-        assert_eq!(ids.len(), 19, "{ids:?}");
+        assert_eq!(ids.len(), 20, "{ids:?}");
         let mapa_viga = mapa_de_campos(&padrao(&viga_campos));
         assert_eq!(
             bitola_de(&mapa_viga, "inf_bitola", Bitola::D8),
