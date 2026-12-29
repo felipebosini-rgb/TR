@@ -973,3 +973,37 @@ modelados, e tira da lista os conjuntos já convertidos. Porta o `converter.py` 
   `TR_GABARITO_SFQ_IFC`; sem a variável o teste pula). `sfq_corte_z3_antes_e_depois_da_conversao` confere o corte
   em z = 3 nas duas listas (205 e 219 chamadas; 1140 pontos e 1040 em vista; soma por N igual, salvo a troca de N de 28
   barras).
+
+## Vistas da prancha de fôrma (Etapa 2A)
+
+Desenha a peça de fôrma (malha fechada, medida pela Parte 1) em vista com linhas visíveis e ocultas, em corte por plano (com a área) e com as linhas para as cotas. Módulo `aco_lista::forma_vista`, porte de `prototipo/forma_vistas.py`.
+
+```rust
+let pc = PecaForma::nova(&malha)?;                      // medidas da peça (Parte 1)
+let r = pc.referencial();                               // V1 e V2
+let plano = pc.plano_local(olhar, 4.0)?;                // plano do arquivo -> plano local
+let v = pc.vista(&r, &PedidoDeVista { olhar, plano: Some(plano), ocultas: true })?;
+```
+
+Regras (linhas do protótipo; `plano` do pedido já é local):
+- V1 referencial: frente = maior face plana vertical; empate por centro de massa e distância; peça simétrica usa a normal mais perto de -Y, depois de -X.
+- V2 planta: olhar para baixo, direita = e0, cima = e1 (norte = `norte_na_planta`).
+- V3 corte: vértice com `d·p - plano <= 0` é de cá; a seção sai da malha (K1): cada aresta cortada tem um ponto na grade de 1 µm, calculado de cá para lá; segmento orientado pelo triângulo; par contrário se anula; laço fino (até 4 µm) sai. Malha que não fecha dá `SecaoAberta`; vazio sem dono dá `VazioForaDoConcreto`.
+- V4 vista além: recorte em `d·p >= plano`; o que cai dentro da seção, ou a até 2 mm dela, some.
+- V5 lado alto: `+1` lado de cá à esquerda da linha, `-1` à direita, `0` sem degrau.
+- A1 aresta: entre triângulos de faces diferentes (malha aberta ou sólidos que se tocam também).
+- A2 viva ou lisa: ângulo entre normais exatas acima de 0,1° em uma ponta (5° com face aproximada); lisa não se desenha.
+- A3 contorno aparente das faces curvas: troca de sinal de `normal·olhar`; o zero conta como de costas.
+- A4 cada ponto do contorno sai da corda e vai para a superfície.
+- A5 teste de visibilidade com o segmento afastado `2·flecha + 0,01 mm`.
+- A6 ponto que chega em aresta viva vai para a curva comum às duas faces (cilindro com 2R exato).
+- V6 cobertura: a linha é coberta pelos triângulos (encolhidos 0,01 mm); se sobrou trecho visível, uma segunda passada com a linha deslocada 2e-5 m para cada lado, sem triângulos de perfil e com fundo de 1 mm, fecha a fresta de emenda (K2).
+- A7 segmentos emendados e simplificados (Douglas-Peucker, 0,05 mm); o lado alto de cada trecho sai da normal da A5 e do próprio trecho, não da maioria (K3).
+- A8 só nas cotas o laço do corte é simplificado com a folga da maior flecha; o laço começa no primeiro ponto mais longe do meio da caixa dele (empate `EMPATE_LACO_VISTA`); desenho, hachura e área usam o laço inteiro.
+
+Limites conhecidos:
+- Tomada vista pelo eixo: três círculos quase iguais (cantos de 0,5 mm) saem um sobre o outro; no papel é uma linha.
+- Superfície sem leitor (cone elíptico, offset, revolução em spline): normal média da malha e limite de 5°; pode perder quina suave nessas faces.
+- Peça girada: a grade de 1 µm pode trocar a célula de um vértice-limite e mudar uma cadeia oculta ou um vértice de contorno (área do corte até ~2e-6 m²).
+
+Testes: `tests/forma_vista_peca.rs` (Parte 1), `tests/forma_vista_dourado.rs` (28 peças, 185 desenhos, `grandes` com a variável abaixo), `tests/forma_vista_giros.rs` (peças giradas e levadas a UTM) e `tests/forma_vista_regras.rs` (planos no limite, cunha, caimento, lado alto, tempo). `tests/forma_vista_revisao.rs` (varredura de cortes da tomada, lado alto pela conta independente, faces trocadas, casos de `tests/dados/forma_vista/revisao/`: vale, bloco sobre laje e aleta de 200 µm; tempo em release). `TR_FORMA_VISTA_GRANDES` aponta para a pasta com `esfera.txt` e `toro.txt`; sem a variável o teste passa sem fazer nada. O tempo (100 mil triângulos) roda com `cargo test --release -- --ignored tempo`.

@@ -11,6 +11,7 @@
 //! `peca_malha`: armação padrão de laje, sapata com arranques, parede e muro (Parte 6B).
 //! `concreto`: contorno do concreto cortado por um plano, em `(u, v)` (Parte C1a); o leitor do
 //! concreto do IFC (`ifc::concreto`, Parte C1b) entrega as peças que esse corte recebe.
+//! `forma_vista`: superfícies, geometria 2D e arestas da peça para as vistas da prancha de fôrma (Parte 2A).
 //! `croqui`: desenho padronizado da barra dobrada a partir do eixo 3D, com cotas externas (Parte 7A).
 //! `prancha`: aço de cada prancha, por conjunto de barras e sobra fora das pranchas (Parte 7A).
 //! `cortes_da_peca`: cortes automáticos de uma peça só com as barras dela (Parte 7D1).
@@ -28,6 +29,7 @@ pub mod croqui;
 pub mod encosto;
 pub mod folha;
 pub mod forma;
+pub mod forma_vista;
 mod ifc;
 pub mod malha;
 pub mod peca;

@@ -494,7 +494,7 @@ fn colinear(a: Grade, b: Grade, c: Grade) -> bool {
 /// Tira os vértices colineares EM SEQUÊNCIA (B2): cada vértice é testado contra o ÚLTIMO QUE FICOU
 /// e o próximo da lista. Fechada: a lista é girada para começar no menor vértice, que sempre fica, e
 /// o próximo do último é o primeiro. Aberta: as duas pontas ficam.
-fn limpar(pts: &[Grade], fechada: bool) -> Vec<Grade> {
+pub(crate) fn limpar(pts: &[Grade], fechada: bool) -> Vec<Grade> {
     let mut seq: Vec<Grade> = pts.to_vec();
     if fechada {
         if let Some(k) = indice_do_menor(pts) {

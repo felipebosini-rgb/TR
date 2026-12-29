@@ -118,6 +118,18 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Paralelo do sólido livre | `PARALELO_SOLIDO` | 1e-9 (adimensional) | normal paralela ao plano, horizontal e limite de 45° (suave ou íngreme) do sólido livre (`civil_bim::livre`) |
 | Vertical do sólido livre | `VERTICAL_SOLIDO` | 1e-6 (adimensional) | `\|nz\|` até isto é face vertical do sólido livre (`civil_bim::livre`) |
 | Ruído da coordenada do sólido livre | `RUIDO_COORDENADA` | 8 (adimensional, × `f64::EPSILON` × `max(maior \|coordenada\|, diagonal)` × maior lado) | vértice quase na reta de uma face sem orelha válida sai da triangulação, se a área dupla dele cabe no ruído (`civil_bim::livre`) |
+| Arestas lisas da vista de fôrma | `ARESTA_LISA_GRAUS` | 0,1 grau | ângulo entre normais exatas acima do qual a aresta é viva (`aco_lista::forma_vista`, A2) |
+| Arestas lisas aproximadas | `ARESTA_LISA_APROXIMADA_GRAUS` | 5 graus | o mesmo limite quando uma das faces tem normal aproximada (`aco_lista::forma_vista`, A2) |
+| Linha mínima da vista | `LINHA_MINIMA_VISTA` | 1e-3 m | comprimento mínimo de linha visível desenhada (`aco_lista::forma_vista`) |
+| Linha oculta mínima | `OCULTA_MINIMA_VISTA` | 5e-3 m | comprimento mínimo de linha oculta desenhada (`aco_lista::forma_vista`) |
+| Junto ao corte da vista | `JUNTO_AO_CORTE_VISTA` | 2e-3 m | distância do contorno da seção abaixo da qual a linha da vista some (`aco_lista::forma_vista`, V4) |
+| Cobertura da vista | `COBERTURA_VISTA` | 1e-5 m | folga com que o triângulo cobre a linha no teste de visibilidade (`aco_lista::forma_vista`, A5) |
+| Empate da frente da vista | `EMPATE_FRENTE` | 1e-3 (fração da área) | empate de área entre faces para escolher a frente (`aco_lista::forma_vista`, V1) |
+| Junta da cobertura da vista | `JUNTA_VISTA` | 2e-5 m | deslocamento da linha, para cada lado do papel, na segunda passada de cobertura (`aco_lista::forma_vista`, V6) |
+| Fundo da junta da vista | `FUNDO_JUNTA_VISTA` | 1e-3 m | o que está a mais disto na frente cobre a linha na segunda passada (`aco_lista::forma_vista`, V6) |
+| Triângulo de perfil da vista | `PERFIL_JUNTA_VISTA` | 0,02 (adimensional) | triângulo quase de perfil fica de fora da segunda passada (`aco_lista::forma_vista`, V6) |
+| Laço fino da seção | `LACO_FINO_EM_QUANTA` | 2 (casas) | laço com área ≤ 2 × perímetro (menos de 4 µm) sai da seção (`aco_lista::forma_vista`, V3) |
+| Folgas internas das vistas de fôrma | demais `*_VISTA`, `DIRECAO_FRENTE`, `PLANO_FRENTE`, `CENTRO_FRENTE` | em metros ou adimensional, cada uma com docstring | limpeza, perfil, cobertura de trecho, vertical, centro e empates internos das Partes 2A1 e 2A2 (`aco_lista::forma_vista`) |
 
 O ulp de um `f64` em 10^7 m é cerca de 2e-9 m, então 1e-4 m tem folga mesmo em coordenada
 absoluta. Cada grandeza tem sua função de comparação (`tol::igual_comprimento` etc.). Proibido número solto e `==` em float. Tabela aprovada em 07/12/2026; rever com o primeiro gabarito.
