@@ -2803,3 +2803,109 @@ fn lote_fck_digitado_maior_avisa_as_lajes_de_fck_menor() {
         host.infos
     );
 }
+
+#[test]
+fn lote_ordem_das_linhas_do_traspasse_e_do_fck() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.40, 30.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 15.0, 1.0, 0.40, 25.0));
+    let l3 = criar(&mut host, laje_fck("L3", 40.0, 15.0, 4.0, 0.20, 25.0));
+    // L2 e L3 têm o mesmo fck: a janela não traz a linha dos fck diferentes.
+    abrir_pela_selecao(&mut host, &[l2, l3]);
+    assert!(
+        !textos_info_abertos(&mut host)
+            .iter()
+            .any(|t| t.contains("As peças têm fck")),
+        "{:?}",
+        textos_info_abertos(&mut host)
+    );
+    // 60 e fck 35: resumo, aviso do fck, aviso só da L2 (a L3 pede menos de 60) e a frase final.
+    confirmar(&mut host, &[("fck", txt("35")), ("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let l = saida_de_armar(&host);
+    assert!(l[0].starts_with("TRS_ARMAR: 2 lajes armadas"), "{l:?}");
+    assert_eq!(
+        l[1..],
+        [
+            "TRS_ARMAR: aviso: o fck digitado (35 MPa) é maior que o de 2 lajes (L2, L3); confira",
+            "TRS_ARMAR: aviso na laje L2: traspasse de 60 cm; o calculado para a barra na tensão máxima é 78 cm (NBR 6118, 9.5.2.2)",
+            "TRS_ARMAR: os avisos não substituem o dimensionamento",
+        ]
+    );
+    // L1 (30) e L2 (25): a linha dos fck é a última da janela. Com 28 e vazio: resumo, calculado e o fck de uma peça só.
+    limpar(&mut host);
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    assert_eq!(
+        textos_info_abertos(&mut host).last().map(String::as_str),
+        Some("As peças têm fck de 25 a 30 MPa: o sugerido é o menor e vale para todas.")
+    );
+    confirmar(&mut host, &[("fck", txt("28")), ("traspasse", txt(""))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    let l = saida_de_armar(&host);
+    assert!(
+        l[1].starts_with("TRS_ARMAR: traspasse calculado com fck 28 MPa: Ø10 "),
+        "{l:?}"
+    );
+    assert_eq!(
+        l[2..],
+        ["TRS_ARMAR: aviso: o fck digitado (28 MPa) é maior que o da peça L2 (25 MPa); confira"]
+    );
+}
+
+#[test]
+fn lote_com_peca_nova_herda_o_zero() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l4 = criar(&mut host, laje_fck("L4", 0.0, 15.0, 4.0, 0.20, 25.0));
+    let l5 = criar(&mut host, laje_fck("L5", 20.0, 15.0, 4.0, 0.20, 25.0));
+    armar_um(&mut host, l4, &[("traspasse", txt("0"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    abrir_pela_selecao(&mut host, &[l4, l5]);
+    assert_eq!(
+        texto_de(&padroes_abertos(&mut host), "traspasse").as_deref(),
+        Some("0")
+    );
+}
+
+#[test]
+fn lote_o_traspasse_vem_antes_das_nao_armadas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.50, 25.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 4.0, 15.0, 0.50, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    confirmar(
+        &mut host,
+        &[
+            ("cobrimento", txt("4")),
+            ("sup_bitola1", opcao(indice_da_bitola(Bitola::D32))),
+        ],
+    );
+    let l = saida_de_armar(&host);
+    let onde = |t: &str| l.iter().position(|m| m.contains(t));
+    let (calculado, fora) = (
+        onde("traspasse calculado com fck"),
+        onde("1 não armada (L1)"),
+    );
+    assert!(
+        calculado.is_some() && fora.is_some() && calculado < fora,
+        "{l:?}"
+    );
+}
+
+#[test]
+fn lote_a_linha_do_calculado_junta_todas_as_pecas() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    // A 1ª só pede 68; a 2ª, mais grossa, pede 97 na face de cima.
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.20, 25.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 15.0, 4.0, 0.40, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    confirmar(&mut host, &[]);
+    assert!(
+        tem_info(&host, "traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"),
+        "{:?}",
+        host.infos
+    );
+}

@@ -2512,8 +2512,8 @@ def a16(base: Base, tmp: Path, ctx: dict) -> str:
     if "148 barras em 16 conjuntos" not in msg_mesma or not msg_mesma.endswith(
             "; referência A (100,000; 200,000), cota 50,000 m"):
         raise Falha(f"«mesma referência» sem a da A2 no fim: «{msg_mesma[-160:]}»")
-    novas = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in antes_mesma]
-    ponto_a_ponto_mesma = confere_oraculo("A2 (mesma referência)", novas, ORACULO_A2)
+    barras_novas = [b for b in conjunto_no_desenho(base) if str(b.get("handle")) not in antes_mesma]
+    ponto_a_ponto_mesma = confere_oraculo("A2 (mesma referência)", barras_novas, ORACULO_A2)
 
     novo(base)
     laje = cria_polilinha(base, CONTORNO_A7_MALHA, ELEV_MALHA)

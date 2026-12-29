@@ -2,8 +2,8 @@
 //! parede, muro e `TRS_MALHA`. Funções puras, sem `HostApi`: a janela, o desenho e as mensagens ficam nos chamadores.
 //!
 //! Três estados por direção: calcular (vazio no campo), não emendar (0) e o digitado. O valor de cada direção e face sai
-//! de [`resolver`]: uma passada com a proporção da seção (2 passadas só com laje, placa, parede e muro alternados), e a
-//! recusa de um calculado que não cabe em barra de 12 m. A conta e a aderência são da biblioteca (`aco_lista::traspasse`).
+//! de [`resolver`]: uma passada, ou duas se as emendas são alternadas e uma direção calculada ficou com mais da metade das
+//! barras emendadas na mesma seção; e a recusa de um calculado que não cabe em barra de 12 m. A conta e a aderência são da biblioteca (`aco_lista::traspasse`).
 
 use std::collections::HashMap;
 
@@ -127,8 +127,8 @@ pub(crate) fn aviso_do_fck(digitado_mpa: f64, de_quem: &str) -> String {
     )
 }
 
-/// Aderência de uma face que fica com a barra no topo (ou no fundo): `h` = altura concretada, `c` = cobrimento, em cm.
-/// Laje, sapata do muro e horizontais de parede: a conta de 9.3.1 com a barra horizontal (seno zero).
+/// Aderência das barras horizontais mais altas da peça: `h` = altura concretada, `c` = cobrimento, em cm. Vale para a face
+/// de cima da laje e da sapata do muro e para as horizontais de parede (9.3.1, com seno zero).
 pub(crate) fn horizontais(h: f64, c: f64) -> Aderencia {
     aderencia(0.0, h, h - c)
 }
@@ -263,7 +263,7 @@ fn valores_da(e: &Emendas, direcoes: &[Direcao], proporcoes: &[Proporcao]) -> Ve
         .collect()
 }
 
-/// Proporção medida no resumo (a barra não tem resumo: até metade, sem emenda).
+/// Proporção medida no resumo (direção sem resumo não tem emenda: até metade).
 fn proporcao_medida(resumo: Option<&ResumoDirecao>) -> Proporcao {
     match resumo {
         Some(r) if r.mais_da_metade_na_secao => Proporcao::AcimaDeMetade,

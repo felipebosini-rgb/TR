@@ -539,3 +539,61 @@ fn vagas_de_parede_e_de_muro_dizem_a_face_e_a_sapata_certas() {
         ]
     );
 }
+
+#[test]
+fn resolver_devolve_a_peca_da_ultima_passada_e_a_primeira_culpada() {
+    // A peça devolvida é a armada com o valor que a mensagem diz: 76, da 2ª passada, e não 68.
+    let d = [direcao(Bitola::D10, Aderencia::Boa, Traspasse::Calcular)];
+    let arma =
+        |v: &[Option<f64>]| Ok::<_, String>((v.to_vec(), vec![Some(resumo(true, 1, false))]));
+    let (peca, r) = resolver(&emendas(true), &d, sem_traspasse, arma).expect("arma");
+    assert_eq!(peca, [Some(76.0)]);
+    assert_eq!(r[0].usado_cm, peca[0]);
+    // Emendas vizinhas coincidentes, mas até metade na seção: fica em 68, sem outra passada.
+    let coincide = |v: &[Option<f64>]| {
+        let mut r = resumo(false, 3, false);
+        r.coincidentes_por_face = 2;
+        Ok::<_, String>((v.to_vec(), vec![Some(r)]))
+    };
+    let (peca, _) = resolver(&emendas(true), &d, sem_traspasse, coincide).expect("arma");
+    assert_eq!(peca, [Some(68.0)]);
+    // Duas direções que não cabem: a recusa fala da primeira.
+    let d = [Bitola::D32, Bitola::D25].map(|b| direcao(b, Aderencia::Ma, Traspasse::Calcular));
+    let recusa = |v: &[Option<f64>]| {
+        if v.iter().flatten().any(|x| *x > 200.0) {
+            Err("traspasse".to_owned())
+        } else {
+            Ok(((), vec![None; v.len()]))
+        }
+    };
+    assert!(matches!(
+        resolver(&emendas(true), &d, sem_traspasse, recusa),
+        Err(Recusa::CalculadoNaoCabe {
+            bitola: Bitola::D32,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn em_pe_no_limite_e_com_o_plano_girado() {
+    // Plano com u e v inclinados a 30° e 60° da horizontal: a direção 1 a 0° sobe 30° (má), a 2 sobe 60° (boa).
+    let (s, c) = 30.0_f64.to_radians().sin_cos();
+    let plano = PlanoMalha {
+        origem_m: [0.0; 3],
+        u: [c, 0.0, s],
+        v: [-s, 0.0, c],
+        fundo_segue_uxv: true,
+    };
+    let quadrado =
+        [(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0)].map(|(x, y)| Ponto2::novo(x, y));
+    assert_eq!(
+        em_pe(&quadrado, Some(0.0), &plano, 4.0),
+        (Aderencia::Ma, Aderencia::Boa)
+    );
+    // A 30° no plano: a 1 sobe 0,75 (seno; 48,6°, boa) e a 2 fica com o resto do giro (má).
+    assert_eq!(
+        em_pe(&quadrado, Some(30.0_f64.to_radians()), &plano, 4.0),
+        (Aderencia::Boa, Aderencia::Ma)
+    );
+}

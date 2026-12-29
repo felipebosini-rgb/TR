@@ -1387,3 +1387,92 @@ fn malha_40_mm_com_zero_nao_avisa_barra_longa() {
         "{l:?}"
     );
 }
+
+#[test]
+fn malha_linhas_inteiras_do_lancamento_e_da_edicao() {
+    use crate::traspasse_plano::ID_FCK;
+    // 20 × 4 m, Ø12,5 c/15 na direção 1, fck 30, esp 30: as mesmas medidas da A34 (e).
+    let mut h = FakeHost::default();
+    let c = poligono(&mut h, &retangulo(20.0, 4.0), 0.0);
+    let pares = [(ID_FCK, texto("30")), (ID_BITOLA1, escolha(4))];
+    let l = malha::lancar(&mut h, &pedido(&pares, c, vec![])).expect("lança");
+    assert!(l[0].contains("27 emenda(s) de 76 cm por face"), "{l:?}");
+    assert_eq!(
+        l[1..],
+        ["TRS_MALHA: traspasse calculado com fck 30 MPa: Ø12,5 76 cm"]
+    );
+    let mut pares = pares.to_vec();
+    pares.push((ID_TRASPASSE1, texto("60")));
+    let e = edicao(&h, &pares, vec![]);
+    let l = editar(&mut h, &e).expect("edita");
+    assert!(l[0].contains("27 emenda(s) de 60 cm por face"), "{l:?}");
+    assert_eq!(
+        l[1..],
+        [
+            "TRS_MALHAEDITAR: aviso na direção 1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 76 cm (NBR 6118, 9.5.2.2)"
+        ]
+    );
+}
+
+#[test]
+fn malha_vertical_diz_o_traspasse_de_cada_direcao() {
+    // Vista vertical com o retângulo de 15 (horizontal) × 14 m (altura): direção 1 deitada, má; direção 2 em pé, boa.
+    let mut h = FakeHost::default();
+    let c = poligono(&mut h, &retangulo(15.0, 14.0), 0.0);
+    let mut ped = pedido(
+        &[(ID_PLANO, escolha(2)), (ID_COTA_REF, texto("50"))],
+        c,
+        vec![],
+    );
+    ped.referencia = Some([[0.0; 3], [100.0, 200.0, 0.0], [100.6, 200.8, 0.0]]);
+    let l = malha::lancar(&mut h, &ped).expect("vertical");
+    let (d1, d2) = l[0].split_once("direção 2:").expect("duas direções");
+    assert!(
+        d1.contains(" de 97 cm por face") && d2.contains(" de 68 cm por face"),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn malha_limite_ordem_e_bitola_dos_avisos() {
+    // Cobrimento 5: 35 cm é boa, 36 é má.
+    for (e, texto_cm) in [("35", "Ø10 68 cm"), ("36", "Ø10 97 cm")] {
+        let (_, l) = lanca_malha(&retangulo(15.0, 4.0), vec![(ID_ESPESSURA, texto(e))]);
+        assert!(l.contains(&calculado_malha(texto_cm)), "{e}: {l:?}");
+    }
+    // Ø40 na direção 1 e Ø10 com 0 na 2: a linha da barra longa conta só a direção 2 e vem antes do aviso da 1.
+    let (_, l) = lanca_malha(
+        &retangulo(15.0, 15.0),
+        vec![
+            (ID_BITOLA1, escolha(10)),
+            (ID_ESPESSURA, texto("50")),
+            (ID_TRASPASSE2, texto("0")),
+        ],
+    );
+    assert_eq!(l.len(), 3, "{l:?}");
+    assert!(
+        l[1].contains("barra(s) com mais de 12 m: com traspasse 0"),
+        "{l:?}"
+    );
+    assert!(
+        l[2].starts_with("TRS_MALHA: aviso na direção 1: barra de Ø40 mm"),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn recusa_na_edicao_da_malha_leva_o_comando_dela() {
+    let mut h = FakeHost::default();
+    let c = poligono(&mut h, &retangulo(15.0, 4.0), 0.0);
+    malha::lancar(&mut h, &pedido(&[], c, vec![])).expect("lança");
+    let e = edicao(
+        &h,
+        &vec![(ID_BITOLA1, escolha(9)), (ID_ESPESSURA, texto("50"))],
+        vec![],
+    );
+    let erro = editar(&mut h, &e).expect_err("não cabe");
+    assert!(
+        erro.starts_with("TRS_MALHAEDITAR: o traspasse calculado da barra de Ø32 mm é 310 cm"),
+        "{erro}"
+    );
+}

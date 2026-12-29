@@ -2447,3 +2447,85 @@ fn revit_traspasse_calculado() {
     assert_eq!(campo_de(&linhas[0], "fck").as_deref(), Some("25"));
     assert_eq!(campo_de(&linhas[0], "traspasse").as_deref(), Some(""));
 }
+
+#[test]
+fn revit_desenho_antigo_sem_a_chave_do_fck() {
+    let _t = trava();
+    // #1 armada com 60; a linha guardada perde o fck (desenho antigo).
+    let a = peca(
+        "#1",
+        "A",
+        vec![caixa([0.0; 3], [15.0, 4.0, 0.4], 0.0)],
+        Vec::new(),
+    );
+    let b = peca(
+        "#2",
+        "B",
+        vec![caixa([30.0, 0.0, 0.0], [15.0, 4.0, 0.4], 0.0)],
+        Vec::new(),
+    );
+    let mut h = host_com(&[a, b]);
+    armar_aresta(
+        &mut h,
+        "#1",
+        Parte::Solido(0),
+        &[("traspasse", txt("60")), ("fck", txt("30"))],
+    );
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let mostra = |h: &mut FakeHost, id: &str| {
+        let janela = clicar_aresta(h, id, Parte::Solido(0)).expect("janela");
+        let mapa = mapa_padrao(janela.as_ref());
+        ["fck", "traspasse"].map(|c| match mapa.get(c) {
+            Some(DialogValue::Text(t)) => t.clone(),
+            outro => panic!("{c}: {outro:?}"),
+        })
+    };
+    // A mesma peça mostra o que guardou; a outra lembra o fck, e o traspasse vem vazio.
+    assert_eq!(mostra(&mut h, "#1"), ["30", "60"]);
+    assert_eq!(mostra(&mut h, "#2"), ["30", ""]);
+    for e in h
+        .xrecords
+        .get_mut(armar_dwg::NOME_PECAS)
+        .expect("linhas")
+        .iter_mut()
+    {
+        if let ocs_plugin_api::host::XRecordValue::String(linha) = &mut e.value {
+            assert!(linha.contains("fck=t:30;"), "{linha}");
+            *linha = linha.replace("fck=t:30;", "");
+        }
+    }
+    assert_eq!(mostra(&mut h, "#1"), ["25", "60"]);
+    assert_eq!(mostra(&mut h, "#2"), ["25", ""]);
+    // Rearmar sem mexer: 60 segue 60, e o aviso é o do fck 25.
+    h.infos.clear();
+    armar_aresta(&mut h, "#1", Parte::Solido(0), &[]);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(
+        h.infos[1..],
+        [
+            "TRS_ARMAR: aviso na laje «A»: traspasse de 60 cm; o calculado para a barra na tensão máxima é 97 cm (NBR 6118, 9.5.2.2)",
+            "TRS_ARMAR: os avisos não substituem o dimensionamento",
+        ]
+    );
+}
+
+#[test]
+fn medida_no_limite_dos_30_cm_na_placa() {
+    let _t = trava();
+    let o: V3 = [687_123.0, 8_154_321.0, 800.0];
+    // Cobrimento 3: 33 cm é boa, 34 é má, na laje deitada e na placa em pé (receita 3).
+    for (m, receita, texto) in [
+        ([15.0, 4.0, 0.33], None, "Ø10 68 cm"),
+        ([15.0, 4.0, 0.34], None, "Ø10 68 a 97 cm"),
+        ([15.0, 0.2, 0.33], Some(3), "Ø10 76 cm"),
+        ([15.0, 0.2, 0.34], Some(3), "Ø10 108 cm"),
+    ] {
+        let h = armar_caixa_revit(o, m, 0.0, "Peça", receita, &[]);
+        assert_eq!(
+            calculados_revit(&h),
+            [format!("traspasse calculado com fck 25 MPa: {texto}")],
+            "{m:?} {:?}",
+            h.erros
+        );
+    }
+}

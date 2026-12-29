@@ -6307,3 +6307,39 @@ fn so_laje_muro_e_parede_tem_traspasse_na_janela() {
     assert!(!armar_peca::tem_traspasse(TipoArmacao::Viga));
     assert!(!armar_peca::tem_traspasse(TipoArmacao::Sapata));
 }
+
+#[test]
+fn medida_no_limite_dos_30_cm_nas_pecas() {
+    let _t = trava();
+    // Laje, cobrimento 3: com 33 cm o topo das barras fica a 30 cm do fundo (boa); com 34, a 31 (má).
+    for (e, texto) in [(0.33, "Ø10 68 cm"), (0.34, "Ø10 68 a 97 cm")] {
+        let mut host = FakeHost::default();
+        let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, e, 25.0)).expect("laje");
+        armar(&mut host, l, &[]);
+        assert_eq!(
+            linhas_calculadas(&host),
+            [linha_calculada("25", texto)],
+            "laje {e}"
+        );
+    }
+    // Sapata do muro, cobrimento 4, com a parede de 33 cm (boa): 34 cm é boa, 35 é má.
+    for (e, texto) in [(0.34, "Ø10 68 a 76 cm"), (0.35, "Ø10 68 a 97 cm")] {
+        let mut host = FakeHost::default();
+        let mut m = com_fck(muro_m1("M1", [0.0; 3], [15.0, 0.0, 0.0]), 25.0);
+        if let ElementoBim::MuroArrimo {
+            altura,
+            espessura_sapata,
+            ..
+        } = &mut m
+        {
+            (*altura, *espessura_sapata) = (0.33, e);
+        }
+        let m = criar_elemento(&mut host, m).expect("muro");
+        armar(&mut host, m, &[]);
+        assert_eq!(
+            linhas_calculadas(&host),
+            [linha_calculada("25", texto)],
+            "sapata {e}"
+        );
+    }
+}

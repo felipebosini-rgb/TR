@@ -570,7 +570,6 @@ fn padroes_de_varias(
         armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(c.id.clone()))
             .is_some_and(|a| a.tipo == tipo)
     });
-
     if tipo == TipoArmacao::Sapata && !todas_armadas {
         let com_pilar = candidatas
             .iter()

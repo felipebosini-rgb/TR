@@ -724,21 +724,25 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
 - Três estados por direção: vazio (calcular pela bitola e pelo fck), `0` (não emendar) e número (digitado; negativo é
   recusado). `traspasse_de` lê o campo; `fck_de` lê o `fck` da janela, entre 15 e 90 MPa; sem a chave
   no mapa (desenho antigo), 25.
-- Duas passadas, só com emendas alternadas: a 1ª usa a proporção «até metade das barras na seção» (1,8 m de traspasse para
-  CA-50 Ø10, boa aderência); se alguma direção calculada tem mais da metade das barras emendadas na mesma seção, ela passa a
-  2,0 m e a peça é armada de novo, uma vez só. Emendas todas na mesma seção: uma passada com 2,0 m. O digitado não entra
-  na 2ª passada.
-- Aderência (9.3.1) de cada face: a face de baixo da laje é boa; a face de cima, com mais de 30 cm de concreto abaixo da
-  barra, é má. Na malha, a direção vale a pior face que a malha usa (a de cima, se a malha usa a de cima). Parede e placa em
-  pé: pelo seno do ângulo da direção em relação à vertical. Muro: a altura do muro para as horizontais da parede e a
-  espessura da sapata para a malha superior da sapata.
+- Duas passadas, só com emendas alternadas: a 1ª usa o coeficiente α = 1,8 (até metade das barras emendadas na mesma seção;
+  68 cm no CA-50 Ø10 com fck 25 e boa aderência); a direção calculada que ficou com mais da metade passa a α = 2,0 (76 cm) e a
+  peça é armada de novo, uma vez só. Emendas todas na mesma seção: uma passada, com α = 2,0. O digitado não pede 2ª passada.
+- Aderência (9.3.1), com o topo das barras a um cobrimento do topo da peça. Peça com menos de 60 cm: boa se esse topo está a até
+  30 cm do fundo; de 60 cm em diante, má. Que face é a de cima, e que altura vale:
+  - laje BIM: a oposta, com a espessura; a de baixo é sempre boa;
+  - laje deitada do Revit: a oposta se o eixo da placa aponta para cima, a do contorno se aponta para baixo; espessura;
+  - muro: a malha superior da sapata, com a espessura da sapata; as horizontais, com a altura da parede, sem a sapata;
+  - parede do Revit: as horizontais, com a altura da parede;
+  - placa em pé e `TRS_MALHA` vertical: cada direção por si; com mais de 45° da horizontal é boa, senão vale a altura do contorno
+    em Z;
+  - `TRS_MALHA` em planta: a oposta se a peça sobe, a do contorno se desce; a direção tem um traspasse só, o da pior face usada.
 - Recusa: um calculado que a biblioteca não consegue emendar em barra de 12 m é recusado com
   `TRS_ARMAR: o traspasse calculado da barra de Ø32 mm é 310 cm e não cabe em barras de 12 m: use bitola menor, ou digite o
   traspasse (0 = não emendar)`, e nada é gravado. O digitado que dá erro sai com a mensagem da biblioteca.
 - Barra acima de Ø32 não emenda por traspasse (NBR 6118): com mais de 12 m, ela fica inteira e o aviso diz `barra de Ø40 mm com
   mais de 12 m ficou inteira`. Nas malhas, o mesmo, por direção.
-- Desenho antigo: a peça guardada sem o campo `fck` abre com 25 e mantém o `traspasse` guardado; a peça nova abre com o
-  traspasse vazio (nunca com o de outra peça). Lote: o `fck` sugerido é o menor das peças e vale para todas, com a linha
+- Desenho antigo: a peça guardada sem o campo `fck` abre com o fck dela (peça do Revit: 25) e mantém o `traspasse` guardado; a
+  peça nova abre com o traspasse vazio, ou com 0 se a última do tipo tinha 0 (nunca com o número de outra peça). Lote: o `fck` sugerido é o menor das peças e vale para todas, com a linha
   «As peças têm fck de 25 a 30 MPa: o sugerido é o menor e vale para todas.» quando diferem.
 - Exemplos: laje 15 × 4 × 0,40 m, fck 25, Ø10 c/15: `TRS_ARMAR: traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm`;
   com 60 digitado, `TRS_ARMAR: aviso na laje L1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 97 cm
@@ -812,8 +816,9 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   para todos.». Sem pilar novo sobre sapata, o lote segue a lembrança de sempre (sem essa linha).
 - Ordem das mensagens (Parte 1B): resumo, cópias, peças de fora, avisos novos das peças, frase da seleção, avisos das sapatas
   (os de sempre), e `TRS_ARMAR: os avisos não substituem o dimensionamento` por último, só se houve aviso novo.
-  Parte 2B: a linha do traspasse calculado vem logo depois do resumo (ou da mensagem final, no lançamento de uma peça);
-  o aviso do fck (digitado maior que o da peça) vem antes dos avisos do traspasse, e estes antes dos avisos de detalhamento.
+  Parte 2B: a linha do traspasse calculado vem logo depois das cópias (ou da mensagem final, no lançamento de uma peça), e o
+  aviso do fck (digitado maior que o da peça) logo depois dela, os dois antes das peças de fora. Os avisos do traspasse entram
+  nos avisos das peças, no fim da ordem do enum.
 - Como o aviso agrupa (Parte 1B): um aviso por código, na ordem do enum. Uma peça: `TRS_ARMAR: aviso no pilar P1: <texto>`.
   Várias: `TRS_ARMAR: aviso em 13 pilares (P1, … e mais 1): <texto>`, com até 12 nomes; se o texto não é o mesmo em todas,
   `, no pior caso` e o texto da peça com o pior valor (em empate, a que pede mais, como em vigas sem pele; depois, a primeira). Se o texto é o mesmo em todas, sem `, no pior caso`.

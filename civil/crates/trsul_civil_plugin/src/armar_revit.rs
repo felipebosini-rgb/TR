@@ -62,7 +62,7 @@ const NOME_INICIO: usize = 35;
 /// Reticências entre o início e o fim do nome cortado.
 const NOME_CORTE: &str = "…";
 /// Texto da ajuda da placa em pé (a laje deitada usa a de `armar::ajuda_de`).
-const AJUDA_PLACA_EM_PE: &str = "Placa em pé: a direção 1 é horizontal com ângulo 0. Malha nos dois lados (o nome do lado diz para que eixo ele olha), em volta dos vãos; o traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda.";
+const AJUDA_PLACA_EM_PE: &str = "Placa em pé: a direção 1 é horizontal com ângulo 0. Malha nos dois lados (o nome do lado diz para que eixo ele olha), em volta dos vãos; o traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda. Com fôrma deslizante, digite o traspasse: o calculado sai curto.";
 /// Texto da ajuda da parede.
 const AJUDA_PAREDE: &str = "Parede: verticais por fora e horizontais por dentro em cada lado (o nome do lado diz para que eixo ele olha), sem pé na fundação. O traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda.";
 

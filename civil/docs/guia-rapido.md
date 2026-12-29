@@ -251,10 +251,9 @@ Por que o valor muda:
 - Mais da metade das barras emendadas no mesmo lugar: aquele ponto fica mais fraco, e o trecho aumenta.
 
 O cálculo supõe a barra trabalhando no máximo, porque o programa não calcula esforços. Se há aço sobrando, o engenheiro pode digitar um valor menor. O fck vem da própria peça do TRSul;
-na peça do Revit e no `TRS_MALHA`, confira o número (começa em 25). Se a mensagem disser que o traspasse não cabe em barras de 12 m, use bitola menor.
+na peça do Revit e no `TRS_MALHA`, confira o número: ele começa em 25, ou no último usado. Se a mensagem disser que o traspasse não cabe em barras de 12 m, use bitola menor.
 
 Desenho antigo não muda sozinho: ao rearmar, o traspasse guardado continua no campo; apague-o para o programa calcular. Malha antiga com o campo vazio abre com 0, porque era o que queria dizer.
-```
 
 ## Peça do Revit (`TRS_CONCRETO3D` e `TRS_ARMAR`)
 
