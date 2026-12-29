@@ -2306,3 +2306,144 @@ fn n02_placa_em_pe_confere_a_face_ligada_nos_dois_sentidos() {
         }
     }
 }
+
+/// Arma uma caixa do Revit (um sólido). Com `receita`, a janela troca para essa receita primeiro (sem gravar) e só
+/// então grava com os `pares`. Devolve o host.
+fn armar_caixa_revit(
+    o: V3,
+    m: V3,
+    giro: f64,
+    nome: &str,
+    receita: Option<usize>,
+    pares: &[(&str, DialogValue)],
+) -> FakeHost {
+    let p = peca("#1", nome, vec![caixa(o, m, giro)], Vec::new());
+    let mut h = host_com(std::slice::from_ref(&p));
+    let handle = aresta(&h, "#1", Parte::Solido(0));
+    let mut janela = clicar(&mut h, handle).expect("janela aberta");
+    if let Some(indice) = receita {
+        confirmar(&mut h, &mut janela, &[("receita", opcao(indice))]);
+        assert!(h.erros.is_empty(), "{:?}", h.erros);
+        janela = h.janela_aberta.take().expect("janela da receita");
+    }
+    confirmar(&mut h, &mut janela, pares);
+    h
+}
+
+/// Linhas do calculado (`traspasse calculado com fck …`) das mensagens do host.
+fn calculados_revit(h: &FakeHost) -> Vec<String> {
+    h.infos
+        .iter()
+        .filter(|m| m.contains("traspasse calculado com fck"))
+        .map(|m| m[m.find("traspasse calculado").unwrap_or(0)..].to_owned())
+        .collect()
+}
+
+/// Soma das barras do registro gravado.
+fn barras_gravadas(h: &FakeHost) -> u32 {
+    conjunto_dwg::ler_registro(h)
+        .expect("registro")
+        .conjuntos
+        .iter()
+        .map(|c| c.distribuicao.n)
+        .sum()
+}
+
+#[test]
+fn revit_traspasse_calculado() {
+    let _t = trava();
+    let origem: V3 = [687123.0, 8154321.0, 800.0];
+    // Laje 15 × 4 × 0,4 com as duas faces: Ø10 de 68 a 97 cm, 10 conjuntos e 314 barras.
+    let h = armar_caixa_revit(origem, [15.0, 4.0, 0.4], 0.0, "Peça", None, &[]);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert_eq!(
+        conjunto_dwg::ler_registro(&h)
+            .expect("registro")
+            .conjuntos
+            .len(),
+        10
+    );
+    assert_eq!(barras_gravadas(&h), 314);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"]
+    );
+    // Só a face de baixo (68 cm) e só a de cima (97 cm).
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 4.0, 0.4],
+        0.0,
+        "Peça",
+        None,
+        &[("sup", opcao(1))],
+    );
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 cm"]
+    );
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 4.0, 0.4],
+        0.0,
+        "Peça",
+        None,
+        &[("inf", opcao(1))],
+    );
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Parede 15 × 0,2 × 3 (receita padrão): Má, 97 cm, 266 barras.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 3.0], 0.0, "Peça", None, &[]);
+    assert_eq!(barras_gravadas(&h), 266);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Parede 15 × 0,2 × 0,31 (receita 2, parede): Boa, 76 cm.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 0.31], 0.0, "Peça", Some(2), &[]);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 76 cm"]
+    );
+    // Placa em pé 15 × 0,2 × 3 (receita 3, placa): 97 cm, 286 barras.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 3.0], 0.0, "Peça", Some(3), &[]);
+    assert_eq!(barras_gravadas(&h), 286);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 97 cm"]
+    );
+    // Placa em pé 15 × 0,2 × 14 girada 0,4: 16 conjuntos, 780 barras, 68 a 97 cm.
+    let h = armar_caixa_revit(origem, [15.0, 0.2, 14.0], 0.4, "Peça", Some(3), &[]);
+    assert_eq!(
+        conjunto_dwg::ler_registro(&h)
+            .expect("registro")
+            .conjuntos
+            .len(),
+        16
+    );
+    assert_eq!(barras_gravadas(&h), 780);
+    assert_eq!(
+        calculados_revit(&h),
+        ["traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"]
+    );
+    // Parede com traspasse 60 e fck 20: aviso na parede, com o calculado de 113 cm.
+    let h = armar_caixa_revit(
+        origem,
+        [15.0, 0.2, 3.0],
+        0.0,
+        "Peça",
+        None,
+        &[("traspasse", txt("60")), ("fck", txt("20"))],
+    );
+    assert!(
+        h.infos.iter().any(|m| m.starts_with("TRS_ARMAR: aviso na parede «Peça»: traspasse de 60 cm; o calculado para a barra na tensão máxima é 113 cm")),
+        "{:?}",
+        h.infos
+    );
+    // Os campos gravados: o fck 25 e o traspasse vazio.
+    let h = armar_caixa_revit(origem, [15.0, 4.0, 0.4], 0.0, "Peça", None, &[]);
+    let linhas = linhas_ifc(&h);
+    assert_eq!(campo_de(&linhas[0], "fck").as_deref(), Some("25"));
+    assert_eq!(campo_de(&linhas[0], "traspasse").as_deref(), Some(""));
+}

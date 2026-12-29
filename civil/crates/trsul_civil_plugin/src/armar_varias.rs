@@ -16,7 +16,7 @@ use ocs_plugin_api::host::{CommandStep, Handle, HostApi, InteractiveCommand};
 use crate::armar;
 use crate::armar_avisos;
 use crate::armar_dwg::{self, DadosPeca, Lido, OrigemPeca, TipoArmacao};
-use crate::armar_peca::{self, Sobre};
+use crate::armar_peca::{self, Sobre, Traspasses};
 use crate::armar_revit::{self, DoRevit};
 use crate::barra::cota_texto;
 use crate::bim;
@@ -24,6 +24,7 @@ use crate::conjunto_dwg;
 use crate::conjunto_janela::{self, CampoJanela};
 use crate::malha_plano;
 use crate::projeto::vencido;
+use crate::traspasse_plano::{self, Resolvida};
 
 /// Passo interno: o Enter do clique da peça abre a seleção das peças do mesmo tipo.
 pub(crate) const COMANDO_SELECIONAR: &str = "TRS_ARMAR_SELECIONAR";
@@ -128,6 +129,10 @@ struct Servida {
     anterior: Option<DadosPeca>,
     aviso: Option<AvisoSapata>,
     avisos: Vec<Aviso>,
+    /// Traspasses resolvidos da peça (só laje, placa, parede e muro).
+    traspasses: Option<Traspasses>,
+    /// fck da peça, em MPa (só com traspasse).
+    fck_peca: Option<f64>,
 }
 
 /// Peças da seleção: o id BIM de cada uma (com o handle que a trouxe) e as peças do Revit (sólidos da seleção).
@@ -485,6 +490,30 @@ fn abrir_varias(host: &mut dyn HostApi, bim: &[(String, Handle)], ifc: &[String]
     if let Some(cobrimento) = cobrimento {
         armar::define(&mut padroes, "cobrimento", cobrimento);
     }
+    // Com traspasse: o fck da janela é o menor das peças; se elas têm valores diferentes, a janela diz isso numa linha.
+    let mut fck_info = None;
+    if armar_peca::tem_traspasse(tipo) {
+        let fcks: Vec<f64> = candidatas
+            .iter()
+            .map(|c| c.elemento.material().fck_mpa)
+            .collect();
+        let menor = fcks.iter().copied().fold(f64::INFINITY, f64::min);
+        let maior = fcks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if menor.is_finite() && maior.is_finite() {
+            armar::define(
+                &mut padroes,
+                traspasse_plano::ID_FCK,
+                traspasse_plano::fck_na_janela(menor),
+            );
+            if cota_texto(menor) != cota_texto(maior) {
+                fck_info = Some(format!(
+                    "As peças têm fck de {} a {} MPa: o sugerido é o menor e vale para todas.",
+                    cota_texto(menor),
+                    cota_texto(maior)
+                ));
+            }
+        }
+    }
     let com_varios: Vec<String> = candidatas
         .iter()
         .filter(|c| {
@@ -508,6 +537,7 @@ fn abrir_varias(host: &mut dyn HostApi, bim: &[(String, Handle)], ifc: &[String]
         fora,
         padroes,
         do_solo,
+        fck_info,
     }));
 }
 
@@ -535,11 +565,12 @@ fn padroes_de_varias(
             None => armar_peca::padroes_da_tabela(&armar_peca::campos_do(tipo)),
         },
     };
-    // Todas já armadas como sapata: valem os campos guardados, como no clique (a sapata armada não puxa o pilar de novo).
+    // Todas já armadas no tipo: valem os campos guardados, como no clique (a sapata armada não puxa o pilar de novo).
     let todas_armadas = candidatas.iter().all(|c| {
         armar_dwg::armacao_da_origem(lido, registro, &OrigemPeca::Bim(c.id.clone()))
             .is_some_and(|a| a.tipo == tipo)
     });
+
     if tipo == TipoArmacao::Sapata && !todas_armadas {
         let com_pilar = candidatas
             .iter()
@@ -578,6 +609,10 @@ fn padroes_de_varias(
                 CampoJanela::Texto(cota_texto(menor_y * 100.0)),
             );
         }
+    }
+    // Peça nova nunca herda número de traspasse: só vazio ou 0 (a janela guardada vale se todas já estão armadas).
+    if !todas_armadas {
+        traspasse_plano::para_outra_peca(&mut padroes);
     }
     padroes
 }
@@ -629,6 +664,8 @@ struct JanelaVarias {
     fora: Vec<(String, String)>,
     padroes: Vec<(String, CampoJanela)>,
     do_solo: bool,
+    /// Linha do fck quando as peças têm valores diferentes (a última da janela).
+    fck_info: Option<String>,
 }
 
 impl JanelaVarias {
@@ -674,6 +711,12 @@ impl JanelaVarias {
         if self.do_solo {
             def = def.with_row(DialogRow::single(DialogControl::InfoText {
                 text: TEXTO_SOLO.into(),
+                align_h: None,
+            }));
+        }
+        if let Some(texto) = &self.fck_info {
+            def = def.with_row(DialogRow::single(DialogControl::InfoText {
+                text: texto.clone(),
                 align_h: None,
             }));
         }
@@ -877,6 +920,8 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
                         && sem_arranque_com_pilar(&projeto, elemento, &campos, anterior.as_ref());
                     sem_arranque.then_some(AvisoSapata::PilarSemArranque)
                 });
+                let fck_peca =
+                    armar_peca::tem_traspasse(pedido.tipo).then(|| elemento.material().fck_mpa);
                 servidas.push(Servida {
                     id: id.clone(),
                     origem,
@@ -885,6 +930,8 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
                     anterior,
                     aviso,
                     avisos: conta.avisos,
+                    traspasses: conta.traspasses,
+                    fck_peca,
                 });
             }
             Ok(_) => fora_exec.push((id.clone(), "nenhum conjunto".to_owned())),
@@ -970,6 +1017,7 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
     if copiadas > 0 {
         linhas.push(armar::aviso_de_copias(copiadas));
     }
+    linhas.extend(linhas_do_traspasse(pedido.tipo, &servidas));
     let todas = fora_total(pedido, &fora_exec);
     linhas.extend(linhas_de_fora(&todas, &|id: &str, motivo: &str| {
         tinha_armacao(&lido, &antes, id, motivo)
@@ -1034,6 +1082,53 @@ fn executar(host: &mut dyn HostApi, pedido: &Pedido) -> Result<Vec<String>, Stri
         linhas.push(armar_avisos::FRASE_FINAL.to_owned());
     }
     Ok(linhas)
+}
+
+/// As linhas de traspasse do lote, depois do resumo e das cópias: uma linha do calculado com as direções de todas as peças,
+/// e uma linha do fck se ele é maior que o de alguma peça (uma peça: o nome e o fck dela; várias: a contagem e a lista).
+fn linhas_do_traspasse(tipo: TipoArmacao, servidas: &[Servida]) -> Vec<String> {
+    let Some(fck) = servidas
+        .iter()
+        .find_map(|s| s.traspasses.as_ref())
+        .map(|t| t.fck_mpa)
+    else {
+        return Vec::new();
+    };
+    let direcoes: Vec<&Resolvida> = servidas
+        .iter()
+        .filter_map(|s| s.traspasses.as_ref())
+        .flat_map(|t| t.direcoes.iter())
+        .collect();
+    let mut linhas: Vec<String> = traspasse_plano::linha_do_calculado(COMANDO, fck, direcoes)
+        .into_iter()
+        .collect();
+    let maiores: Vec<&Servida> = servidas
+        .iter()
+        .filter(|s| {
+            s.fck_peca
+                .is_some_and(|da_peca| traspasse_plano::fck_maior(fck, da_peca))
+        })
+        .collect();
+    let de_quem = match maiores.as_slice() {
+        [] => None,
+        [unica] => Some(format!(
+            "da peça {} ({} MPa)",
+            unica.id,
+            cota_texto(unica.fck_peca.unwrap_or(fck))
+        )),
+        varias => {
+            let nomes: Vec<String> = varias.iter().map(|s| s.id.clone()).collect();
+            Some(format!(
+                "de {} ({})",
+                contagem(tipo, varias.len()),
+                lista(&nomes)
+            ))
+        }
+    };
+    if let Some(de_quem) = de_quem {
+        linhas.push(traspasse_plano::aviso_do_fck(fck, &de_quem));
+    }
+    linhas
 }
 
 /// `true` se `a` é pior que `b` (do mesmo código): a maior razão. Num mínimo com valor zero a razão é infinita nos dois, e

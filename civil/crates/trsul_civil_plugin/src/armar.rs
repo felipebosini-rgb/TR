@@ -29,6 +29,7 @@ use crate::conjunto_janela::{self, CampoJanela};
 use crate::malha::{self, HINT_UNDO};
 use crate::malha_plano;
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Comando de armação de peça.
 pub(crate) const COMANDO: &str = "TRS_ARMAR";
@@ -58,13 +59,13 @@ pub(crate) fn ajuda_de(tipo: TipoArmacao) -> &'static str {
             "Viga: fileiras inferior e superior (retas ou em U), pele e estribos. Peça com menos de 50 cm livres é recusada."
         }
         TipoArmacao::Laje => {
-            "Laje: a direção 1 corre ao longo de X com ângulo 0 (o ângulo a gira no plano). Malha na face de baixo e na de cima; traspasse 0 = sem emenda; as pontas nas bordas podem ser dobradas a 90° para dentro."
+            "Laje: a direção 1 corre ao longo de X com ângulo 0 (o ângulo a gira no plano). Malha na face de baixo e na de cima; o traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda; as pontas nas bordas podem ser dobradas a 90° para dentro."
         }
         TipoArmacao::Sapata => {
             "Sapata: malha inferior nas duas direções, sem traspasse. Arranque: o pilar sobre a sapata, com as barras da armação dele se ela existe; a espera é medida do topo da sapata. Pilar na borda da sapata não tem arranque padrão."
         }
         TipoArmacao::Muro => {
-            "Muro: faces esquerda (olhando do início para o fim) e direita, com verticais (pé dentro da sapata) e horizontais; malha superior e inferior da sapata, com transversais na direção 1. Traspasse 0 = sem emenda."
+            "Muro: faces esquerda (olhando do início para o fim) e direita, com verticais (pé dentro da sapata) e horizontais; malha superior e inferior da sapata, com transversais na direção 1. O traspasse vazio é calculado pela bitola e pelo fck, e 0 não emenda."
         }
         TipoArmacao::Parede => "",
     }
@@ -218,7 +219,7 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
     }
     // A armação guardada só vale de padrão (e só faz «rearmar» no título) se é do tipo atual da peça: id igual com
     // outro tipo abre como peça nova. Ao gravar, a armação antiga dessa origem sai de qualquer modo (ver `gravar`).
-    let (padroes, rearmar, avisos) =
+    let (mut padroes, rearmar, avisos) =
         match armar_dwg::armacao_da_origem(&lido, &registro, &origem).filter(|a| a.tipo == tipo) {
             Some(armada) => (
                 armar_revit::sem_chaves_do_revit(&armada.campos),
@@ -254,6 +255,14 @@ fn preparar_janela(host: &dyn HostApi, handle: Handle) -> Result<JanelaArmar, St
                 }
             }
         };
+    // O fck da janela é o da peça (sempre, também ao rearmar); o que o usuário digitou dele não é lembrado.
+    if armar_peca::tem_traspasse(tipo) {
+        define(
+            &mut padroes,
+            traspasse_plano::ID_FCK,
+            traspasse_plano::fck_na_janela(elemento.material().fck_mpa),
+        );
+    }
     Ok(JanelaArmar {
         id,
         tipo,
@@ -655,6 +664,20 @@ fn lancar(host: &mut dyn HostApi, resposta: &Resposta) -> Result<Vec<String>, St
         &gravado,
         conta.conjuntos.len(),
     );
+    if let Some(traspasses) = &conta.traspasses {
+        linhas.extend(traspasse_plano::linha_do_calculado(
+            COMANDO,
+            traspasses.fck_mpa,
+            &traspasses.direcoes,
+        ));
+        let fck_peca = elemento.material().fck_mpa;
+        if traspasse_plano::fck_maior(traspasses.fck_mpa, fck_peca) {
+            linhas.push(traspasse_plano::aviso_do_fck(
+                traspasses.fck_mpa,
+                &format!("da peça {} ({} MPa)", resposta.id, cota_texto(fck_peca)),
+            ));
+        }
+    }
     // Depois da mensagem final: a sapata cujo arranque não casa com o pilar de cima avisa. O pilar é lido agora, com o
     // desenho já gravado; se a leitura falha, sai sem o aviso de barras.
     let do_pilar = campos_do_pilar_de_cima(host, &projeto, &elemento);

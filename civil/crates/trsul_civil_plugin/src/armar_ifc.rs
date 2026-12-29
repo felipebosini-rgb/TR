@@ -20,25 +20,29 @@
 use std::collections::HashMap;
 use std::f64::consts::FRAC_1_SQRT_2;
 
-use aco_lista::avisos::Aviso;
 use aco_lista::concreto::{PecaConcreto, SolidoConcreto};
 use aco_lista::forma::{
     AberturaRecusada, Caixa, Forma, PrismaReto, ReceitaProposta, propor, reconhecer,
 };
-use aco_lista::peca_malha::{PecaArmada, PedidoParede, PoseDaPeca, armar_laje, armar_parede};
+use aco_lista::peca_malha::{
+    PapelArmado, PecaArmada, PedidoParede, PoseDaPeca, armar_laje, armar_parede,
+};
+use aco_lista::traspasse::Aderencia;
 use civil_base::tol;
 use ocs_plugin_api::dialog::DialogValue;
 
+use crate::armar::COMANDO;
 use crate::armar_avisos::{self, Apoio};
 use crate::armar_dwg::TipoArmacao;
 use crate::armar_peca::{
     Campo, Conta, MINIMO_TRECHO_CM, RotulosParede, RotulosPlaca, brita_de, campos_da_parede,
-    campos_da_placa, campos_da_viga, campos_do_pilar, conta_com_avisos, mapa_de_campos,
+    campos_da_placa, campos_da_viga, campos_do_pilar, conta_com_avisos, emendas_de, mapa_de_campos,
     pedido_parede, pedido_pilar, pedido_placa, pedido_viga, traduz_malha, traduz_malha_laje,
 };
 use crate::barra::cota_texto;
 use crate::conjunto_janela::CampoJanela;
 use crate::malha_plano::escolha_de;
+use crate::traspasse_plano;
 #[cfg(test)]
 use aco_lista::conjunto::NovoConjunto;
 
@@ -363,7 +367,8 @@ fn recusa_receita(s: &SolidoIfc) -> String {
 }
 
 /// Conta da placa (laje, deitada ou em pé): as faces trocadas se o lado pedir, e o ângulo da direção 1 pelo
-/// eixo real da placa.
+/// eixo real da placa. Deitada: a face de cima é a oposta se o lado é positivo (`sinal` ≥ 0), senão a do contorno;
+/// em pé: a aderência de cada direção sai do contorno (`em_pe`), com o ângulo já corrigido.
 fn conta_placa(s: &SolidoIfc, mapa: &HashMap<String, DialogValue>) -> Result<Conta, String> {
     let rotulos = rotulos_placa(&s.placa);
     let mut pedido = pedido_placa(mapa, &rotulos)?;
@@ -383,19 +388,50 @@ fn conta_placa(s: &SolidoIfc, mapa: &HashMap<String, DialogValue>) -> Result<Con
     let d = soma(esc(a.cos(), r), esc(a.sin(), cross(np, r)));
     pedido.angulo_rad = Some(dot(d, s.placa.v).atan2(dot(d, s.placa.u)));
     let dobra = escolha_de(mapa, "dobra", &[false, true], false);
-    let peca = armar_laje(&laje, &pedido, &plano).map_err(|erro| traduz_malha_laje(erro, dobra))?;
+    let (emendas, pedido_traspasse) = emendas_de(mapa, pedido.aco, pedido.emendas_alternadas)?;
+    let (h, c) = (laje.espessura_cm, pedido.cobrimento_cm);
+    let cima = if sinal < 0.0 {
+        PapelArmado::LajeContorno
+    } else {
+        PapelArmado::LajeOposta
+    };
+    let angulo_corrigido = pedido.angulo_rad;
+    let aderencia = |papel: PapelArmado, segunda: bool| {
+        if eixo == Eixo::Z {
+            if papel == cima {
+                traspasse_plano::horizontais(h, c)
+            } else {
+                Aderencia::Boa
+            }
+        } else {
+            let (direcao_1, direcao_2) =
+                traspasse_plano::em_pe(&laje.contorno, angulo_corrigido, &plano, c);
+            if segunda { direcao_2 } else { direcao_1 }
+        }
+    };
+    let (peca, direcoes) = traspasse_plano::armar_peca(
+        &emendas,
+        pedido,
+        pedido_traspasse,
+        traspasse_plano::vagas_da_laje,
+        aderencia,
+        |p| armar_laje(&laje, p, &plano),
+    )
+    .map_err(|recusa| recusa.texto(COMANDO, |erro| traduz_malha_laje(erro, dobra)))?;
     let avisos = armar_avisos::da_laje(laje.espessura_cm, &pedido, &peca);
-    Ok(com_curtos(peca, avisos))
-}
-
-/// Os conjuntos de uma malha (placa ou parede), os trechos curtos dela e os avisos de detalhamento.
-fn com_curtos(peca: PecaArmada, avisos: Vec<Aviso>) -> Conta {
-    let curtos = peca.resumos.iter().map(|r| r.resumo.curtos_por_face).sum();
-    Conta {
-        conjuntos: peca.conjuntos.into_iter().map(|c| c.novo).collect(),
+    let curtos = curtos_de(&peca);
+    Ok(Conta::com_malha(
+        peca,
         curtos,
         avisos,
-    }
+        emendas.fck_mpa,
+        direcoes,
+    ))
+}
+
+/// Trechos curtos descartados de uma malha: a soma das faces de cada direção.
+fn curtos_de(peca: &PecaArmada) -> u32 {
+    peca.resumos.iter().map(|r| r.resumo.curtos_por_face).sum()
 }
 
 /// Só os conjuntos de [`conta_com_curtos`].
@@ -458,9 +494,31 @@ fn conta_da_receita(
                 // T+ tem normal +e2; com e2 apontando para o lado negativo, a face «mais» é a T−
                 std::mem::swap(&mut pedido.face_mais, &mut pedido.face_menos);
             }
-            let peca = armar_parede(&parede, &pedido, &pose, None).map_err(traduz_malha)?;
+            let (emendas, pedido_traspasse) =
+                emendas_de(&mapa, pedido.aco, pedido.emendas_alternadas)?;
+            // Parede do IFC: as horizontais têm a aderência da barra mais alta (9.3.1), com a altura da parede.
+            let altura = parede.altura_cm;
+            let c = pedido.cobrimento_cm;
+            let aderencia =
+                |_papel: PapelArmado, _segunda: bool| traspasse_plano::horizontais(altura, c);
+            let (peca, direcoes) = traspasse_plano::armar_peca(
+                &emendas,
+                pedido,
+                pedido_traspasse,
+                traspasse_plano::vagas_da_parede,
+                aderencia,
+                |p| armar_parede(&parede, p, &pose, None),
+            )
+            .map_err(|recusa| recusa.texto(COMANDO, traduz_malha))?;
             let avisos = armar_avisos::da_parede(&parede, &pedido, &peca);
-            Ok(com_curtos(peca, avisos))
+            let curtos = curtos_de(&peca);
+            Ok(Conta::com_malha(
+                peca,
+                curtos,
+                avisos,
+                emendas.fck_mpa,
+                direcoes,
+            ))
         }
         TipoArmacao::Laje => conta_placa(s, &mapa),
         TipoArmacao::Sapata | TipoArmacao::Muro => Err(recusa_receita(s)),

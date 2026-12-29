@@ -3121,7 +3121,7 @@ fn v1_laje_cada_campo_vai_para_o_seu_lugar() {
     );
     assert_eq!(
         armar_peca::pedido_laje(&mapa_de_pares(&pares("-5"))).expect_err("negativo"),
-        "TRS_ARMAR: Traspasse das emendas (cm; 0 = não emendar): o valor não pode ser negativo"
+        "TRS_ARMAR: Traspasse das emendas (cm; vazio = calcular pela bitola e pelo fck; 0 = não emendar): o valor não pode ser negativo"
     );
 }
 
@@ -3476,7 +3476,7 @@ fn v9_tabelas_e_opcoes_das_tres_janelas() {
     };
     assert_eq!(
         tabela(TipoArmacao::Laje),
-        "aco=CA-50; cobrimento=3; angulo=0; inf=Sim; inf_bitola1=Ø10 mm; inf_esp1=15; inf_bitola2=Ø10 mm; inf_esp2=15; sup=Sim; sup_bitola1=Ø10 mm; sup_esp1=15; sup_bitola2=Ø10 mm; sup_esp2=15; dobra=Retas; traspasse=60"
+        "aco=CA-50; cobrimento=3; angulo=0; inf=Sim; inf_bitola1=Ø10 mm; inf_esp1=15; inf_bitola2=Ø10 mm; inf_esp2=15; sup=Sim; sup_bitola1=Ø10 mm; sup_esp1=15; sup_bitola2=Ø10 mm; sup_esp2=15; dobra=Retas; fck=25; traspasse="
     );
     assert_eq!(
         tabela(TipoArmacao::Sapata),
@@ -3484,7 +3484,7 @@ fn v9_tabelas_e_opcoes_das_tres_janelas() {
     );
     assert_eq!(
         tabela(TipoArmacao::Muro),
-        "aco=CA-50; cobrimento=4; esq=Sim; esq_v_bitola=Ø12,5 mm; esq_v_esp=15; esq_h_bitola=Ø10 mm; esq_h_esp=20; dir=Sim; dir_v_bitola=Ø12,5 mm; dir_v_esp=15; dir_h_bitola=Ø10 mm; dir_h_esp=20; pe=30; ss=Sim; ss_t_bitola=Ø12,5 mm; ss_t_esp=15; ss_l_bitola=Ø10 mm; ss_l_esp=20; si=Sim; si_t_bitola=Ø12,5 mm; si_t_esp=15; si_l_bitola=Ø10 mm; si_l_esp=20; traspasse=60"
+        "aco=CA-50; cobrimento=4; esq=Sim; esq_v_bitola=Ø12,5 mm; esq_v_esp=15; esq_h_bitola=Ø10 mm; esq_h_esp=20; dir=Sim; dir_v_bitola=Ø12,5 mm; dir_v_esp=15; dir_h_bitola=Ø10 mm; dir_h_esp=20; pe=30; ss=Sim; ss_t_bitola=Ø12,5 mm; ss_t_esp=15; ss_l_bitola=Ø10 mm; ss_l_esp=20; si=Sim; si_t_bitola=Ø12,5 mm; si_t_esp=15; si_l_bitola=Ø10 mm; si_l_esp=20; fck=25; traspasse="
     );
 }
 
@@ -4702,8 +4702,12 @@ fn n01_muro_de_15_m_padrao_sem_aviso() {
     assert_eq!(conjuntos_e_barras(&host), (20, 512));
     assert_eq!(total_de_barras_no_desenho(&host), 512);
     let saida = da_gravacao(&host);
-    assert_eq!(saida.len(), 1, "{saida:?}");
-    assert!(!saida[0].contains("aviso"), "{saida:?}");
+    assert_eq!(saida.len(), 2, "{saida:?}");
+    assert_eq!(
+        saida[1],
+        "TRS_ARMAR: traspasse calculado com fck 30 MPa: Ø10 61 a 86 cm"
+    );
+    assert!(!saida.iter().any(|l| l.contains("aviso")), "{saida:?}");
 }
 
 #[test]
@@ -5772,4 +5776,534 @@ fn n31_laje_com_uma_linha_sem_barra_nao_avisa_o_passo() {
         ),
         Vec::<String>::new()
     );
+}
+
+/// Peça com o fck do material trocado (o padrão é C30).
+fn com_fck(mut elemento: ElementoBim, fck: f64) -> ElementoBim {
+    if let ElementoBim::LajeMacica { material, .. } | ElementoBim::MuroArrimo { material, .. } =
+        &mut elemento
+    {
+        material.fck_mpa = fck;
+    }
+    elemento
+}
+
+/// Laje retangular com o fck dado.
+fn laje_com_fck(id: &str, l: f64, c: f64, espessura: f64, fck: f64) -> ElementoBim {
+    com_fck(laje_retangular(id, l, c, espessura), fck)
+}
+
+/// Texto do traspasse calculado na mensagem de uma laje com fck `fck`.
+fn linha_calculada(fck: &str, texto: &str) -> String {
+    format!("TRS_ARMAR: traspasse calculado com fck {fck} MPa: {texto}")
+}
+
+/// Mensagens da gravação que são o traspasse calculado (a linha do calculado).
+fn linhas_calculadas(host: &FakeHost) -> Vec<String> {
+    da_gravacao(host)
+        .into_iter()
+        .filter(|m| m.starts_with("TRS_ARMAR: traspasse calculado"))
+        .collect()
+}
+
+#[test]
+fn laje_traspasse_calculado() {
+    let _t = trava();
+    // 15 × 15 × 0,15 fck 25: Ø10 c/15 nas duas faces, traspasse calculado 68 cm.
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 15.0, 0.15, 25.0)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (16, 808));
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø10 68 cm")]
+    );
+
+    // 15 × 4 × 0,20: Ø10 68 cm (10 conjuntos, 314 barras).
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.20, 25.0)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert_eq!(conjuntos_e_barras(&host), (10, 314));
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø10 68 cm")]
+    );
+
+    // 15 × 1 × 0,20: Ø10 68 cm (10 conjuntos, 234 barras).
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 1.0, 0.20, 25.0)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert_eq!(conjuntos_e_barras(&host), (10, 234));
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø10 68 cm")]
+    );
+
+    // 15 × 4 × 0,40: Ø10 de 68 (Boa, face de baixo) a 97 cm (Má, face de cima).
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.40, 25.0)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø10 68 a 97 cm")]
+    );
+
+    // 15 × 4 × 0,40 com Ø12,5 na direção 1 e Ø8 na 2: só o Ø12,5 tem emenda (85 a 122 cm); o Ø8 não aparece.
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.40, 25.0)).expect("laje");
+    armar(
+        &mut host,
+        l,
+        &[
+            ("inf_bitola1", opcao(4)),
+            ("inf_bitola2", opcao(2)),
+            ("sup_bitola1", opcao(4)),
+            ("sup_bitola2", opcao(2)),
+        ],
+    );
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø12,5 85 a 122 cm")]
+    );
+
+    // 6 × 4 × 0,15: barras de 6 m não emendam, e não há linha do calculado.
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 6.0, 4.0, 0.15, 25.0)).expect("laje");
+    armar(&mut host, l, &[]);
+    assert_eq!(conjuntos_e_barras(&host), (4, 138));
+    assert!(linhas_calculadas(&host).is_empty());
+
+    // 15 × 4 × 0,15 com fck 20 digitado (a peça tem 25): calcula com 20, sem aviso de fck.
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.15, 25.0)).expect("laje");
+    armar(&mut host, l, &[("fck", txt("20"))]);
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("20", "Ø10 79 cm")]
+    );
+    assert!(!da_gravacao(&host).iter().any(|m| m.contains("aviso")));
+}
+
+#[test]
+fn laje_traspasse_digitado() {
+    let _t = trava();
+    // 15 × 4 × 0,40 fck 25: calculado 97 cm. Digitado abaixo dele dá aviso; igual ou zero, não.
+    let curto = |cm: &str| {
+        format!(
+            "traspasse de {cm} cm; o calculado para a barra na tensão máxima é 97 cm (NBR 6118, 9.5.2.2)"
+        )
+    };
+    let rodar = |valor: &str| {
+        let mut host = FakeHost::default();
+        let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.40, 25.0)).expect("laje");
+        armar(&mut host, l, &[("traspasse", txt(valor))]);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        host
+    };
+    let host = rodar("60");
+    assert_eq!(textos_dos_avisos(&host, "na laje L1"), [curto("60")]);
+    assert!(linhas_calculadas(&host).is_empty());
+    let host = rodar("80");
+    assert_eq!(textos_dos_avisos(&host, "na laje L1"), [curto("80")]);
+    let host = rodar("97");
+    assert!(textos_dos_avisos(&host, "na laje L1").is_empty());
+    let host = rodar("0");
+    assert_eq!(conjuntos_e_barras(&host), (4, 258));
+    assert!(textos_dos_avisos(&host, "na laje L1").is_empty());
+    assert!(linhas_calculadas(&host).is_empty());
+}
+
+#[test]
+fn laje_de_40_mm_nao_emenda() {
+    let _t = trava();
+    // 15 × 4 × 0,50, cobrimento 5, Ø40 na direção 1 das duas faces: barra de 15 m ficou inteira, com ou sem digitado.
+    let aviso = "barra de Ø40 mm com mais de 12 m ficou inteira";
+    for valor in ["", "60", "0"] {
+        let mut host = FakeHost::default();
+        let l = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.50, 25.0)).expect("laje");
+        armar(
+            &mut host,
+            l,
+            &[
+                ("cobrimento", txt("5")),
+                ("inf_bitola1", opcao(10)),
+                ("sup_bitola1", opcao(10)),
+                ("traspasse", txt(valor)),
+            ],
+        );
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        assert_eq!(conjuntos_e_barras(&host), (4, 256), "valor {valor:?}");
+        let avisos = textos_dos_avisos(&host, "na laje L1");
+        assert_eq!(avisos.len(), 1, "valor {valor:?}: {avisos:?}");
+        assert!(avisos[0].starts_with(aviso), "{avisos:?}");
+    }
+    // 6 × 4 × 0,50 com Ø40: barras de 6 m não passam de 12 m, então sem aviso.
+    let mut host = FakeHost::default();
+    let l = criar_elemento(&mut host, laje_com_fck("L1", 6.0, 4.0, 0.50, 25.0)).expect("laje");
+    armar(
+        &mut host,
+        l,
+        &[
+            ("cobrimento", txt("5")),
+            ("inf_bitola1", opcao(10)),
+            ("sup_bitola1", opcao(10)),
+        ],
+    );
+    assert!(textos_dos_avisos(&host, "na laje L1").is_empty());
+}
+
+/// Recusa da laje: a mensagem de erro (a última) e nada gravado.
+fn recusa_da_laje(host: &FakeHost) -> String {
+    assert!(
+        ler_registro(host).map_or(true, |r| r.conjuntos.is_empty()),
+        "nada gravado"
+    );
+    host.erros.last().cloned().unwrap_or_default()
+}
+
+#[test]
+fn laje_calculado_que_nao_cabe() {
+    let _t = trava();
+    // Cobrimento 4 e espessura 0,50: a face de cima com Ø32 em 15 m não cabe com o traspasse calculado (310 cm, fck 25).
+    let com_ponta = |pares: &[(&str, DialogValue)], largura: f64, prof: f64, fck: f64| {
+        let mut host = FakeHost::default();
+        let l =
+            criar_elemento(&mut host, laje_com_fck("L1", largura, prof, 0.50, fck)).expect("laje");
+        let mut todos = vec![("cobrimento", txt("4"))];
+        todos.extend_from_slice(pares);
+        armar(&mut host, l, &todos);
+        host
+    };
+    for dobra in [0, 1] {
+        let host = com_ponta(
+            &[("sup_bitola1", opcao(9)), ("dobra", opcao(dobra))],
+            15.0,
+            4.0,
+            25.0,
+        );
+        assert!(
+            recusa_da_laje(&host).contains("Ø32 mm é 310 cm e não cabe"),
+            "{:?}",
+            host.erros
+        );
+    }
+    let host = com_ponta(&[("sup_bitola1", opcao(9))], 15.0, 1.0, 30.0);
+    assert!(
+        recusa_da_laje(&host).contains("Ø32 mm é 305 cm e não cabe"),
+        "{:?}",
+        host.erros
+    );
+    let host = com_ponta(&[("sup_bitola1", opcao(8))], 15.0, 1.0, 20.0);
+    assert!(
+        recusa_da_laje(&host).contains("Ø25 mm é 313 cm e não cabe"),
+        "{:?}",
+        host.erros
+    );
+    let host = com_ponta(
+        &[("aco", opcao(1)), ("sup_bitola1", opcao(3))],
+        15.0,
+        4.0,
+        20.0,
+    );
+    assert!(
+        recusa_da_laje(&host).contains("Ø10 mm é 304 cm e não cabe"),
+        "{:?}",
+        host.erros
+    );
+    // Traspasse digitado 1300: a recusa é do digitado, não do calculado.
+    let host = com_ponta(
+        &[("sup_bitola1", opcao(9)), ("traspasse", txt("1300"))],
+        15.0,
+        4.0,
+        25.0,
+    );
+    assert_eq!(
+        recusa_da_laje(&host),
+        "TRS_ARMAR: armadura de área: traspasse grande demais para barras de 12 m"
+    );
+    // Ø32 com fck 30 cabe: o Ø32 sai com 275 cm e o Ø10 com 61 cm (10 conjuntos, 310 barras).
+    let host = com_ponta(&[("sup_bitola1", opcao(9))], 15.0, 4.0, 30.0);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (10, 310));
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("30", "Ø10 61 cm; Ø32 275 cm")]
+    );
+    // Barras de 6 m não emendam: Ø32 cabe e a laje é armada.
+    let host = com_ponta(&[("sup_bitola1", opcao(9))], 6.0, 4.0, 25.0);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (4, 137));
+}
+
+#[test]
+fn laje_fck_da_peca() {
+    let _t = trava();
+    let aviso_do_fck = |digitado: &str, peca: &str| {
+        format!(
+            "TRS_ARMAR: aviso: o fck digitado ({digitado} MPa) é maior que o da peça L1 ({peca} MPa); confira"
+        )
+    };
+    let rodar = |largura: f64,
+                 comprimento: f64,
+                 espessura: f64,
+                 fck_peca: f64,
+                 pares: &[(&str, DialogValue)]| {
+        let mut host = FakeHost::default();
+        let l = criar_elemento(
+            &mut host,
+            laje_com_fck("L1", largura, comprimento, espessura, fck_peca),
+        )
+        .expect("laje");
+        armar(&mut host, l, pares);
+        assert!(host.erros.is_empty(), "{:?}", host.erros);
+        host
+    };
+    // 6 × 4 com o fck digitado 30 e a peça com 25: aviso do fck, sem a frase final (não há traspasse).
+    let host = rodar(6.0, 4.0, 0.15, 25.0, &[("fck", txt("30"))]);
+    assert_eq!(
+        da_gravacao(&host)
+            .iter()
+            .filter(|m| m.starts_with("TRS_ARMAR: aviso"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [aviso_do_fck("30", "25")]
+    );
+    assert!(!da_gravacao(&host).iter().any(|m| m == FRASE));
+    // Peça com 27,126 e os padrões: a janela mostra 27,13, que não passa da peça.
+    let host = rodar(6.0, 4.0, 0.15, 27.126, &[]);
+    assert!(!da_gravacao(&host).iter().any(|m| m.contains("aviso")));
+    // Peça com 12: a janela mostra 15 (o mínimo), e 15 passa de 12.
+    let host = rodar(6.0, 4.0, 0.15, 12.0, &[]);
+    assert_eq!(
+        da_gravacao(&host)
+            .iter()
+            .filter(|m| m.starts_with("TRS_ARMAR: aviso"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        [aviso_do_fck("15", "12")]
+    );
+    // Peça com 95: a janela mostra 90, que não passa de 95.
+    let host = rodar(6.0, 4.0, 0.15, 95.0, &[]);
+    assert!(!da_gravacao(&host).iter().any(|m| m.contains("aviso")));
+    // 15 × 4 × 0,15, peça 25, fck 30 e traspasse 60: aviso do fck, depois o traspasse, depois a frase.
+    let host = rodar(
+        15.0,
+        4.0,
+        0.15,
+        25.0,
+        &[("fck", txt("30")), ("traspasse", txt("60"))],
+    );
+    let saida = da_gravacao(&host);
+    assert_eq!(saida.last().map(String::as_str), Some(FRASE), "{saida:?}");
+    assert_eq!(
+        saida[saida.len() - 3..],
+        [
+            aviso_do_fck("30", "25"),
+            "TRS_ARMAR: aviso na laje L1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 61 cm (NBR 6118, 9.5.2.2)".to_owned(),
+            FRASE.to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn janela_da_laje_fck_e_traspasse() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.20, 20.0)).expect("L1");
+    let l2 = criar_elemento(&mut host, laje_com_fck("L2", 15.0, 4.0, 0.20, 35.0)).expect("L2");
+    // Janela nova: o fck é o da peça, e o traspasse vazio.
+    let campos = |host: &mut FakeHost, h: Handle| {
+        (
+            padrao_na_janela(host, h, "fck"),
+            padrao_na_janela(host, h, "traspasse"),
+        )
+    };
+    assert_eq!(
+        campos(&mut host, l1),
+        (Some("20".to_owned()), Some(String::new()))
+    );
+    assert_eq!(
+        campos(&mut host, l2),
+        (Some("35".to_owned()), Some(String::new()))
+    );
+    // Armar L1 com 60 e fck 28: a janela seguinte mostra o fck da peça (20), e o traspasse guardado (60).
+    armar(
+        &mut host,
+        l1,
+        &[("fck", txt("28")), ("traspasse", txt("60"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        campos(&mut host, l1),
+        (Some("20".to_owned()), Some("60".to_owned()))
+    );
+    // Tirar o fck da linha guardada: a janela segue com o fck da peça.
+    for entradas in host
+        .xrecords
+        .get_mut(NOME_PECAS)
+        .expect("linhas")
+        .iter_mut()
+    {
+        if let ocs_plugin_api::host::XRecordValue::String(linha) = &mut entradas.value {
+            *linha = linha.replace("fck=t:28;", "");
+        }
+    }
+    assert_eq!(
+        campos(&mut host, l1),
+        (Some("20".to_owned()), Some("60".to_owned()))
+    );
+    // Armar com 0 e L2 também: as duas janelas mostram 0; depois com vazio, as duas mostram vazio.
+    armar(&mut host, l1, &[("traspasse", txt("0"))]);
+    armar(&mut host, l2, &[("traspasse", txt("0"))]);
+    assert_eq!(campos(&mut host, l1).1, Some("0".to_owned()));
+    assert_eq!(campos(&mut host, l2).1, Some("0".to_owned()));
+    armar(&mut host, l1, &[("traspasse", txt(""))]);
+    armar(&mut host, l2, &[("traspasse", txt(""))]);
+    assert_eq!(campos(&mut host, l1).1, Some(String::new()));
+    assert_eq!(campos(&mut host, l2).1, Some(String::new()));
+    // Sem a chave fck na linha guardada, rearmar L1 com 60 dá o aviso com 79 (o fck da peça, 20).
+    armar(&mut host, l1, &[("traspasse", txt("60"))]);
+    host.infos.clear();
+    for entradas in host
+        .xrecords
+        .get_mut(NOME_PECAS)
+        .expect("linhas")
+        .iter_mut()
+    {
+        if let ocs_plugin_api::host::XRecordValue::String(linha) = &mut entradas.value {
+            *linha = linha.replace("fck=t:20;", "");
+        }
+    }
+    armar(&mut host, l1, &[("traspasse", txt("60"))]);
+    assert_eq!(
+        textos_dos_avisos(&host, "na laje L1"),
+        [
+            "traspasse de 60 cm; o calculado para a barra na tensão máxima é 79 cm (NBR 6118, 9.5.2.2)"
+        ]
+    );
+}
+
+#[test]
+fn muro_traspasse_calculado() {
+    let _t = trava();
+    // M1 de 15 m com fck 25: Ø10 68 a 97 cm nos 20 conjuntos.
+    let mut host = FakeHost::default();
+    let m = criar_elemento(
+        &mut host,
+        com_fck(muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0]), 25.0),
+    )
+    .expect("muro");
+    armar(&mut host, m, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras(&host), (20, 512));
+    assert_eq!(
+        linhas_calculadas(&host),
+        [linha_calculada("25", "Ø10 68 a 97 cm")]
+    );
+    // Com a altura do muro de 0,33 e 0,35 m: menos barras horizontais, e a linha muda (68 a 97 e 68 a 108).
+    for (altura, linha, barras) in [
+        (0.33, "Ø10 68 a 97 cm", 460),
+        (0.35, "Ø10 68 a 108 cm", 460),
+    ] {
+        let mut host = FakeHost::default();
+        let mut elemento = com_fck(muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0]), 25.0);
+        if let ElementoBim::MuroArrimo { altura: a, .. } = &mut elemento {
+            *a = altura;
+        }
+        let m = criar_elemento(&mut host, elemento).expect("muro");
+        armar(&mut host, m, &[]);
+        assert_eq!(conjuntos_e_barras(&host).1, barras, "altura {altura}");
+        assert_eq!(
+            linhas_calculadas(&host),
+            [linha_calculada("25", linha)],
+            "altura {altura}"
+        );
+    }
+    // Digitado 60 no mesmo muro: aviso, sem a linha do calculado.
+    let mut host = FakeHost::default();
+    let m = criar_elemento(
+        &mut host,
+        com_fck(muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0]), 25.0),
+    )
+    .expect("muro");
+    armar(&mut host, m, &[("traspasse", txt("60"))]);
+    assert_eq!(
+        textos_dos_avisos(&host, "no muro M1"),
+        [
+            "traspasse de 60 cm; o calculado para a barra na tensão máxima é 97 cm (NBR 6118, 9.5.2.2)"
+        ]
+    );
+    // M1 de 10 m: não emenda, então só a linha final.
+    let mut host = FakeHost::default();
+    let m = criar_elemento(
+        &mut host,
+        com_fck(muro_m1("M1", [0.0, 0.0, 0.0], [10.0, 0.0, 0.0]), 25.0),
+    )
+    .expect("muro");
+    armar(&mut host, m, &[]);
+    assert!(linhas_calculadas(&host).is_empty());
+}
+
+#[test]
+fn fck_fora_da_faixa_vence_o_traspasse_negativo_no_muro() {
+    // Antes de tudo: o fck (91) é conferido; o traspasse negativo só depois. Com o fck fora, a mensagem é a do fck.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let m = criar_elemento(
+        &mut host,
+        com_fck(muro_m1("M1", [0.0, 0.0, 0.0], [15.0, 0.0, 0.0]), 25.0),
+    )
+    .expect("muro");
+    armar(
+        &mut host,
+        m,
+        &[("fck", txt("91")), ("traspasse", txt("-1"))],
+    );
+    assert!(
+        host.erros
+            .iter()
+            .any(|e| e.contains("o valor tem de estar entre 15 e 90")),
+        "{:?}",
+        host.erros
+    );
+    assert!(
+        !host.erros.iter().any(|e| e.contains("negativo")),
+        "{:?}",
+        host.erros
+    );
+}
+
+#[test]
+fn nova_peca_nao_herda_o_traspasse_da_laje_armada() {
+    // L1 armada com 60: a janela de L2 (peça nova) mostra o fck dela e o traspasse vazio.
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar_elemento(&mut host, laje_com_fck("L1", 15.0, 4.0, 0.20, 20.0)).expect("L1");
+    let l2 = criar_elemento(&mut host, laje_com_fck("L2", 15.0, 4.0, 0.20, 35.0)).expect("L2");
+    armar(
+        &mut host,
+        l1,
+        &[("fck", txt("28")), ("traspasse", txt("60"))],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(
+        padrao_na_janela(&mut host, l2, "fck").as_deref(),
+        Some("35")
+    );
+    assert_eq!(
+        padrao_na_janela(&mut host, l2, "traspasse").as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn so_laje_muro_e_parede_tem_traspasse_na_janela() {
+    use crate::armar_dwg::TipoArmacao;
+    assert!(armar_peca::tem_traspasse(TipoArmacao::Laje));
+    assert!(armar_peca::tem_traspasse(TipoArmacao::Muro));
+    assert!(armar_peca::tem_traspasse(TipoArmacao::Parede));
+    assert!(!armar_peca::tem_traspasse(TipoArmacao::Pilar));
+    assert!(!armar_peca::tem_traspasse(TipoArmacao::Viga));
+    assert!(!armar_peca::tem_traspasse(TipoArmacao::Sapata));
 }

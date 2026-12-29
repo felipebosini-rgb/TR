@@ -133,6 +133,7 @@ mod sondas_cava;
 mod sondas_corpo;
 #[cfg(test)]
 mod teste_host;
+mod traspasse_plano;
 mod usar_desenho;
 mod volumes;
 

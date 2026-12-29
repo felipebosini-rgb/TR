@@ -460,7 +460,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   vertical com nova referência ou com a mesma referência do lançamento mais recente do desenho (corte, malha ou barra:
   o de maior id de conjunto; editar uma malha antiga não a torna a mais recente, a edição preserva o id de lançamento
   dela, `ordem`). Cobrimento, faces,
-  aço (CA-50 ou CA-60), bitola e espaçamento de cada direção (a 2ª pode ficar vazia), traspasse por direção, emendas
+  aço (CA-50 ou CA-60), bitola e espaçamento de cada direção (a 2ª pode ficar vazia), fck (o da janela, 25 sem o campo),
+  traspasse por direção (vazio = calculado pela bitola e pelo fck; 0 = não emendar), emendas
   alternadas ou na mesma seção, barras de fora, pontas dobradas na borda e nas aberturas, perna e mínimo. Padrões: Ø10
   (índice 3 de `Bitola::TODAS`) na 1ª direção e na 2ª, duas faces, espaçamento 15 cm.
 - Passos: contorno (polilinha fechada), aberturas (polilinhas fechadas ou círculos, pela seleção; Enter sem seleção
@@ -468,7 +469,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   de desfazer «TRSul: malha de armadura».
 - Mensagem: `TRS_MALHA: 148 barras em 16 conjuntos (N1 a N6), 451,80 kg; direção 1: Ø12.5, 27 linhas a cada 15,0 cm;
   direção 2: Ø10, 31 linhas a cada 19,6 cm`. A emenda acrescenta `27 emenda(s) de 70 cm por face` (só quando há
-  emenda: traspasse digitado sem barra longa não aparece). Na vista vertical, a mensagem final (lançamento e edição)
+  emenda: traspasse sem barra longa não aparece). Na vista vertical, a mensagem final (lançamento e edição)
   termina com a referência usada: `; referência A (900,000; 0,000), cota 50,000 m`, para a «mesma referência» ficar
   conferível. Avisos em linhas à parte, só quando há.
 - XRecord `ARMADURA_MALHAS` (dicionário `TRSUL_CIVIL`): uma linha `M|id|campos|contorno|aberturas|ref|primeiro-ultimo|ordem`
@@ -498,6 +499,15 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   Ø5 nas duas direções: uma linha, «TRS_MALHA: aviso: CA-50 com Ø5 mm; a barra CA-50 começa em Ø6,3 mm (NBR 7480, 4.1)».
   Com CA-60 de Ø12,5 e Ø16 nas direções, duas linhas, nesta ordem. Com CA-60 de Ø5 e Ø10, nenhuma. Os avisos não entram na
   mensagem de `TRS_MALHAEDITAR`.
+- Traspasse calculado (Parte 2B, `traspasse_plano.rs`): o campo `traspasse` de cada direção vazio calcula pela bitola e
+  pelo fck da janela (`fck`, 25 sem o campo; a janela nova lembra só o fck da malha de maior `ordem` do desenho); `0` não
+  emenda; número digitado vale. A mensagem final vem seguida de `TRS_MALHA: traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm`
+  (uma linha, só com as direções calculadas que emendam; `Ø10 68 cm` quando é uma bitola de um valor), depois, por direção
+  com aviso, `TRS_MALHA: aviso na direção 1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 76 cm (NBR 6118,
+  9.5.2.2)`, e as cópias. A barra longa avisa só com `0` em bitola que emenda: `14 barra(s) com mais de 12 m: com traspasse 0
+  elas não emendam; deixe o campo vazio para o programa calcular`. Ø40 com mais de 12 m não emenda, e o aviso de bitola é
+  por direção. Vista vertical, idem. Na edição (`TRS_MALHAEDITAR`), malha guardada sem o campo `fck` abre com 25 e com os
+  traspasses que não são número como `0`, porque o vazio antigo queria dizer não emendar.
 - `TRS_CONJUNTOAPAGAR` e `TRS_CONJUNTOSINCRONIZAR` seguem por conjunto, sem mudança.
 - Roteiro no CAD: `scripts/plugin_armaduras.py`, casos A15 a A17.
 
@@ -586,7 +596,8 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
     linha sem conjunto nenhum vale como peça não armada.
   - No IFC, todo conjunto da armação leva o nome da peça (o id BIM; na peça do Revit, o nome do Revit guardado em
     `_nome`, ou o texto da origem se não há), o que é o que o campo «Peça de concreto no IFC» faria.
-- Roteiro no CAD (`scripts/plugin_armaduras.py`, casos A28 a A33, Parte 6E2; A33 é da Parte 1B): pilar P1 armado e rearmado, com a caixa de
+- Roteiro no CAD (`scripts/plugin_armaduras.py`, casos A28 a A34, Parte 6E2; A33 é da Parte 1B; A34 é da Parte 2B, o traspasse
+  calculado, digitado e com o fck da janela, na laje e na malha; A16 (c) confere a linha do aviso de traspasse): pilar P1 armado e rearmado, com a caixa de
   3 cm, o topo, o undo e `TRS_ARMARAPAGAR` (A28); salvar, reabrir e rearmar com long_n 3 e estribo_esp 12 (A29); viga V1,
   laje L1 e muro M1 com a caixa do cobrimento, `TRS_LISTAFERROS` e o IFC pelo nome (A30); sapata S1 com arranque do
   pilar P1, com a janela, o aviso e as duas peças independentes (A31); recusas: clique numa linha, pilar circular,
@@ -606,7 +617,7 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   na L1: 28 barras nessa direção, 34 na 2). A laje BIM não tem abertura: a biblioteca recebe o contorno sem furos.
   Campos: `aco` (CA-50); `cobrimento` (3 cm); `angulo` (ângulo da direção 1 em relação a X, em graus; 0); `inf` e `sup`
   (malha em cada face, Sim); `inf_bitola1`/`inf_esp1` e `inf_bitola2`/`inf_esp2`, e as mesmas com `sup_` (Ø10 e 15 cm);
-  `dobra` (Retas, ou «Dobradas a 90° para dentro»); `traspasse` (60 cm; 0 = não emendar). Face desligada não valida os
+  `dobra` (Retas, ou «Dobradas a 90° para dentro»); `fck` (o da peça) e `traspasse` (vazio = calcular; 0 = não emendar). Face desligada não valida os
   campos dela; as duas desligadas dão `TRS_ARMAR: ligue ao menos uma face da laje`. Emendas alternadas. Com `dobra`
   ligada, só a falha da dobra (formato) ganha a dica «; com a laje fina, use pontas retas ou bitola menor» (traspasse
   grande demais ou contorno que se cruza não ganham).
@@ -672,7 +683,7 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   `cobrimento` (4 cm); por face, `esq`/`dir` (Sim), `*_v_bitola`/`*_v_esp` (verticais, Ø12,5 e 15 cm) e
   `*_h_bitola`/`*_h_esp` (horizontais, Ø10 e 20 cm); `pe` (pé das verticais dentro da sapata, 30 cm); `ss` e `si`
   (malha superior e inferior da sapata, Sim), com `*_t_*` (transversais, Ø12,5 e 15 cm; correm na direção 1, perpendiculares
-  à parede) e `*_l_*` (longitudinais, Ø10 e 20 cm); `traspasse` (60 cm; 0 = não emendar). Sem face, `TRS_ARMAR: ligue
+  à parede) e `*_l_*` (longitudinais, Ø10 e 20 cm); `fck` (o da peça) e `traspasse` (vazio = calcular; 0 = não emendar). Sem face, `TRS_ARMAR: ligue
   ao menos uma face da parede`. Topo mais grosso que a base é recusado antes da biblioteca: `TRS_ARMAR: muro com o topo
   mais grosso que a base não tem armação padrão`. Base mais larga que a sapata do muro também é recusada antes da
   biblioteca: `TRS_ARMAR: a base da parede é mais larga que a sapata do muro`.
@@ -705,9 +716,33 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   `aco_lista.md`), não para as barras de malha.
 - Limites herdados da biblioteca: laje BIM sem aberturas; pilar de divisa (sem espaço para o arranque) não tem arranque
   padrão; a haste do muro atravessa a malha superior; barra fora da malha não é dividida acima de 12 m (na laje de 15 m
-  com traspasse 0, a barra tem 14,94 m; com traspasse 60 cm, a divisão sai em barras de 12 m).
+  com traspasse 0, a barra tem 14,94 m; com o traspasse vazio ou digitado, a divisão sai em barras de 12 m).
 - Peça prismática curta (pilar e viga): o limite de 50 cm livres usa a folga `tol::HV` (1e-6 cm), e não a de
   arredondamento de corte, para que uma viga de 50 cm exatos em UTM seja aceita.
+
+### Traspasse calculado (`traspasse_plano.rs`, normas, Parte 2B)
+- Três estados por direção: vazio (calcular pela bitola e pelo fck), `0` (não emendar) e número (digitado; negativo é
+  recusado). `traspasse_de` lê o campo; `fck_de` lê o `fck` da janela, entre 15 e 90 MPa; sem a chave
+  no mapa (desenho antigo), 25.
+- Duas passadas, só com emendas alternadas: a 1ª usa a proporção «até metade das barras na seção» (1,8 m de traspasse para
+  CA-50 Ø10, boa aderência); se alguma direção calculada tem mais da metade das barras emendadas na mesma seção, ela passa a
+  2,0 m e a peça é armada de novo, uma vez só. Emendas todas na mesma seção: uma passada com 2,0 m. O digitado não entra
+  na 2ª passada.
+- Aderência (9.3.1) de cada face: a face de baixo da laje é boa; a face de cima, com mais de 30 cm de concreto abaixo da
+  barra, é má. Na malha, a direção vale a pior face que a malha usa (a de cima, se a malha usa a de cima). Parede e placa em
+  pé: pelo seno do ângulo da direção em relação à vertical. Muro: a altura do muro para as horizontais da parede e a
+  espessura da sapata para a malha superior da sapata.
+- Recusa: um calculado que a biblioteca não consegue emendar em barra de 12 m é recusado com
+  `TRS_ARMAR: o traspasse calculado da barra de Ø32 mm é 310 cm e não cabe em barras de 12 m: use bitola menor, ou digite o
+  traspasse (0 = não emendar)`, e nada é gravado. O digitado que dá erro sai com a mensagem da biblioteca.
+- Barra acima de Ø32 não emenda por traspasse (NBR 6118): com mais de 12 m, ela fica inteira e o aviso diz `barra de Ø40 mm com
+  mais de 12 m ficou inteira`. Nas malhas, o mesmo, por direção.
+- Desenho antigo: a peça guardada sem o campo `fck` abre com 25 e mantém o `traspasse` guardado; a peça nova abre com o
+  traspasse vazio (nunca com o de outra peça). Lote: o `fck` sugerido é o menor das peças e vale para todas, com a linha
+  «As peças têm fck de 25 a 30 MPa: o sugerido é o menor e vale para todas.» quando diferem.
+- Exemplos: laje 15 × 4 × 0,40 m, fck 25, Ø10 c/15: `TRS_ARMAR: traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm`;
+  com 60 digitado, `TRS_ARMAR: aviso na laje L1: traspasse de 60 cm; o calculado para a barra na tensão máxima é 97 cm
+  (NBR 6118, 9.5.2.2)` e a frase final.
 
 ### Várias peças (`TRS_ARMAR`, Parte 6C3)
 - Como selecionar: com peças já selecionadas, `TRS_ARMAR` vai direto para elas. Sem seleção, `TRS_ARMAR` pede a peça; o
@@ -777,6 +812,8 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   para todos.». Sem pilar novo sobre sapata, o lote segue a lembrança de sempre (sem essa linha).
 - Ordem das mensagens (Parte 1B): resumo, cópias, peças de fora, avisos novos das peças, frase da seleção, avisos das sapatas
   (os de sempre), e `TRS_ARMAR: os avisos não substituem o dimensionamento` por último, só se houve aviso novo.
+  Parte 2B: a linha do traspasse calculado vem logo depois do resumo (ou da mensagem final, no lançamento de uma peça);
+  o aviso do fck (digitado maior que o da peça) vem antes dos avisos do traspasse, e estes antes dos avisos de detalhamento.
 - Como o aviso agrupa (Parte 1B): um aviso por código, na ordem do enum. Uma peça: `TRS_ARMAR: aviso no pilar P1: <texto>`.
   Várias: `TRS_ARMAR: aviso em 13 pilares (P1, … e mais 1): <texto>`, com até 12 nomes; se o texto não é o mesmo em todas,
   `, no pior caso` e o texto da peça com o pior valor (em empate, a que pede mais, como em vigas sem pele; depois, a primeira). Se o texto é o mesmo em todas, sem `, no pior caso`.
@@ -828,6 +865,9 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
   barra da armação dela). A janela «TRSul: armar <receita> «<nome>»» (ou «rearmar») traz, no alto, a peça e as medidas, e
   a receita proposta pela forma. Cada sólido do IFC é uma peça armada: a armação leva a origem `I:<id>.<k>` (ex.:
   `I:#803.0`); peça de vários sólidos tem uma armação por sólido.
+- Traspasse e fck (Parte 2B): laje, placa e parede têm os campos `fck` (25 por padrão, na peça do Revit) e `traspasse`
+  (vazio calcula, 0 não emenda), com a mesma regra de «Traspasse calculado». A linha do calculado sai depois da mensagem
+  final; a peça do Revit não tem fck de peça para comparar, então não sai o aviso de fck. O campo gravado é o digitado.
 - Receitas: caixa sem vão tem pilar, viga, parede e laje; com vão, ou prisma que não é caixa, só a placa. A laje deitada
   é «Laje»; a placa em pé é «Placa» (a direção 1 é horizontal, com ângulo 0; as malhas ficam nos dois lados, nomeados
   pelo eixo que cada lado olha). Trocar o campo «Receita» e confirmar abre a janela da outra receita, sem gravar nada.

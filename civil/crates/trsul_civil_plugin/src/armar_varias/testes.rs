@@ -2603,3 +2603,203 @@ fn n09_lote_de_sapatas_novas_sugere_o_maior_lembrado() {
     abrir_pela_selecao(&mut host, &[s2, s3]);
     assert_eq!(texto_da_janela(&host, "p_cobrimento"), "6");
 }
+
+/// Laje retangular `l` × `c` × `e` no canto (`x0`, 0), com o fck do material.
+fn laje_fck(id: &str, x0: f64, l: f64, c: f64, e: f64, fck: f64) -> ElementoBim {
+    let mut material = MaterialConcreto::padrao();
+    material.fck_mpa = fck;
+    ElementoBim::LajeMacica {
+        id: id.to_owned(),
+        pavimento: "Térreo".to_owned(),
+        contorno_xy: vec![[x0, 0.0], [x0 + l, 0.0], [x0 + l, c], [x0, c]],
+        cota_topo: 10.0,
+        espessura: e,
+        material,
+    }
+}
+
+/// Mapa dos padrões da janela que está aberta (sem a deixar).
+fn padroes_abertos(host: &mut FakeHost) -> HashMap<String, DialogValue> {
+    let janela = host.janela_aberta.take().expect("janela aberta");
+    let mapa = mapa_da_janela(janela.as_ref(), &[]);
+    host.janela_aberta = Some(janela);
+    mapa
+}
+
+/// Todos os textos de informação da janela que está aberta (uma linha por `InfoText`).
+fn textos_info_abertos(host: &mut FakeHost) -> Vec<String> {
+    let janela = host.janela_aberta.take().expect("janela aberta");
+    let textos = janela
+        .modal_dialog()
+        .expect("janela de diálogo")
+        .rows
+        .iter()
+        .flat_map(|linha| linha.controls.iter())
+        .filter_map(|controle| match controle {
+            DialogControl::InfoText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    host.janela_aberta = Some(janela);
+    textos
+}
+
+/// Texto de um campo do mapa, se ele é texto.
+fn texto_de(mapa: &HashMap<String, DialogValue>, id: &str) -> Option<String> {
+    match mapa.get(id) {
+        Some(DialogValue::Text(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+/// Nomes das peças armadas e a soma de conjuntos e barras do registro.
+fn conjuntos_e_barras_do_registro(host: &FakeHost) -> (usize, u32) {
+    let reg = registro(host);
+    (
+        reg.conjuntos.len(),
+        reg.conjuntos.iter().map(|c| c.distribuicao.n).sum(),
+    )
+}
+
+#[test]
+fn lote_de_lajes() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.40, 30.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 15.0, 1.0, 0.40, 25.0));
+    let l3 = criar(&mut host, laje_fck("L3", 40.0, 15.0, 4.0, 0.20, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    // Janela do lote: o fck sugerido é o menor (25), e o traspasse vazio; a linha diz a faixa.
+    let mapa = padroes_abertos(&mut host);
+    assert_eq!(texto_de(&mapa, "fck").as_deref(), Some("25"));
+    assert_eq!(texto_de(&mapa, "traspasse").as_deref(), Some(""));
+    assert!(
+        textos_info_abertos(&mut host).contains(
+            &"As peças têm fck de 25 a 30 MPa: o sugerido é o menor e vale para todas.".to_owned()
+        ),
+        "{:?}",
+        textos_info_abertos(&mut host)
+    );
+    confirmar(&mut host, &[]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert_eq!(conjuntos_e_barras_do_registro(&host), (30, 862));
+    assert!(
+        tem_info(&host, "traspasse calculado com fck 25 MPa: Ø10 68 a 97 cm"),
+        "{:?}",
+        host.infos
+    );
+    // As três com traspasse 60 e fck 28: um aviso só, no pior caso, com a lista das lajes.
+    host.infos.clear();
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    assert_eq!(
+        texto_de(&padroes_abertos(&mut host), "traspasse").as_deref(),
+        Some("")
+    );
+    confirmar(&mut host, &[("fck", txt("28")), ("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        tem_info(
+            &host,
+            "TRS_ARMAR: aviso em 3 lajes (L1, L2, L3), no pior caso: traspasse de 60 cm; o calculado para a barra na tensão máxima é 90 cm"
+        ),
+        "{:?}",
+        host.infos
+    );
+    // Com 0, as três não emendam: nenhum aviso de traspasse.
+    host.infos.clear();
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    confirmar(&mut host, &[("traspasse", txt("0"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        !host.infos.iter().any(|m| m.contains("aviso em 3 lajes")),
+        "{:?}",
+        host.infos
+    );
+}
+
+#[test]
+fn lote_com_uma_que_nao_cabe() {
+    let _t = trava();
+    // Espessura 0,50, cobrimento 4, Ø32 na face de cima (direção 1), fck 25: L1 (15 m) não cabe, L2 (6 m) arma.
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.50, 25.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 6.0, 4.0, 0.50, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    confirmar(
+        &mut host,
+        &[
+            ("cobrimento", txt("4")),
+            ("sup_bitola1", opcao(indice_da_bitola(Bitola::D32))),
+        ],
+    );
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        tem_info(&host, "1 laje armada: 4 conjunto(s), 137 barra(s)"),
+        "{:?}",
+        host.infos
+    );
+    assert!(
+        tem_info(
+            &host,
+            "1 não armada (L1): o traspasse calculado da barra de Ø32 mm é 310 cm e não cabe em barras de 12 m"
+        ),
+        "{:?}",
+        host.infos
+    );
+}
+
+#[test]
+fn lote_com_peca_nova_nao_herda_o_traspasse_guardado() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.20, 25.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 15.0, 4.0, 0.20, 25.0));
+    let l3 = criar(&mut host, laje_fck("L3", 40.0, 15.0, 4.0, 0.20, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    confirmar(&mut host, &[("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    // As duas já armadas: o lote abre com o 60 guardado.
+    abrir_pela_selecao(&mut host, &[l1, l2]);
+    assert_eq!(
+        texto_de(&padroes_abertos(&mut host), "traspasse").as_deref(),
+        Some("60")
+    );
+    confirmar(&mut host, &[]);
+    // Com a L3 nova no lote, a janela não herda o 60: abre vazia.
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    assert_eq!(
+        texto_de(&padroes_abertos(&mut host), "traspasse").as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn lote_fck_digitado_maior_avisa_as_lajes_de_fck_menor() {
+    let _t = trava();
+    let mut host = FakeHost::default();
+    let l1 = criar(&mut host, laje_fck("L1", 0.0, 15.0, 4.0, 0.40, 30.0));
+    let l2 = criar(&mut host, laje_fck("L2", 20.0, 15.0, 1.0, 0.40, 25.0));
+    let l3 = criar(&mut host, laje_fck("L3", 40.0, 15.0, 4.0, 0.20, 25.0));
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    // Digitado 28: maior que o de L2 e L3 (25), e não que o de L1 (30). Um aviso, com as duas.
+    confirmar(&mut host, &[("fck", txt("28")), ("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        tem_info(
+            &host,
+            "TRS_ARMAR: aviso: o fck digitado (28 MPa) é maior que o de 2 lajes (L2, L3); confira"
+        ),
+        "{:?}",
+        host.infos
+    );
+    // Digitado 25: nenhuma das três tem fck menor, e não há aviso de fck.
+    host.infos.clear();
+    abrir_pela_selecao(&mut host, &[l1, l2, l3]);
+    confirmar(&mut host, &[("fck", txt("25")), ("traspasse", txt("60"))]);
+    assert!(host.erros.is_empty(), "{:?}", host.erros);
+    assert!(
+        !host.infos.iter().any(|m| m.contains("o fck digitado")),
+        "{:?}",
+        host.infos
+    );
+}

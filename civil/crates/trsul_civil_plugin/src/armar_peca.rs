@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use aco_lista::avisos::Aviso;
+use aco_lista::avisos::{Aviso, piores};
 use aco_lista::conjunto::NovoConjunto;
 use aco_lista::encosto::RegraDistribuicao;
 use aco_lista::malha::{DirecaoMalha, ErroMalha, PlanoMalha};
@@ -17,9 +17,11 @@ use aco_lista::peca::{
     PoseDoPrisma, Prisma, ZonaDeEstribo, armar_prisma,
 };
 use aco_lista::peca_malha::{
-    self, BarrasDoPilar, ErroPecaMalha, FaceDaParede, Laje, MalhaDeFace, Muro, Parede, PedidoLaje,
-    PedidoMuro, PedidoParede, PedidoSapata, PilarSobreASapata, PoseDaPeca, Sapata,
+    self, BarrasDoPilar, ErroPecaMalha, FaceDaParede, Laje, MalhaDeFace, Muro, PapelArmado, Parede,
+    PecaArmada, PedidoLaje, PedidoMuro, PedidoParede, PedidoSapata, PilarSobreASapata, PoseDaPeca,
+    Sapata,
 };
+use aco_lista::traspasse::{Aderencia, Traspasse};
 use aco_lista::{Aco, Bitola};
 use civil_base::{Ponto2, tol};
 use civil_bim::ElementoBim;
@@ -30,6 +32,7 @@ use crate::armar_dwg::TipoArmacao;
 use crate::barra::cota_texto;
 use crate::conjunto_janela::CampoJanela;
 use crate::malha_plano::{ACOS_MALHA, escolha_de, numero_de, positivo_de};
+use crate::traspasse_plano::{self, Emendas, Resolvida};
 
 /// Prefixo das mensagens deste comando.
 const COMANDO: &str = "TRS_ARMAR";
@@ -52,8 +55,9 @@ const ROTULO_P_N: &str =
     "Pilar: barras em cada face perpendicular à profundidade (inclui os cantos)";
 /// Rótulo das barras intermediárias da sapata (o pilar sobre ela).
 const ROTULO_P_INTER: &str = "Pilar: barras intermediárias em cada uma das outras duas faces";
-/// Rótulo do traspasse das emendas (laje, muro): 0 = não emendar.
-const ROTULO_TRASPASSE: &str = "Traspasse das emendas (cm; 0 = não emendar)";
+/// Rótulo do traspasse das emendas (laje, placa, parede, muro): vazio calcula, 0 não emenda.
+const ROTULO_TRASPASSE: &str =
+    "Traspasse das emendas (cm; vazio = calcular pela bitola e pelo fck; 0 = não emendar)";
 /// Maior inteiro aceito num campo de número de barras.
 const MAIOR_INTEIRO: u32 = 10_000;
 /// Rótulo do número de barras por face de um pilar (inclui os cantos).
@@ -335,7 +339,12 @@ pub(crate) fn campos_da_placa(r: &RotulosPlaca) -> Vec<Campo> {
             "15",
         ),
         Campo::escolha("dobra", "Pontas nas bordas", Opcoes::DobraLaje, 0),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -473,7 +482,12 @@ pub(crate) fn campos_do_muro() -> Vec<Campo> {
             "Sapata inferior, longitudinais: espaçamento máximo (cm)",
             "20",
         ),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -991,19 +1005,48 @@ fn no_topo(medida_cm: f64, topo_cm: f64) -> f64 {
     }
 }
 
-/// Traspasse digitado: `None` para 0 (a direção não emenda); negativo é erro.
+/// Traspasse digitado da janela, só o número: confere antes o fck da peça. Vazio (calcular) e 0 (não emendar) dão `None`;
+/// o resolvedor de `traspasse_plano` põe o resto. Negativo e texto que não é número são erro.
 fn traspasse_de(mapa: &HashMap<String, DialogValue>) -> Result<Option<f64>, String> {
-    let valor = numero_de(mapa, "traspasse", ROTULO_TRASPASSE, COMANDO)?
-        .ok_or_else(|| format!("{COMANDO}: {ROTULO_TRASPASSE}: número inválido"))?;
-    if valor < 0.0 {
-        Err(format!(
-            "{COMANDO}: {ROTULO_TRASPASSE}: o valor não pode ser negativo"
-        ))
-    } else if valor > 0.0 {
-        Ok(Some(valor))
-    } else {
-        Ok(None)
-    }
+    traspasse_plano::fck_de(mapa, COMANDO)?;
+    let pedido = traspasse_plano::traspasse_de(
+        mapa,
+        traspasse_plano::ID_TRASPASSE,
+        ROTULO_TRASPASSE,
+        COMANDO,
+    )?;
+    Ok(traspasse_plano::digitado(pedido))
+}
+
+/// Emendas da peça (aço, fck e alternadas) e o pedido de traspasse da janela (calcular, não emendar ou digitado).
+pub(crate) fn emendas_de(
+    mapa: &HashMap<String, DialogValue>,
+    aco: Aco,
+    alternadas: bool,
+) -> Result<(Emendas, Traspasse), String> {
+    let fck_mpa = traspasse_plano::fck_de(mapa, COMANDO)?;
+    let pedido = traspasse_plano::traspasse_de(
+        mapa,
+        traspasse_plano::ID_TRASPASSE,
+        ROTULO_TRASPASSE,
+        COMANDO,
+    )?;
+    Ok((
+        Emendas {
+            aco,
+            fck_mpa,
+            alternadas,
+        },
+        pedido,
+    ))
+}
+
+/// Tipos que têm traspasse na janela: laje (e placa), muro e parede. Pilar, viga e sapata não emendam por aqui.
+pub(crate) const fn tem_traspasse(tipo: TipoArmacao) -> bool {
+    matches!(
+        tipo,
+        TipoArmacao::Laje | TipoArmacao::Muro | TipoArmacao::Parede
+    )
 }
 
 /// Uma direção da malha: bitola, espaçamento máximo (lido com o rótulo dado) e o traspasse dado.
@@ -1433,7 +1476,12 @@ pub(crate) fn campos_da_parede(r: &RotulosParede) -> Vec<Campo> {
             &format!("{n}, horizontais: espaçamento máximo (cm)"),
             "20",
         ),
-        Campo::texto("traspasse", ROTULO_TRASPASSE, "60"),
+        Campo::texto(
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        ),
+        Campo::texto("traspasse", ROTULO_TRASPASSE, ""),
     ]
 }
 
@@ -1541,6 +1589,39 @@ pub(crate) struct Conta {
     pub curtos: u32,
     /// Avisos de detalhamento: não impedem nada e não mudam o desenho.
     pub avisos: Vec<Aviso>,
+    /// Traspasses da peça (fck e direções resolvidas), na malha; `None` em pilar, viga e sapata.
+    pub traspasses: Option<Traspasses>,
+}
+
+/// O que a mensagem do traspasse precisa: o fck da peça e as direções resolvidas (na ordem da biblioteca).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Traspasses {
+    /// fck da peça, em MPa.
+    pub fck_mpa: f64,
+    /// Direções resolvidas, na ordem da peça.
+    pub direcoes: Vec<Resolvida>,
+}
+
+impl Conta {
+    /// Conta de uma peça de malha: os conjuntos da peça, os trechos curtos, os avisos da peça e os das direções (o pior de
+    /// cada código, por `piores`), e os traspasses resolvidos.
+    pub(crate) fn com_malha(
+        peca: PecaArmada,
+        curtos: u32,
+        avisos: Vec<Aviso>,
+        fck_mpa: f64,
+        direcoes: Vec<Resolvida>,
+    ) -> Conta {
+        let todos = avisos
+            .into_iter()
+            .chain(direcoes.iter().filter_map(|d| d.aviso));
+        Conta {
+            conjuntos: novos(peca.conjuntos),
+            curtos,
+            avisos: piores(todos),
+            traspasses: Some(Traspasses { fck_mpa, direcoes }),
+        }
+    }
 }
 
 /// Conta da armação de uma peça de qualquer tipo armado (pilar, viga, laje, sapata, muro): os `NovoConjunto` na ordem da
@@ -1565,14 +1646,29 @@ pub(crate) fn conta_da_peca(
             let (laje, plano) = laje_da_peca(elemento).ok_or_else(|| sem_armacao(elemento))?;
             let pedido = pedido_laje(&mapa)?;
             let dobra = escolha_de(&mapa, "dobra", &[false, true], false);
-            let peca = peca_malha::armar_laje(&laje, &pedido, &plano)
-                .map_err(|erro| traduz_malha_laje(erro, dobra))?;
+            let (emendas, pedido_traspasse) =
+                emendas_de(&mapa, pedido.aco, pedido.emendas_alternadas)?;
+            let (h, c) = (laje.espessura_cm, pedido.cobrimento_cm);
+            // Laje deitada: a face de cima é a oposta (9.3.1); a de baixo, boa.
+            let aderencia = |papel: PapelArmado, _segunda: bool| {
+                let (baixo, cima) = traspasse_plano::deitada(h, c);
+                if papel == PapelArmado::LajeOposta {
+                    cima
+                } else {
+                    baixo
+                }
+            };
+            let (peca, direcoes) = traspasse_plano::armar_peca(
+                &emendas,
+                pedido,
+                pedido_traspasse,
+                traspasse_plano::vagas_da_laje,
+                aderencia,
+                |p| peca_malha::armar_laje(&laje, p, &plano),
+            )
+            .map_err(|recusa| recusa.texto(COMANDO, |erro| traduz_malha_laje(erro, dobra)))?;
             let avisos = armar_avisos::da_laje(laje.espessura_cm, &pedido, &peca);
-            Ok(Conta {
-                conjuntos: novos(peca.conjuntos),
-                curtos: 0,
-                avisos,
-            })
+            Ok(Conta::com_malha(peca, 0, avisos, emendas.fck_mpa, direcoes))
         }
         TipoArmacao::Sapata => {
             let (sapata, pose) = sapata_da_peca(elemento).ok_or_else(|| sem_armacao(elemento))?;
@@ -1586,6 +1682,7 @@ pub(crate) fn conta_da_peca(
                         conjuntos: novos(peca.conjuntos),
                         curtos: 0,
                         avisos,
+                        traspasses: None,
                     })
                 }
                 Err(erro) => {
@@ -1610,13 +1707,32 @@ pub(crate) fn conta_da_peca(
                 .ok_or_else(|| sem_armacao(elemento))?
                 .map_err(|motivo| format!("{COMANDO}: {motivo}"))?;
             let pedido = pedido_muro(&mapa)?;
-            let peca = peca_malha::armar_muro(&muro, &pedido, &pose).map_err(traduz_malha)?;
+            let (emendas, pedido_traspasse) =
+                emendas_de(&mapa, pedido.aco, pedido.emendas_alternadas)?;
+            let (altura, espessura_sapata, c) = (
+                muro.parede.altura_cm,
+                muro.espessura_sapata_cm,
+                pedido.cobrimento_cm,
+            );
+            // Horizontais do muro: a barra mais alta de todas (9.3.1); a malha superior da sapata fica no topo dela.
+            let aderencia = |papel: PapelArmado, _segunda: bool| match papel {
+                PapelArmado::ParedeMaisHorizontal | PapelArmado::ParedeMenosHorizontal => {
+                    traspasse_plano::horizontais(altura, c)
+                }
+                PapelArmado::SapataSuperior => traspasse_plano::horizontais(espessura_sapata, c),
+                _ => Aderencia::Boa,
+            };
+            let (peca, direcoes) = traspasse_plano::armar_peca(
+                &emendas,
+                pedido,
+                pedido_traspasse,
+                traspasse_plano::vagas_do_muro,
+                aderencia,
+                |p| peca_malha::armar_muro(&muro, p, &pose),
+            )
+            .map_err(|recusa| recusa.texto(COMANDO, traduz_malha))?;
             let avisos = armar_avisos::do_muro(&muro, &pedido, &peca);
-            Ok(Conta {
-                conjuntos: novos(peca.conjuntos),
-                curtos: 0,
-                avisos,
-            })
+            Ok(Conta::com_malha(peca, 0, avisos, emendas.fck_mpa, direcoes))
         }
         TipoArmacao::Parede => Err(sem_armacao(elemento)),
     }
@@ -1644,6 +1760,7 @@ pub(crate) fn conta_com_avisos(
         conjuntos: conjuntos.into_iter().map(|c| c.novo).collect(),
         curtos: 0,
         avisos,
+        traspasses: None,
     })
 }
 
@@ -2027,7 +2144,12 @@ mod testes {
                     padrao: 0,
                 },
             },
-            texto("traspasse", ROTULO_TRASPASSE, "60"),
+            texto(
+                traspasse_plano::ID_FCK,
+                traspasse_plano::ROTULO_FCK,
+                traspasse_plano::TEXTO_FCK_PADRAO,
+            ),
+            texto("traspasse", ROTULO_TRASPASSE, ""),
         ];
         assert_eq!(campos_da_laje(), esperado);
     }

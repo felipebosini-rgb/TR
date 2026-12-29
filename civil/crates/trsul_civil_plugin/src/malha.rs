@@ -27,6 +27,7 @@ use crate::malha_plano::{
     TEXTOS_FACES, TEXTOS_PLANO, TEXTOS_PONTA,
 };
 use crate::projeto::vencido;
+use crate::traspasse_plano;
 
 /// Comando de lançamento.
 pub(crate) const COMANDO: &str = "TRS_MALHA";
@@ -197,6 +198,12 @@ pub(crate) fn janela_malha(
         )))
         .with_row(DialogRow::single(campo_texto(
             padroes,
+            traspasse_plano::ID_FCK,
+            traspasse_plano::ROTULO_FCK,
+            traspasse_plano::TEXTO_FCK_PADRAO,
+        )))
+        .with_row(DialogRow::single(campo_texto(
+            padroes,
             ID_TRASPASSE1,
             ROTULO_TRASPASSE1,
             "",
@@ -273,8 +280,12 @@ fn textos(lista: &[&str]) -> Vec<String> {
     lista.iter().map(|t| (*t).to_owned()).collect()
 }
 
-/// Janela do `TRS_MALHA`: ao confirmar, guarda o pedido (ou o erro) e segue para o clique no contorno.
-pub(crate) struct JanelaMalha;
+/// Janela do `TRS_MALHA`: ao confirmar, guarda o pedido (ou o erro) e segue para o clique no contorno. Lembra só o
+/// campo `fck` da última malha do desenho (`padroes`); o resto abre no padrão.
+pub(crate) struct JanelaMalha {
+    /// Padrões da janela: vazio, ou só o campo `fck` (ver `padroes_do_ultimo`).
+    pub padroes: Vec<(String, CampoJanela)>,
+}
 
 impl InteractiveCommand for JanelaMalha {
     fn prompt(&self) -> String {
@@ -286,7 +297,7 @@ impl InteractiveCommand for JanelaMalha {
     }
 
     fn modal_dialog(&self) -> Option<DialogDef> {
-        Some(janela_malha(TITULO_JANELA, &[], false))
+        Some(janela_malha(TITULO_JANELA, &self.padroes, false))
     }
 
     fn on_dialog_response(&mut self, response: DialogResponse) -> CommandStep {
@@ -314,9 +325,29 @@ fn pedido_da_janela(mapa: &HashMap<String, DialogValue>) -> Result<Pedido, Strin
     })
 }
 
-/// Abre `TRS_MALHA`: a janela.
+/// Abre `TRS_MALHA`: a janela, com o fck da última malha do desenho.
 pub(crate) fn despachar(host: &mut dyn HostApi) {
-    host.start_interactive(Box::new(JanelaMalha));
+    let padroes = padroes_do_ultimo(host);
+    host.start_interactive(Box::new(JanelaMalha { padroes }));
+}
+
+/// Só o campo `fck` da malha de maior `ordem` do desenho. Sem malha, sem o campo ou sem leitura, nada (a janela abre
+/// com 25).
+fn padroes_do_ultimo(host: &dyn HostApi) -> Vec<(String, CampoJanela)> {
+    let Ok(lido) = malha_dwg::ler(host) else {
+        return Vec::new();
+    };
+    lido.legiveis
+        .iter()
+        .max_by_key(|malha| malha.ordem)
+        .and_then(|malha| {
+            malha
+                .campos
+                .iter()
+                .find(|(id, _)| id == traspasse_plano::ID_FCK)
+        })
+        .map(|(id, campo)| vec![(id.clone(), campo.clone())])
+        .unwrap_or_default()
 }
 
 /// Passo `TRS_MALHA_CONTORNO`: valida o que a janela guardou (erros saem antes do clique) e pede o clique no contorno.
@@ -835,12 +866,17 @@ pub(crate) fn mensagens(
     let resumo = malha_plano::resumo_de(&gravado.registro, &gravado.ids, &conta.malha)?;
     let mut linhas = vec![malha_plano::mensagem(
         comando,
-        e,
         conta,
         &resumo,
         gravado.referencia.as_ref(),
     )];
+    linhas.extend(traspasse_plano::linha_do_calculado(
+        comando,
+        e.fck_mpa,
+        &conta.direcoes,
+    ));
     linhas.extend(malha_plano::avisos(e, conta, &resumo));
+    linhas.extend(malha_plano::avisos_do_traspasse(comando, conta));
     if gravado.copiadas > 0 {
         linhas.push(malha_plano::aviso_copiadas(gravado.copiadas));
     }
