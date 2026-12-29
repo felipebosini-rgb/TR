@@ -438,6 +438,78 @@ impl SuperficieFace {
         }
     }
 
+    /// Normal exata e distância COM SINAL de `p` à superfície, ao longo dela (`com_sinal` do
+    /// protótipo, A9 da rodada 2): positiva do lado da normal. `grade` é a grade de amostras da face
+    /// (`amostras_da_face`), calculada uma vez por face. `None` sem leitor ou com normal indefinida
+    /// (ápice de cone, centro de esfera, eixo do toro, `Su × Sv` nulo).
+    pub(crate) fn com_sinal(&self, p: V3, grade: &[(f64, f64, V3)]) -> Option<(V3, f64)> {
+        match self {
+            Self::Plano { ponto, normal } => {
+                let n = unitaria(*normal);
+                Some((n, produto(sub(p, *ponto), n)))
+            }
+            Self::Cone {
+                centro,
+                eixo,
+                raio,
+                seno_semi,
+                cos_semi,
+            } => {
+                let a = unitaria(*eixo);
+                let w = sub(p, *centro);
+                let h = produto(w, a);
+                let rad = sub(w, escala(a, h));
+                let r = norma(rad);
+                if r < tol::SUPERFICIE_NULA {
+                    return None;
+                }
+                let tg = seno_semi / cos_semi;
+                let rh = raio.abs() + h * tg;
+                let normal = if rh < 0.0 {
+                    definida(unitaria(soma(unitaria(rad), escala(a, tg))))?
+                } else {
+                    definida(unitaria(sub(unitaria(rad), escala(a, tg))))?
+                };
+                let d = (r - rh.abs()) / (1.0 + tg * tg).sqrt();
+                Some((normal, d))
+            }
+            Self::Esfera { centro, raio } => {
+                let w = sub(p, *centro);
+                let normal = definida(unitaria(w))?;
+                Some((normal, norma(w) - raio.abs()))
+            }
+            Self::Toro {
+                centro,
+                normal,
+                raio_maior,
+                raio_menor,
+            } => {
+                let a = unitaria(*normal);
+                let w = sub(p, *centro);
+                let rad = sub(w, escala(a, produto(w, a)));
+                if norma(rad) < tol::SUPERFICIE_NULA {
+                    return None;
+                }
+                let t = sub(w, escala(unitaria(rad), raio_maior.abs()));
+                let n = definida(unitaria(t))?;
+                Some((n, norma(t) - raio_menor.abs()))
+            }
+            Self::Spline(s) => {
+                let (u, v) = s.achar_com(p, grade);
+                let (sp, su, sv) = s.em(u, v);
+                let n = cruz(su, sv);
+                let ruim = norma(n)
+                    < tol::PARAMETRICA_NULA * (norma(su) * norma(sv)).max(tol::PARAMETRICA_MINIMA);
+                if ruim {
+                    return None;
+                }
+                let normal = definida(unitaria(n))?;
+                Some((normal, produto(sub(p, sp), normal)))
+            }
+            Self::SemLeitor => None,
+        }
+    }
+
     /// A superfície é um plano (`true`) ou não.
     pub(crate) fn plana(&self) -> bool {
         matches!(self, Self::Plano { .. })

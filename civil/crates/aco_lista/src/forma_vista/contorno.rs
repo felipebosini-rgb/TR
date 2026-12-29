@@ -160,6 +160,15 @@ pub(crate) fn simplificar(q: &[V3], tolerancia: f64, empate: f64) -> Vec<usize> 
 /// Contorno aparente da peça para a vista `base` (A3 a A7). Só as faces curvas entram (as planas
 /// não têm contorno).
 pub(crate) fn contorno_aparente(pc: &PecaForma, base: Base) -> Contorno {
+    // Face aproximada (sem leitor, ou normal média): A4 e A6 não tiram o ponto da corda (h = 0).
+    let aproximada = pc.faces_aproximadas();
+    let aprox_de_tri = |tri: usize| -> bool {
+        pc.face_do_triangulo
+            .get(tri)
+            .and_then(|&f| aproximada.get(f))
+            .copied()
+            .unwrap_or(false)
+    };
     let Base { r, u, d } = base;
     let viva_idx: HashMap<(usize, usize), usize> = pc
         .arestas
@@ -249,12 +258,18 @@ pub(crate) fn contorno_aparente(pc: &PecaForma, base: Base) -> Contorno {
                         let (xa2, ya2) = par(*z2, *d1, *d2);
                         let n1 = unitaria(soma(escala(xa1, 1.0 - w), escala(ya1, w)));
                         let n2 = unitaria(soma(escala(xa2, 1.0 - w), escala(ya2, w)));
-                        let h1 = 0.5
-                            * ((1.0 - w) * produto(sub(ap, p0), xa1)
-                                + w * produto(sub(bp, p0), ya1));
-                        let h2 = 0.5
-                            * ((1.0 - w) * produto(sub(ap, p0), xa2)
-                                + w * produto(sub(bp, p0), ya2));
+                        let h1 = if aprox_de_tri(*z1) {
+                            0.0
+                        } else {
+                            0.5 * ((1.0 - w) * produto(sub(ap, p0), xa1)
+                                + w * produto(sub(bp, p0), ya1))
+                        };
+                        let h2 = if aprox_de_tri(*z2) {
+                            0.0
+                        } else {
+                            0.5 * ((1.0 - w) * produto(sub(ap, p0), xa2)
+                                + w * produto(sub(bp, p0), ya2))
+                        };
                         let c = produto(n1, n2);
                         let den = 1.0 - c * c;
                         let corr = soma(escala(n1, h1 - c * h2), escala(n2, h2 - c * h1));
@@ -272,7 +287,11 @@ pub(crate) fn contorno_aparente(pc: &PecaForma, base: Base) -> Contorno {
                             escala(na, (1.0 - w) * produto(sub(ap, p0), na)),
                             escala(nb, w * produto(sub(bp, p0), nb)),
                         );
-                        soma(p0, escala(v, 0.5))
+                        if aproximada.get(face).copied().unwrap_or(false) {
+                            p0
+                        } else {
+                            soma(p0, escala(v, 0.5))
+                        }
                     };
                     let normal = unitaria(soma(
                         escala(canto(nc3, a), 1.0 - w),

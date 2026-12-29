@@ -29,6 +29,7 @@ pub mod croqui;
 pub mod encosto;
 pub mod folha;
 pub mod forma;
+pub mod forma_cotas;
 pub mod forma_vista;
 mod ifc;
 pub mod malha;

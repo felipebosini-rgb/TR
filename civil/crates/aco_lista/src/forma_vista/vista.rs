@@ -13,6 +13,7 @@ use civil_base::tol;
 
 use super::ErroFormaVista;
 use super::contorno::{Base, SegContorno, canto, contorno_aparente, lado_alto, simplificar};
+use super::cumes::{cumes_das_arestas, cumes_do_desenho};
 use super::peca::PecaForma;
 use super::plano::{P2, Retas, Seg, cadeias, cmp_f, fora_da_regiao, sem_tocos, subtrair, uniao};
 use super::referencial::Referencial;
@@ -43,6 +44,18 @@ pub struct LinhaDaVista {
     pub alto: i8,
 }
 
+/// Cume da vista (A10): ponto em que uma linha curva é extrema no eixo `eixo` do papel. Só as cotas
+/// usam; o desenho não muda.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CumeDaVista {
+    /// Ponto do cume, em metros, no desenho (sem a origem).
+    pub ponto: [f64; 2],
+    /// Eixo do papel em que a linha é extrema: `0` horizontal, `1` vertical.
+    pub eixo: u8,
+    /// Sentido: `+1` se o lado alto está do lado de `+` do eixo, `-1` do lado de `-`, `0` sem lado.
+    pub sentido: i8,
+}
+
 /// Região de concreto cortada: contorno de fora (anti-horário) e vazios dentro dele (horários).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegiaoCortada {
@@ -71,6 +84,10 @@ pub struct VistaDaPeca {
     pub cadeias_ocultas: Vec<Vec<[f64; 2]>>,
     /// Linhas para as cotas (V5), com o lado alto.
     pub linhas: Vec<LinhaDaVista>,
+    /// Cumes para as cotas (A10): só os que estão numa linha de `linhas`.
+    pub cumes: Vec<CumeDaVista>,
+    /// Maior flecha da peça, em metros (`flecha_maxima_m`): a folga das cotas é conta dela.
+    pub flecha_m: f64,
     /// Regiões da seção (vazio sem plano).
     pub regioes: Vec<RegiaoCortada>,
     /// Área da seção, em metros quadrados (`None` sem plano).
@@ -643,6 +660,11 @@ impl PecaForma {
 
         // Com corte: o que está dentro da seção, ou junto dela, some; corte não tem ocultas.
         let lacos: Vec<Vec<P2>> = sec.as_ref().map(|s| s.lacos.clone()).unwrap_or_default();
+        let exatos: Vec<Vec<P2>> = sec.as_ref().map(|s| s.exatos.clone()).unwrap_or_default();
+        let candidatos: Vec<(P2, usize)> = sec
+            .as_ref()
+            .map(|s| s.candidatos.clone())
+            .unwrap_or_default();
         if sec.is_some() {
             for v in vis.iter_mut() {
                 let novo =
@@ -653,6 +675,7 @@ impl PecaForma {
         }
 
         let z = tol::LINHA_NULA_VISTA;
+        let flecha_m = self.flecha_maxima_m();
         let mut rs = Retas::new();
         for (lista, rotulo) in vis.iter().zip([1, -1, 0]) {
             rs.juntar(lista, rotulo, true);
@@ -677,10 +700,16 @@ impl PecaForma {
                 linhas.push(LinhaDaVista { a, b, alto });
             }
         }
-        // Contorno do corte, para as cotas: laço começando no primeiro ponto mais longe do meio da
-        // caixa do laço (A8, `EMPATE_LACO_VISTA`).
-        let folga = tol::RETO_CONTORNO_VISTA.max(self.flecha_maxima_m());
-        for l in &lacos {
+        // Contorno do corte, para as cotas (A8, A9): sai dos laços na superfície exata, começando no
+        // primeiro ponto mais longe do meio da caixa do laço (`EMPATE_LACO_VISTA`). A folga é a do
+        // RETO, e sobe para a maior flecha só se alguma face é aproximada.
+        let aproximada = self.faces_aproximadas().iter().any(|&x| x);
+        let folga = if aproximada {
+            tol::RETO_CONTORNO_VISTA.max(flecha_m)
+        } else {
+            tol::RETO_CONTORNO_VISTA
+        };
+        for l in &exatos {
             let Some(k) = inicio_do_laco(l) else {
                 continue;
             };
@@ -696,11 +725,23 @@ impl PecaForma {
             let pontos: Vec<P2> = fica.iter().filter_map(|&i| rot.get(i).copied()).collect();
             let m = pontos.len();
             for i in 0..m {
-                if let (Some(&a), Some(&b)) = (pontos.get((i + m - 1) % m), pontos.get(i)) {
+                if let (Some(&a), Some(&b)) = (pontos.get((i + m - 1) % m), pontos.get(i))
+                    && dist2(a, b) > 0.0
+                {
                     linhas.push(LinhaDaVista { a, b, alto: 1 });
                 }
             }
         }
+
+        // Cumes (A10): das faces curvas da seção e das arestas vivas curvas, só os que estão numa
+        // linha do desenho (com as linhas já completas).
+        let mut candidatos_cume = candidatos;
+        candidatos_cume.extend(cumes_das_arestas(self, &base, pedido.plano));
+        let cumes = cumes_do_desenho(
+            &candidatos_cume,
+            &linhas,
+            2.0 * flecha_m + tol::RETO_CONTORNO_VISTA + tol::CUME_REPETIDO_VISTA,
+        );
 
         let ocultas: Vec<Seg> = if pedido.ocultas && !ocu.is_empty() {
             sem_tocos(
@@ -729,10 +770,80 @@ impl PecaForma {
             ocultas,
             cadeias_ocultas,
             linhas,
+            cumes,
+            flecha_m,
             regioes,
             area_m2,
         })
     }
+
+    /// Planta de teto (M8 do protótipo): a vista para cima (`olhar` = (0, 0, 1)), espelhada em `x`
+    /// para ficar na direção da planta. `direita` é a da planta (`−r`), `cima` é `u`. O sentido de
+    /// cada linha fica, e o lado alto troca de sinal; cume do eixo horizontal troca de sentido.
+    /// Sem corte. `ocultas` liga as linhas ocultas.
+    pub fn planta_de_teto(
+        &self,
+        referencial: &Referencial,
+        ocultas: bool,
+    ) -> Result<VistaDaPeca, ErroFormaVista> {
+        let pedido = PedidoDeVista {
+            olhar: [0.0, 0.0, 1.0],
+            plano: None,
+            ocultas,
+        };
+        let mut v = self.vista(referencial, &pedido)?;
+        let espelho = |p: [f64; 2]| -> [f64; 2] { [-p[0], p[1]] };
+        v.direita = [-v.direita[0], -v.direita[1], -v.direita[2]];
+        v.visiveis = v
+            .visiveis
+            .iter()
+            .map(|s| [espelho(s[0]), espelho(s[1])])
+            .collect();
+        v.ocultas = v
+            .ocultas
+            .iter()
+            .map(|s| [espelho(s[0]), espelho(s[1])])
+            .collect();
+        v.cadeias_ocultas = v
+            .cadeias_ocultas
+            .iter()
+            .map(|c| c.iter().map(|p| espelho(*p)).collect())
+            .collect();
+        v.linhas = v
+            .linhas
+            .iter()
+            .map(|l| LinhaDaVista {
+                a: espelho(l.a),
+                b: espelho(l.b),
+                alto: -l.alto,
+            })
+            .collect();
+        v.cumes = v
+            .cumes
+            .iter()
+            .map(|c| CumeDaVista {
+                ponto: espelho(c.ponto),
+                eixo: c.eixo,
+                sentido: if c.eixo == 0 { -c.sentido } else { c.sentido },
+            })
+            .collect();
+        let lac =
+            |l: &[[f64; 2]]| -> Vec<[f64; 2]> { l.iter().rev().map(|p| espelho(*p)).collect() };
+        v.regioes = v
+            .regioes
+            .iter()
+            .map(|reg| RegiaoCortada {
+                fora: lac(&reg.fora),
+                vazios: reg.vazios.iter().map(|z| lac(z)).collect(),
+            })
+            .collect();
+        Ok(v)
+    }
+}
+
+/// Distância entre dois pontos do papel, em metros.
+fn dist2(a: P2, b: P2) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
 /// Ponto em que o laço do corte começa (A8): o primeiro mais longe do meio da caixa do laço,

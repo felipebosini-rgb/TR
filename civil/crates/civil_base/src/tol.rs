@@ -5,7 +5,10 @@
 //! [`EMPATE_FRACAO`], [`HORIZONTAL_CORTE_PECA`], [`EMPATE_LADO_CORTE_PECA`], [`PLANO_SOLIDO_RELATIVA`],
 //! [`PARALELO_SOLIDO`], [`VERTICAL_SOLIDO`], [`RUIDO_COORDENADA`], [`PARAMETRICA_NULA`] e
 //! [`PARALELO_CAPSULA`], [`PERFIL_VISTA`], [`FUNDO_CONTORNO_VISTA`], [`TRECHO_COBERTO_VISTA`],
-//! [`NULO_VISTA`], [`VERTICAL_VISTA`] e [`EMPATE_FRENTE`], que são adimensionais.
+//! [`NULO_VISTA`], [`VERTICAL_VISTA`] e [`EMPATE_FRENTE`], [`PARALELAS_VISTA`], [`RASANTE_VISTA`],
+//! [`FOLGA_CIRCULO`], [`CORDA_CIRCULO`] e [`TANGENTE_CUME_VISTA`], e [`DIRECAO_COTA`] e [`EMPATE_COTA`]
+//! (em cossenos), [`EMPATE_VAZIO_CORTE`] (fração do vazio) e [`ESCALA_MIN_COTA`] e
+//! [`ESCALA_MAX_COTA`] (escala 1:N), que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
 //! NaN ou infinito (inclusive `+inf` contra `+inf`).
 
@@ -276,6 +279,13 @@ pub const FUNDO_CONTORNO_VISTA: f64 = 0.02;
 /// Limite adimensional do lado de face de perfil: `|n·d|` abaixo disto é perfil (TOL_DE_LADO,
 /// `aco_lista::forma_vista`, contorno e lado alto).
 pub const PERFIL_VISTA: f64 = 1e-6;
+/// Tangente nula numa ponta de linha curva, adimensional (TANGENTE, `cume`, `aco_lista::forma_vista`):
+/// `|t_k|` abaixo disto na ponta põe o cume na ponta. Acima do ruído das normais da spline (1e-6) e
+/// num vão medido nas 39 peças de fôrma (6,6e-6 a 1,8e-5). O erro de posição é `R·t²/2`, desprezível.
+pub const TANGENTE_CUME_VISTA: f64 = 1e-5;
+/// Distância, em metros, abaixo da qual o nó exato (A9) para de andar: a superfície já passa pelo nó
+/// (`PARADO_NO_EXATO`, `aco_lista::forma_vista`).
+pub const PARADO_NO_EXATO: f64 = 1e-9;
 /// Empate, em metros, na simplificação do contorno (EMPATE): distâncias iguais dentro disto valem o
 /// primeiro ponto.
 pub const EMPATE_SIMPLIFICAR_VISTA: f64 = 1e-9;
@@ -327,6 +337,33 @@ pub const PLANO_FRENTE: f64 = 1e-4;
 pub const EMPATE_FRENTE: f64 = 1e-3;
 /// Centro, em metros, do meio da caixa da peça: centro de massa dentro disto conta como no meio.
 pub const CENTRO_FRENTE: f64 = 1e-3;
+/// Paralelismo de duas normais do nó da seção, adimensional: `|m1 × m2|` abaixo disto conta como
+/// paralelo, e o nó desloca na direção da normal (PARALELAS, A9 de `forma_vista.py`).
+pub const PARALELAS_VISTA: f64 = 1e-3;
+/// Superfície rasante ao plano de corte, adimensional: `|m|` abaixo disto não desloca o nó da seção
+/// (RASANTE, A9).
+pub const RASANTE_VISTA: f64 = 0.05;
+/// Cume repetido, em metros: dois cumes do mesmo eixo a menos disto saem uma vez só (o `1e-5` de
+/// `cumes_do_desenho`, e a folga `2 · flecha + 1e-5` que vem junto).
+pub const CUME_REPETIDO_VISTA: f64 = 1e-5;
+/// Solda dos nós do círculo, em metros: pontas a até isto são o mesmo nó (SOLDA, `geo2d`).
+pub const SOLDA_CIRCULO: f64 = 3e-6;
+/// Folga do raio para um segmento ser lado do círculo, adimensional: nó a até este tanto do raio
+/// (FOLGA_CIRCULO, `geo2d`).
+pub const FOLGA_CIRCULO: f64 = 0.005;
+/// Falta do círculo, em graus: a volta toda pode ficar sem lado até isto (FALTA_CIRCULO, `geo2d`).
+pub const FALTA_CIRCULO_GRAUS: f64 = 2.0;
+/// Comprimento máximo de um lado de círculo, adimensional: até este tanto do raio (CORDA_MAX, `geo2d`;
+/// o polígono de 12 lados tem 0,518).
+pub const CORDA_CIRCULO: f64 = 0.55;
+/// Dois círculos achados a menos disto (no centro e no raio) são o mesmo, em metros (`< 1e-3` no fim
+/// de `circulos`).
+pub const CIRCULO_REPETIDO: f64 = 1e-3;
+/// Determinante, em metros quadrados, abaixo do qual três pontos são retos e não definem círculo
+/// (`abs(den) < 1e-18` em `por_tres`).
+pub const TRES_PONTOS_RETOS: f64 = 1e-18;
+/// Determinante do ajuste de círculo (Kåsa) abaixo disto é nulo: não há ajuste (`abs(den) < 1e-30`).
+pub const AJUSTE_CIRCULO_NULO: f64 = 1e-30;
 
 fn igual(a: f64, b: f64, tol: f64) -> bool {
     a.is_finite() && b.is_finite() && (a - b).abs() <= tol
@@ -414,6 +451,35 @@ pub fn area_cabe(parte: f64, todo: f64) -> bool {
 pub fn dentro_relativa_metodos(relativa: f64) -> bool {
     nulo(relativa, RELATIVA_METODOS)
 }
+
+/// Junta das cotas, em metros: 1 mm. Duas posições a menos disto são a mesma (JUNTA, `forma_cotas`);
+/// também é a casa do milímetro no arredondamento (`round(·/1e-3)·1e-3`).
+pub const JUNTA_COTA: f64 = 1e-3;
+/// Folga de empate das cotas, em metros (1 µm) e, em cossenos, `1 - EMPATE_COTA` (FOLGA, `+ 1e-6` dos
+/// arredondamentos e das pontas do trecho, `abs(L) < 1 - 1e-6`, `i - t > 1e-6` e `cabe`).
+pub const EMPATE_COTA: f64 = 1e-6;
+/// Folga do meio do milímetro nas cotas, em milímetros: a grade do desenho é de 1 µm (MEIO, `mm`).
+pub const MEIO_COTA_MM: f64 = 0.002;
+/// Solda dos nós das cotas, em metros: 0,1 mm, a décima parte da junta (JUNTA/10; também o `< 1e-4`
+/// da perpendicular, `cadeia`).
+pub const NO_COTA: f64 = 1e-4;
+/// Vazio mínimo de uma seção do corte sugerido, em metros quadrados: 1 cm² (`VAZIO_MIN`, S1).
+pub const VAZIO_MIN_CORTE: f64 = 1e-4;
+/// Precisão da bisseção das pontas do trecho de corte, em metros: 0,1 mm (bisseção, S4).
+pub const BISSECAO_CORTE: f64 = 1e-4;
+/// Segmento paralelo a um eixo da caixa, em metros: abaixo disto a direção é nula (`seg_caixa`).
+pub const PARALELO_CAIXA: f64 = 1e-12;
+/// Direção nula de uma reta contra um eixo, adimensional (`recorta`, direções; `cima.z > 1 - 1e-9`).
+pub const DIRECAO_COTA: f64 = 1e-9;
+/// Empate relativo do vazio no corte sugerido, adimensional: 1 parte em um milhão. Na posição
+/// arredondada a 5 cm, o vazio não pode ser menor que o do meio do trecho nessa fração (S5).
+pub const EMPATE_VAZIO_CORTE: f64 = 1e-6;
+/// Escala mínima de `cotar`, adimensional (1:N com N de 1e-3): abaixo disto a conta do papel
+/// estoura (uma escala de 1e-305 dá tamanho infinito). Fora de [`ESCALA_MIN_COTA`, `ESCALA_MAX_COTA`]
+/// a escala é recusada com `EscalaInvalida` (M2).
+pub const ESCALA_MIN_COTA: f64 = 1e-3;
+/// Escala máxima de `cotar`, adimensional (1:1 000 000). Ver [`ESCALA_MIN_COTA`].
+pub const ESCALA_MAX_COTA: f64 = 1e6;
 
 #[cfg(test)]
 mod testes {

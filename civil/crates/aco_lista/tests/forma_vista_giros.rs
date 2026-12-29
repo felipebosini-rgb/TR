@@ -16,7 +16,7 @@ mod forma_vista_comum;
 mod ajuda;
 
 use aco_lista::forma_vista::{PecaForma, PedidoDeVista, Referencial};
-use ajuda::{aplica, compara, gira_malha, malha_de, produto};
+use ajuda::{FOLGA_ANCORA, aplica, compara_com, folga_da_peca, gira_malha, malha_de, produto};
 use forma_vista_comum as comum;
 
 /// Canto de UTM somado a todas as peças: a origem de trabalho tem de sair dele.
@@ -25,13 +25,24 @@ const UTM: [f64; 3] = [712345.67, 7012345.67, 812.3];
 /// Giros em planta, em graus: um caso geral, um quase zero, um de costas e um comum.
 const GIROS: [f64; 4] = [37.437, -0.001, 100.0, 30.05];
 
-/// Peças do giro (as do enunciado da Parte 2A).
-const PECAS: [&str; 5] = [
+/// Peças do giro: as do enunciado da Parte 2A e as 11 da Parte 2B.
+const PECAS: [&str; 16] = [
     "tomada",
     "ancora",
     "rampa_10",
     "caixa_furo",
     "retangulo_arredondado",
+    "pilar40",
+    "dente_250",
+    "terco_333",
+    "quebrada",
+    "galeria",
+    "nariz",
+    "nariz_torto",
+    "laje_viga",
+    "degraus",
+    "placa_fina",
+    "parede_furo",
 ];
 
 /// Cada peça, cada giro: todo `D` do dourado, com olhar e referencial girados e o plano por
@@ -70,7 +81,7 @@ fn giros() {
                     ocultas: true,
                 };
                 let nossa = pc.vista(&refe, &pedido).expect("vista girada");
-                let d = compara(&nossa, v, true)
+                let d = compara_com(&nossa, v, true, folga_da_peca(nome))
                     .unwrap_or_else(|e| panic!("{nome} giro {graus} {}: {e}", v.nome));
                 let area_ok = ajuda::area_bate(nossa.area_m2, v.area);
                 assert!(
@@ -174,12 +185,14 @@ fn mutante_na_maior_linha(mutar: impl Fn(&mut ([f64; 4], i32))) {
             continue;
         };
         // Sem mutação, a vista tem de passar: assim o erro do mutante é só o da linha.
-        if let Err(e) = compara(&nossa, &v, true) {
+        if let Err(e) = compara_com(&nossa, &v, true, FOLGA_ANCORA) {
             panic!("ancora giro 37,437 {}: sem mutação já falha: {e}", v.nome);
         }
         let mut mutado = v.clone();
         mutar(&mut mutado.linhas[k]);
-        let erro = compara(&nossa, &mutado, true).err().unwrap_or_default();
+        let erro = compara_com(&nossa, &mutado, true, FOLGA_ANCORA)
+            .err()
+            .unwrap_or_default();
         assert!(
             erro.contains("linha"),
             "ancora giro 37,437 {}: a maior linha mutada não foi pega (erro: {erro:?})",

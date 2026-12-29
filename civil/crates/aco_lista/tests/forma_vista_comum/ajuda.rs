@@ -6,8 +6,8 @@
 //! `linhas`, inverter o sentido troca o sinal de `alto`, e `alto` tem de ser igual depois disso.
 
 use aco_lista::forma_vista::{
-    LinhaDaVista, MalhaForma, Referencial, RegiaoCortada, SplineRacional, SuperficieFace,
-    VistaDaPeca,
+    CumeDaVista, LinhaDaVista, MalhaForma, Referencial, RegiaoCortada, SplineRacional,
+    SuperficieFace, VistaDaPeca,
 };
 
 use crate::forma_vista_comum as comum;
@@ -123,7 +123,23 @@ pub fn produto(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// Gira a malha em torno de Z (`graus`) e desloca por `o`: pontos `R p + o`, normais e eixos `R n`,
 /// e na spline o homogêneo `(R xyz + o w, w)`.
 pub fn gira_malha(m: &MalhaForma, graus: f64, o: [f64; 3]) -> MalhaForma {
-    let r = giro_z(graus);
+    transforma_malha(m, &giro_z(graus), o)
+}
+
+/// Espelho em Z: z trocado de sinal, com a ordem dos triângulos invertida para a face continuar para
+/// fora (I3: o teto é a vista para −Z da peça espelhada).
+pub fn reflete_z(m: &MalhaForma) -> MalhaForma {
+    let espelho = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    let mut out = transforma_malha(m, &espelho, [0.0; 3]);
+    for t in &mut out.triangulos {
+        t.swap(1, 2);
+    }
+    out
+}
+
+/// Malha levada por `r` (ortogonal) e deslocada de `o`; normais e eixos giram com `r`.
+pub fn transforma_malha(m: &MalhaForma, r: &[[f64; 3]; 3], o: [f64; 3]) -> MalhaForma {
+    let r = *r;
     let vertices = m.vertices.iter().map(|p| soma(aplica(&r, *p), o)).collect();
     let superficies = m
         .superficies
@@ -232,6 +248,28 @@ pub fn maior_distancia<T>(a: &[T], b: &[T], dist: impl Fn(&T, &T) -> f64) -> f64
 }
 
 /// Comprimento de uma cadeia (soma dos segmentos).
+/// Pares de linhas repetidas: mesmo lado alto, pontas a `tol` em qualquer dos dois sentidos.
+fn pares_repetidos(l: &[(Seg, i8)], tol: f64) -> usize {
+    let mut n = 0usize;
+    for (i, (a, alto_a)) in l.iter().enumerate() {
+        for (b, alto_b) in l.iter().skip(i + 1) {
+            if alto_a != alto_b {
+                continue;
+            }
+            let direto = (a[0][0] - b[0][0])
+                .hypot(a[0][1] - b[0][1])
+                .max((a[1][0] - b[1][0]).hypot(a[1][1] - b[1][1]));
+            let trocado = (a[0][0] - b[1][0])
+                .hypot(a[0][1] - b[1][1])
+                .max((a[1][0] - b[0][0]).hypot(a[1][1] - b[0][1]));
+            if direto <= tol || trocado <= tol {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 fn comprimento(c: &[[f64; 2]]) -> f64 {
     c.windows(2)
         .map(|w| {
@@ -258,6 +296,43 @@ pub fn cadeias_batem(a: &[Vec<[f64; 2]>], b: &[Vec<[f64; 2]>]) -> bool {
         })
     };
     um_lado(a, b) && um_lado(b, a)
+}
+
+/// Cadeias na posição (M6, sem giro): cada cadeia tem, do outro lado, uma com os mesmos pontos a
+/// `tol`, depois de centradas em `ca` e `cb`, nos dois sentidos.
+pub fn cadeias_na_posicao(
+    a: &[Vec<[f64; 2]>],
+    b: &[Vec<[f64; 2]>],
+    ca: [f64; 2],
+    cb: [f64; 2],
+    tol: f64,
+) -> bool {
+    let centradas = |x: &[Vec<[f64; 2]>], c: [f64; 2]| -> Vec<Vec<[f64; 2]>> {
+        x.iter()
+            .map(|p| p.iter().map(|q| [q[0] - c[0], q[1] - c[1]]).collect())
+            .collect()
+    };
+    let (ac, bc) = (centradas(a, ca), centradas(b, cb));
+    // Cada cadeia é comparada com a outra no sentido em que ela foi medida, ou invertida.
+    let pior = |p: &Vec<[f64; 2]>, q: &Vec<[f64; 2]>, rev: bool| -> f64 {
+        let qs: Vec<[f64; 2]> = if rev {
+            q.iter().rev().copied().collect()
+        } else {
+            q.clone()
+        };
+        p.iter()
+            .zip(&qs)
+            .map(|(u, v)| (u[0] - v[0]).abs().max((u[1] - v[1]).abs()))
+            .fold(0.0_f64, f64::max)
+    };
+    let um_lado = |x: &[Vec<[f64; 2]>], y: &[Vec<[f64; 2]>]| {
+        x.iter().all(|p| {
+            y.iter().any(|q| {
+                p.len() == q.len() && (pior(p, q, false) <= tol || pior(p, q, true) <= tol)
+            })
+        })
+    };
+    um_lado(&ac, &bc) && um_lado(&bc, &ac)
 }
 
 /// Regiões do dourado: cada `f` começa uma região (contorno de fora), e cada `z` é um vazio dela.
@@ -346,8 +421,42 @@ pub const TOL_OCULTA_MINIMA_GIRO: f64 = 0.001;
 pub const TOL_SOMA_GIRO: f64 = 0.001;
 /// Ponta de linha sem par, com giro: a até esta distância de alguma linha do outro lado.
 pub const TOL_PONTA_LINHA_GIRO: f64 = 0.0001;
+/// Folga da contagem de linhas e das linhas sem par com giro, em desenho com plano (I5 da rodada 2).
+/// Só a âncora precisa (um nó de curva a 0,05 mm da corda); as outras peças têm 0 e 0.
+#[derive(Clone, Copy, Debug)]
+pub struct Folga {
+    /// Diferença de contagem de linhas permitida, de um lado para o outro.
+    pub dif_linhas: usize,
+    /// Linhas sem par a `TOL_DOURADO` permitidas de cada lado.
+    pub sem_par: usize,
+}
+
+/// Sem folga: contagem e linhas exatas.
+pub const FOLGA_NENHUMA: Folga = Folga {
+    dif_linhas: 0,
+    sem_par: 0,
+};
+
+/// Folga da âncora: uma linha a mais de um lado e quatro linhas sem par de cada lado (dois nós de
+/// curva movidos a até 0,05 mm da corda, com giro).
+pub const FOLGA_ANCORA: Folga = Folga {
+    dif_linhas: 1,
+    sem_par: 4,
+};
+
+/// Folga da peça pelo nome (`ancora` tem a sua; as outras, nenhuma).
+pub fn folga_da_peca(nome: &str) -> Folga {
+    if nome == "ancora" {
+        FOLGA_ANCORA
+    } else {
+        FOLGA_NENHUMA
+    }
+}
 /// Contorno da seção com giro: cada ponto a esta distância do contorno do outro lado.
 pub const TOL_CONTORNO_GIRO: f64 = 0.000006;
+/// Cume com giro, na coordenada que não é a do eixo do cume: o topo é plano ali, e andar 1,15 mm de
+/// lado muda a altura em cerca de 1 µm. A cota só usa a coordenada do eixo (correcao-2b, item 1).
+pub const TOL_CUME_OUTRA_GIRO: f64 = 0.003;
 
 /// Comprimento de um segmento.
 fn comprimento_seg(s: &Seg) -> f64 {
@@ -480,6 +589,16 @@ pub fn compara(
     gold: &comum::Vista,
     ajustar: bool,
 ) -> Result<Diferenca, String> {
+    compara_com(nossa, gold, ajustar, FOLGA_NENHUMA)
+}
+
+/// Como `compara`, com a folga da peça (`folga_da_peca`) para a contagem e as linhas sem par.
+pub fn compara_com(
+    nossa: &VistaDaPeca,
+    gold: &comum::Vista,
+    ajustar: bool,
+    folga: Folga,
+) -> Result<Diferenca, String> {
     let nv: Vec<Seg> = nossa.visiveis.clone();
     let gv: Vec<Seg> = gold.visiveis.iter().map(seg_de).collect();
     let no: Vec<Seg> = nossa.ocultas.clone();
@@ -524,12 +643,22 @@ pub fn compara(
             gv.len()
         ));
     }
-    if nl.len() != gl.len() {
+    // Com giro em desenho com plano, a folga da peça (I5) deixa a contagem diferir. Com folga, uma
+    // linha repetida a mais (idêntica a outra, a 2 µm) é erro.
+    let relaxa = ajustar && gold.plano.is_some();
+    let dif_max = if relaxa { folga.dif_linhas } else { 0 };
+    if nl.len().abs_diff(gl.len()) > dif_max {
         return Err(format!(
             "linhas: {} aqui, {} no dourado",
             nl.len(),
             gl.len()
         ));
+    }
+    if relaxa
+        && folga.dif_linhas > 0
+        && pares_repetidos(&nl, TOL_DOURADO) > pares_repetidos(&gl, TOL_DOURADO)
+    {
+        return Err("linha repetida a mais aqui (idêntica a outra a 2 µm)".into());
     }
     let tol = if ajustar { TOL_DOURADO } else { TOL_SEM_GIRO };
     let visiveis = maior_distancia(&nv, &gv, dist_seg);
@@ -553,9 +682,10 @@ pub fn compara(
             ));
         }
     } else {
-        if sem_par_n.len() > 2 || sem_par_g.len() > 2 {
+        let max_sem_par = if relaxa { folga.sem_par } else { 0 };
+        if sem_par_n.len() > max_sem_par || sem_par_g.len() > max_sem_par {
             return Err(format!(
-                "linhas sem par: {} aqui e {} no dourado (no máximo 2 de cada lado)",
+                "linhas sem par: {} aqui e {} no dourado (no máximo {max_sem_par} de cada lado)",
                 sem_par_n.len(),
                 sem_par_g.len()
             ));
@@ -585,6 +715,22 @@ pub fn compara(
         }
     }
 
+    // Cumes (A10): conjunto contra conjunto, com o mesmo eixo e sentido. Sem giro, 1 µm nas duas
+    // coordenadas; com giro, 2 µm no eixo do cume e 3 mm na outra (correcao-2b, item 1).
+    let (tol_eixo, tol_outra) = if ajustar {
+        (TOL_DOURADO, TOL_CUME_OUTRA_GIRO)
+    } else {
+        (TOL_SEM_GIRO, TOL_SEM_GIRO)
+    };
+    cumes_batem(
+        &nossa.cumes,
+        &gold.cumes,
+        c_nossa,
+        c_gold,
+        tol_eixo,
+        tol_outra,
+    )?;
+
     if !ajustar {
         if no.len() != go.len() {
             return Err(format!(
@@ -601,6 +747,17 @@ pub fn compara(
         }
         if !cadeias_batem(&nossa.cadeias_ocultas, &gold.cadeias) {
             return Err("cadeias ocultas não batem".into());
+        }
+        if !ajustar
+            && !cadeias_na_posicao(
+                &nossa.cadeias_ocultas,
+                &gold.cadeias,
+                c_nossa,
+                c_gold,
+                TOL_DOURADO,
+            )
+        {
+            return Err("cadeias ocultas fora da posição (2 µm)".into());
         }
         let nregs: Vec<RegiaoCortada> = nossa
             .regioes
@@ -711,6 +868,56 @@ pub fn compara(
     })
 }
 
+/// Cumes da vista contra os do dourado: mesma quantidade, e cada cume de um lado tem no outro um
+/// com o mesmo eixo e sentido a até `tol` (cada um usado uma vez). Os pontos são levados ao canto
+/// mínimo (`c_nossa`, `c_gold`) antes, como as linhas.
+fn cumes_batem(
+    nossos: &[CumeDaVista],
+    gold: &[([f64; 2], u8, i32)],
+    c_nossa: [f64; 2],
+    c_gold: [f64; 2],
+    tol_eixo: f64,
+    tol_outra: f64,
+) -> Result<(), String> {
+    if nossos.len() != gold.len() {
+        return Err(format!(
+            "cumes: {} aqui, {} no dourado",
+            nossos.len(),
+            gold.len()
+        ));
+    }
+    let mut livres: Vec<([f64; 2], u8, i32)> = gold
+        .iter()
+        .map(|(p, eixo, s)| ([p[0] - c_gold[0], p[1] - c_gold[1]], *eixo, *s))
+        .collect();
+    for c in nossos {
+        let p = [c.ponto[0] - c_nossa[0], c.ponto[1] - c_nossa[1]];
+        let sentido = i32::from(c.sentido);
+        let achado = livres.iter().position(|(q, eixo, s)| {
+            if *eixo != c.eixo || *s != sentido {
+                return false;
+            }
+            // A coordenada do eixo do cume tem a tolerância fina; a outra, a folga do topo plano.
+            let k = usize::from(c.eixo);
+            let dk = (p[k] - q[k]).abs();
+            let dj = (p[1 - k] - q[1 - k]).abs();
+            dk <= tol_eixo && dj <= tol_outra
+        });
+        match achado {
+            Some(k) => {
+                livres.swap_remove(k);
+            }
+            None => {
+                return Err(format!(
+                    "cume sem par: eixo {} sentido {} em {:?} (limite {tol_eixo:e} m no eixo, {tol_outra:e} m na outra)",
+                    c.eixo, c.sentido, c.ponto
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Área da seção: as duas ausentes ou as duas presentes e a diferença de no máximo `TOL_AREA`.
 pub fn area_bate(nossa: Option<f64>, gold: Option<f64>) -> bool {
     match (nossa, gold) {
@@ -727,5 +934,99 @@ pub fn referencial_de(r: &comum::Referencial) -> Referencial {
         e1: r.eixos[1],
         e2: r.eixos[2],
         frente: None,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use aco_lista::forma_vista::LinhaDaVista;
+
+    fn gold(linhas: Vec<([f64; 4], i32)>) -> comum::Vista {
+        comum::Vista {
+            nome: "teste".into(),
+            secao: false,
+            olhar: [0.0, 0.0, 1.0],
+            plano: Some(0.0),
+            area: None,
+            visiveis: vec![[0.0, 0.0, 1.0, 0.0]],
+            ocultas: Vec::new(),
+            linhas,
+            cadeias: Vec::new(),
+            contornos: Vec::new(),
+            cumes: Vec::new(),
+        }
+    }
+
+    fn nossa(linhas: &[([f64; 4], i8)]) -> VistaDaPeca {
+        VistaDaPeca {
+            direita: [1.0, 0.0, 0.0],
+            cima: [0.0, 1.0, 0.0],
+            olhar: [0.0, 0.0, 1.0],
+            visiveis: vec![[[0.0, 0.0], [1.0, 0.0]]],
+            ocultas: Vec::new(),
+            cadeias_ocultas: Vec::new(),
+            linhas: linhas
+                .iter()
+                .map(|(s, a)| LinhaDaVista {
+                    a: [s[0], s[1]],
+                    b: [s[2], s[3]],
+                    alto: *a,
+                })
+                .collect(),
+            cumes: Vec::new(),
+            flecha_m: 0.0,
+            regioes: Vec::new(),
+            area_m2: None,
+        }
+    }
+
+    const L1: [f64; 4] = [0.0, 0.0, 1.0, 0.0];
+    const L2: [f64; 4] = [0.0, 1.0, 0.0, 2.0];
+
+    /// Controle: as duas linhas de cada lado, com giro, passam.
+    #[test]
+    fn controle_com_as_duas_linhas_passa() {
+        let g = gold(vec![(L1, 1), (L2, 1)]);
+        let n = nossa(&[(L1, 1), (L2, 1)]);
+        assert!(compara(&n, &g, true).is_ok(), "controle tem de passar");
+    }
+
+    /// Uma linha reta de 1 m perdida (aqui faltando) tem de dar erro com giro, mesmo com a folga da
+    /// âncora: a folga só deixa a contagem diferir, e a linha sem par tem de ter outra a 0,1 mm.
+    #[test]
+    fn linha_reta_de_1_m_faltando_da_erro_com_giro() {
+        let g = gold(vec![(L1, 1), (L2, 1)]);
+        let n = nossa(&[(L2, 1)]);
+        let Err(err) = compara_com(&n, &g, true, FOLGA_ANCORA) else {
+            panic!("linha de 1 m faltando tem de dar erro com giro (folga da âncora)");
+        };
+        assert!(err.contains("sem par"), "erro: {err}");
+        let Err(err) = compara(&n, &g, true) else {
+            panic!("sem folga, a contagem tem de dar erro com giro");
+        };
+        assert!(err.contains("linhas:"), "erro: {err}");
+    }
+
+    /// Linha repetida a mais (idêntica a outra, a 2 µm) é erro com a folga da âncora.
+    #[test]
+    fn linha_repetida_a_mais_da_erro_com_folga() {
+        let g = gold(vec![(L1, 1), (L2, 1)]);
+        let n = nossa(&[(L1, 1), (L2, 1), (L2, 1)]);
+        let Err(err) = compara_com(&n, &g, true, FOLGA_ANCORA) else {
+            panic!("linha repetida tem de dar erro com a folga da âncora");
+        };
+        assert!(err.contains("repetida"), "erro: {err}");
+    }
+
+    /// Sem giro a contagem é exata: a mesma linha faltando dá erro de contagem.
+    #[test]
+    fn linha_reta_de_1_m_faltando_da_erro_sem_giro() {
+        let g = gold(vec![(L1, 1), (L2, 1)]);
+        let n = nossa(&[(L2, 1)]);
+        let Err(err) = compara(&n, &g, false) else {
+            panic!("linha de 1 m faltando tem de dar erro sem giro");
+        };
+        assert!(err.contains("linhas:"), "erro: {err}");
     }
 }

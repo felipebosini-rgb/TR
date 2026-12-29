@@ -1,7 +1,7 @@
-# Dourado das vistas da prancha de fôrma: gerado por exporta.py do protótipo do diretor (etapa 2A, 28/12/2026). Não editar.
+# Dourado das vistas da prancha de fôrma: gerado por exporta.py do protótipo do diretor (etapas 2A e 2B, 28/12/2026). Não editar.
 # V x y z | T a b c face | S tipo parâmetros | PECA volume abertas vivas flecha aproximadas | REF e0 e1 e2 (9 números) empate simetrica area
 # (area - = sem face plana vertical) | D nome olhar(3) plano|- area|- | v, o x1 y1 x2 y2: visível, oculta | l x1 y1 x2 y2 alto
-# c x y x y ...: cadeia oculta | f, z x y x y ...: contorno de fora da região, vazio da última região | E nome olhar(3) plano: tem de dar SecaoAberta
+# u x y k s: cume no eixo k, sentido s (A10) | c x y x y ...: cadeia oculta | f, z x y x y ...: contorno de fora da região, vazio da última região | E nome olhar(3) plano: tem de dar SecaoAberta
 V 0 0 0
 V 1 1 0
 V 2.9 0.5 0
@@ -422,6 +422,10 @@ l 3.4157348 -3.2777851 3.4619397 -3.1913418 -1
 l 3.4619398 -3.1913417 3.4903926 -3.0975453 -1
 l 3.4903926 -3.0975452 3.5 -3.0000001 -1
 l 5 -5 5 -1 -1
+u 3 -2.5 1 1
+u 2.5 -3 0 -1
+u 3.5 -3 0 1
+u 3 -3.5 1 -1
 D frente -1.0 -0.0 -0.0 - -
 v -0.0000001 1 5.9999999 1
 v 0 0 0 1
@@ -521,6 +525,10 @@ l 2.722215 -3.415735 2.646447 -3.353553 1
 l 2.646447 -3.353553 2.584265 -3.277785 1
 l 2.584265 -3.277785 2.53806 -3.191342 1
 l 2.53806 -3.191342 2.509607 -3.097545 1
+u 3 -2.5 1 1
+u 2.5 -3 0 -1
+u 3.5 -3 0 1
+u 3 -3.5 1 -1
 f 0 -6 6 -6 6 0 0 0
 z 1 -5 1 -1 5 -1 5 -5
 f 2 -4 4 -4 4 -2 2 -2
@@ -746,6 +754,10 @@ l 0.5015568 3.0768232 0.5612629 3.0395111 0
 l 0.561263 3.039511 0.6046567 2.9973249 0
 l 0.6046569 2.9973247 0.6300707 2.9518857 0
 l 0.6300709 2.9518854 0.6367865 2.9126774 0
+u 0.1367013 2.6726781 1 -1
+u -0.36321 2.912719 0 -1
+u 0.6367865 2.9126356 0 1
+u 0.1368752 3.1526765 1 0
 c -4.1036351 2.1010724 0.2735763 4.0708175
 c -2.6901684 2.079181 -2.6901684 2.956437
 c -2.6901684 2.079181 -1.7782586 2.4895405

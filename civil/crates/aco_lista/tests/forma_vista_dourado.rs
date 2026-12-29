@@ -1,4 +1,4 @@
-//! Dourado da vista da peça (Parte 2A, parte 2): cada uma das 28 peças de `tests/dados/forma_vista/`
+//! Dourado da vista da peça (Parte 2A, parte 2): cada uma das 39 peças de `tests/dados/forma_vista/`
 //! contra o que o protótipo Python desenhou (`exporta.py`), com o referencial calculado. Confere REF,
 //! cada bloco `D` (vista ou corte) e cada `E` (seção aberta, que tem de dar `SecaoAberta`).
 //!
@@ -164,10 +164,22 @@ caso!(dourado_furo_obliquo_cruz, "furo_obliquo_cruz");
 caso!(dourado_ilha_no_vazio, "ilha_no_vazio");
 caso!(dourado_quase_iguais, "quase_iguais");
 caso!(dourado_sapata_divisa, "sapata_divisa");
+caso!(dourado_pilar40, "pilar40");
+caso!(dourado_dente_250, "dente_250");
+caso!(dourado_terco_333, "terco_333");
+caso!(dourado_quebrada, "quebrada");
+caso!(dourado_galeria, "galeria");
+caso!(dourado_nariz, "nariz");
+caso!(dourado_nariz_torto, "nariz_torto");
+caso!(dourado_laje_viga, "laje_viga");
+caso!(dourado_degraus, "degraus");
+caso!(dourado_placa_fina, "placa_fina");
+caso!(dourado_parede_furo, "parede_furo");
 
-/// Os 28 arquivos têm 185 desenhos (`D`) no total e uma seção aberta (`E`).
+/// Os 39 arquivos (28 de antes e as 11 da Parte 2B) têm 251 desenhos (`D`) no total e uma seção
+/// aberta (`E`).
 #[test]
-fn total_de_desenhos_185() {
+fn total_de_desenhos_251() {
     let nomes = [
         "ancora",
         "ancora_sem_leitor",
@@ -197,6 +209,17 @@ fn total_de_desenhos_185() {
         "sapata_divisa",
         "tomada",
         "toro_96",
+        "pilar40",
+        "dente_250",
+        "terco_333",
+        "quebrada",
+        "galeria",
+        "nariz",
+        "nariz_torto",
+        "laje_viga",
+        "degraus",
+        "placa_fina",
+        "parede_furo",
     ];
     let mut desenhos = 0usize;
     let mut secoes = 0usize;
@@ -205,7 +228,7 @@ fn total_de_desenhos_185() {
         desenhos += arq.vistas.iter().filter(|v| !v.secao).count();
         secoes += arq.vistas.iter().filter(|v| v.secao).count();
     }
-    assert_eq!(desenhos, 185, "desenhos D no dourado");
+    assert_eq!(desenhos, 251, "desenhos D no dourado");
     assert_eq!(secoes, 1, "seções abertas E no dourado");
 }
 

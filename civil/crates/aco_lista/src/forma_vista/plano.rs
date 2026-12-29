@@ -286,20 +286,28 @@ pub(crate) fn subtrair(segs: &[Seg], tirar: &[Seg], comp_min: f64) -> Vec<Seg> {
 pub(crate) struct Nos {
     casa: HashMap<Grade, Vec<usize>>,
     pts: Vec<P2>,
+    /// Solda: pontas a até isto são o mesmo nó (e a casa da grade tem 4 vezes isto).
+    solda: f64,
 }
 
 impl Nos {
-    /// Lista de nós vazia, com a solda da vista.
+    /// Lista de nós vazia, com a solda da vista (`NO_VISTA`).
     pub(crate) fn novo() -> Self {
+        Self::com_solda(tol::NO_VISTA)
+    }
+
+    /// Lista de nós vazia, com a solda dada (a do círculo na Parte 1 é `SOLDA_CIRCULO`).
+    pub(crate) fn com_solda(solda: f64) -> Self {
         Self {
             casa: HashMap::new(),
             pts: Vec::new(),
+            solda,
         }
     }
 
-    /// Índice do nó de `p`, criando um se não há nó a até `NO_VISTA`.
+    /// Índice do nó de `p`, criando um se não há nó a até a solda.
     pub(crate) fn no(&mut self, p: P2) -> usize {
-        let passo = 4.0 * tol::NO_VISTA;
+        let passo = 4.0 * self.solda;
         let c = ((p[0] / passo).floor() as i64, (p[1] / passo).floor() as i64);
         for i in -1..=1 {
             for j in -1..=1 {
@@ -310,7 +318,7 @@ impl Nos {
                     if self
                         .pts
                         .get(k)
-                        .is_some_and(|z| (z[0] - p[0]).hypot(z[1] - p[1]) <= tol::NO_VISTA)
+                        .is_some_and(|z| (z[0] - p[0]).hypot(z[1] - p[1]) <= self.solda)
                     {
                         return k;
                     }
@@ -321,6 +329,11 @@ impl Nos {
         let k = self.pts.len() - 1;
         self.casa.entry(c).or_default().push(k);
         k
+    }
+
+    /// Posição de cada nó, na ordem em que foram criados (o índice é o devolvido por `no`).
+    pub(crate) fn pontos(&self) -> &[P2] {
+        &self.pts
     }
 }
 

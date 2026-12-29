@@ -93,6 +93,8 @@ pub struct Vista {
     pub cadeias: Vec<Vec<[f64; 2]>>,
     /// `f` (fora, `false`) e `z` (vazio da última região, `true`): laços de contorno.
     pub contornos: Vec<(bool, Vec<[f64; 2]>)>,
+    /// `u`: cumes (A10), `(ponto, eixo k, sentido s)`.
+    pub cumes: Vec<([f64; 2], u8, i32)>,
 }
 
 /// Arquivo dourado inteiro.
@@ -324,6 +326,7 @@ pub fn ler(texto: &str) -> Result<Peca, String> {
                     linhas: Vec::new(),
                     cadeias: Vec::new(),
                     contornos: Vec::new(),
+                    cumes: Vec::new(),
                 });
             }
             "E" => {
@@ -341,14 +344,28 @@ pub fn ler(texto: &str) -> Result<Peca, String> {
                     linhas: Vec::new(),
                     cadeias: Vec::new(),
                     contornos: Vec::new(),
+                    cumes: Vec::new(),
                 });
             }
-            "v" | "o" | "l" | "c" | "f" | "z" => {
+            "v" | "o" | "l" | "c" | "f" | "z" | "u" => {
                 let vista = peca
                     .vistas
                     .last_mut()
                     .ok_or_else(|| erro(n, &format!("«{chave}» antes de D ou E")))?;
                 match *chave {
+                    "u" => {
+                        if resto.len() != 4 {
+                            return Err(erro(n, "u com outro número de campos"));
+                        }
+                        let p = numeros(n, &resto[..2])?;
+                        let k = inteiros(n, &resto[2..3])?[0];
+                        let k =
+                            u8::try_from(k).map_err(|e| erro(n, &format!("eixo inválido: {e}")))?;
+                        let s = resto[3]
+                            .parse::<i32>()
+                            .map_err(|e| erro(n, &format!("sentido inválido: {e}")))?;
+                        vista.cumes.push(([p[0], p[1]], k, s));
+                    }
                     "v" => vista.visiveis.push(quatro(n, resto)?),
                     "o" => vista.ocultas.push(quatro(n, resto)?),
                     "l" => {

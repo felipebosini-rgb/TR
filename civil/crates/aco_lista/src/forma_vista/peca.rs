@@ -20,6 +20,11 @@ use super::{ErroFormaVista, SuperficieFace};
 /// (M1 da revisão): com coordenadas de obra logo abaixo disso a origem não saía e o volume errava.
 const ORIGEM_ACIMA_DE_M: f64 = 100.0;
 
+/// Módulo máximo de um vértice já sem a origem de trabalho, em metros: acima disto a conta de volume,
+/// de corte e de cotas estoura. Coordenada de arquivo grande (UTM, milhões de metros) passa, porque a
+/// origem a tira antes (M2 da revisão).
+const LIMITE_VERTICE_M: f64 = 1e6;
+
 /// Malha de entrada da peça: vértices, triângulos, face de cada triângulo e superfície de cada face.
 /// Os vértices têm de vir soldados (o mesmo ponto com o mesmo índice): senão toda aresta fica aberta e
 /// sai desenhada (M6 da revisão).
@@ -64,6 +69,8 @@ pub struct PecaForma {
     pub(crate) arestas: Vec<Aresta>,
     /// `true` para as faces de plano (`SuperficieFace::Plano`).
     pub(crate) plana: Vec<bool>,
+    /// Superfície de cada face, já sem a origem de trabalho (A9: `com_sinal` no corte).
+    pub(crate) sup: Vec<SuperficieFace>,
 }
 
 /// Aresta entre triângulos (A1), com as pontas, o ângulo das normais (A2) e se é viva.
@@ -466,6 +473,11 @@ pub(crate) fn analisar(malha: &MalhaForma) -> Result<([f64; 3], Analise), ErroFo
         }
     }
     let p: Vec<V3> = malha.vertices.iter().map(|v| sub(*v, origem)).collect();
+    for (k, v) in p.iter().enumerate() {
+        if norma(*v) > LIMITE_VERTICE_M {
+            return Err(ErroFormaVista::CoordenadaNaoFinita { vertice: k });
+        }
+    }
     let sup: Vec<SuperficieFace> = malha
         .superficies
         .iter()
@@ -487,6 +499,11 @@ impl PecaForma {
     pub fn nova(malha: &MalhaForma) -> Result<PecaForma, ErroFormaVista> {
         let (origem, an) = analisar(malha)?;
         let plana = malha.superficies.iter().map(|s| s.plana()).collect();
+        let sup = malha
+            .superficies
+            .iter()
+            .map(|s| s.deslocada(origem))
+            .collect();
         Ok(PecaForma {
             origem,
             volume: an.volume,
@@ -500,6 +517,7 @@ impl PecaForma {
             normais: an.normais,
             arestas: an.arestas,
             plana,
+            sup,
         })
     }
 

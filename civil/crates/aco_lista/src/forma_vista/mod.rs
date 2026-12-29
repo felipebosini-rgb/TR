@@ -1,4 +1,4 @@
-//! Superfícies, geometria 2D, arestas e vistas da prancha de fôrma (Parte 2A).
+//! Superfícies, geometria 2D, arestas e vistas da prancha de fôrma (Partes 2A e 2B).
 //!
 //! Porta para Rust, linha a linha, o protótipo Python do diretor (`prototipo/superficie.py`,
 //! `geo2d.py`, `corte_concreto.py` e `forma_vistas.py`, 28/12/2026). O Python é a especificação.
@@ -41,8 +41,25 @@
 //!   1 mm, fecha a fresta de emenda (B1 da revisão).
 //! - A7 segmentos emendados e simplificados (Douglas-Peucker, 0,05 mm); o lado alto de cada trecho sai
 //!   da normal da A5 e do próprio trecho (K3).
-//! - A8 só nas cotas o laço do corte começa no primeiro vértice mais longe do meio da caixa do laço
-//!   (empate `EMPATE_LACO_VISTA`) e é simplificado, com folga de `flecha_maxima_m`.
+//! - A8 o corte é feito na malha: num plano que não passa pelos vértices, o nó da seção fica dentro da
+//!   corda, até uma flecha para dentro do concreto. Só para as COTAS (`linhas`), cada nó vai para a
+//!   superfície exata SEM SAIR DO PLANO (A9) e o laço é simplificado com folga `RETO_CONTORNO_VISTA`
+//!   (maior flecha da peça, se alguma face é aproximada), a partir do vértice mais longe do meio da
+//!   CAIXA do laço (empate `EMPATE_LACO_VISTA`). Desenho, hachura e área usam o laço da malha.
+//! - A9 nó exato: em cada triângulo do nó, `h = ½ Σ w_i (v_i − p)·n_i` (a conta de A4) e `m` = normal
+//!   interpolada, no papel. Normais iguais nos triângulos do nó (`|m1 × m2| < PARALELAS_VISTA`) desloca
+//!   `h m / |m|²`; diferentes, resolve `d·m1 = h1`, `d·m2 = h2`. Superfície quase paralela ao plano
+//!   (`|m| < RASANTE_VISTA`) não desloca.
+//! - A10 cumes (só para as cotas): ponto em que uma linha CURVA é extrema no eixo `k` do papel (0
+//!   horizontal, 1 vertical). Vale nas arestas vivas curvas (tangente = produto das duas normais) e nos
+//!   segmentos do corte em face curva (tangente = perpendicular de `m`). Tangentes das pontas com
+//!   sinais contrários em `k`: o ponto sai da cúbica de Hermite com essas tangentes; tangente nula
+//!   numa ponta (`|t_k| <= TANGENTE_CUME_VISTA`): o ponto é a ponta. Só fica o cume a até 2 flechas +
+//!   `CUME_REPETIDO_VISTA` de uma linha de `linhas`; o sentido (+1 o lado alto está em +k) sai dela.
+//!   Repetidos a menos de `CUME_REPETIDO_VISTA` saem uma vez.
+//! - M8 planta de teto (`planta_de_teto`): a vista para +Z espelhada em `x`; `direita` é `−r`, `cima` é
+//!   `u`. O sentido de cada linha fica e o lado alto troca de sinal; o cume do eixo horizontal troca de
+//!   sentido.
 //! - G1 retas: dois segmentos estão na mesma reta quando as duas pontas do segundo ficam a até
 //!   2 µm da reta do primeiro. Os segmentos entram do mais comprido para o mais curto; cada um vira
 //!   um intervalo de inteiros (µm) ao longo da reta, com direção canônica (dx > 0, ou dx = 0 e dy > 0).
@@ -73,9 +90,11 @@
 //!
 //! Ver a tabela de tolerâncias em `civil_base::tol` (`SUPERFICIE_NULA`, `ARESTA_LISA_GRAUS`, ...).
 
+pub(crate) mod circulos;
 mod contorno;
+mod cumes;
 mod peca;
-mod plano;
+pub(crate) mod plano;
 mod referencial;
 mod secao;
 mod superficie;
@@ -86,10 +105,11 @@ mod vista;
 #[path = "../../tests/forma_vista_comum/mod.rs"]
 mod comum;
 
+pub use circulos::Circulo;
 pub use peca::{MalhaForma, PecaForma};
 pub use referencial::{FrenteDaPeca, Referencial};
 pub use superficie::{SplineRacional, SuperficieFace};
-pub use vista::{LinhaDaVista, PedidoDeVista, RegiaoCortada, VistaDaPeca};
+pub use vista::{CumeDaVista, LinhaDaVista, PedidoDeVista, RegiaoCortada, VistaDaPeca};
 
 use std::fmt;
 
@@ -110,7 +130,8 @@ pub enum ErroFormaVista {
         /// Índice do triângulo na lista de entrada.
         triangulo: usize,
     },
-    /// Um vértice tem coordenada não finita (`vertice` é o índice na lista de entrada).
+    /// Um vértice tem coordenada não finita, ou, já sem a origem de trabalho, módulo acima de 1e6 m
+    /// (`vertice` é o índice na lista de entrada).
     CoordenadaNaoFinita {
         /// Índice do vértice na lista de entrada.
         vertice: usize,
@@ -153,7 +174,10 @@ impl fmt::Display for ErroFormaVista {
                 )
             }
             Self::CoordenadaNaoFinita { vertice } => {
-                write!(f, "vértice {vertice} tem coordenada não finita")
+                write!(
+                    f,
+                    "vértice {vertice} tem coordenada não finita ou grande demais (acima de 1e6 m)"
+                )
             }
             Self::SuperficieInvalida { face } => write!(f, "superfície da face {face} é inválida"),
             Self::OlharInvalido => write!(f, "olhar (direção da vista) inválido"),
