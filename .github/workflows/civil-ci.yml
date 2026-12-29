@@ -41,6 +41,13 @@ jobs:
           workspaces: civil
           key: ${{ hashFiles('civil/Cargo.toml') }}
 
+      - name: Instalar cargo-nextest
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: nextest@0.9.151
+          # Falhar em vez de compilar do fonte.
+          fallback: none
+
       - name: Instalar IfcOpenShell, pytest e openpyxl (validação do IFC e do xlsx)
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"

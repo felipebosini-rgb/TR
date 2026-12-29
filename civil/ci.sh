@@ -21,7 +21,16 @@ cargo fmt --check $(python3 -I -c 'import tomllib;print(" ".join("-p "+m.rsplit(
 cargo clippy --workspace --all-targets --locked -j "$JOBS" -- -D warnings
 # Execução local repetida: um IFC velho poderia ser validado no lugar do que o teste deixou de gerar.
 rm -rf "${CARGO_TARGET_DIR:-target}/tmp/ifc_validacao"
-cargo test   --workspace --locked -j "$JOBS"
+# Cada teste roda em processo próprio no nextest, então trava (mutex) entre testes não vale; arquivo de teste precisa de nome único por processo.
+if cargo nextest --version >/dev/null 2>&1; then
+  cargo nextest run --workspace --locked --no-fail-fast --build-jobs "$JOBS"
+  cargo test --workspace --locked --doc -j "$JOBS"
+elif [ -n "${CI:-}" ]; then
+  echo "ERRO: cargo-nextest ausente no CI (cargo install cargo-nextest --locked --version 0.9.151)"; exit 1
+else
+  echo "AVISO: cargo-nextest não instalado; rodando cargo test (cargo install cargo-nextest --locked --version 0.9.151)"
+  cargo test --workspace --locked -j "$JOBS"
+fi
 if python3 -I -c 'import ifcopenshell, _pytest' 2>/dev/null; then
   printf '%s\0' "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/*.ifc "${CARGO_TARGET_DIR:-target}"/tmp/ifc_validacao/conjuntos/*.ifc | xargs -0 -n 1 -P "$JOBS" python3 -I scripts/validar_ifc.py
 elif [ -n "${CI:-}" ]; then
