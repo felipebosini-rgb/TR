@@ -1999,4 +1999,63 @@ mod testes {
         assert!(testadas >= 200, "malhas testadas: {testadas}");
         assert!(acima > 100, "seções acima da metade: {acima}");
     }
+
+    #[test]
+    fn contagem_no_empate_exato() {
+        // Trecho fechado e faixa aberta que se encontram no mesmo ponto: cada linha conta uma vez,
+        // e só se o ponto é dela. Tudo em quartos de cm, com o limite exato em binário.
+        let mut r = Sorteio(77);
+        let (mut secoes, mut empates) = (0u32, 0u32);
+        for _ in 0..4_000 {
+            let limite = r.entre(4, 80) as f64 / 4.0;
+            let traspasse = (limite + CASA_CENTESIMO_CM) / AFASTAMENTO_EMENDA;
+            if (AFASTAMENTO_EMENDA * traspasse - CASA_CENTESIMO_CM - limite).abs() > 0.0 {
+                continue;
+            }
+            let mut segmentos: Vec<Segmento> = Vec::new();
+            let mut centros: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
+            for linha in 0..r.entre(1, 14) as u32 {
+                let mut t0 = 0.0;
+                for _ in 0..r.entre(1, 4) {
+                    t0 += r.entre(1, 60) as f64 / 4.0;
+                    let quartos = r.entre(4, 200);
+                    let comprimento = quartos as f64 / 4.0;
+                    segmentos.push(Segmento {
+                        linha,
+                        w: 0.0,
+                        t0,
+                        comprimento,
+                        ponta0: PontaDaBarra::Borda,
+                        ponta1: PontaDaBarra::Borda,
+                    });
+                    let da_linha = centros.entry(linha).or_default();
+                    for _ in 0..r.entre(0, 2) {
+                        da_linha.push(t0 + r.entre(0, quartos) as f64 / 4.0);
+                    }
+                    t0 += comprimento;
+                }
+            }
+            let mut direto: Vec<(u32, u32)> = Vec::new();
+            for &x in centros.values().flatten() {
+                let (mut emendadas, mut barras) = (0u32, 0u32);
+                for (linha, cs) in &centros {
+                    let faixa = cs.iter().any(|c| (x - c).abs() < limite);
+                    let trecho = segmentos
+                        .iter()
+                        .any(|s| s.linha == *linha && s.t0 <= x && x <= s.t0 + s.comprimento);
+                    empates += u32::from(cs.iter().any(|c| ((x - c).abs() - limite).abs() <= 0.0));
+                    emendadas += u32::from(faixa);
+                    barras += u32::from(faixa || trecho);
+                }
+                direto.push((emendadas, barras));
+            }
+            secoes += u32::try_from(direto.len()).expect("seções");
+            assert_eq!(
+                contagem_nas_secoes(&segmentos, &centros, traspasse),
+                direto,
+                "limite {limite}, centros {centros:?}"
+            );
+        }
+        assert!(secoes > 10_000 && empates > 1_000, "{secoes} {empates}");
+    }
 }

@@ -168,7 +168,7 @@ fn ele(b: f64) -> Vec<Ponto2> {
     .collect()
 }
 
-/// O mesmo contorno deslocado para as coordenadas UTM dos casos (65 012 345,6; 7 012 345,9 cm).
+/// O mesmo contorno deslocado para as coordenadas UTM dos casos (65 012 345,6; 712 345 678,9 cm).
 fn utm(pontos: Vec<Ponto2>) -> Vec<Ponto2> {
     pontos
         .into_iter()

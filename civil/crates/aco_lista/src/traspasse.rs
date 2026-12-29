@@ -5,6 +5,7 @@
 //! menor e recebe o aviso de [`crate::avisos::avisos_do_traspasse`]. As barras da emenda ficam
 //! encostadas (vão livre zero), então o acréscimo do vão entre barras emendadas não entra. Não é
 //! dimensionamento: não confere esforço, armadura transversal na emenda nem emenda comprimida.
+//! Fôrma deslizante não é tratada; nela a aderência é má, e o traspasse calculado sai curto: digite o valor.
 //!
 //! Itens da NBR 6118:2023 de cada conta: 8.2.5 (resistência à tração do concreto), Tabela 8.2
 //! (η1), 9.3.1 (aderência), 9.3.2.1 (tensão de aderência, com η2 e η3), 9.4.2.4 (comprimento
@@ -36,9 +37,9 @@ const FATOR_LN_TRACAO: f64 = 0.1;
 const SOMA_LN_TRACAO_MPA: f64 = 8.0;
 /// Fator de fctd sobre fctm: 0,7 fctm / γc (8.2.5).
 const FATOR_FCTD: f64 = 0.7;
-/// Coeficiente de minoração do concreto, γc (8.2.5).
+/// Coeficiente de minoração do concreto, γc (NBR 6118, 12.4.1, Tabela 12.1).
 const GAMA_C: f64 = 1.4;
-/// Coeficiente de minoração do aço, γs: fyd = fyk / γs (9.4.2.4).
+/// Coeficiente de minoração do aço, γs: fyd = fyk / γs (NBR 6118, 12.4.1, Tabela 12.1).
 const GAMA_S: f64 = 1.15;
 /// η1 do CA-50, por boa aderência da barra nervurada (Tabela 8.2 da edição de 2023).
 const ETA1_CA50: f64 = 2.25;
@@ -60,7 +61,7 @@ const LB_MIN_DIAMETROS: f64 = 25.0;
 const ALFA_ATE_METADE: f64 = 1.8;
 /// α com mais da metade das barras emendadas na mesma seção (Tabela 9.4).
 const ALFA_ACIMA_METADE: f64 = 2.0;
-/// Fração de α·ℓb do mínimo do traspasse (9.5.2.2.1). Nunca manda: α·ℓb ≥ 25 Ø dá 45 Ø.
+/// Fração de α·ℓb do mínimo do traspasse (9.5.2.2.1). Nunca manda: ℓb ≥ 25 Ø e α ≥ 1,8, logo α·ℓb ≥ 45 Ø (22,5 cm no Ø5).
 const MINIMO_FRACAO_LB: f64 = 0.3;
 /// Mínimo do traspasse, em diâmetros: 15 Ø (9.5.2.2.1). Nunca manda: ver [`MINIMO_FRACAO_LB`].
 const MINIMO_DIAMETROS: f64 = 15.0;
@@ -209,7 +210,7 @@ pub fn traspasse_exato_cm(
     };
     let lb = comprimento_basico_cm(aco, bitola, fck_mpa, aderencia)?;
     let diametro_mm = bitola.diametro_mm();
-    // Os três mínimos não mandam hoje (α·ℓb ≥ 25 Ø): ficam para a clareza da norma.
+    // Os três mínimos não mandam hoje: ℓb ≥ 25 Ø e α ≥ 1,8, logo α·ℓb ≥ 45 Ø (22,5 cm no Ø5). Ficam para a clareza da norma.
     Ok((alfa * lb)
         .max(MINIMO_FRACAO_LB * alfa * lb)
         .max(MINIMO_DIAMETROS * diametro_mm / 10.0)
@@ -229,10 +230,20 @@ pub fn cm_inteiro(exato_cm: f64) -> f64 {
 /// concretada de uma vez; `topo_das_barras_cm` a cota do topo da barra mais alta, a partir do
 /// fundo da peça. Barra com mais de 45° é boa. Senão, peça com menos de 60 cm é boa se o topo
 /// está a até 30 cm do fundo; de 60 cm em diante, se está a 30 cm ou mais do topo.
+/// Depois da conferência dos 45°, altura ou topo não finito ou não positivo, ou topo acima da altura
+/// além de `tol::FOLGA_AVISO_CM`, dá `Ma`: é medida sem sentido, e `Ma` é o lado seguro.
 #[must_use]
 pub fn aderencia(seno_inclinacao: f64, altura_cm: f64, topo_das_barras_cm: f64) -> Aderencia {
     if seno_inclinacao.abs() > FRAC_1_SQRT_2 + tol::ANGULO {
         return Aderencia::Boa;
+    }
+    let medida_ok = altura_cm.is_finite()
+        && altura_cm > 0.0
+        && topo_das_barras_cm.is_finite()
+        && topo_das_barras_cm > 0.0
+        && topo_das_barras_cm <= altura_cm + tol::FOLGA_AVISO_CM;
+    if !medida_ok {
+        return Aderencia::Ma;
     }
     let boa = if altura_cm < ALTURA_ADERENCIA_CM {
         topo_das_barras_cm <= DISTANCIA_ADERENCIA_CM + tol::HV

@@ -703,15 +703,16 @@ tracionada na tensão máxima (As,calc/As,ef = 1), porque o programa não calcul
 digita um traspasse menor e recebe o aviso `TRASPASSE_CURTO`. As barras da emenda ficam encostadas (vão livre
 zero), então o acréscimo do vão entre barras emendadas não entra. Não é dimensionamento: não confere esforço,
 armadura transversal na emenda nem emenda comprimida.
+Fôrma deslizante não é tratada; nela a aderência é má, e o traspasse calculado sai curto: digite o valor.
 
 - **Itens da NBR 6118:2023 de cada conta**: resistência média à tração, 8.2.5 (a expressão muda acima de 50 MPa;
-  fctd = 0,7 fctm/γc, com γc = 1,4); coeficiente η1 da Tabela 8.2 da edição de 2023 (CA-50 2,25, CA-60 1,00);
+  fctd = 0,7 fctm/γc, com γc = 1,4, NBR 6118, 12.4.1, Tabela 12.1); coeficiente η1 da Tabela 8.2 da edição de 2023 (CA-50 2,25, CA-60 1,00);
   aderência, 9.3.1 (barra com mais de 45° é boa; senão, peça com menos de 60 cm é boa se o topo das barras está
   a até 30 cm do fundo, e de 60 cm em diante, se está a 30 cm ou mais do topo); tensão de aderência, 9.3.2.1, com
   η2 (boa 1,0; má 0,7) e η3 (1,0 até Ø32; (132 − Ø)/100 acima); comprimento básico ℓb = (Ø/4)(fyd/fbd), com
-  fyd = fyk/1,15 e no mínimo 25 Ø, 9.4.2.4; traspasse ℓ0t = α·ℓb, 9.5.2.2.1 e Tabela 9.4, com α = 1,8 até metade
+  fyd = fyk/1,15 (NBR 6118, 12.4.1, Tabela 12.1) e no mínimo 25 Ø, 9.4.2.4; traspasse ℓ0t = α·ℓb, 9.5.2.2.1 e Tabela 9.4, com α = 1,8 até metade
   das barras da seção emendada e 2,0 acima disso; emenda por traspasse só até Ø32, 9.5.2.
-- **Mínimos**: 0,3 α ℓb, 15 Ø e 20 cm (9.5.2.2.1). Hoje nunca mandam, porque α·ℓb ≥ 25 Ø dá 45 Ø. Ficam no código
+- **Mínimos**: 0,3 α ℓb, 15 Ø e 20 cm (9.5.2.2.1). Hoje nunca mandam, porque ℓb ≥ 25 Ø e α ≥ 1,8, logo α·ℓb ≥ 45 Ø (22,5 cm no Ø5). Ficam no código
   pela clareza; mutantes neles são equivalentes aceitos.
 - **Proporção na seção** (`proporcao(emendadas, barras)`, `AteMetade` ou `AcimaDeMetade`): até metade é
   `2·emendadas ≤ barras`. Em seção com 10 barras ou mais, a barra ímpar não conta, e vale também

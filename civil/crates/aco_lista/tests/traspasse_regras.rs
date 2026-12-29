@@ -210,6 +210,36 @@ fn folgas_da_aderencia() {
 }
 
 #[test]
+fn aderencia_medida_sem_sentido_da_ma() {
+    // Antes da conferência de medida, a barra a mais de 45° continua boa.
+    assert_eq!(aderencia(1.0, -5.0, -3.0), Aderencia::Boa);
+    assert_eq!(
+        aderencia(FRAC_1_SQRT_2 + 2e-9, f64::NAN, 10.0),
+        Aderencia::Boa
+    );
+    let casos = [
+        (0.0, -5.0, -3.0),
+        (0.0, 10.0, -1.0),
+        (0.0, 10.0, 0.0),
+        (0.0, f64::INFINITY, 10.0),
+        (0.0, 10.0, f64::INFINITY),
+        (0.0, f64::NAN, 10.0),
+        (0.0, 10.0, f64::NAN),
+        (0.0, 10.0, 25.0),
+        (0.0, 10.0, 10.03),
+    ];
+    for (seno, altura, topo) in casos {
+        assert_eq!(
+            aderencia(seno, altura, topo),
+            Aderencia::Ma,
+            "h {altura}, topo {topo}"
+        );
+    }
+    // Dentro da folga de 0,02 cm, a regra normal: topo a 10,01 cm do fundo é boa.
+    assert_eq!(aderencia(0.0, 10.0, 10.01), Aderencia::Boa);
+}
+
+#[test]
 fn emenda_nao_cabe_manda_digitar_zero() {
     let texto = ErroMalha::EmendaNaoCabe.to_string();
     assert_eq!(
@@ -417,4 +447,96 @@ fn perto_do_teto_em_menos_de_1_s() {
     assert_eq!(barras, 18_003, "barras");
     assert!(r.mais_da_metade_na_secao, "mais da metade");
     assert!(decorrido.as_secs_f64() < 1.0, "tempo {decorrido:?}");
+}
+
+fn direcao_x(contorno: &[Ponto2], traspasse: f64, dobra: DobraDaPonta) -> (bool, bool, u32) {
+    let pedido = PedidoDirecao {
+        direcao: Vetor2::novo(1.0, 0.0),
+        cobrimento_cm: 3.0,
+        diametro_cm: 1.0,
+        regra: RegraDistribuicao::Espacamento(15.0),
+        comprimento_minimo_cm: 30.0,
+        dobra_borda: dobra,
+        dobra_abertura: DobraDaPonta::default(),
+        emenda: Some(Emenda {
+            traspasse_cm: traspasse,
+            alternada: true,
+        }),
+    };
+    let r = barras_da_direcao(contorno, &[], &pedido).expect("direção");
+    (r.mais_da_metade_na_secao, r.barra_longa, r.emendas)
+}
+
+#[test]
+fn a_pior_secao_decide_mesmo_fora_da_primeira() {
+    // Corpo de 15 x 4 m e, em cima dele, faixa de 27 x 0,45 m. A 1ª seção (linha 0) tem metade das
+    // linhas emendada; além do corpo só passam as linhas da faixa, e lá são 2 de 3.
+    let l = [
+        (0.0, 0.0),
+        (1500.0, 0.0),
+        (1500.0, 400.0),
+        (2700.0, 400.0),
+        (2700.0, 445.0),
+        (0.0, 445.0),
+    ]
+    .map(|(x, y)| Ponto2::novo(x, y));
+    let (metade, longa, _) = direcao_x(&l, 68.0, DobraDaPonta::default());
+    assert!(metade && longa);
+    // Só o corpo: metade justa.
+    let (metade, _, _) = direcao_x(&ret(0.0, 0.0, 1500.0, 400.0), 68.0, DobraDaPonta::default());
+    assert!(!metade);
+}
+
+#[test]
+fn folga_de_um_centesimo_no_afastamento() {
+    // Ida em 1200 - t/2 e volta em L - 1200 + t/2. Com t = 50, as emendas vizinhas ficam a
+    // 2350 - L: em L = 2290,00 estão a 1,2 t = 60 cm; em 2290,01, a 59,99 (ainda a folga); em
+    // 2290,03, a 59,97 (mesma seção).
+    let caso = |l: f64| {
+        direcao_x(
+            &ret(0.0, 0.0, l + 6.0, 400.0),
+            50.0,
+            DobraDaPonta::default(),
+        )
+    };
+    assert_eq!(caso(2289.9), (false, true, 28));
+    assert_eq!(caso(2290.01), (false, true, 28));
+    assert_eq!(caso(2290.03), (true, true, 28));
+}
+
+#[test]
+fn barra_longa_soma_as_dobras_das_duas_pontas() {
+    // 1 185 cm retos com 10 cm de acréscimo em cada ponta: 1 205 cm. Com uma ponta só, 1 195.
+    let dobra = DobraDaPonta {
+        acrescimo_cm: 10.0,
+        ajuste_cm: 3.0,
+    };
+    let (_, longa, emendas) = direcao_x(&ret(0.0, 0.0, 1191.0, 400.0), 68.0, dobra);
+    assert!(longa);
+    assert_eq!(emendas, 28);
+    let (_, longa, emendas) = direcao_x(&ret(0.0, 0.0, 1186.0, 400.0), 68.0, dobra);
+    assert!(!longa);
+    assert_eq!(emendas, 0);
+}
+
+#[test]
+fn aviso_usa_o_aco_o_fck_e_nao_a_barra_longa() {
+    let limite = |d: &DadosDoTraspasse| avisos_do_traspasse(d).first().map(|a| a.limite);
+    let mut d = dados(Bitola::D10, Proporcao::AteMetade, Some(60.0), 3, true);
+    assert_eq!(limite(&d), Some(68.0));
+    // As emendas bastam: `barra_longa` só decide na bitola que não se emenda.
+    d.barra_longa = false;
+    assert_eq!(limite(&d), Some(68.0));
+    // fck 20: 79 cm. CA-60 Ø10, fck 25: 1,8 x (1/4) x 521,74/1,2825 = 183,1; sobe para 184.
+    d.fck_mpa = 20.0;
+    assert_eq!(limite(&d), Some(79.0));
+    d.fck_mpa = 25.0;
+    d.aco = Aco::CA60;
+    assert_eq!(limite(&d), Some(184.0));
+    // Ø40 longa avisa também com fck que não dá conta.
+    let mut d40 = dados(Bitola::D40, Proporcao::AteMetade, None, 0, true);
+    for fck in [14.0, f64::NAN] {
+        d40.fck_mpa = fck;
+        assert_eq!(limite(&d40), Some(32.0));
+    }
 }
