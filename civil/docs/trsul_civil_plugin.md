@@ -1585,7 +1585,9 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   terreno, a rocha escolhidos nem com outra superfície do desenho. Os cortes
   gravados (`corte.N.*`) são preservados quando a cava é regravada.
 - Superfície: `<nome> - escavação` criada por `LANDXMLIMPORT` (pelo arquivo temporário
-  `trsul-cava-CAVA_NN.xml`). Aceita = `completed`, sem erro e exatamente uma superfície com o nome.
+  `trsul-cava-CAVA_NN-<processo>-<n>.xml`, com o pid do processo do plugin (um por CAD aberto) e um
+  número por gravação: dois CADs abertos com a mesma `CAVA_01` não dividem o arquivo). Aceita =
+  `completed`, sem erro e exatamente uma superfície com o nome.
   Recusada = as faces 3D (`CAVA_MALHA`) são desenhadas, com o aviso «a base recusou a superfície da
   cava; desenhadas as faces 3D» (e o erro da base, se houver). A linha de encontro com o terreno vem
   em `CAVA_ENCONTRO` (bordas externas da escavação).

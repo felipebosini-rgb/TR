@@ -3,7 +3,8 @@
 //! encontro e, se a base recusar a superfície, faces 3D). Tudo que muda o desenho sai num só grupo
 //! de desfazer.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use civil_base::{Origem, Ponto2, Ponto3, Retangulo};
@@ -497,9 +498,46 @@ fn carimbo_agora() -> Carimbo {
     Carimbo::de_segundos_unix(segundos)
 }
 
+/// Número de ordem dos arquivos temporários do LandXML: duas gravações do mesmo processo recebem
+/// números diferentes, mesmo com o mesmo registro.
+static CONTADOR_TEMPORARIO: AtomicU64 = AtomicU64::new(0);
+
+/// Caminho do LandXML temporário de uma cava: `trsul-cava-<registro><sufixo>-<pid>-<n>.xml` na pasta
+/// temporária. O pid é o do processo do plugin, um por CAD aberto: separa dois CADs (cada um tem a
+/// sua cava `CAVA_01`). O contador separa duas gravações do mesmo processo. Sem os dois, um CAD
+/// podia ler ou apagar o arquivo do outro.
+pub(crate) fn caminho_temporario(registro: &str, sufixo: &str) -> PathBuf {
+    let pid = std::process::id();
+    let n = CONTADOR_TEMPORARIO.fetch_add(1, Ordering::Relaxed);
+    pasta_temporaria().join(format!("trsul-cava-{registro}{sufixo}-{pid}-{n}.xml"))
+}
+
+/// Pasta dos LandXML temporários. Nos testes, `PASTA_TEMPORARIA_DE_TESTE` pode trocá-la (para provocar
+/// a falha de gravação).
+#[cfg(not(test))]
+fn pasta_temporaria() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Pasta dos LandXML temporários nos testes: a que o teste pôs, ou a pasta temporária do sistema.
+#[cfg(test)]
+fn pasta_temporaria() -> PathBuf {
+    PASTA_TEMPORARIA_DE_TESTE
+        .with(|pasta| pasta.borrow().clone())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+// Pasta dos LandXML temporários trocada por um teste (uma por thread de teste). `None` usa a pasta
+// temporária do sistema.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PASTA_TEMPORARIA_DE_TESTE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Escreve o LandXML temporário com a superfície `tin` (com o nome `nome`), roda `LANDXMLIMPORT` e
 /// confere a base. Serve à escavação (`sufixo` vazio) e ao terreno final (`sufixo` `-final`); o
-/// arquivo temporário é `trsul-cava-<registro><sufixo>.xml`.
+/// arquivo temporário sai de `caminho_temporario`, com nome único por processo e por gravação.
 ///
 /// Aceita = `run_command` sem erro, `status == "completed"`, sem `error` e exatamente uma superfície
 /// com o nome. Caso contrário apaga o que sobrou com o nome e devolve `Recusada` com o erro da base.
@@ -530,8 +568,10 @@ pub(crate) fn importar_superficie(
             ))));
         }
     };
-    let caminho = std::env::temp_dir().join(format!("trsul-cava-{registro}{sufixo}.xml"));
+    let caminho = caminho_temporario(registro, sufixo);
     if let Err(erro) = std::fs::write(&caminho, xml) {
+        // Gravação interrompida (ex.: disco cheio) pode deixar resto; o nome único nunca é sobrescrito.
+        let _ = std::fs::remove_file(&caminho);
         return Ok(Superficie::Recusada(Some(format!(
             "não foi possível gravar o LandXML temporário: {erro}"
         ))));
