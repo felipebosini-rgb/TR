@@ -8,7 +8,7 @@
 
 ## 2. Ordem dos botões na aba "Usina"
 
-Os 58 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
+Os 61 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (o primeiro botão de cada grupo é grande). A ordem é a da tabela `GRUPOS` de `civil/crates/trsul_civil_plugin/src/faixa.rs`; o teste `grupos_na_ordem_e_contagem_exata` confere a contagem.
 
 | Grupo | Ordem dos botões (comando) |
 |---|---|
@@ -21,7 +21,7 @@ Os 58 botões estão organizados em 11 grupos, na ordem em que a aba os mostra (
 | **Acessos** | 1. **Acesso** (`TRS_ACESSO`)<br>2. Seções acesso (`TRS_ACESSOSECOES`)<br>3. Volumes acesso (`TRS_ACESSOVOLUMES`) |
 | **Barragem** | 1. **Barragem** (`TRS_BARRAGEM`)<br>2. Seções Barr. (`TRS_BARRAGEMSECOES`)<br>3. Vol. Barr. (`TRS_BARRAGEMVOLUMES`) |
 | **Cava** | 1. **Cava** (`TRS_CAVA`)<br>2. Seções cava (`TRS_CAVASECAO`)<br>3. Volumes cava (`TRS_CAVAVOLUMES`)<br>4. Terreno final (`TRS_CAVATERRENOFINAL`) |
-| **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Concreto (`TRS_CONCRETO`)<br>3. Remover concreto (`TRS_CONCRETOREMOVER`)<br>4. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>5. Prancha BIM (`TRS_BIMPRANCHA`)<br>6. Exportar IFC (`TRS_EXPORTARIFC`) |
+| **BIM** | 1. **Projeto BIM** (`TRS_BIM`)<br>2. Concreto (`TRS_CONCRETO`)<br>3. Remover concreto (`TRS_CONCRETOREMOVER`)<br>4. Prancha de fôrma (`TRS_FORMAPRANCHA`)<br>5. Refazer fôrma (`TRS_FORMAPRANCHAREFAZER`)<br>6. Apagar fôrma (`TRS_FORMAPRANCHAAPAGAR`)<br>7. Quantitativos (`TRS_BIMQUANTITATIVOS`)<br>8. Prancha BIM (`TRS_BIMPRANCHA`)<br>9. Exportar IFC (`TRS_EXPORTARIFC`) |
 | **Armaduras** | 1. **Armadura IFC** (`TRS_ARMADURAIFC`)<br>2. Posição Avulsa (`TRS_POSICAOAVULSA`)<br>3. Lista de Ferros (`TRS_LISTAFERROS`)<br>4. Detalhes (`TRS_CHAMADAS`)<br>5. Barras 3D (`TRS_ARMADURA3D`)<br>6. Converter do Revit (`TRS_ARMADURACONVERTER`)<br>7. Concreto 3D (`TRS_CONCRETO3D`)<br>8. Corte (`TRS_ARMADURACORTE`)<br>9. Refazer corte (`TRS_ARMADURACORTEREFAZER`)<br>10. Prancha (`TRS_ARMADURAPRANCHA`)<br>11. Refazer prancha (`TRS_ARMADURAPRANCHAREFAZER`)<br>12. Apagar prancha (`TRS_ARMADURAPRANCHAAPAGAR`)<br>13. Barra (`TRS_BARRA`)<br>14. Apagar conjunto (`TRS_CONJUNTOAPAGAR`)<br>15. Editar conjunto (`TRS_CONJUNTOEDITAR`)<br>16. Sincronizar conjuntos (`TRS_CONJUNTOSINCRONIZAR`)<br>17. Malha (`TRS_MALHA`)<br>18. Editar malha (`TRS_MALHAEDITAR`)<br>19. Apagar malha (`TRS_MALHAAPAGAR`)<br>20. Armar peça (`TRS_ARMAR`; com peças selecionadas, arma as do mesmo tipo de uma vez)<br>21. Apagar armação (`TRS_ARMARAPAGAR`) |
 
 ### Fluxo típico de canal de desvio
@@ -131,6 +131,80 @@ Um sólido 3D do CAD (uma caixa, um corte de sólido, um SUBTRACT) vira concreto
 - Esferas ou toros muito grandes (raio de dezenas de metros) podem passar de 30 s. Se o CAD disser que o plugin parou, dê um U e reabra o programa.
 - Erro depois da leitura do sólido pode deixar no desfazer um passo vazio: a cópia temporária que o `MESHSMOOTH` triangula entra e sai do desenho. Desfazer esse passo não muda nada.
 - Com `SCRIPTCOMMANDS` desligado, o plugin avisa: digite `SCRIPTCOMMANDS` e 1 para ligar.
+
+## Prancha de fôrma (`TRS_FORMAPRANCHA`)
+
+**O que faz.** Desenha a prancha de fôrma de uma peça de concreto: folhas com planta, teto, frontal e lateral, cortes
+com letra, cotas, cartela e selo. Cria as folhas (layouts `TRS-FOR-<nome>-01`, …), os viewports e, se pedir, o PDF.
+
+**Quando usar.** Depois de `TRS_CONCRETO` na peça, quando ela estiver pronta para a fôrma.
+
+**Passo a passo.**
+- Obrigatório: (1) selecione o sólido de concreto e rode o comando, ou rode-o e clique no sólido; sem concreto ele
+  manda rodar `TRS_CONCRETO` antes. (2) Na janela 1, «TRSul: prancha de fôrma», dê o **Nome** (único no
+  desenho; acento e maiúscula não fazem diferença; ex.: `P1`) e marque pelo menos uma vista ou um corte. (3) OK com «Continuar» vai à janela 2 (notas, cartela e selo); OK nela desenha.
+- Opcional: formato (Automático, A1, A2, A3); escala (vazia = automática; `50`, `1:50` ou `33,33`); «Inverter» da frontal
+  e da lateral; nome das vistas; «Inverter o olhar de» (um corte); «Gerar o PDF»; na janela 2, notas, tolerâncias, até
+  três notas livres e a cartela (título, desenho, data, observações, revisão e obra).
+- Cortes. «Acrescentar corte vertical (dois cliques)»: clique o 1º ponto e o 2º; o corte olha para a esquerda de quem
+  vai do 1º ao 2º. Se a linha faz menos de 1° com um eixo da peça, ela é alinhada e o aviso diz isso. «Acrescentar corte
+  horizontal»: digite a elevação em metros com vírgula (`109,00`), entre o fundo e o topo da peça.
+- Corte igual a um que já está na lista não entra de novo: marca o que existe. Se o clique veio no sentido contrário,
+  o olhar do que existe é invertido e o aviso diz «o corte A-A já existia; o olhar foi invertido». A elevação digitada não
+  diz o lado: o horizontal que já olha para cima continua assim.
+- As letras se acertam no OK: o corte que você marca com a janela aberta aparece sem letra até lá, e os que não estavam
+  gravados podem trocar a deles.
+- Texto de cada corte na lista: «A-A: transversal, a 1,80 m da borda, sugerido»; «B-B: longitudinal, a 4,00 m da borda,
+  gravado, invertido»; «horizontal na EL. 3,00, olhando para cima». Transversal é o corte perpendicular ao lado maior
+  da peça; longitudinal, o paralelo a ele; com lados iguais (1 mm) vem «direção 1» e «direção 2». «Invertido» é o sentido
+  contrário ao da sugestão naquela direção (o corte sugerido olha como a vista frontal ou a lateral, sem «Inverter»).
+
+**O que sai.** As folhas (layouts); no Model, os desenhos que elas mostram, com as vistas, os cortes e as cotas; e, com
+«Gerar o PDF» marcado e o desenho salvo, o PDF ao lado do .dwg, `<desenho>-<nome>.forma.pdf`.
+
+**Cuidados.**
+- **Esc nos cliques desiste da prancha.** O plugin não recebe Esc: Enter no 1º ponto volta à janela 1 sem cortar.
+- Desenho ainda não salvo: as folhas saem, e o aviso diz que o PDF não foi gerado (salve e rode de novo).
+- Se a prancha não cabe mais no lugar dela no Model, o refazer a leva para um canto livre e avisa; o que você desenhou
+  junto dela fica no lugar antigo.
+- `SCRIPTCOMMANDS` tem de estar em 1 (digite `SCRIPTCOMMANDS` e 1). Com 0, a janela 1 abre, mas o OK é recusado pela
+  base com uma mensagem em inglês («running commands from a script is turned off»), e o que você digitou se perde.
+- Se o sólido de concreto saiu do desenho, a mensagem diz: «o sólido da peça `X` sumiu; rode TRS_CONCRETO num sólido com
+  esse nome, ou apague a prancha com TRS_FORMAPRANCHAAPAGAR».
+- Escala fora do limite, elevação fora da peça, corte que não passa pela peça e nenhuma vista nem corte marcados: a janela
+  volta com o que você digitou e a mensagem diz o que corrigir.
+
+## Refazer fôrma (`TRS_FORMAPRANCHAREFAZER`)
+
+**O que faz.** Refaz uma prancha de fôrma, ou todas, com a peça de hoje: se a peça foi movida ou girada, cortes e frente
+vão com ela, e o desenho é refeito.
+
+**Quando usar.** Depois de mover, girar ou editar a peça.
+
+**Passo a passo.**
+- Obrigatório: escolha a prancha, ou «Todas» (vem marcada; refaz na ordem de criação). OK.
+- Opcional: «Gerar o PDF».
+- Uma prancha abre a janela 1 com o nome fixo e a janela 2: OK nelas refaz. Com «Todas» não há janelas: o refazer
+  passa por todas.
+
+**O que sai.** O desenho refeito e, no fim de «Todas», a conta: «N refeita(s), M com erro». Uma prancha com erro não
+para as outras.
+
+**Cuidados.**
+- «Todas» não para com Esc.
+- Mexeu no concreto ou apagou o sólido? A prancha com erro diz o que rodar (ver a mensagem acima).
+
+## Apagar fôrma (`TRS_FORMAPRANCHAAPAGAR`)
+
+**O que faz.** Apaga uma prancha de fôrma: as folhas, os desenhos dela no Model e o registro. A peça, o concreto e o que
+você desenhou ficam.
+
+**Quando usar.** Quando a prancha não serve mais, ou para refazê-la do zero (apague e crie de novo).
+
+**Passo a passo.** Escolha a prancha e OK. Um U desfaz o apagar.
+
+**Cuidados.** Se a prancha tem anotações suas dentro da área dela, elas ficam no Model; só as folhas e os desenhos da
+prancha saem.
 
 ## Exportar IFC (`TRS_EXPORTARIFC`)
 

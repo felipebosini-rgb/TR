@@ -18,7 +18,7 @@
 
 use aco_lista::folha::FormatoFolha;
 
-use crate::prancha_registro::{PranchaGravada, SeloObra};
+use crate::prancha_registro::{PranchaGravada, Revisao, SeloObra};
 
 /// Largura do A3, em mm: o selo fica encostado na margem direita, e o deslocamento é a largura da folha menos esta.
 const LARGURA_SELO_MM: f64 = 420.0;
@@ -146,7 +146,7 @@ pub(crate) const CAMADAS: [CamadaPapel; 10] = [
     CamadaPapel {
         nome: C_CYAN,
         cor: 4,
-        espessura: 10,
+        espessura: 9,
         plota: true,
     },
     CamadaPapel {
@@ -182,16 +182,44 @@ pub(crate) const CAMADAS: [CamadaPapel; 10] = [
     CamadaPapel {
         nome: C_JANELA,
         cor: 8,
-        espessura: 10,
+        espessura: 9,
         plota: false,
     },
 ];
+
+/// O que o selo mostra da prancha: nome, formato, título, desenho, data, observações e revisões. Não depende de
+/// onde a prancha veio (armação ou fôrma): quem chama monta esta entrada (`From<&PranchaGravada>`, ou o de outra
+/// prancha).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FolhaDoSelo<'a> {
+    pub nome: &'a str,
+    pub formato: FormatoFolha,
+    pub titulo: &'a str,
+    pub desenho: &'a str,
+    pub data: &'a str,
+    pub observacoes: &'a str,
+    pub revisoes: &'a [Revisao],
+}
+
+impl<'a> From<&'a PranchaGravada> for FolhaDoSelo<'a> {
+    fn from(p: &'a PranchaGravada) -> Self {
+        Self {
+            nome: &p.nome,
+            formato: p.formato,
+            titulo: &p.titulo,
+            desenho: &p.desenho,
+            data: &p.data,
+            observacoes: &p.observacoes,
+            revisoes: &p.revisoes,
+        }
+    }
+}
 
 /// O que o selo precisa: a obra, a prancha, a escala já escrita, a folha (a partir de 0) e o total de folhas.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DadosSelo<'a> {
     pub obra: &'a SeloObra,
-    pub prancha: &'a PranchaGravada,
+    pub prancha: FolhaDoSelo<'a>,
     pub escala: &'a str,
     pub folha: usize,
     pub total: usize,
@@ -220,7 +248,7 @@ pub(crate) fn desenhar_selo(d: &DadosSelo) -> (Vec<PecaPapel>, Vec<String>) {
     s.margens(l, a, com_marcas_de_dobra);
     s.linhas_do_selo();
     s.rotulos();
-    s.revisoes(&d.prancha.revisoes);
+    s.revisoes(d.prancha.revisoes);
     s.valores(d, formato);
     (s.pecas, s.avisos)
 }
@@ -355,7 +383,7 @@ impl Saida {
     }
 
     /// Cabeçalho e linhas da tabela de revisões. Saem as 8 últimas se houver mais.
-    fn revisoes(&mut self, revisoes: &[crate::prancha_registro::Revisao]) {
+    fn revisoes(&mut self, revisoes: &[Revisao]) {
         for (x, texto) in [
             (29.40, "REV."),
             (42.54, "DATA"),
@@ -416,13 +444,13 @@ impl Saida {
         self.campo("PROJETISTA", &o.projetista, 2.0, 28.0, [249.07, 21.11], c);
         self.campo("VISTO", &o.visto, 2.0, 28.0, [277.13, 21.11], c);
         self.campo("DESENHISTA", &o.desenhista, 2.0, 28.0, [249.07, 16.11], c);
-        self.campo("DATA", &p.data, 2.0, 28.0, [277.13, 16.11], c);
-        self.campo("DESENHO", &p.desenho, 2.0, 56.13, [263.13, 11.11], c);
+        self.campo("DATA", p.data, 2.0, 28.0, [277.13, 16.11], c);
+        self.campo("DESENHO", p.desenho, 2.0, 56.13, [263.13, 11.11], c);
         self.campo("CLIENTE", &o.cliente, 3.1, 90.74, [336.50, 38.38], c);
         self.campo("PROJETO", &o.projeto, 2.0, 44.53, [313.40, 28.20], c);
         self.campo("OBRA", &o.obra, 2.0, 46.21, [358.77, 28.20], c);
         self.campo("ESCALA", d.escala, 2.0, 28.13, [395.93, 39.00], c);
-        self.campo("PRANCHA", &p.nome, 6.0, 28.13, [395.93, 23.00], c);
+        self.campo("PRANCHA", p.nome, 6.0, 28.13, [395.93, 23.00], c);
         if d.total > 1 {
             let texto = format!("FOLHA {}/{}", d.folha + 1, d.total);
             self.campo("FOLHA", &texto, 2.0, 28.13, [395.93, 17.00], c);
@@ -430,8 +458,8 @@ impl Saida {
         let [w, h] = formato.papel_mm();
         let texto = format!("{w:.0} x {h:.0} mm");
         self.campo("FORMATO", &texto, 2.0, 28.13, [395.93, 10.90], c);
-        self.titulo(&p.titulo);
-        self.observacoes(&p.observacoes);
+        self.titulo(p.titulo);
+        self.observacoes(p.observacoes);
     }
 
     /// Campo de uma linha: vazio não gera nada; cabe na caixa (menos a folga) ou é reduzido ou cortado.

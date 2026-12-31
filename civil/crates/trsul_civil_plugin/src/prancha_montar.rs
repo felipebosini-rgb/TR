@@ -708,7 +708,7 @@ pub(crate) fn montar_prancha_com(
     for (k, f) in montadas.iter_mut().enumerate() {
         let (selo, avisos_selo) = desenhar_selo(&DadosSelo {
             obra: &registro.obra,
-            prancha,
+            prancha: prancha.into(),
             escala: &escala,
             folha: k,
             total,

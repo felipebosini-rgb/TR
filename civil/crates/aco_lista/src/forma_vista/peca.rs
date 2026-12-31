@@ -18,7 +18,7 @@ use super::{ErroFormaVista, SuperficieFace};
 
 /// Limite de origem: acima disto em módulo, a peça sai de uma origem de trabalho (metros). Era 10 000 m
 /// (M1 da revisão): com coordenadas de obra logo abaixo disso a origem não saía e o volume errava.
-const ORIGEM_ACIMA_DE_M: f64 = 100.0;
+pub(crate) const ORIGEM_ACIMA_DE_M: f64 = 100.0;
 
 /// Módulo máximo de um vértice já sem a origem de trabalho, em metros: acima disto a conta de volume,
 /// de corte e de cotas estoura. Coordenada de arquivo grande (UTM, milhões de metros) passa, porque a
@@ -44,6 +44,25 @@ pub struct MalhaForma {
     pub face_do_triangulo: Vec<usize>,
     /// Superfície de cada face.
     pub superficies: Vec<SuperficieFace>,
+}
+
+impl MalhaForma {
+    /// A mesma malha com `t` somado a cada vértice e a cada superfície (translação do sólido do CAD, em metros).
+    /// Ponto de superfície ganha `t`; direção não muda; na spline, `x·w` ganha `w·t`, e `w` não muda.
+    pub fn com_translacao(&self, t: [f64; 3]) -> MalhaForma {
+        let [tx, ty, tz] = t;
+        let o = [-tx, -ty, -tz];
+        MalhaForma {
+            vertices: self
+                .vertices
+                .iter()
+                .map(|&[x, y, z]| [x + tx, y + ty, z + tz])
+                .collect(),
+            triangulos: self.triangulos.clone(),
+            face_do_triangulo: self.face_do_triangulo.clone(),
+            superficies: self.superficies.iter().map(|s| s.deslocada(o)).collect(),
+        }
+    }
 }
 
 /// Peça pronta para as vistas: as medidas da Parte 1 (volume, arestas, flecha, faces, desvio) e o

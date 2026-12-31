@@ -16,8 +16,7 @@
 //!   maiúscula nem acento), nem ter slug vazio, nem passar de 60 letras no slug.
 //! - `slug` tira acento, põe em maiúsculas, mantém letra e algarismo ASCII e troca cada sequência de outros
 //!   caracteres por um `-` (sem `-` nas pontas). «Pilar 1 / viga» vira `PILAR-1-VIGA`.
-//! - Nome de folha: `TRS-ARM-` + slug + `-` + índice + 1 com dois algarismos no mínimo. `indice_da_folha` faz
-//!   a volta: o prefixo tem de bater exato (sem diferença de maiúscula) e o resto só tem algarismos, ≥ 1.
+//! - Nome de folha (`TRS-ARM-` + slug + índice; `TRS-FOR-` na fôrma) está em `prancha_familia`, com a volta.
 
 use aco_lista::folha::FormatoFolha;
 use ocs_plugin_api::host::{HostApi, XRecordEntry, XRecordValue};
@@ -33,8 +32,6 @@ pub(crate) const DICIONARIO: &[&str] = crate::projeto_dwg::DICIONARIO;
 const NOME_PRANCHAS: &str = "ARMADURA_PRANCHAS";
 /// Esquema do XRecord de pranchas (código 70).
 const VERSAO_ESQUEMA_PRANCHAS: i16 = 1;
-/// Prefixo do nome das folhas de uma prancha.
-const PREFIXO_FOLHA: &str = "TRS-ARM-";
 /// Nome reservado para «ver todas as pranchas»: não pode ser nome de prancha.
 const NOME_RESERVADO_PRANCHA: &str = "todas";
 /// Tamanho máximo do slug do nome da prancha (com ele sai o nome da folha, que o desenho limita).
@@ -474,32 +471,6 @@ pub(crate) fn slug(nome: &str) -> String {
         }
     }
     saida
-}
-
-/// Nome da folha `indice` (a partir de 0) da prancha: `TRS-ARM-` + slug + `-` + número com 2 algarismos.
-#[must_use]
-pub(crate) fn nome_da_folha(prancha: &str, indice: usize) -> String {
-    format!("{PREFIXO_FOLHA}{}-{:02}", slug(prancha), indice + 1)
-}
-
-/// Índice (a partir de 0) da folha `layout` da prancha, ou `None` se o nome não é de uma folha dela. Só vale o
-/// nome que `nome_da_folha` gera (sem diferença de maiúscula): `TRS-ARM-P1-1` e `TRS-ARM-P1-001` não são a folha 1.
-#[must_use]
-pub(crate) fn indice_da_folha(prancha: &str, layout: &str) -> Option<usize> {
-    let prefixo = format!("{PREFIXO_FOLHA}{}-", slug(prancha));
-    let inicio = layout.get(..prefixo.len())?;
-    if !inicio.eq_ignore_ascii_case(&prefixo) {
-        return None;
-    }
-    let numero = layout.get(prefixo.len()..)?;
-    if numero.is_empty() || !numero.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let n: usize = numero.parse().ok()?;
-    let k = n.checked_sub(1)?;
-    nome_da_folha(prancha, k)
-        .eq_ignore_ascii_case(layout)
-        .then_some(k)
 }
 
 #[cfg(test)]

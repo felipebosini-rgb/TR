@@ -23,6 +23,7 @@ use ocs_plugin_api::host::{
     InteractiveCommand, LayerConfig, XDataValue,
 };
 
+use crate::concreto_solido::cancelar_comando;
 use crate::desenho_eixo::{
     VerticeEixo, no_quadro, pontos_do_perfil, quadro_do_perfil, vertices_do_eixo,
 };
@@ -918,8 +919,10 @@ pub(crate) fn superficies(
                 Err(e) => Some(e),
                 Ok(saida) if saida.status == "waiting_input" => {
                     // Um comando que pede mais entrada ficaria ativo: cancela e conta como falha.
-                    let _ = host.run_command(CommandRequest::Cancel);
-                    Some("o comando ficou esperando entrada e foi cancelado".to_owned())
+                    Some(match cancelar_comando(host) {
+                        Ok(()) => "o comando ficou esperando entrada e foi cancelado".to_owned(),
+                        Err(motivo) => format!("o comando ficou esperando entrada: {motivo}"),
+                    })
                 }
                 Ok(saida) => saida.error,
             },
@@ -1375,7 +1378,11 @@ mod testes {
             "{:?}",
             h.erros
         );
-        assert_eq!(h.comandos.last(), Some(&CommandRequest::Cancel));
+        assert!(
+            h.eventos.iter().any(|e| e == "execute_command:CANCEL"),
+            "{:?}",
+            h.eventos
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 - `manifest`: id `br.trsul.civil`, app XDATA `TRSUL_CIVIL`, prefixo `TRS_`, e o
   `plugin.toml` com os mesmos valores.
 - `comandos/`: um arquivo por comando (`TRS_CANALDESVIO` primeiro).
-- `faixa`: aba "Usina" com 11 grupos e 58 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 8 (com «Canal completo», `TRS_CANALCOMPLETO`, na frente), Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 6, Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
+- `faixa`: aba "Usina" com 11 grupos e 61 botões (contagem do teste `grupos_na_ordem_e_contagem_exata` de `faixa.rs`: Terreno 4, Eixo e perfil 4, Desvio 8 (com «Canal completo», `TRS_CANALCOMPLETO`, na frente), Resultados 2, Projeto 2, Pranchas 1, Acessos 3, Barragem 3, Cava 4, BIM 9 (com «Prancha de fôrma», «Refazer fôrma» e «Apagar fôrma», `TRS_FORMAPRANCHA`, `TRS_FORMAPRANCHAREFAZER` e `TRS_FORMAPRANCHAAPAGAR`, depois de «Remover concreto»), Armaduras 21 (com «Converter do Revit», `TRS_ARMADURACONVERTER`, depois de «Barras 3D»; «Concreto 3D», `TRS_CONCRETO3D`, depois de «Converter do Revit»; «Prancha», «Refazer prancha» e «Apagar prancha», `TRS_ARMADURAPRANCHA`, `TRS_ARMADURAPRANCHAREFAZER` e `TRS_ARMADURAPRANCHAAPAGAR`, depois de «Refazer corte»), com «Armar peça» e «Apagar armação» (`TRS_ARMAR`, `TRS_ARMARAPAGAR`) depois dos da malha, com «Apagar conjunto» (`TRS_CONJUNTOAPAGAR`), «Editar conjunto» (`TRS_CONJUNTOEDITAR`) e «Sincronizar conjuntos» (`TRS_CONJUNTOSINCRONIZAR`), e «Malha», «Editar malha» e «Apagar malha» (`TRS_MALHA`, `TRS_MALHAEDITAR`, `TRS_MALHAAPAGAR`); "Usar desenho" fica no grupo `Terreno`), ícones SVG em `icones/` e tabela de atalhos em `trsul.pgp`.
 - `desenho/leitura`: do `Document` para os tipos do motor (superfície e eixo nativos
   do Civil 3D, polilinhas, XDATA e XRecords da extensão).
 - `desenho/escrita`: do resultado do motor para entidades, XDATA e XRecords.
@@ -423,7 +423,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
 ## Aba "Usina" e atalhos (passo 4E)
 - `faixa.rs` declara a aba `Usina` (id `br.trsul.civil`, o id do plugin, e não o do módulo `trsul_civil`) a partir da tabela estática `GRUPOS` (`const`),
   fácil de estender com os grupos futuros (`Pranchas`, `Ensecadeira` e `Acessos`).
-- 11 grupos e 58 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
+- 11 grupos e 61 botões (contagem atual, a do teste `grupos_na_ordem_e_contagem_exata`; a lista abaixo é a do passo 4E, que cresceu depois), com o primeiro botão de cada grupo como `LargeTool` e os
   demais como `LabeledTool`, todos usando `IconKind::Svg(include_bytes!(...))` com traço único sem texto
   em `civil/crates/trsul_civil_plugin/icones/`:
   - `Terreno`: `Importar pontos` (`IMPORTPOINTS`), `Criar superfície` (`CREATESURFACE`), `Importar LandXML` (`TRS_IMPORTARLANDXML`).
@@ -431,7 +431,7 @@ A única crate que conhece a base. `cdylib` com `ocs_plugin_api` (feature `host`
   - `Desvio`: `Canal completo` (`TRS_CANALCOMPLETO`, primeiro e grande), `Seção-tipo` (`TRS_SECAOTIPO`), `Canal de desvio` (`TRS_CANALDESVIO`), `Seções` (`TRS_SECOES`).
   - `Resultados`: `Volumes` (`TRS_VOLUMES`), `Hidráulica` (`TRS_HIDRAULICA`).
   - `Projeto`: `Projeto` (`TRS_PROJETO`), `Exportar LandXML` (`TRS_EXPORTARLANDXML`).
-  - A lista completa (11 grupos, 58 botões) está na tabela de `civil/docs/guia-rapido.md`.
+  - A lista completa (11 grupos, 61 botões) está na tabela de `civil/docs/guia-rapido.md`.
 - Atalhos do Civil 3D em `civil/crates/trsul_civil_plugin/trsul.pgp` (8 linhas `ALIAS, *COMANDO`, todas
   apontando para comandos `TRS_` existentes), entregues pelo caminho (B) — arquivo próprio + instruções
   de instalação em `civil/docs/guia-rapido.md`.
@@ -1410,6 +1410,107 @@ mais próximo de `gerar_malha`, com sinal pela paridade de cortes de um raio tor
 - Aba `Usina`: grupo `Pranchas` com botão `Pranchas` (`TRS_PRANCHAS`, ícone `icones/pranchas.svg`). Aliases `CREATEVIEWFRAMES` e `CREATESHEETS` em `trsul.pgp`.
 - Roteiro de integração: `scripts/plugin_pranchas.py` (P1–P6), chamado pelo `ci.sh` quando `OCS_BIN` está definido. Usa só as ops da automação (`start`, `action`, `history`, `state`, `new`, `save`, `layouts`, `cancel`) no molde de `plugin_canal.py`; `submit` é valor de `action`. Antes de cada submit fixa na janela `formato=0` (A1), `escala_planta=500`, `escala_secoes=200` e `gerar=0` (tudo). No P1 e no P2 confere a linha `PDF gravado em` e que nenhuma linha nova do history contém `TRS_PRANCHAS:` com erro (`falha`, `não foi possível`, `terminou sem gravar`). Confere a contagem de `TRS-PP-*` com a fórmula F (`n_pp` da mensagem final = fórmula, e número de layouts = `n_pp`) e a de `TRS-SE-*` com o `n_se` da mensagem final `(… planta/perfil, S seções)`. A conta G (seções por folha) não trava o caso: o número de seções sai só como evidência, e o cálculo à mão vai no relatório. Confere também o PDF (`%PDF`, uma página por layout) e o tempo de cada submit (limite 30 s). `--guardar-pdf <caminho>` copia o PDF da P1 para conferência.
 
+## Família de folhas e registro da prancha de fôrma (Etapa 2C2, Partes B1, itens 1 a 3)
+
+**Selo comum.** `DadosSelo.prancha` é `FolhaDoSelo<'a>` (nome, formato, título, desenho, data, observações e `revisoes`
+emprestados), com `From<&PranchaGravada>`. A armação e a montagem passam `prancha.into()`; o desenho não mudou.
+
+**Família de folhas** (`prancha_familia.rs`). `Familia { prefixo, classe_prancha, classe_janela }` com duas constantes:
+`ARMADURA` (`TRS-ARM-`, `ARMADURA_PRANCHA`, `ARMADURA_PRANCHA_JANELA`) e `FORMA` (`TRS-FOR-`, `FORMA_PRANCHA`,
+`FORMA_JANELA`; ainda sem uso de produção, por isso `allow(dead_code)`). As funções que antes eram de `prancha_registro`
+e `prancha_desenho` recebem `&Familia`: nome e índice da folha, criação e ajuste da página do layout, tirar as folhas que
+sobram, carimbo, `e_nossa`, entidades e blocos com as nossas, `conferir_folhas_livres(f, host, ja_gravada, ..)`,
+`janelas_movidas`, `apagar_nossas_entidades`. A pintura em preto recebe a lista de camadas e prefixos
+(`camadas_para_preto`, `gerar_pdfs`). `prancha_desenho` chama tudo com `&ARMADURA`, sem mudança de comportamento.
+Limite: `TRS-FOR-` com o slug mais longo cabe no mesmo limite de nome de layout de `TRS-ARM-` (teste
+`nome_da_folha_com_o_slug_maximo_cabe_no_limite_do_layout`). Testes: uma prancha «P1» nas duas famílias não se vê nem se
+apaga pela outra (`prancha_familia/testes.rs`).
+
+**Registro `FORMA_PRANCHAS`** (`forma_prancha_registro.rs`, dicionário `TRSUL_CIVIL`, ao lado de `ARMADURA_PRANCHAS`, que
+não muda). Esquema 1, código 70 = 1, depois linhas de texto (código 1):
+
+| Linha | Conteúdo |
+|---|---|
+| `S` | selo da obra (9 campos, logo após o esquema) |
+| `P` | prancha: nome, concreto (id), formato e escala (vazios = automáticos), títulos, data, observações |
+| `V` | `planta`, `teto`, `ocultas`, `coordenadas` (S ou N) |
+| `F`, `L` | vista frontal e lateral: mostrar, inverter, nome (vazio = automático) |
+| `N`, `M` | notas (referência de nível, agressividade, a/c, módulo, tolerâncias) e um `M` por campo livre |
+| `G` | corte: letra, olhar (x, y, z) e plano (`olhar · ponto`, no sistema do desenho) |
+| `Q` | frente: olhar da frontal (X e Y) |
+| `K`, `Y` | centro da marca da peça, e uma linha `Y` por quina |
+| `H` | frente da marca (normal X, Y e área), se houver |
+| `I` | inserção, se houver |
+| `R` | revisão: número, data, descrição, autor |
+
+`V`, `F`, `L`, `N`, `Q` e `K` são obrigatórias uma vez por prancha; a leitura diz «prancha X sem a linha Y» se faltarem.
+Números pelo `Display` do `f64` (ida e volta exata). Textos são escapados (`\\` para a barra, `\p` para `|`, `\n` e `\r`
+para quebra de linha): a armação não escapa, e aqui a volta tem de ser exata. Linha lógica acima de 60 000 unidades
+UTF-16 parte em linhas físicas; a continuação começa com `+` e junta-se sem separador. Erro de leitura diz o número da
+linha física (a 1 é o esquema) e o começo da linha. Recusas, antes de gravar ou ao ler: escala fora de
+`ESCALA_MIN_COTA..=ESCALA_MAX_COTA`; corte com olhar de módulo não acima de `NULO_VISTA` (1e-12) ou número não finito;
+letra repetida na prancha. O nome da prancha não é recusado na gravação nem na leitura: `nome_valido` (as regras da
+armação) é um auxiliar para o comando de fôrma (Parte B2), que deve chamá-lo antes de gravar.
+
+**Padrões.** Notas: tolerâncias «NBR 14931», o resto vazio. Vistas: planta, frontal, lateral, ocultas e coordenadas
+ligadas; só o teto desligado (`VistasGravadas::default`). `obra_padrao(host)`: a do `FORMA_PRANCHAS` se tem algum campo
+preenchido (espaços não contam); senão a do `ARMADURA_PRANCHAS` com a mesma regra; senão a obra vazia. Registro que não se
+lê conta como vazio, sem erro.
+
+## Prancha de fôrma: desenho no CAD (Etapa 2C2, Parte B2; `forma_prancha_desenho.rs`, `forma_prancha_entidades.rs`)
+
+Funções para a 2C3 (a janela e os comandos do usuário ainda não existem): `sugestao(host, alvo)` (prancha nova com os
+cortes sugeridos marcados, letras A, B, C; não grava), `executar(host, comando, &PedidoForma)` (desenha ou redesenha),
+`refazer(host, comando, nome, pdf)` e `apagar(host, comando, nome)`.
+
+- **Ordem (D12).** (a) `atualizar_mudados` e `garantir` (cada um com o seu passo de desfazer); (b) planejar só lendo:
+  movimento da peça, vistas, folha (`forma_folha::montar`), nome, camada `FOR_*` travada, layout de mesmo nome. Erro aqui
+  não muda o desenho; (c) um grupo: registro, camadas e estilos, apagar o que é da prancha, entidades no modelo, folhas,
+  janelas e selo; (d) PDF. Erro depois da primeira mudança termina em «; desfaça com U para voltar».
+- **Movimento (D13).** `movimento_desde` da marca gravada. `Movida`: cortes e frente giram e andam junto, e a marca nova
+  é gravada; aviso informativo com o giro e a distância entre os centros. `MudouNoLugar`: os cortes ficam, a marca nova é
+  gravada e o aviso manda conferir. `Incerta`: idem, com o aviso de forma e lugar. `NoLugar`: a marca não é regravada.
+  O plano do corte é guardado no sistema do desenho e vira local por `plano_local` na hora de desenhar.
+- **Entidades.** Ponto do modelo: `inserção + (folha·(largura do papel + 50) + canto_mm − caixa_mm[0..2] + p)·escala/1000`
+  em x, e o mesmo em y sem o termo da folha. Camadas `FOR_CORTE` (0,70), `FOR_VISIVEL` (0,35), `FOR_MARCA` (0,35),
+  `FOR_LETRA` (0,25), `FOR_COTA`, `FOR_OCULTA`, `FOR_EIXO`, `FOR_HACHURA`, `FOR_JANELA` (0,18; não planta), cor 7. Linha →
+  `LwPolyline` (dois pontos: `Line`); cheio → `Solid` de 3 pontos (repete o 3º); texto → `Text` em `ARM-PRANCHA`, girado
+  90° se vertical, altura × escala/1000; hachura → `Hatch` de uma linha a 45° com passo 2 mm de papel; cota →
+  `DimensionLinear` com estilo `TRS-FOR-<escala>` (sem ponto nem vírgula no nome: `62,5` vira `TRS-FOR-62-5`),
+  texto imposto (`user_text`), posição do texto imposta no meio da caixa, subida de 0,1 mm de papel (regra S1 da
+  sonda), linha de cota em `set_offset`.
+- **Carimbo.** Toda entidade leva o XDATA `TRSUL_CIVIL` da família `FORMA` (classe `FORMA_PRANCHA` ou `FORMA_JANELA`,
+  versão 1, nome) e o `id` do desenho (ou `papel`). Refazer e apagar tiram só o que tem o carimbo desta prancha, no
+  modelo e nos layouts; entidade do usuário fica. Entidade copiada com COPY leva o carimbo e some no refazer.
+- **Folha.** Uma janela por desenho, travada, centro e tamanho da caixa mais `FOLGA_JANELA_MM` (1 mm, a única definição) de
+  cada lado, altura da vista = tamanho × escala/1000. Janela movida pelo usuário: o centro dele vale e o tamanho é o
+  novo. Se o desenho agora cai noutra folha, o centro antigo não vale: volta ao automático com o aviso «a janela do
+  desenho <id> mudou de folha e voltou ao lugar automático».
+- **Avisos e mensagens (2C2 B2 r2).** Os avisos da folha (`folha.avisos`: escala menor que 1:100, Ø sem rótulo, corte
+  fora da peça, marca sobreposta) e os do desenho (`pronta.forma.avisos`) saem junto com os do plano. Mensagens: «N
+  folha(s), N desenho(s)» (conta janelas, não cortes); apagar: «prancha X apagada». `*mudou` vira verdadeiro só depois da
+  primeira chamada que muda o desenho.
+- **Correções da 2C2 B2 r2 (A1 a A11).** Papel com escala 1000 (1 unidade = 1 mm): textos de 2,5 e 3,5 mm no papel.
+  Selo da obra gravado no registro do refazer (`registro_novo.obra = pedido.obra`). Estilo de cota só o da escala usada
+  (`TRS-FOR-<escala>`, por `garantir_estilos_forma(host, &[folha.escala])`; `ESCALAS_DE_COTA` apagada), escala no selo
+  com a vírgula da folha (`texto_escala_do_selo`: «1:33,33»). Letras dos cortes sugeridos: conta só os marcados, o primeiro
+  marcado é A; base 26 (A…Z, AA, AB…). Tique da cota `TIQUE_COTA_MM` = 1,25 (DIMTSZ: a base traça 2·DIMTSZ = 2,5 mm de ponta a ponta,
+  M9; medido no PDF). A janela usa só `FOLGA_JANELA_MM`.
+- **Correção 2 (2C2 B2 r3).** Padrão da sugestão: `VistasGravadas::default()` (planta, frontal, lateral, linhas ocultas e
+  coordenadas ligadas; teto desligado). Larguras de texto (`aco_lista::forma_folha`, ver a doc dele): título de desenho e
+  de quadro com 0,90 por letra, notas, ESC., EL., Ø e letras com 0,80, números de cota e colisões com 0,65.
+  Linha oculta tracejada no papel: traço de 2,2 mm e intervalo de 0,55 mm em FOR_OCULTA (0,18), a conta é feita em mm
+  de papel e não depende de LTSCALE (`tracos_ocultos`). Mensagem do movimento com vírgula decimal e só o que aparece
+  na casa mostrada: «a peça foi girada 30,0° e andou 2,21 m; os cortes foram junto», «a peça andou 5,00 m; …»,
+  «a peça foi girada 30,0°; …» (`informe_do_movimento`). UNION: depois dele, refazer dá erro com o nome da peça e manda
+  rodar TRS_CONCRETO no sólido novo; com TRS_CONCRETO no sólido de mesmo nome, refazer funciona e diz que a peça mudou
+  de forma.
+- **PDF.** Família `FORMA`: `<stem>-<slug>.forma.pdf`, nunca o arquivo da armação. Camadas de plotagem em preto.
+- **Sonda.** A sonda `TRS_SONDA_FORMAPRANCHA` usada na prova do CAD saiu do repositório; fica em `2c2/sonda-b2.patch`.
+- **Correções do passo 0 (2C2 B1).** `Certeza::MudouNoLugar`; a inércia da marca (linha `J` do registro); `EMPATE_MOVIMENTO`;
+  PDF da fôrma com `.forma` (`caminho_pdf_prancha`); `obra_padrao` devolve os avisos de registro ilegível; testes de
+  tomada e âncora levadas vértice a vértice e da laje nervurada que cresce dois passos.
+
 ## Ensecadeira (`TRS_ENSECADEIRA`, `TRS_ENSECADEIRASECOES`, `TRS_ENSECADEIRAVOLUMES`)
 
 Módulos `desenho_ensecadeira`, `ensecadeira`, `ensecadeira_secoes` e `ensecadeira_volumes`.
@@ -1676,7 +1777,7 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
 - **Comandos de criação 3D**: `TRS_PILAR`, `TRS_VIGA`, `TRS_LAJE`, `TRS_SAPATA`, `TRS_MURO`, `TRS_BUEIRO` e `TRS_BIM` (seletor geral).
 - **Campos numéricos**: as janelas do BIM usam campos de texto (a base troca um `Number` ilegível pelo padrão, sem aviso). Aceitam vírgula ou ponto decimal (`0,25` ou `0.25`). Texto vazio, ou número com mais de uma vírgula ou com vírgula e ponto (`1.234,5`), é recusado.
 - **Cópia de peça BIM**: COPY ou MIRROR levam o carimbo XDATA `TRSBIM` junto, e o id passa a aparecer em mais de um sólido. `TRS_BIMQUANTITATIVOS`, `TRS_EXPORTARIFC` e `TRS_BIMPRANCHA` recusam o desenho e listam os ids repetidos (ex.: `` `P1` (2 sólidos) ``), e criar a peça com um id repetido também é recusado. Apague as cópias ou crie a peça com outro id.
-- **Concreto de sólido** (`TRS_CONCRETO`, `TRS_CONCRETOREMOVER`; `concreto_comando.rs`, `concreto_solido.rs`, `concreto_registro.rs`): um sólido 3D do CAD vira concreto livre (`civil_bim::livre`). `TRS_CONCRETO` pede o clique (ou usa o sólido selecionado) e abre a janela «TRSul: concreto» (Nome, Pavimento ou estrutura, fck (MPa) e «Fundo apoiado no terreno (não conta fôrma)», marcado por padrão). Grava o carimbo XDATA `TRSBIM` (id e tipo `Concreto`) no sólido e um XRecord próprio `CONCRETO_<16 hex>` (FNV-1a do id) com a assinatura do sólido, a malha, as áreas e o volume. A malha sai de uma cópia do sólido que o `MESHSMOOTH` triangula (a cópia é apagada depois); a cópia é convertida com a translação do ACIS zerada, e a translação é somada de volta aos vértices. Sólido, assinatura e registro não mudam. A cópia mantém o formato do ACIS (texto ou binário); se o corpo não usa o primeiro registro `transform`, a cópia segue sem mudança. Tudo roda num grupo de desfazer só. Quantitativos, IFC, prancha e corte de armaduras leem o concreto pelo registro. Antes desses comandos, `atualizar_mudados` relê os sólidos cuja assinatura mudou e avisa ``TRSul: concreto `X` mudou: volume a → b m³, fôrma c → d m²``; um erro na releitura impede o comando. Id repetido (cópia por COPY) e sólido dentro de bloco são recusados pelo comando que os lê; `TRS_PILAR` e os demais recusam um id de concreto. `TRS_CONCRETOREMOVER` tira o carimbo e o registro e o sólido fica. Com INSUNITS diferente de metro, a mensagem avisa que volume e fôrma supõem metro. Órfão (o registro de um concreto cujo sólido saiu do desenho, por ERASE ou UNION): a 1ª vez, os comandos que leem o concreto recusam citando o nome e o registro sai; a 2ª roda. `proximo_nome` pula o nome do órfão, e um `TRS_CONCRETO` com o nome dele grava por cima e avisa que o registro antigo foi trocado. Cópia que fica no lugar do original (original saiu por ERASE ou UNION) passa a valer como o concreto, com a mensagem «o sólido original de `X` saiu do desenho» uma vez só. Sólido na aba de papel recusa com o nome; malha aberta ou recusa na releitura ganha «, ou tire-a com TRS_CONCRETOREMOVER».
+- **Concreto de sólido** (`TRS_CONCRETO`, `TRS_CONCRETOREMOVER`; `concreto_comando.rs`, `concreto_solido.rs`, `concreto_registro.rs`): um sólido 3D do CAD vira concreto livre (`civil_bim::livre`). `TRS_CONCRETO` pede o clique (ou usa o sólido selecionado) e abre a janela «TRSul: concreto» (Nome, Pavimento ou estrutura, fck (MPa) e «Fundo apoiado no terreno (não conta fôrma)», marcado por padrão). Grava o carimbo XDATA `TRSBIM` (id e tipo `Concreto`) no sólido e um XRecord próprio `CONCRETO_<16 hex>` (FNV-1a do id) com a assinatura do sólido, a malha, as áreas e o volume. A malha sai de uma cópia do sólido que o `MESHSMOOTH` triangula (a cópia é apagada depois); a cópia é convertida com a translação do ACIS zerada, e a translação é somada de volta aos vértices. Sólido, assinatura e registro não mudam. A cópia mantém o formato do ACIS (texto ou binário); se o corpo não usa o primeiro registro `transform`, a cópia segue sem mudança. Tudo roda num grupo de desfazer só. A forma para a prancha de fôrma (2C1, `concreto_solido.rs`, `extrair_forma`, e o XRecord `FORMA_<mesmo hash>` de `forma_registro.rs`, lido por `garantir`) guarda a malha com a face de cada triângulo e a superfície de cada face; a leitura põe `FACETERMESHTYPE 2` e volta ao valor de antes. M4 e M6 ficam como estão, sem outro modo de fazer: a leitura que falha deixa um passo vazio no desfazer («TRSul: ler a peça»), como o `TRS_CONCRETO` faz, e o `MESHOPTIONS` e o `MESHSMOOTH` escrevem na linha de comando as linhas em inglês da base (prompt do `MESHOPTIONS` e «Command cancelled»). Quantitativos, IFC, prancha e corte de armaduras leem o concreto pelo registro. Antes desses comandos, `atualizar_mudados` relê os sólidos cuja assinatura mudou e avisa ``TRSul: concreto `X` mudou: volume a → b m³, fôrma c → d m²``; um erro na releitura impede o comando. Id repetido (cópia por COPY) e sólido dentro de bloco são recusados pelo comando que os lê; `TRS_PILAR` e os demais recusam um id de concreto. `TRS_CONCRETOREMOVER` tira o carimbo e o registro e o sólido fica. Com INSUNITS diferente de metro, a mensagem avisa que volume e fôrma supõem metro. Órfão (o registro de um concreto cujo sólido saiu do desenho, por ERASE ou UNION): a 1ª vez, os comandos que leem o concreto recusam citando o nome e o registro sai; a 2ª roda. `proximo_nome` pula o nome do órfão, e um `TRS_CONCRETO` com o nome dele grava por cima e avisa que o registro antigo foi trocado. Cópia que fica no lugar do original (original saiu por ERASE ou UNION) passa a valer como o concreto, com a mensagem «o sólido original de `X` saiu do desenho» uma vez só. Sólido na aba de papel recusa com o nome; malha aberta ou recusa na releitura ganha «, ou tire-a com TRS_CONCRETOREMOVER».
 - **Peça BIM dentro de bloco**: ARRAY associativo, BLOCK ou INSERT põem o sólido carimbado dentro de um bloco (anônimo no ARRAY, nomeado no BLOCK) (o original some do espaço do modelo). Esses comandos recusam o desenho com a lista dos ids (ex.: `` `P1` ``), e `TRS_PILAR` e os demais recusam criar a peça com esse id. Exploda o arranjo ou bloco e rode PURGE (a definição do bloco fica no desenho depois do EXPLODE ou do ERASE), apague as cópias ou crie a peça com outro id.
 - Cada comando abre janela modal (`DialogDef`), constrói `civil_bim::ElementoBim`, materializa a geometria 3D na camada `TRSul-BIM`:
   - `HostApi::solid_operation(SolidOperation::Create { primitive: SolidPrimitive::Box | Cylinder, .. })` para pilares retangulares sem rotação, pilares circulares e vigas retangulares horizontais ortogonais;
@@ -1700,3 +1801,84 @@ Os três comandos aparecem no grupo **Barragem** da aba **Usina** (`faixa.rs`): 
   - **Limite da regra**: dois desenhos diferentes com o mesmo detalhe nas mesmas coordenadas (por exemplo, os dois desenhados na origem) têm N, barra, quantidade e caixa iguais. Importar no segundo o arquivo do primeiro pula a posição, com «Nada novo a importar» e o N: o aço do outro desenho não entra na lista.
 - **`TRS_BIMPRANCHA`** (Etapa 5.7–5.8, `bim_prancha.rs`): lê `TRS_BIM_PROJETO` e a lista completa (`ARMADURAS` mais os conjuntos modelados, como `TRS_LISTAFERROS`; um registro de conjuntos ilegível sai como erro «TRS_BIMPRANCHA: <motivo>» e a prancha segue sem as barras modeladas), gera na camada dedicada `TRS-BIM-PRANCHA` (com carimbo XDATA `TRSBIM`/`BIM_PRANCHA` para idempotência) a planta esquemática com cotas dos elementos e o **Quadro Resumo BIM + Aço** (`Elemento`, `Pavimento`, `Volume m3`, `Forma m2`, `Aco kg`, `Taxa kg/m3`).
 - Aba `"Usina"` (`faixa.rs`): inclui o grupo `"BIM"` (`TRS_BIM`, `TRS_BIMQUANTITATIVOS`, `TRS_BIMPRANCHA`, `TRS_EXPORTARIFC`) integrado ao grupo `"Armaduras"`.
+
+## Prancha de fôrma: comandos e janelas (Etapa 2C3; `forma_prancha_comando.rs`, `forma_prancha_janela.rs`)
+
+Os três comandos do usuário: `TRS_FORMAPRANCHA` (criar), `TRS_FORMAPRANCHAREFAZER` (refazer uma ou todas) e
+`TRS_FORMAPRANCHAAPAGAR` (apagar uma). As contas e o desenho são da 2C2 (`forma_prancha_desenho.rs`); aqui ficam a
+conversa com o usuário, as regras que a janela decide sem tocar no desenho, e a edição com a armadilha da peça movida.
+
+**Criar.** Com um só sólido selecionado, usa ele; senão (nada, vários, ou uma entidade que não é sólido) pede o clique no
+sólido (`TRS_FORMAPRANCHA_ALVO` guarda o handle). A janela 1, «TRSul: prancha de fôrma» (largura 880), traz: a peça com o volume e a fôrma, nome (único, sem diferença
+de maiúscula nem de acento: as folhas levam o slug), formato (automático, A1, A2, A3), escala (vazia = automática; aceita
+50, 1:50, 1 : 50, 33,33), as vistas (planta, teto, ocultas,
+coordenadas; frontal e lateral com inversão e nome), a lista «Cortes desta prancha (as letras se acertam no OK)» (os sugeridos
+vêm marcados; a lista não muda com a janela aberta, e o corte marcado ali fica sem letra até o OK), a lista
+«Inverter o olhar de», «Ao dar OK» (Continuar, Acrescentar corte vertical, Acrescentar corte horizontal, com a elevação)
+e o PDF. OK com «Continuar» vai à janela 2, «TRSul: prancha de fôrma, notas e selo» (notas, tolerâncias, três notas livres,
+cartela: título, desenho, data, observações, revisão e obra). OK na janela 2 chama `executar`, que desenha.
+
+**Cortes.** Vertical: dois cliques (`TRS_FORMAPRANCHA_CORTE`); os pontos a menos de 1 cm são recusados, e um corte que
+não passa pela peça também. Se a linha faz menos de 1° com um eixo horizontal da peça, alinha a ele (`tol::ALINHAMENTO_CORTE_FORMA_GRAUS`).
+Com uma folha ativa, o plugin vai
+para a aba Model antes dos cliques (os pontos do papel dariam um corte errado) e avisa. Horizontal: pela elevação, que tem de
+ficar entre o fundo e o topo da peça, a mais de 1 mm deles (a mensagem diz de quanto a quanto). Corte que coincide com um da lista (olhar paralelo e planos a menos de 1 mm, `tol::PLANO_CORTE_FORMA_M`) não
+entra de novo: marca o que existe. Letras: os gravados marcados mantêm a letra; os novos marcados, e o
+gravado que foi desmarcado e marcado de novo, recebem a primeira livre (A…Z sem I, O e Q, depois AA…). Com vista frontal
+e lateral, cabem 21 cortes: cada vista também usa uma das 23 letras. A distância à borda é medida no eixo da peça, a mesma
+para os dois sentidos do olhar. Textos repetidos ganham « (2)», « (3)».
+
+**Texto do corte (2D).** Corte paralelo a um eixo da peça diz a direção: «A-A: transversal, a 1,80 m da borda, sugerido»
+(transversal = perpendicular ao lado horizontal maior da peça; longitudinal = paralelo a ele; com os dois lados iguais,
+até `tol::LADO_IGUAL_FORMA_M` (1 mm), «direção 1» para o olhar em e0 e «direção 2» para o olhar em e1). «Invertido» vem depois
+da origem quando o olhar está no sentido contrário ao da sugestão no eixo (`sentido_sugerido`: −e0 para e0, +e1 para e1),
+como em «B-B: longitudinal, a 4,00 m da borda, gravado, invertido». O corte horizontal diz a elevação e, só quando olha
+para cima, «olhando para cima» (sem «invertido»). Corte inclinado: «vertical inclinado 37,4°», como antes. Quem clica um corte
+que já existe no sentido contrário marca o que existe e inverte o olhar dele, com o aviso «o corte A-A já existia; o olhar
+foi invertido» (`acrescentar`, em `forma_prancha_comando.rs`). A elevação digitada não diz o lado: o horizontal que olha para
+cima só é marcado. Os eixos e0 e e1 do texto, das sugestões e do alinhamento são os da frente da prancha, que anda com a peça
+(`referencial_da_prancha`): uma peça simétrica troca de frente quando gira, e com a frente de hoje os cortes gravados sairiam
+«invertido» sem ninguém os inverter. Se a frente da prancha já não é um eixo da peça, valem os eixos da peça.
+
+**Limite:** o plugin não recebe a tecla Esc num comando interativo: Esc num clique cancela o comando e
+desiste da prancha. Para voltar à janela 1 sem acrescentar nada, Enter no primeiro ponto do corte. O rascunho fica na memória por 10 s (`VALIDADE_PEDIDO`) e some.
+
+**Mensagens.** As medidas saem com vírgula decimal (`8052,3 × 6073,9 mm`, `escala inválida: 0,5`, e a face que se afasta
+da superfície em metros, com vírgula); as da base ficam como estão. Peça que sumiu do desenho: «o sólido da peça `X` sumiu; rode
+TRS_CONCRETO num sólido com esse nome, ou apague a prancha com TRS_FORMAPRANCHAAPAGAR» (`forma_da_peca`).
+
+**Erros.** A janela 1 não grava nada antes de conferir. Escala que não é número, nome repetido, nenhuma vista nem corte
+marcado, elevação fora da peça ou corte fora da peça: a janela reabre com os campos digitados (o texto cru), a mesma opção
+em «Ao dar OK» e a mensagem. Erro ao desenhar, antes de o desenho mudar (`Feito::Recusada`: a folha não sai na escala pedida,
+camada travada, falta de letra), também reabre a janela 1, com o que foi digitado nas duas.
+Um passo interno digitado à mão (`TRS_FORMAPRANCHA_JANELA`, `…_SELO`, `…_EXECUTAR`, `…_CORTE`, `…_ALVO`,
+`TRS_FORMAPRANCHAREFAZER_JANELA`, `…_EXECUTAR`, `TRS_FORMAPRANCHAAPAGAR_EXECUTAR`) responde «é interno; use TRS_FORMAPRANCHA»
+(ou o comando de cima). Cada comando começa do zero: `limpar_passos` esvazia os sete passos guardados.
+
+**Editar (refazer).** `TRS_FORMAPRANCHAREFAZER` lista as pranchas e «Todas» (último, marcado por padrão, refaz na ordem de
+criação; erro numa não para as outras, e a conta sai no fim: «N refeita(s), M com erro»). Uma prancha abre a janela 1
+«TRSul: editar prancha de fôrma <nome>», com o nome fixo, e a janela 2. Antes de abrir, a peça vai para a posição de agora
+(`trazer_para_agora`): cortes e frente andam com ela, e a marca passa a ser a de agora (`Movimento` com certeza
+`NoLugar`/`Movida`/`MudouNoLugar`/`Incerta`). Os avisos e informes do movimento saem no histórico.
+
+**Armadilha (a peça que se mexeu).** Depois de `trazer_para_agora`, um corte novo clicado na posição de agora não pode
+ser levado de novo: `planejar` vê `NoLugar`, não mexe nos cortes e não dá informe. O teste está em
+`forma_prancha_desenho/testes.rs` (`corte_novo_clicado_na_posicao_de_agora_nao_e_movido_de_novo`) e o roteiro F5 mostra o
+mesmo no CAD.
+
+**Apagar.** `TRS_FORMAPRANCHAAPAGAR` escolhe a prancha e apaga as folhas, os desenhos dela no Model e o registro.
+O sólido, o concreto e o que o usuário desenhou ficam (a janela diz isso: «Saem as folhas e os desenhos dela no Model. Ficam a peça e o que você desenhou.»). Um U desfaz a criação ou a edição (um grupo de desfazer por comando).
+
+**Botões.** Grupo BIM da aba Usina: «Prancha de fôrma», «Refazer fôrma», «Apagar fôrma» (ícones
+`assets/icons/forma_prancha*.svg`, traço único, 24 × 24).
+
+**Testes.** `cargo test -p trsul_civil_plugin forma_prancha`: regras puras (escala, letras, inversão, coincidência, dois
+cliques com os valores por conta à parte, giro de 0,9° e 1,1°, elevação, UTM, textos, mapas de resposta) em
+`forma_prancha_janela/testes.rs`; fluxo no `FakeHost` (criar, erro que volta, cancelar, interno à mão, edição sem mudança,
+«Todas» com peça sumida, apagar, nome repetido, corte pelos dois cliques) em `forma_prancha_comando/testes.rs`.
+
+**Roteiro.** `civil/scripts/plugin_forma.py` (F1 a F8, no `ci.sh` com `OCS_BIN`): caixa com furo e PDF; corte vertical,
+horizontal e inversão; edição; mover e girar com «Todas»; a armadilha; apagar; os erros; U. Sem dado do cliente.
+
+**Fora desta etapa.** Escape no comando interativo (ver o limite acima); prova de prancha de armação intacta depois de
+apagar a de fôrma (a 2C2 faz a prova de desenho; o roteiro não cobre armação nesta etapa).

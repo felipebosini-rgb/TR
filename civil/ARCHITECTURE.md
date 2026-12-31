@@ -126,13 +126,29 @@ de cálculo; só o plugin depende dela (lib). Sem `ocs_*`, janela, GPU ou UI (`s
 | Cobertura da vista | `COBERTURA_VISTA` | 1e-5 m | folga com que o triângulo cobre a linha no teste de visibilidade (`aco_lista::forma_vista`, A5) |
 | Empate da frente da vista | `EMPATE_FRENTE` | 1e-3 (fração da área) | empate de área entre faces para escolher a frente (`aco_lista::forma_vista`, V1) |
 | Junta da cobertura da vista | `JUNTA_VISTA` | 2e-5 m | deslocamento da linha, para cada lado do papel, na segunda passada de cobertura (`aco_lista::forma_vista`, V6) |
+| Face do triângulo (canto) | `FACE_DA_MALHA` | 1e-6 m | canto do triângulo a até isto da superfície da face para o triângulo caber nela (`aco_lista::forma_vista::faces`, F2) |
+| Face do triângulo, folga | `FACE_DA_MALHA_FOLGADA` | 1e-3 m | o mesmo teste com folga, só quando nenhuma face cabe com `FACE_DA_MALHA` (`aco_lista::forma_vista::faces`, F6b, e regra a da F4) |
+| Alinhamento da face | `ALINHAMENTO_DA_FACE` | 0,5 (cosseno) | cosseno mínimo entre a normal exata no centro do triângulo e a normal dele para caber na face (`aco_lista::forma_vista::faces`, F2) |
+| Alinhamento folgado da face | `ALINHAMENTO_FOLGADO` | 0,9999 (cosseno) | cosseno a partir do qual um triângulo de uma `SemLeitor` volta para a face seguinte com a folga de 1 mm (`aco_lista::forma_vista::faces`, regra c) |
+| Empate da face | `EMPATE_ALINHAMENTO` | 1e-9 (adimensional) | diferença de alinhamento ou de corte que conta como empate na atribuição de face (`aco_lista::forma_vista::faces`, F4 e F5) |
+| Triângulo sem área | `TRIANGULO_SEM_AREA` | 1e-12 m² | módulo do produto vetorial abaixo do qual o triângulo não tem normal na atribuição de face (`aco_lista::forma_vista::faces`, F2) |
 | Fundo da junta da vista | `FUNDO_JUNTA_VISTA` | 1e-3 m | o que está a mais disto na frente cobre a linha na segunda passada (`aco_lista::forma_vista`, V6) |
+| Alinhamento do corte da forma | `ALINHAMENTO_CORTE_FORMA_GRAUS` | 1 grau | corte vertical por dois cliques que faz menos que isto com um eixo horizontal da peça se alinha a ele (`forma_prancha_janela`, 2C3) |
+| Plano do corte da forma | `PLANO_CORTE_FORMA_M` | 1e-3 m | dois cortes com olhar paralelo e planos a menos disto são o mesmo corte; e a folga para o plano passar pela peça (`forma_prancha_janela`, 2C3) |
+| Lado igual da forma | `LADO_IGUAL_FORMA_M` | 1e-3 m (1 mm) | dois lados horizontais de uma peça de fôrma que diferem menos disto contam como iguais: o texto do corte diz «direção 1» ou «direção 2», não «transversal» ou «longitudinal» (`forma_prancha_janela`, 2D) |
 | Triângulo de perfil da vista | `PERFIL_JUNTA_VISTA` | 0,02 (adimensional) | triângulo quase de perfil fica de fora da segunda passada (`aco_lista::forma_vista`, V6) |
 | Laço fino da seção | `LACO_FINO_EM_QUANTA` | 2 (casas) | laço com área ≤ 2 × perímetro (menos de 4 µm) sai da seção (`aco_lista::forma_vista`, V3) |
+| Quina igual do movimento | `QUINA_IGUAL` | 1e-3 m | dois pontos a até isto são o mesmo canto no movimento da peça (`aco_lista::forma_vista::movimento`, Parte B1) |
+| Face candidata do movimento | `AREA_FACE_MOVIMENTO` | 5e-3 (fração da área) | área relativa até a qual uma face vertical é candidata a frente do movimento (`aco_lista::forma_vista::movimento`, B1) |
+| Peça movida | `PARTE_MOVIDA` | 0,9 (fração dos pontos) | parte dos pontos da marca que tem de bater para o movimento ser `Movida` (`aco_lista::forma_vista::movimento`, B1) |
+| Peça no lugar | `PARTE_NO_LUGAR` | 0,25 (fração dos pontos) | parte dos pontos que, sem giro, basta para `NoLugar` (mudou de forma no lugar) (`aco_lista::forma_vista::movimento`, B1) |
+| Empate do movimento | `EMPATE_MOVIMENTO` | 1e-5 (m) | erro menor por mais de isto ganha de outra hipótese com o mesmo número de pontos; empate vai ao menor giro (`aco_lista::forma_vista::movimento`, B2) |
 | Folgas internas das vistas de fôrma | demais `*_VISTA`, `DIRECAO_FRENTE`, `PLANO_FRENTE`, `CENTRO_FRENTE` | em metros ou adimensional, cada uma com docstring | limpeza, perfil, cobertura de trecho, vertical, centro e empates internos das Partes 2A1 e 2A2 (`aco_lista::forma_vista`) |
 | Junta das cotas | `JUNTA_COTA` | 1e-3 m (1 mm) | faixas e pontos que se juntam (sobreposição, fundo, lado a lado) e casa do milímetro no arredondamento da cota (`aco_lista::forma_cotas`) |
 | Empate das cotas | `EMPATE_COTA` | 1e-6 m (1 µm) | folga de empate e arredondamentos das cotas (`aco_lista::forma_cotas`) |
 | Meio milímetro das cotas | `MEIO_COTA_MM` | 0,002 mm | folga do meio do milímetro na medida da cota (`aco_lista::forma_cotas`) |
+| Direção da cota | `DIRECAO_COTA` | 1e-9 (adimensional) | direção nula de uma reta contra um eixo; a folha da fôrma usa-a para a direção das cotas e das marcas (`aco_lista::forma_cotas`, `aco_lista::forma_folha`) |
+| Escala das cotas | `ESCALA_MIN_COTA`, `ESCALA_MAX_COTA` | 1e-3 a 1e6 (adimensional) | escala de `cotar` e de `montar` fora disto é recusada (`aco_lista::forma_cotas`, `aco_lista::forma_folha`, M2) |
 | Nó das cotas | `NO_COTA` | 1e-4 m (0,1 mm) | solda dos nós das cotas e perpendicular da cadeia (`aco_lista::forma_cotas`) |
 | Vazio mínimo do corte | `VAZIO_MIN_CORTE` | 1e-4 m² (1 cm²) | vazio mínimo de uma seção do corte sugerido (`aco_lista::forma_cotas`, S1) |
 | Bisseção do corte | `BISSECAO_CORTE` | 1e-4 m (0,1 mm) | precisão da bisseção das pontas do trecho de corte (`aco_lista::forma_cotas`, S4) |
@@ -214,6 +230,8 @@ Geometria degenerada devolve `Err(ErroCivil::...)` ou `None`; nenhuma função e
   versão do esquema) e parâmetros em XRecord. Nada de arquivo lateral.
 - Cada comando é um passo de undo com rótulo em português (`push_undo`); comando que
   grava em várias mensagens abre `begin_undo_group`.
+- Prancha de fôrma (B2): um grupo de desfazer (`TRSul: prancha de fôrma`) por desenho, refazer ou apagar; as entidades
+  com o carimbo `FORMA` saem no modelo e nas folhas da família, e as da pessoa (sem carimbo) ficam.
 - Comandos com prefixo `TRS_` e nome de usina (`TRS_CANALDESVIO`, `TRS_ENSECADEIRA`).
   Os atalhos do Civil 3D vêm de um `trsul.pgp` importado por `ALIASEDIT`.
 

@@ -187,12 +187,12 @@ pub(crate) fn avulsas_padrao(tem_avulsa: bool, pranchas: &[PranchaGravada]) -> b
 
 /// Texto de um campo como ele vai para o desenho e o registro: aparado, sem `|` nem quebra de linha (`limpar_campo`).
 /// Assim criar e refazer dão a mesma folha.
-fn texto_limpo(texto: &str) -> String {
+pub(crate) fn texto_limpo(texto: &str) -> String {
     limpar_campo(texto.trim())
 }
 
 /// O selo da obra com `texto_limpo` em cada campo.
-fn obra_limpa(obra: &SeloObra) -> SeloObra {
+pub(crate) fn obra_limpa(obra: &SeloObra) -> SeloObra {
     SeloObra {
         cliente: texto_limpo(&obra.cliente),
         obra: texto_limpo(&obra.obra),
@@ -206,7 +206,10 @@ fn obra_limpa(obra: &SeloObra) -> SeloObra {
 }
 
 /// Revisões depois da janela: tudo vazio não muda; número igual a um gravado substitui; senão acrescenta.
-fn aplicar_revisao(revisoes: &[Revisao], c: &CamposPrancha) -> Result<Vec<Revisao>, String> {
+pub(crate) fn aplicar_revisao(
+    revisoes: &[Revisao],
+    c: &CamposPrancha,
+) -> Result<Vec<Revisao>, String> {
     let numero = texto_limpo(&c.rev_numero);
     let data = texto_limpo(&c.rev_data);
     let descricao = texto_limpo(&c.rev_descricao);

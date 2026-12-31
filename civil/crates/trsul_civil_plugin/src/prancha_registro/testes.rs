@@ -1,5 +1,6 @@
 use super::*;
 use crate::armar_dwg::OrigemPeca;
+use crate::prancha_familia::{ARMADURA, indice_da_folha, nome_da_folha};
 use crate::teste_host::FakeHost;
 use ocs_plugin_api::host::{XRecordEntry, XRecordValue};
 
@@ -151,32 +152,38 @@ fn slug_e_nome_da_folha() {
     assert_eq!(slug("A"), "A");
     assert_eq!(slug("A-01"), "A-01");
     assert_eq!(slug("  --  "), "");
-    assert_eq!(nome_da_folha("ARM-01", 0), "TRS-ARM-ARM-01-01");
-    assert_eq!(nome_da_folha("A", 99), "TRS-ARM-A-100");
+    assert_eq!(nome_da_folha(&ARMADURA, "ARM-01", 0), "TRS-ARM-ARM-01-01");
+    assert_eq!(nome_da_folha(&ARMADURA, "A", 99), "TRS-ARM-A-100");
 }
 
 #[test]
 fn indice_da_folha_faz_a_volta_e_recusa_o_resto() {
-    assert_eq!(indice_da_folha("ARM-01", "TRS-ARM-ARM-01-01"), Some(0));
-    assert_eq!(indice_da_folha("A", "TRS-ARM-A-01-01"), None);
-    assert_eq!(indice_da_folha("A-01", "TRS-ARM-A-01-01"), Some(0));
-    assert_eq!(indice_da_folha("A", "TRS-ARM-A-+7"), None);
-    assert_eq!(indice_da_folha("A", "TRS-ARM-A-7"), None);
-    assert_eq!(indice_da_folha("A", "trs-arm-a-02"), Some(1));
-    assert_eq!(indice_da_folha("A", "TRS-ARM-A-00"), None);
-    assert_eq!(indice_da_folha("A", "TRS-ARM-A-"), None);
-    assert_eq!(indice_da_folha("A", "TRS-ARM-B-01"), None);
+    assert_eq!(
+        indice_da_folha(&ARMADURA, "ARM-01", "TRS-ARM-ARM-01-01"),
+        Some(0)
+    );
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-A-01-01"), None);
+    assert_eq!(
+        indice_da_folha(&ARMADURA, "A-01", "TRS-ARM-A-01-01"),
+        Some(0)
+    );
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-A-+7"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-A-7"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "trs-arm-a-02"), Some(1));
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-A-00"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-A-"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "A", "TRS-ARM-B-01"), None);
 }
 
 #[test]
 fn indice_da_folha_so_aceita_o_nome_que_a_folha_recebe() {
     // Sem zero à esquerda, o nome não é o da folha: `nome_da_folha` gera `TRS-ARM-P1-01`, não `-1` nem `-001`.
-    assert_eq!(indice_da_folha("P1", "TRS-ARM-P1-01"), Some(0));
-    assert_eq!(indice_da_folha("P1", "tr-arm-p1-01"), None);
-    assert_eq!(indice_da_folha("P1", "trs-arm-p1-01"), Some(0));
-    assert_eq!(indice_da_folha("P1", "TRS-ARM-P1-1"), None);
-    assert_eq!(indice_da_folha("P1", "TRS-ARM-P1-001"), None);
-    assert_eq!(indice_da_folha("P1", "TRS-ARM-P1-100"), Some(99));
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "TRS-ARM-P1-01"), Some(0));
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "tr-arm-p1-01"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "trs-arm-p1-01"), Some(0));
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "TRS-ARM-P1-1"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "TRS-ARM-P1-001"), None);
+    assert_eq!(indice_da_folha(&ARMADURA, "P1", "TRS-ARM-P1-100"), Some(99));
 }
 
 #[test]

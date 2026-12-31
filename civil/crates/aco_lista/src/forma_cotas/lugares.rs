@@ -9,13 +9,18 @@ use civil_base::tol::EMPATE_COTA;
 
 use super::textos::{elevacao, txt};
 use super::{
-    ALT, Cota, DISTANCIA_DA_LINHA_MM, DesenhoCotado, LARG, Letra, LugarDaCota, MARGEM, Nivel,
-    Origem, PASSA, PASSO_EL, SOBRE, TIQUE, TipoDeTraco, Traco,
+    ALT, Cota, DISTANCIA_DA_LINHA_MM, DesenhoCotado, LARG, LARG_DIAMETRO, Letra, LugarDaCota,
+    MARGEM, Nivel, Origem, PASSA, PASSO_EL, SOBRE, TIQUE, TipoDeTraco, Traco,
 };
 
 /// Largura de um texto, em mm: `caracteres · LARG · ALT` (`largura`).
 pub(crate) fn largura(t: &str) -> f64 {
     t.chars().count() as f64 * LARG * ALT
+}
+
+/// Largura de um rótulo de Ø, em mm: `caracteres · LARG_DIAMETRO · ALT` (`largura_diametro`).
+pub(crate) fn largura_diametro(t: &str) -> f64 {
+    t.chars().count() as f64 * LARG_DIAMETRO * ALT
 }
 
 /// Lugar de um número: tipo, início do texto (`s0`), fileira e posição do ponto (`m`), em mm.
@@ -383,6 +388,14 @@ mod testes {
     #[test]
     fn largura_conta_caracteres() {
         assert!((largura("Ø") - LARG * ALT).abs() <= EMPATE_COTA);
+        assert!((largura("(40)") - 4.0 * LARG * ALT).abs() <= EMPATE_COTA);
+    }
+
+    /// Ø: a letra tem `LARG_DIAMETRO` (0,80) da altura por caractere; o número de cota fica em `LARG` (0,65).
+    #[test]
+    fn largura_do_diametro_usa_0_80_e_o_numero_0_65() {
+        assert!((largura_diametro("Ø") - LARG_DIAMETRO * ALT).abs() <= EMPATE_COTA);
+        assert!((largura_diametro("3 x Ø5") - 6.0 * LARG_DIAMETRO * ALT).abs() <= EMPATE_COTA);
         assert!((largura("(40)") - 4.0 * LARG * ALT).abs() <= EMPATE_COTA);
     }
 }

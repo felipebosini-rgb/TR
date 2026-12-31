@@ -87,6 +87,9 @@ pub(crate) const COMANDOS_PUBLICOS: &[&str] = &[
     bim::COMANDO_BUEIRO,
     concreto_comando::COMANDO,
     concreto_comando::COMANDO_REMOVER,
+    crate::forma_prancha_comando::COMANDO,
+    crate::forma_prancha_comando::COMANDO_REFAZER,
+    crate::forma_prancha_comando::COMANDO_APAGAR,
     bim::COMANDO_QUANTITATIVOS,
     bim::COMANDO_EXPORTAR_IFC,
     bim_prancha::COMANDO_BIM_PRANCHA,
@@ -667,6 +670,10 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         prancha_comando::executar_apagar(host);
         return true;
     }
+    if let Some(passo) = forma_prancha_passo(cmd) {
+        passo(host);
+        return true;
+    }
     #[cfg(feature = "sondas")]
     {
         let inicio = cmd.get(..PREFIXO_SONDA.len()).unwrap_or("");
@@ -675,4 +682,28 @@ pub(crate) fn despachar(host: &mut dyn HostApi, cmd: &str) -> bool {
         }
     }
     false
+}
+
+/// Comandos da prancha de fôrma (2C3): o do usuário e os passos internos, na ordem da tabela. Cada um é uma função
+/// `fn(&mut dyn HostApi)` de `forma_prancha_comando`.
+fn forma_prancha_passo(cmd: &str) -> Option<fn(&mut dyn HostApi)> {
+    use crate::forma_prancha_comando as fp;
+    type Passo = fn(&mut dyn HostApi);
+    let tabela: [(&str, Passo); 11] = [
+        (fp::COMANDO, fp::despachar),
+        (fp::COMANDO_ALVO, fp::despachar_alvo),
+        (fp::COMANDO_JANELA, fp::despachar_janela),
+        (fp::COMANDO_CORTE, fp::despachar_corte),
+        (fp::COMANDO_SELO, fp::despachar_selo),
+        (fp::COMANDO_EXECUTAR, fp::despachar_executar),
+        (fp::COMANDO_REFAZER, fp::despachar_refazer),
+        (fp::COMANDO_REFAZER_JANELA, fp::despachar_refazer_janela),
+        (fp::COMANDO_REFAZER_EXECUTAR, fp::despachar_refazer_executar),
+        (fp::COMANDO_APAGAR, fp::despachar_apagar),
+        (fp::COMANDO_APAGAR_EXECUTAR, fp::despachar_apagar_executar),
+    ];
+    tabela
+        .iter()
+        .find(|(nome, _)| cmd.eq_ignore_ascii_case(nome))
+        .map(|(_, f)| *f)
 }

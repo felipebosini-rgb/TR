@@ -19,9 +19,7 @@
 //! usuário moveu o viewport, a marca `movida` (o centro atual passa a ser o centro pedido). A folha de um
 //! viewport é a do layout onde ele está, não o que o XDATA diz.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
 
 use aco_lista::ListaDeFerros;
 use aco_lista::PERDA_PADRAO;
@@ -53,7 +51,11 @@ use crate::armar_dwg::OrigemPeca;
 use crate::bim::id_do_carimbo_bim;
 use crate::canal_escrita::APP_XDATA;
 use crate::conjunto_dwg::ler_lista_completa;
-use crate::csv_saida::caminho_do_desenho;
+use crate::prancha_familia::{
+    ARMADURA, MARCA_MOVIDA, apagar_nossas_entidades, blocos_com_nossas, carimbo,
+    conferir_folhas_livres, folha_da_prancha, gerar_pdfs, janelas_movidas, layouts_da_familia,
+    nome_da_folha, tem_entidade_alheia, tirar_folhas_que_sobram,
+};
 use crate::prancha_montar::{
     CorteComOpcoes, CorteDaPrancha, JanelaDaFolha, JanelaMovida, OpcaoDoCorte, PranchaMontada,
     caixa_da_entidade, escolher_folha_com, montar_prancha_com, outras_que_mudam, pedidos_com_pecas,
@@ -64,28 +66,15 @@ use crate::prancha_peca::{
     opcoes_do_corte_movidas, por_em_fila, vertices_do_solido,
 };
 use crate::prancha_registro::{
-    PecaDaPrancha, PranchaGravada, RegistroPranchas, gravar_registro, indice_da_folha,
-    ler_registro, nome_da_folha, slug,
+    PecaDaPrancha, PranchaGravada, RegistroPranchas, gravar_registro, ler_registro,
 };
 use crate::prancha_selo::{Ancora, C_JANELA, CAMADAS, FormaPapel, PecaPapel};
-use crate::pranchas::gerar_pdf;
 
-/// Classe do XDATA das peças da prancha (linhas, polilinhas, textos).
-pub(crate) const CLASSE_PRANCHA: &str = "ARMADURA_PRANCHA";
-/// Classe do XDATA dos viewports da prancha.
-pub(crate) const CLASSE_JANELA: &str = "ARMADURA_PRANCHA_JANELA";
-/// Marca extra do XDATA de um viewport que o usuário moveu.
-const MARCA_MOVIDA: &str = "movida";
-/// Versão do XDATA desta prancha. Outra versão (de um desenho mais novo) é dado alheio.
-const VERSAO_XDATA: i16 = 1;
+/// Classe do XDATA dos viewports da prancha de armação, para os testes (o desenho usa `ARMADURA`).
+#[cfg(test)]
+pub(crate) const CLASSE_JANELA: &str = ARMADURA.classe_janela;
 /// Grupo de desfazer de todo comando de prancha.
 pub(crate) const ROTULO_DESFAZER: &str = "TRSul: prancha de armação";
-/// Entidades por chamada de `remove_entities`.
-const LOTE: usize = 5000;
-/// Movimento de um viewport, em mm (hipotenusa), a partir do qual ele conta como movido.
-const TOL_MOVIDA_MM: f64 = 0.01;
-/// Cor de plotagem preta (ACI 7).
-const COR_PRETO: i16 = 7;
 /// Prefixo das camadas do corte de armaduras; as que existem têm a cor trocada para preto no PDF.
 const PREFIXO_CORTE: &str = "ARM_CORTE_";
 /// Um corte com o que `montar_prancha_com` precisa, sem a janela movida (que é de cada prancha).
@@ -131,18 +120,6 @@ fn v3(p: [f64; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
 }
 
-/// XDATA de uma entidade da prancha: classe, versão 1, nome da prancha e os textos extras.
-fn carimbo(classe: &str, nome: &str, extra: &[String]) -> ExtendedDataRecord {
-    let mut r = ExtendedDataRecord::new(APP_XDATA);
-    r.add_value(XDataValue::String(classe.into()));
-    r.add_value(XDataValue::Integer16(VERSAO_XDATA));
-    r.add_value(XDataValue::String(nome.into()));
-    for texto in extra {
-        r.add_value(XDataValue::String(texto.clone()));
-    }
-    r
-}
-
 /// Põe camada, dono e XDATA numa entidade.
 fn com_dados(
     mut e: EntityType,
@@ -177,6 +154,16 @@ fn alinhamento(ancora: Ancora) -> (TextHorizontalAlignment, TextVerticalAlignmen
 
 /// Entidade de uma peça de papel, no layout de dono `dono`, com o XDATA da prancha `nome`.
 pub(crate) fn peca_em_entidade(peca: &PecaPapel, dono: Handle, nome: &str) -> EntityType {
+    peca_em_entidade_da(&ARMADURA, peca, dono, nome)
+}
+
+/// Como `peca_em_entidade`, com o carimbo da família `f` (a armação usa `ARMADURA`; a fôrma, `FORMA`).
+pub(crate) fn peca_em_entidade_da(
+    f: &crate::prancha_familia::Familia,
+    peca: &PecaPapel,
+    dono: Handle,
+    nome: &str,
+) -> EntityType {
     let entidade = match &peca.forma {
         FormaPapel::Linha(a, b) => EntityType::Line(Line::from_points(
             v3([a[0], a[1], 0.0]),
@@ -213,12 +200,7 @@ pub(crate) fn peca_em_entidade(peca: &PecaPapel, dono: Handle, nome: &str) -> En
             EntityType::Text(texto)
         }
     };
-    com_dados(
-        entidade,
-        dono,
-        peca.camada,
-        carimbo(CLASSE_PRANCHA, nome, &[]),
-    )
+    com_dados(entidade, dono, peca.camada, carimbo(f, false, nome, &[]))
 }
 
 /// Viewport de um corte na folha `folha` (0 a n−1): centro e tamanho no papel, alvo no modelo, altura da
@@ -253,7 +235,7 @@ pub(crate) fn janela_em_entidade(
         EntityType::Viewport(Box::new(vp)),
         dono,
         C_JANELA,
-        carimbo(CLASSE_JANELA, nome, &extra),
+        carimbo(&ARMADURA, true, nome, &extra),
     )
 }
 
@@ -641,97 +623,8 @@ fn aco_das_pranchas(
     distribuir_aco(lista, &lista_de_pedidos).map_err(|e| e.to_string())
 }
 
-/// `true` se o XDATA é desta prancha: classe de peça ou de viewport, versão 1 e o nome dela. Outra versão ou outro
-/// nome é dado alheio.
-fn e_xdata_da_prancha(r: &ExtendedDataRecord, nome: &str) -> bool {
-    matches!(
-        (r.values.first(), r.values.get(1), r.values.get(2)),
-        (Some(XDataValue::String(classe)), Some(XDataValue::Integer16(VERSAO_XDATA)), Some(XDataValue::String(n)))
-            if (classe == CLASSE_PRANCHA || classe == CLASSE_JANELA) && n == nome
-    )
-}
-
-/// `true` se a entidade tem o XDATA desta prancha `nome`.
-fn e_nossa(host: &dyn HostApi, handle: Handle, nome: &str) -> bool {
-    host.read_record(handle, APP_XDATA)
-        .is_some_and(|r| e_xdata_da_prancha(r, nome))
-}
-
-/// `true` se o layout de bloco `bloco` tem entidade que não é desta prancha: nem o viewport 1 da base (que
-/// todo layout tem) nem a de nenhuma outra peça ou viewport da prancha (que conta como alheia).
-fn tem_entidade_alheia(host: &dyn HostApi, bloco: Handle, nome: &str) -> bool {
-    host.document().entities().any(|e| {
-        let c = e.common();
-        if c.owner_handle != bloco {
-            return false;
-        }
-        if e_nossa(host, c.handle, nome) {
-            return false;
-        }
-        !matches!(e, EntityType::Viewport(vp) if vp.id == 1)
-    })
-}
-
-/// Layouts da família de folhas da prancha `prancha`: nome, índice (a partir de 0) e bloco.
-fn layouts_da_familia(host: &dyn HostApi, prancha: &str) -> Vec<(String, usize, Handle)> {
-    host.document()
-        .objects
-        .values()
-        .filter_map(|obj| match obj {
-            ObjectType::Layout(l) => {
-                indice_da_folha(prancha, &l.name).map(|k| (l.name.clone(), k, l.block_record))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Entidades desta prancha: dono é o bloco de um layout da família e o XDATA é o dela (B2). Um layout copiado
-/// pelo usuário (`TRS-ARM-P1-01 COPIA`) não é da família, e as cópias das entidades nele não entram.
-fn entidades_nossas(host: &dyn HostApi, nome: &str) -> Vec<Handle> {
-    let blocos: Vec<Handle> = layouts_da_familia(host, nome)
-        .into_iter()
-        .map(|(_, _, b)| b)
-        .collect();
-    host.document()
-        .entities()
-        .filter(|e| {
-            blocos.contains(&e.common().owner_handle) && e_nossa(host, e.common().handle, nome)
-        })
-        .map(|e| e.common().handle)
-        .collect()
-}
-
-/// Dos blocos `blocos` (de layouts da família), os que têm entidade desta prancha.
-fn blocos_com_nossas(host: &dyn HostApi, nome: &str, blocos: &[Handle]) -> Vec<Handle> {
-    let mut saida: Vec<Handle> = Vec::new();
-    for e in host.document().entities() {
-        let dono = e.common().owner_handle;
-        if blocos.contains(&dono)
-            && !saida.contains(&dono)
-            && e_nossa(host, e.common().handle, nome)
-        {
-            saida.push(dono);
-        }
-    }
-    saida
-}
-
-/// Bloco do layout `nome` (sem diferença de maiúscula), se existe.
-fn bloco_do_layout(host: &dyn HostApi, nome: &str) -> Option<Handle> {
-    host.document().objects.values().find_map(|obj| match obj {
-        ObjectType::Layout(l) if l.name.eq_ignore_ascii_case(nome) => Some(l.block_record),
-        _ => None,
-    })
-}
-
-/// `true` se existe layout com o nome (sem diferença de maiúscula).
-fn layout_existe(host: &dyn HostApi, nome: &str) -> bool {
-    bloco_do_layout(host, nome).is_some()
-}
-
 /// Primeira camada de `CAMADAS` travada no desenho, ou `None`. Lê a tabela de camadas uma vez.
-fn camada_da_prancha_travada(host: &dyn HostApi) -> Option<String> {
+pub(crate) fn camada_da_prancha_travada(host: &dyn HostApi) -> Option<String> {
     let doc = host.document();
     CAMADAS
         .iter()
@@ -743,133 +636,9 @@ fn camada_da_prancha_travada(host: &dyn HostApi) -> Option<String> {
         .map(|camada| camada.nome.to_owned())
 }
 
-/// Folhas `k < n` que a prancha vai usar. Se a prancha já está gravada no registro atual, os layouts que existem
-/// são reusados (o que é do usuário neles fica). Prancha nova com um layout de nome igual é recusada, sem mudar nada.
-fn conferir_folhas_livres(
-    host: &dyn HostApi,
-    registro_atual: &RegistroPranchas,
-    prancha: &str,
-    folhas: usize,
-) -> Result<(), String> {
-    if registro_atual.pranchas.iter().any(|p| p.nome == prancha) {
-        return Ok(());
-    }
-    for k in 0..folhas {
-        let layout = nome_da_folha(prancha, k);
-        if layout_existe(host, &layout) {
-            return Err(format!(
-                "já existe um layout {layout} que não é da prancha; apague ou renomeie o layout e rode de novo"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Um viewport achado para um corte: a folha do layout onde ele está, a folha que o XDATA diz, o centro atual, o
-/// desvio do centro gravado e a marca `movida`.
-#[derive(Clone, Copy)]
-struct Achado {
-    folha: usize,
-    folha_do_xdata: usize,
-    centro: [f64; 2],
-    desvio: f64,
-    marcada: bool,
-}
-
-/// Viewports movidos pelo usuário da prancha `prancha`: corte → folha e centro atual. A folha é a do layout onde
-/// o viewport está. Só entram os viewports desta prancha num layout da família. Um corte com mais de um viewport
-/// (uma cópia do usuário, por exemplo) fica com o da folha que o XDATA diz; entre esses, o do centro gravado; e
-/// depois, o de menor desvio. O aviso diz quantos havia. Um viewport conta como movido se a marca `movida` está no
-/// XDATA, se o centro saiu do gravado por mais de 0,01 mm, ou se ele está numa folha que não é a do XDATA.
-pub(crate) fn janelas_movidas(
-    host: &dyn HostApi,
-    prancha: &str,
-) -> (BTreeMap<String, JanelaMovida>, Vec<String>) {
-    let familia = layouts_da_familia(host, prancha);
-    let mut achados: BTreeMap<String, Vec<Achado>> = BTreeMap::new();
-    for ent in host.document().entities() {
-        let EntityType::Viewport(vp) = ent else {
-            continue;
-        };
-        let dono = ent.common().owner_handle;
-        let Some(folha) = familia
-            .iter()
-            .find(|(_, _, b)| *b == dono)
-            .map(|(_, k, _)| *k)
-        else {
-            continue;
-        };
-        let Some(r) = host.read_record(ent.common().handle, APP_XDATA) else {
-            continue;
-        };
-        if !matches!(r.values.first(), Some(XDataValue::String(c)) if c == CLASSE_JANELA)
-            || !e_xdata_da_prancha(r, prancha)
-        {
-            continue;
-        }
-        let (
-            Some(XDataValue::String(corte)),
-            Some(XDataValue::String(folha_x)),
-            Some(XDataValue::String(x)),
-            Some(XDataValue::String(y)),
-        ) = (
-            r.values.get(3),
-            r.values.get(4),
-            r.values.get(5),
-            r.values.get(6),
-        )
-        else {
-            continue;
-        };
-        let (Ok(folha_do_xdata), Ok(x), Ok(y)) =
-            (folha_x.parse::<usize>(), x.parse::<f64>(), y.parse::<f64>())
-        else {
-            continue;
-        };
-        let centro = [vp.center.x, vp.center.y];
-        let marcada = matches!(r.values.get(7), Some(XDataValue::String(m)) if m == MARCA_MOVIDA);
-        let desvio = (centro[0] - x).hypot(centro[1] - y);
-        achados.entry(corte.clone()).or_default().push(Achado {
-            folha,
-            folha_do_xdata,
-            centro,
-            desvio,
-            marcada,
-        });
-    }
-    let mut saida: BTreeMap<String, JanelaMovida> = BTreeMap::new();
-    let mut avisos: Vec<String> = Vec::new();
-    for (corte, lista) in achados {
-        let total = lista.len();
-        // Primeiro a folha do XDATA; entre elas, o que está no centro gravado; depois, o de menor desvio.
-        let escolhido = lista.iter().copied().min_by(|a, b| {
-            (a.folha != a.folha_do_xdata)
-                .cmp(&(b.folha != b.folha_do_xdata))
-                .then((a.desvio > TOL_MOVIDA_MM).cmp(&(b.desvio > TOL_MOVIDA_MM)))
-                .then(a.desvio.partial_cmp(&b.desvio).unwrap_or(Ordering::Equal))
-        });
-        let Some(escolha) = escolhido else {
-            continue;
-        };
-        if total > 1 {
-            avisos.push(format!(
-                "o corte {corte} tinha {total} janelas na prancha {prancha}; ficou uma"
-            ));
-        }
-        let movida = escolha.marcada
-            || escolha.desvio > TOL_MOVIDA_MM
-            || escolha.folha != escolha.folha_do_xdata;
-        if movida {
-            saida.insert(
-                corte,
-                JanelaMovida {
-                    folha: escolha.folha,
-                    centro_mm: escolha.centro,
-                },
-            );
-        }
-    }
-    (saida, avisos)
+/// Nomes das camadas de `CAMADAS` que plotam: as que o PDF pinta de preto.
+fn camadas_de_plotagem() -> Vec<&'static str> {
+    CAMADAS.iter().filter(|c| c.plota).map(|c| c.nome).collect()
 }
 
 /// Garante as camadas de `CAMADAS` que faltam, com cor, espessura e plotagem. As que existem não mudam.
@@ -923,111 +692,6 @@ fn garantir_estilos(host: &mut dyn HostApi) -> Result<(), String> {
         .map_err(|e| format!("não criou o estilo de texto {nome}: {e}"))?;
     }
     Ok(())
-}
-
-/// Apaga as entidades desta prancha `nome` (ver `entidades_nossas`), em lotes. Devolve quantas.
-fn apagar_nossas_entidades(host: &mut dyn HostApi, nome: &str) -> Result<usize, String> {
-    let velhas = entidades_nossas(host, nome);
-    for lote in velhas.chunks(LOTE) {
-        let resultado = host.remove_entities(lote.to_vec());
-        if resultado.len() != lote.len() || resultado.iter().any(|ok| !*ok) {
-            return Err(format!(
-                "não foi possível apagar as entidades da prancha {nome} (camada travada?)"
-            ));
-        }
-    }
-    Ok(velhas.len())
-}
-
-/// Cores de plotagem: as camadas de `CAMADAS` que plotam e as `ARM_CORTE_*` que existem, com cor que não é 7.
-/// Devolve o nome e a cor de antes, para voltar. Lê a tabela de camadas uma vez.
-fn camadas_para_preto(host: &dyn HostApi) -> Vec<(String, Color)> {
-    let doc = host.document();
-    let mut saida: Vec<(String, Color)> = Vec::new();
-    for camada in CAMADAS.iter().filter(|c| c.plota) {
-        if let Some(l) = doc
-            .layers
-            .iter()
-            .find(|l| l.name.eq_ignore_ascii_case(camada.nome))
-            && l.color.index() != Some(7)
-        {
-            saida.push((l.name.clone(), l.color));
-        }
-    }
-    for l in doc.layers.iter() {
-        let corte = l.name.to_ascii_uppercase().starts_with(PREFIXO_CORTE);
-        let ja = saida.iter().any(|(n, _)| n.eq_ignore_ascii_case(&l.name));
-        if corte && !ja && l.color.index() != Some(7) {
-            saida.push((l.name.clone(), l.color));
-        }
-    }
-    saida
-}
-
-/// Muda a cor de uma camada por `LayerModify`. O erro sai como texto.
-fn pinta_camada(host: &mut dyn HostApi, nome: &str, cor: Color) -> Result<(), String> {
-    host.table_operation(TableOperation::LayerModify {
-        config: LayerConfig {
-            name: nome.into(),
-            color: Some(cor),
-            ..Default::default()
-        },
-    })
-    .map(|_| ())
-}
-
-/// Um PDF por prancha, ao lado do DWG: `<stem>-<slug>.pdf`. Com as camadas de plotagem em preto; as cores de
-/// antes voltam sempre, também se o `-PUBLISH` falha. Devolve o erro (com todas as camadas que não voltaram) ou
-/// `None`. Sem o desenho salvo, só avisa.
-fn gerar_pdfs(
-    host: &mut dyn HostApi,
-    comando: &str,
-    pdfs: &[(String, Vec<String>)],
-) -> Option<String> {
-    let Some(dwg) = caminho_do_desenho(host) else {
-        host.push_info(&format!(
-            "aviso: {comando}: o desenho ainda não foi salvo; as folhas foram criadas, mas o PDF não foi gerado (salve o desenho e rode de novo)"
-        ));
-        return None;
-    };
-    let antes = camadas_para_preto(host);
-    let mut mudadas: Vec<(String, Color)> = Vec::new();
-    let mut partes: Vec<String> = Vec::new();
-    for (nome, cor) in &antes {
-        match pinta_camada(host, nome, Color::Index(COR_PRETO as u8)) {
-            Ok(()) => mudadas.push((nome.clone(), *cor)),
-            Err(motivo) => {
-                partes.push(format!(
-                    "não mudou a cor da camada {nome}: {motivo}; o PDF não foi gerado"
-                ));
-                break;
-            }
-        }
-    }
-    if partes.is_empty() {
-        for (prancha, nomes) in pdfs {
-            if let Some(pdf) = caminho_pdf_prancha(&dwg, prancha) {
-                gerar_pdf(host, comando, &pdf, nomes);
-            }
-        }
-    }
-    for (nome, cor) in &mudadas {
-        if let Err(motivo) = pinta_camada(host, nome, *cor) {
-            partes.push(format!("a cor da camada {nome} não voltou: {motivo}"));
-        }
-    }
-    if partes.is_empty() {
-        None
-    } else {
-        Some(partes.join("; "))
-    }
-}
-
-/// `<pasta>/<stem>-<slug>.pdf` ao lado do DWG.
-pub(crate) fn caminho_pdf_prancha(dwg: &Path, prancha: &str) -> Option<PathBuf> {
-    let pasta = dwg.parent().filter(|p| !p.as_os_str().is_empty())?;
-    let stem = dwg.file_stem()?.to_str()?;
-    Some(pasta.join(format!("{stem}-{}.pdf", slug(prancha))))
 }
 
 /// Pedido de desenhar pranchas: o registro com os campos novos, as pranchas alvo, as opções da janela e, se for a
@@ -1529,7 +1193,7 @@ fn planejar(host: &dyn HostApi, pedido: &PedidoDesenho) -> Result<Plano, String>
         else {
             return Err(format!("a prancha {alvo} não existe"));
         };
-        let (mut movidas, avisos_movidas) = janelas_movidas(host, alvo);
+        let (mut movidas, avisos_movidas) = janelas_movidas(&ARMADURA, host, alvo);
         avisos.extend(avisos_movidas);
         let antes = registro_atual.pranchas.iter().find(|p| p.nome == *alvo);
         if let (Some(a), Some(n)) = (antes, registro_novo.pranchas.get(idx))
@@ -1551,7 +1215,8 @@ fn planejar(host: &dyn HostApi, pedido: &PedidoDesenho) -> Result<Plano, String>
             PERDA_PADRAO,
             da_peca.get(alvo).map(Vec::as_slice),
         )?;
-        conferir_folhas_livres(host, &registro_atual, alvo, montagem.folhas.len())?;
+        let ja_gravada = registro_atual.pranchas.iter().any(|p| p.nome == *alvo);
+        conferir_folhas_livres(&ARMADURA, host, ja_gravada, alvo, montagem.folhas.len())?;
         avisos.extend(montagem.avisos.iter().cloned());
         montadas.push(Montada {
             prancha: prancha.clone(),
@@ -1697,31 +1362,14 @@ fn desenhar(
         let folhas = &m.montagem.folhas;
         let n = folhas.len();
         // Antes de apagar: quais layouts da família têm desenho nosso (só eles saem, se sobrarem).
-        let familia = layouts_da_familia(host, nome);
+        let familia = layouts_da_familia(&ARMADURA, host, nome);
         let blocos: Vec<Handle> = familia.iter().map(|(_, _, b)| *b).collect();
-        let com_nossas = blocos_com_nossas(host, nome, &blocos);
-        apagar_nossas_entidades(host, nome)?;
+        let com_nossas = blocos_com_nossas(&ARMADURA, host, nome, &blocos);
+        apagar_nossas_entidades(&ARMADURA, host, nome)?;
         let mut nomes_layouts: Vec<String> = Vec::new();
         for (k, folha) in folhas.iter().enumerate() {
-            let layout = nome_da_folha(nome, k);
-            let bloco = match familia.iter().find(|(_, kk, _)| *kk == k) {
-                Some((_, _, bloco)) => *bloco,
-                None => {
-                    host.table_operation(TableOperation::LayoutCreate {
-                        name: layout.clone(),
-                    })
-                    .map_err(|e| format!("não criou a folha {layout}: {e}"))?;
-                    bloco_do_layout(host, &layout)
-                        .ok_or_else(|| format!("a folha {layout} não tem bloco"))?
-                }
-            };
-            host.table_operation(TableOperation::LayoutSetPage {
-                name: layout.clone(),
-                paper_size: Some(m.prancha.formato.papel_mm()),
-                rotation: Some(0),
-                scale: Some([1.0, 1.0]),
-            })
-            .map_err(|e| format!("não ajustou a página da folha {layout}: {e}"))?;
+            let layout = nome_da_folha(&ARMADURA, nome, k);
+            let bloco = folha_da_prancha(&ARMADURA, host, nome, k, &familia, m.prancha.formato)?;
             let mut entidades: Vec<EntityType> = folha
                 .pecas
                 .iter()
@@ -1747,24 +1395,7 @@ fn desenhar(
             }
             nomes_layouts.push(layout);
         }
-        // Folha que sobrou com desenho nosso: sai (sem o nosso), se não tem desenho do usuário; senão fica e avisa.
-        // Folha que sobrou sem nada nosso: fica como está, sem aviso.
-        for (layout, k, bloco) in &familia {
-            if *k < n || !com_nossas.contains(bloco) {
-                continue;
-            }
-            if tem_entidade_alheia(host, *bloco, nome) {
-                avisos.push(format!(
-                    "a folha {layout} não é mais usada, mas tem desenhos seus; apague à mão"
-                ));
-            } else {
-                host.table_operation(TableOperation::LayoutDelete {
-                    name: layout.clone(),
-                })
-                .map_err(|e| format!("não apagou a folha {layout}: {e}"))?;
-                avisos.push(format!("a folha {layout} saiu: não é mais usada"));
-            }
-        }
+        tirar_folhas_que_sobram(&ARMADURA, host, nome, n, &familia, &com_nossas, avisos)?;
         let cortes_com_folha = folhas
             .iter()
             .flat_map(|f| f.janelas.iter().map(|j| j.corte.clone()))
@@ -1775,7 +1406,14 @@ fn desenhar(
     }
 
     let erro_pdf = if pdf {
-        gerar_pdfs(host, comando, &pdfs)
+        gerar_pdfs(
+            &ARMADURA,
+            host,
+            comando,
+            &pdfs,
+            &camadas_de_plotagem(),
+            &[PREFIXO_CORTE],
+        )
     } else {
         None
     };
@@ -1903,10 +1541,10 @@ fn apagar_no_desenho(
     mudou: &mut bool,
 ) -> Result<Vec<String>, String> {
     *mudou = true;
-    apagar_nossas_entidades(host, nome)?;
+    apagar_nossas_entidades(&ARMADURA, host, nome)?;
     let mut avisos: Vec<String> = Vec::new();
-    for (layout, _, bloco) in layouts_da_familia(host, nome) {
-        if tem_entidade_alheia(host, bloco, nome) {
+    for (layout, _, bloco) in layouts_da_familia(&ARMADURA, host, nome) {
+        if tem_entidade_alheia(&ARMADURA, host, bloco, nome) {
             avisos.push(format!(
                 "a folha {layout} não é mais usada, mas tem desenhos seus; apague à mão"
             ));

@@ -48,6 +48,8 @@ pub(crate) const COMANDOS_QUE_LEEM_CONCRETO: &[&str] = &[
     crate::armadura_corte_comando::COMANDO_REFAZER,
     crate::prancha_comando::COMANDO,
     crate::prancha_comando::COMANDO_REFAZER,
+    crate::forma_prancha_comando::COMANDO,
+    crate::forma_prancha_comando::COMANDO_REFAZER,
 ];
 
 const TITULO: &str = "TRSul: concreto";
@@ -2567,8 +2569,8 @@ mod testes {
     }
 
     #[test]
-    fn lista_de_comandos_que_leem_o_concreto_tem_os_oito() {
-        assert_eq!(COMANDOS_QUE_LEEM_CONCRETO.len(), 8);
+    fn lista_de_comandos_que_leem_o_concreto_tem_os_dez() {
+        assert_eq!(COMANDOS_QUE_LEEM_CONCRETO.len(), 10);
         for esperado in [
             bim::COMANDO_QUANTITATIVOS,
             bim::COMANDO_EXPORTAR_IFC,
@@ -2578,6 +2580,8 @@ mod testes {
             crate::armadura_corte_comando::COMANDO_REFAZER,
             crate::prancha_comando::COMANDO,
             crate::prancha_comando::COMANDO_REFAZER,
+            crate::forma_prancha_comando::COMANDO,
+            crate::forma_prancha_comando::COMANDO_REFAZER,
         ] {
             assert!(
                 COMANDOS_QUE_LEEM_CONCRETO.contains(&esperado),

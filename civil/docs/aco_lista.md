@@ -1158,10 +1158,10 @@ Regras (linhas do protótipo; tolerâncias em `civil_base::tol`):
 - K3 sempre entram: os extremos, as aberturas (a peça cai e depois sobe, com 2 cm e 1 mm em comum), as saliências estreitas (sobe e depois cai, de 10 cm até LIM) e o centro de cada círculo. Os FUNDOS (`pares`): uma faixa que casa com um par de aberturas ou saliências do outro eixo entra sempre (fixa); se o par vai de lado a lado da caixa (1 mm de tolerância nas bordas), é de topo: entra antes de K4, com peso de 10 cm, e só se fica a 10 cm ou mais de toda posição já escolhida (não a LIM).
 - K4 os ressaltos entram do mais pesado para o mais leve, com peso >= 10 cm (`LIM_ABS`, não LIM) e a LIM de distância de toda posição já escolhida, menos as de eixo de círculo, de que basta 1 mm (`JUNTA_COTA`). Largura de pilar pequeno e fundo de ranhura entram por aqui ou por K3, nunca pelo limite de 5 %.
 - K5 medida em mm inteiros, `floor(mm + 0,5 + 0,002)`. Texto em cm, sem casa se múltiplo de 10. Cadeia fechada (`fechar_cadeia`): a parcial de maior erro acerta de 1 em 1 mm no sentido que falta; nenhuma cota a mais de 1 mm da real. Medida já cotada num desenho anterior repete o número de lá, e não é mexida, a menos que a cadeia não feche assim.
-- K6 lugar do número: na linha; prolongado (último intervalo); ou em chamada até a fileira `f` (1 + 4f na horizontal, 4f na vertical), decidida do último para o primeiro. Letra de 2,5 mm de altura e 0,65 de largura por caractere, contando parênteses e `largura` em caracteres.
+- K6 lugar do número: na linha; prolongado (último intervalo); ou em chamada até a fileira `f` (1 + 4f na horizontal, 4f na vertical), decidida do último para o primeiro. Letra de 2,5 mm de altura e 0,65 de largura por caractere, contando parênteses e `largura` em caracteres (o rótulo de Ø usa 0,80, K9).
 - K7 elevações (só se o «cima» do papel é o Z): «EL. 109,00», uma por posição da cadeia vertical; a marca sobe de 7 mm quando junta.
 - K8 parênteses: na total com mais de uma parcial e na medida já cotada num desenho anterior, mas só se o número é o mesmo (`j[i] == un[i]`); um número que mudou não leva parênteses. `ja` recebe as medidas novas só depois de cotar os dois eixos do desenho.
-- K9 Ø: um rótulo por diâmetro (círculos agrupados pelo texto do diâmetro, na ordem do primeiro): «Ø5», ou «48 x Ø5» com mais de um. Chamada do contorno para fora, na primeira posição de `lugares_do_diametro` em que a letra (com 0,4 mm de folga) não toca linha nem letra de outra cota. Sem posição livre, não há letra nem chamada (`livre` falso); o ponto fica no primeiro círculo.
+- K9 Ø: um rótulo por diâmetro (círculos agrupados pelo texto do diâmetro, na ordem do primeiro): «Ø5», ou «48 x Ø5» com mais de um. Chamada do contorno para fora, na primeira posição de `lugares_do_diametro` em que a letra (com 0,4 mm de folga) não toca linha nem letra de outra cota. Sem posição livre, não há letra nem chamada (`livre` falso); o ponto fica no primeiro círculo. A letra do Ø tem `LARG_DIAMETRO` (0,80) de largura por caractere (`largura_diametro`, I5 da revisão B2): «Ø60» ocupa 6,0 mm, e com 0,65 uma linha tracejada passava por dentro do 0. Os números de cota ficam em 0,65.
 - K10 marca de corte: reta do plano no papel, só para corte perpendicular ao desenho. Traço grosso de 9 mm para fora da caixa com 3 mm de folga; fino entre as pontas, interrompido a 0,5 mm de cada letra.
 - K11 locação: vértices da base (a até 1 mm do Z mais baixo) em que duas arestas vivas dobram mais de 30 graus; com dois ou mais, o de menor e o de maior `x + y` (empate: menor x). Sem eles, se a caixa dos círculos da base cobre a caixa da base (1 mm nos dois eixos), a base é de círculos: os centros de menor e de maior `x + y` (empate: menor x); se os dois coincidem, o segundo é o centro mais distante do primeiro; se todos coincidem, um centro só (`Centro`). Sem nada disso, duas pontas (`Ponta`) nos meios de dois lados opostos da caixa da base, no lado mais comprido.
 - K12 quadro: «Concreto C25» (fck inteiro sem casa; senão uma casa; fck fora de 5 a 150 MPa sai só «Concreto») e «Fôrma»; valores com 2 casas, vírgula, meio para cima; «-» se não é número válido ou se volume ou área passa de 1e9.
@@ -1172,9 +1172,150 @@ Regras (linhas do protótipo; tolerâncias em `civil_base::tol`):
 - S6 olhar: perpendicular a e0 olha para -e0; perpendicular a e1 para +e1; o horizontal (e2) olha para baixo. A-A e B-B vêm marcados; C-C não.
 
 Limites conhecidos:
-- A conferência de letra cruzada é por amostra (a cada 0,05 mm) e vale para as 43 peças do dourado em 1:20, 1:50, 1:100 e 1:200 (folga de 0,3 mm para toda linha; Ø com 0,4 mm entre a chamada e as letras de outra origem). Não é garantia geral.
+- A conferência de letra cruzada é por amostra (a cada 0,05 mm) e vale para as 49 peças do dourado em 1:20, 1:50, 1:100 e 1:200 (folga de 0,3 mm para toda linha; Ø com 0,4 mm entre a chamada e as letras de outra origem). Não é garantia geral.
 - M6: `fechar` confia no número já cotado (`ja`): uma medida de um desenho anterior que não fecha a cadeia é esquecida, não corrigida. M9: a espelhada a 1 mm é aceita como está.
 - Pendências de diretor (não resolvidas aqui): M2 (cadeia de 30 trechos, sem «30 x 10») e M3; I6 (laje sobre pilares: corte não coberto pela correção 3).
 - O corte sugerido e as cotas conferem só contra o dourado do protótipo; não há conta independente da seção nos testes.
 
-Testes: `tests/forma_cotas_dourado.rs` (43 peças de `tests/dados/forma_cotas/`, um teste por arquivo: C, L, F com planta, teto, frente, lateral e cortes; a malha vem do próprio arquivo de cotas quando ele a tem; círculos e eixos casados como conjunto, pois a ordem é a do grafo do Python); `tests/forma_cotas_regras.rs` (tabela `ESPERADO` das 9 peças nos giros 0, 37,437 e 30,05 com UTM; C7 do revisor a 1:50; textos e elevação; cadeias sorteadas; número já cotado; letras cruzadas nas 43 peças a 1:20, 1:50, 1:100 e 1:200; origens, posições, `linha_mm` e letras conferidas por conta à parte; `caixa_mm` com as marcas; entradas ruins e sorteio de 5000 vistas sem pânico; deslocamento; galeria; laje com viga no teto; locação; quadro; erros; determinismo; tempo). Testes internos de `forma_cotas/lugares.rs` (cadeias sorteadas com letras e elevações juntas, pela cópia do verificador em `tests/forma_cotas_comum`) e de `forma_cotas/cadeia.rs` (`sobrepoe` com 1 mm). O tempo de `sugerir_cortes` roda com `cargo test --release -- --ignored sugerir_cortes_tempo`.
+Testes: `tests/forma_cotas_dourado.rs` (49 peças de `tests/dados/forma_cotas/`, um teste por arquivo: C, L, F com planta, teto, frente, lateral e cortes; a malha vem do próprio arquivo de cotas quando ele a tem; círculos e eixos casados como conjunto, pois a ordem é a do grafo do Python); `tests/forma_cotas_regras.rs` (tabela `ESPERADO` das 9 peças nos giros 0, 37,437 e 30,05 com UTM; C7 do revisor a 1:50; textos e elevação; cadeias sorteadas; número já cotado; letras cruzadas nas 49 peças a 1:20, 1:50, 1:100 e 1:200; origens, posições, `linha_mm` e letras conferidas por conta à parte; `caixa_mm` com as marcas; entradas ruins e sorteio de 5000 vistas sem pânico; deslocamento; galeria; laje com viga no teto; locação; quadro; erros; determinismo; tempo). Testes internos de `forma_cotas/lugares.rs` (cadeias sorteadas com letras e elevações juntas, pela cópia do verificador em `tests/forma_cotas_comum`) e de `forma_cotas/cadeia.rs` (`sobrepoe` com 1 mm). O tempo de `sugerir_cortes` roda com `cargo test --release -- --ignored sugerir_cortes_tempo`.
+
+## Face de cada triângulo da malha (Etapa 2C1, `forma_vista::faces`)
+
+`faces_da_malha(vertices, triangulos, superficies) -> Result<FacesDaMalha, ErroFormaVista>` acha, por geometria, a face
+de cada triângulo da malha do sólido (regras F1 a F6b do protótipo `rotulo.py`, em `forma_vista/faces.rs`). Devolve a
+face de cada triângulo, as superfícies (as de entrada, com as inválidas viradas `SemLeitor`, e uma extra no fim se
+algum triângulo ficou sem face), e os contadores `fora_de_ordem` (F5), `folgados` (F6b, folga de 1 mm) e `sem_face`
+(F6). Regras de passagem para uma `SemLeitor` (correção 2 da 2C1): antes de aceitar a `SemLeitor` seguinte, a conta
+tenta a folga de ruído (10 µm) e depois a de 1 mm quase paralela (`ALINHAMENTO_FOLGADO`) na atual e nas faces com leitor
+até ela (regra a); e, depois de uma `SemLeitor` como face atual, cada triângulo passa pelas faces com leitor seguintes a
+1 µm, depois pela melhor de todas a 1 µm, depois pela folga de ruído e pela de 1 mm quase paralela (regra b).
+Tolerâncias em `civil_base::tol`: `FACE_DA_MALHA` (1 µm), `FACE_DA_MALHA_RUIDO` (10 µm), `FACE_DA_MALHA_FOLGADA` (1 mm),
+`ALINHAMENTO_DA_FACE` (0,5), `ALINHAMENTO_FOLGADO` (0,9999), `EMPATE_ALINHAMENTO` (1e-9), `TRIANGULO_SEM_AREA` (1e-12 m²).
+Limites (sem solução por geometria, registrados na correção 2): ruído de 0,2 mm perde ou põe linhas; duas `SemLeitor`
+seguidas que se encontram em quina não dão a aresta entre elas (caixa com duas faces sem leitor: 11 de 12); malha de
+arquivo com triângulos fora da ordem das faces dá linha a mais. O aviso de face sem fórmula manda conferir.
+`MalhaForma::com_translacao(t)` soma `t` a vértices e superfícies (o plugin usa depois da conta, na origem do CAD).
+A conta usa a origem de trabalho de `PecaForma::nova` (`floor(mínimo)` acima de 100 m) só internamente.
+
+## Movimento da peça (Etapa 2C2, Parte B1, `forma_vista::movimento`)
+
+Os cortes da prancha de fôrma ficam gravados no lugar em que foram postos (`FORMA_PRANCHAS`). Se a peça é movida ou girada
+em torno do Z, cortes e frente têm de ir junto; se só mudou de forma no mesmo lugar, ficam onde estão. O módulo diz qual
+dos dois aconteceu comparando a marca gravada com a peça atual.
+
+- `PecaForma::marca() -> MarcaDaPeca { centro, frente: Option<([f64;2], f64)>, pontos }`, no sistema do desenho (local mais a
+  origem de trabalho). `centro` é o centro de massa do referencial; `frente` é a normal (X, Y) e a área da maior face plana
+  vertical; `pontos` são até 32 quinas (vértices onde se encontram três faces ou mais), escolhidas pela mais distante das
+  já escolhidas, a começar pela mais longe do centro; empate a 1 mm vai para o menor (x, y, z). Peça sem quina: lista vazia.
+- `PecaForma::movimento_desde(&antes) -> Movimento { cos, sen, centro_antes, centro_depois, certeza }`, com
+  `certeza: Certeza::{NoLugar, MudouNoLugar, Movida, Incerta}`. Passos: (1) parada: se todos os pontos batem, `NoLugar` com identidade
+  exata; (2) candidatas: para cada face plana vertical atual com área a até `AREA_FACE_MOVIMENTO` (0,5 %) da gravada, o
+  giro que leva a normal gravada à dela, mais o giro nulo, com translação pelo centro de massa; vence a de maior nota
+  (empate: menor ângulo em módulo); se bate em `PARTE_MOVIDA` (90 %) dos pontos com 4 ou mais, `Movida`; (3) senão, se a
+  parada bate em `PARTE_NO_LUGAR` (25 %) ou mais, `MudouNoLugar` (mudou de forma no lugar: cortes não se mexem e quem
+  chama avisa para conferir); (4) senão `Incerta`, com giro nulo
+  e translação pelo centro. Sem pontos: centro andou menos de 1 mm é `NoLugar`; senão `Incerta`. Com o mesmo número de pontos, vence o
+  de menor erro só se a diferença for maior que `EMPATE_MOVIMENTO` (1e-5 m); senão a de menor giro.
+- Nota de cada candidata: quantos pontos levados caem a até `QUINA_IGUAL` (1 mm) de uma quina atual. A busca usa uma grade
+  de células de 1 mm (`Grade`), não compara todos com todos.
+- `Movimento::ponto` gira em torno do Z por (`cos`, `sen`) em volta de `centro_antes` e leva a `centro_depois` (identidade
+  quando `NoLugar`); `direcao` gira sem translação; `plano(olhar, plano) = direcao(olhar) · ponto(olhar·plano)`.
+- `Referencial::com_frente([x, y]) -> Result<Referencial, ErroFormaVista>`: `e1` é o olhar unitário em X e Y, `e2` é o Z,
+  `e0 = e1 × e2` no mesmo sentido de `referencial()`; `frente` fica `None`. Vetor nulo é erro. Testado contra
+  `referencial()` da tomada, da âncora e da peça em L girada (a 1e-12).
+
+Medidas (testes em `tests/forma_vista_movimento.rs`, 15 testes): a peça em L girada por 0, 37,437, 90, 180 e −100° e
+transladada por (3, −7, 1,5) e (500000, 7000000, 0) dá `Movida`, e `ponto` leva cada vértice ao novo a até 1 mm; a caixa
+4 × 3 × 2 que vira 4 × 3 × 2,5 dá `NoLugar` (4 das 8 quinas ficam); a caixa quadrada girada 90° dá `Movida`; o cubo de 1 m
+50 m adiante dá `Incerta`. Cilindro de pé (uma face cônica de 24 lados, sem quina vertical): 0 quinas; parado é `NoLugar`;
+andou 1 m dá `Incerta` com `cos = 1`, `sen = 0` (sem giro estimável, só a translação pelo centro).
+
+Tolerâncias em `civil_base::tol`: `QUINA_IGUAL` (1e-3 m), `AREA_FACE_MOVIMENTO` (5e-3), `PARTE_MOVIDA` (0,9) e
+`PARTE_NO_LUGAR` (0,25). A conta é em coordenada local; a marca é gravada no desenho em coordenada do desenho.
+
+## Folha da prancha de fôrma (Etapa 2C2 Parte A, `forma_folha`)
+
+`aco_lista::forma_folha` junta as vistas de 2A e as cotas de 2B numa folha, em mm de papel. Só calcula: quem põe no CAD
+é a Parte B (plugin). Dois passos, para a escala não obrigar a refazer a parte cara:
+
+- `calcular_vistas(pc, r, &PedidoDeVistas, &mut passo) -> Result<VistasProntas, ErroFormaFolha>`: planta, teto, frontal,
+  lateral e cortes na ordem pedida (D1), com olhares (D2), títulos e letras (D3), as linhas (D4) e as marcas de corte.
+  Não cota: a cota é feita em `montar`. `passo(feitas, total)` é chamado antes de cada vista.
+- `montar(pc, r, &VistasProntas, &DadosDaFolha, formato, escala) -> Result<FolhaDeForma, ErroFormaFolha>`: chama
+  `forma_cotas::cotar` uma vez com todas as vistas, nessa ordem (erro de cota leva o id do desenho), desenha cada vista na
+  escala (D5 a D13), monta a coluna da direita (C) e arranja (E1 a E3). Pode ser chamado de novo com outra escala.
+
+Elementos (`Elemento`): `Linha` (com `Pena`), `Cheio` (ponta de seta), `Texto` (com `AncoraForma`), `Hachura` (contorno de
+fora e vazios), `Cota` (a cota nativa do CAD: `a`, `b`, `linha`, `texto`, `meio`). Coordenadas de cada `Desenho` estão no
+referencial do próprio desenho, com `caixa_mm` a caixa de tudo o que ele tem e `canto_mm` onde o canto inferior esquerdo
+dessa caixa fica no papel. `papel` são os elementos da coluna em mm da folha 1.
+
+Módulos: `mod.rs` (tipos, `calcular_vistas`, `montar`, erros), `traco.rs` (T1 tracejado, T2 traço-ponto), `desenho.rs`
+(D4 a D13 e as caixas de texto), `coluna.rs` (quadro, LOCAÇÃO, NOTAS), `arranjo.rs` (prateleiras, escala, avisos).
+
+Regras e decisões (nomes do contrato 2C2 A):
+- D1 a D3: ids `planta`, `teto`, `frontal`, `lateral`, `corte-<letra>`. Letras das vistas: depois das dos cortes, do alfabeto
+  sem I, O e Q (`ABCDEFGHJKLMNPRSTUVWXYZ`). Lateral normal olha `−df` e sai «DIREITA»; invertida, `+df` e «ESQUERDA»;
+  frontal invertida troca `df` por `−e0`.
+- D8 marca: seta de ponta cheia de 4 mm e 30° e haste de 4 mm; letra de 3,5 mm a 11 mm do meio do traço grosso.
+- D9 seta das vistas na planta: ponta a 3 mm do lado da caixa de onde o observador olha, no meio do lado (1/2). A caixa
+  já inclui todo o desenho e as setas postas, então a ponta nunca toca nada; as posições 1/4, 3/4… do contrato não
+  são usadas (conferido na correção 2 por instrumentação: 1/2 foi aceita em todos os casos). Sem colisão, sem alternativa.
+- D10 teto na frontal (chevrons), D11 títulos (ESC. 1:N com 2,5 mm), D12 norte, D13 locação.
+- D5: a caixa de uma letra do desenho, com 0,5 mm de folga, vira vazio da hachura só se está inteira dentro de `fora`,
+  fora dos vazios e sem cruzar o contorno.
+- C: coluna de 95 mm no canto superior direito da folha 1 (quadro, LOCAÇÃO, NOTAS numeradas, quebra por palavra).
+- E2: escalas automáticas 50 e 100 (nunca 75); formatos A3, A2, A1. Sem encaixe em uma folha, A1 (ou o dado) com a última
+  escala, em até 20 folhas (além disso, `MuitasFolhas`). Sem encaixe nem assim: `NaoCabe` com a escala sugerida, a menor
+  candidata maior que a tentada (50, 100, 200, 250, 500, 1000) em que o desenho, medido de verdade na escala, cabe na área do
+  formato em jogo (A1 quando é automático). Sem candidata, a sugestão é `None` e a mensagem diz «nem em 1:1000».
+  Título mais largo que a folha: `TituloLargo`, com mensagem própria.
+
+Desvios do contrato (e por quê):
+- E1, prateleira na folha 1: a leitura literal (restringe só quando o *fundo* da prateleira ainda está acima do fim da coluna
+  mais 8 mm) deixa a prateleira que desce além do fim da coluna usar a largura inteira e cobrir a coluna. A implementação
+  restringe enquanto o *topo* estiver acima de `fim − 8 mm`, que é o critério de aceite «nada sobre a coluna».
+- E/N da locação: o ponto de K11 (`PontoDeLocacao::ponto`) é o vértice da peça em eixos do mundo, sem a origem. Por isso
+  E = `origem.x + ponto.x`, N = `origem.y + ponto.y`. A fórmula `origem + e0·p0 + e1·p1` do contrato erra para peça girada.
+  Pela mesma razão a locação na planta (D13) projeta o ponto em `direita`/`cima` da vista.
+
+Testes: `tests/forma_folha_regras.rs` (tabela do contrato: L 5 × 3 m a 1:50, cotas do L, pilar 0,40 girado 30° com norte e
+locação, mesma peça em UTM, letras A/B, A/H e pulo de I, O, Q, lateral e frontal invertida, tomada automática, bloco de 60 m
+e de 100 m, notas, sobreposição das quatro peças em 1:50 e 1:100, hachura contra `area_m2`, colisão de texto, entradas
+ruins, tempo de `montar`); `ignored svg_da_folha_tomada_e_ancora` e `gera_folhas_pilar_e_8_cortes` gravam os SVG na pasta de `TR_SVG_SAIDA` (sem a variável, só retornam).
+Testes internos: `forma_folha/traco.rs` (T1 e T2 com a conta do contrato), `arranjo.rs`, `desenho.rs` (D5, lado do
+observador), `coluna.rs` (quebra de linha, números com vírgula) e `mod.rs` (letras, horizontal).
+
+### Larguras de texto (correção 2 da B2, r3)
+
+Três larguras por letra, todas em fração da altura do texto (`mod.rs`):
+
+- `LARG_TITULO` = 0,90: título de desenho e de quadro (altura 3,5, maiúsculas). Vale na caixa do desenho (que é a janela
+  da folha), no erro `TituloLargo` (quando o título sozinho não cabe) e no lugar do norte (`largura_titulo`). A fonte
+  medida nos PDF dá 0,77 a 0,80 nas maiúsculas; a Century Gothic do Windows é mais larga ainda.
+- `LARG_NOTA` = 0,80: notas da coluna da direita (quebra de linha, valor alinhado à direita, recuo do «3. »: `coluna.rs`)
+  e todo texto que não é título na caixa do desenho (ESC., EL., Ø, letras de corte e de vista: `caixa_texto` com
+  `titulo: false`). A coluna de 95 mm comporta 95 / (0,80 · 2,5) = 47 letras de 2,5 mm por linha, sem recuo.
+- `LARG` = 0,65: números de cota, colisões (`toca`, pela `caixa_colisao`) e `forma_cotas`, exceto o rótulo de Ø.
+- `LARG_DIAMETRO` = 0,80: rótulo de Ø em `forma_cotas` (K9, `largura_diametro`) e na colisão do Ø (`caixa_colisao`, texto com «Ø»), para a colisão ver a mesma caixa que o desenho.
+
+`Elemento::Texto` ganhou o campo `titulo: bool`, que marca os títulos (`coluna.rs` do quadro e o título do desenho).
+Quem constrói `Texto` põe `titulo: true` só nesses dois casos.
+
+Testes que gravam larguras e tiveram só o número mudado (antes → depois, com a conta):
+- `desenho.rs`, `caixa_de_texto_base_esquerda`: «ab» a 2,5 mm, 2 · 0,65 · 2,5 = 3,25 → 2 · 0,80 · 2,5 = 4,00.
+- `caixa_texto_vertical_base_centro`: «abc», 3 · 0,65 · 2,5 = 4,875 → 6,0; caixa em y de 17,5625 a 22,4375 → 17,0 a 23,0.
+- `caixa_do_texto_por_ancora`: «abc», 4,875 → 6,0: base à esquerda, x2 de 14,875 → 16,0; base no centro, x de
+  7,5625 a 12,4375 → 7,0 a 13,0; vertical base à esquerda, y2 de 24,875 → 26,0.
+- `caixas_centradas_e_expandidas`: largura de «abc» a 2,5, 4,875 → 6,0 (`largura_nota`).
+- `coluna.rs`, `largura_caracteres_e_quebra_exatas`: «abcd», 6,5 → 8,0; caracteres que cabem em 95 mm, 58 → 47; com
+  recuo de 50 mm, 27 → 22.
+- `coluna.rs`, `continuacao_de_nota_recua_o_prefixo_exato`: recuo de 4,875 → 6,0.
+- `mod.rs`, `erro_do_bloco_titulo_entre_a_area_e_o_dobro_ainda_e_titulo_largo`: a entrada mudou de 180 para 130 letras, porque
+  com 0,90 as 180 dariam 567 mm, acima da soma de 435 mm que o teste exige; 130 letras dão 409,5 mm. Mudou a entrada, não
+  só o número.
+- `mod.rs`, comentário de `erro_do_bloco_titulo_pequeno…`: ~59 mm → ~82 mm (26 letras · 0,90 · 3,5). O resultado não muda.
+
+Teste de integração novo: `pilar_janela_de_cada_desenho_contem_o_titulo_com_0_90_por_letra` (`tests/forma_folha_regras.rs`):
+o pilar 0,40 × 0,40 × 3 tem cada janela contendo o título inteiro com 0,90 por letra. Antes, o título de
+«PLANTA (VISTA DE CIMA)» (34,65 mm de meia largura) saía da caixa de −24,00 a 42,16 mm.

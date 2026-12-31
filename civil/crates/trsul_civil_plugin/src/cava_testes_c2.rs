@@ -587,11 +587,7 @@ fn r28_comando_que_espera_entrada_e_recusado_e_cancelado() {
         "{:?}",
         h.infos
     );
-    assert!(
-        h.comandos
-            .iter()
-            .any(|c| matches!(c, CommandRequest::Cancel))
-    );
+    assert!(h.eventos.iter().any(|e| e == "execute_command:CANCEL"));
     assert!(superficies_com_nome(&h.doc, "Cava 1 - escavação").is_empty());
     assert!(contar(&h, "CAVA_MALHA") > 0);
 }

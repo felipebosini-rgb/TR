@@ -30,6 +30,7 @@ use crate::ensecadeira;
 use crate::ensecadeira_3d;
 use crate::ensecadeira_secoes;
 use crate::ensecadeira_volumes;
+use crate::forma_prancha_comando;
 use crate::malha;
 use crate::malha_editar;
 use crate::prancha_comando;
@@ -339,6 +340,27 @@ const GRUPOS: &[GrupoDef] = &[
                 icone: include_bytes!("../assets/icons/bim_concreto_remover.svg"),
             },
             BotaoDef {
+                id: "TRS_BTN_BIM_FORMA_PRANCHA",
+                rotulo: "Prancha de fôrma",
+                comando: forma_prancha_comando::COMANDO,
+                grande: false,
+                icone: include_bytes!("../assets/icons/forma_prancha.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_FORMA_PRANCHA_REFAZER",
+                rotulo: "Refazer fôrma",
+                comando: forma_prancha_comando::COMANDO_REFAZER,
+                grande: false,
+                icone: include_bytes!("../assets/icons/forma_prancha_refazer.svg"),
+            },
+            BotaoDef {
+                id: "TRS_BTN_BIM_FORMA_PRANCHA_APAGAR",
+                rotulo: "Apagar fôrma",
+                comando: forma_prancha_comando::COMANDO_APAGAR,
+                grande: false,
+                icone: include_bytes!("../assets/icons/forma_prancha_apagar.svg"),
+            },
+            BotaoDef {
                 id: "TRS_BTN_BIM_QUANTITATIVOS",
                 rotulo: "Quantitativos",
                 comando: bim::COMANDO_QUANTITATIVOS,
@@ -611,8 +633,8 @@ mod tests {
         );
 
         let contagens: Vec<usize> = grupos.iter().map(|g| g.tools.len()).collect();
-        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 6, 21]);
-        assert_eq!(contagens.iter().sum::<usize>(), 58);
+        assert_eq!(contagens, vec![4, 4, 8, 2, 2, 1, 3, 3, 4, 9, 21]);
+        assert_eq!(contagens.iter().sum::<usize>(), 61);
 
         for grupo in grupos {
             for (idx, item) in grupo.tools.iter().enumerate() {
@@ -706,6 +728,9 @@ mod tests {
                     ("Projeto BIM", bim::COMANDO_BIM),
                     ("Concreto", concreto_comando::COMANDO),
                     ("Remover concreto", concreto_comando::COMANDO_REMOVER),
+                    ("Prancha de fôrma", forma_prancha_comando::COMANDO),
+                    ("Refazer fôrma", forma_prancha_comando::COMANDO_REFAZER),
+                    ("Apagar fôrma", forma_prancha_comando::COMANDO_APAGAR),
                     ("Quantitativos", bim::COMANDO_QUANTITATIVOS),
                     ("Prancha BIM", bim_prancha::COMANDO_BIM_PRANCHA),
                     ("Exportar IFC", bim::COMANDO_EXPORTAR_IFC),

@@ -67,11 +67,13 @@ struct Vertical {
     a0: V3,
 }
 
-/// Face de frente já agrupada: área somada e normal do maior triângulo do grupo.
+/// Face plana vertical já agrupada: área somada e normal do maior triângulo do grupo.
 #[derive(Debug, Clone, Copy)]
-struct Face {
-    area: f64,
-    n: V3,
+pub(crate) struct Face {
+    /// Área somada dos triângulos da face, em metros quadrados.
+    pub(crate) area: f64,
+    /// Normal unitária da face (para fora da peça).
+    pub(crate) n: V3,
 }
 
 /// Vértice `i` da peça, em metros (sem a origem); índice inexistente vira a origem.
@@ -125,8 +127,9 @@ fn chave(n: V3, cg: V3, vertices: &[V3]) -> (i64, i64, i64, i64) {
     (-s0, s1, seis_casas(-n1), seis_casas(-n0))
 }
 
-/// Referencial de uma peça (V1 e V2). Sem face plana vertical, devolve os eixos do desenho.
-pub(crate) fn calcular(pc: &PecaForma) -> Referencial {
+/// Faces planas verticais da peça (V1): as que disputam a frente, agrupadas por direção e plano. Vazio se a
+/// peça não tem nenhuma. Usado pela frente e pelo movimento da peça (`movimento`).
+pub(crate) fn faces_verticais(pc: &PecaForma) -> Vec<Face> {
     let mut verticais: Vec<Vertical> = Vec::new();
     for (t, tr) in pc.triangulos.iter().enumerate() {
         let [i0, i1, i2] = *tr;
@@ -145,7 +148,7 @@ pub(crate) fn calcular(pc: &PecaForma) -> Referencial {
         }
     }
     if verticais.is_empty() {
-        return Referencial::identidade();
+        return Vec::new();
     }
 
     // Agrupa as normais por ângulo (DIRECAO_FRENTE), na ordem estável do ângulo.
@@ -229,20 +232,13 @@ pub(crate) fn calcular(pc: &PecaForma) -> Referencial {
         }
     }
 
-    let amax = faces
-        .iter()
-        .map(|f| f.area)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let cand: Vec<Face> = faces
-        .iter()
-        .copied()
-        .filter(|f| f.area >= amax * (1.0 - tol::EMPATE_FRENTE))
-        .collect();
+    faces
+}
 
-    // Centro de massa do sólido (soma de volumes de tetraedros com a origem).
+/// Centro de massa do sólido (soma de volumes de tetraedros com a origem), no sistema da peça.
+pub(crate) fn centro_de_massa(pc: &PecaForma) -> V3 {
     let mut v6_total = 0.0_f64;
     let mut cg = [0.0_f64; 3];
-    let vertices = &pc.vertices;
     for tr in &pc.triangulos {
         let [i0, i1, i2] = *tr;
         let (a, b, c) = (ponto(pc, i0), ponto(pc, i1), ponto(pc, i2));
@@ -257,7 +253,24 @@ pub(crate) fn calcular(pc: &PecaForma) -> Referencial {
         }
     }
     let [g0, g1, g2] = cg;
-    let cg = [g0 / v6_total, g1 / v6_total, g2 / v6_total];
+    [g0 / v6_total, g1 / v6_total, g2 / v6_total]
+}
+
+/// Referencial de uma peça (V1 e V2). Sem face plana vertical, devolve os eixos do desenho.
+pub(crate) fn calcular(pc: &PecaForma) -> Referencial {
+    let faces = faces_verticais(pc);
+    let amax = faces
+        .iter()
+        .map(|f| f.area)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let cand: Vec<Face> = faces
+        .iter()
+        .copied()
+        .filter(|f| f.area >= amax * (1.0 - tol::EMPATE_FRENTE))
+        .collect();
+
+    let cg = centro_de_massa(pc);
+    let vertices = &pc.vertices;
 
     // A maior área vence; no empate, a de maior chave (o primeiro, se a chave também empatar).
     let mut escolhido: Option<((i64, i64, i64, i64), Face)> = None;

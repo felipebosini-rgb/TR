@@ -1,4 +1,4 @@
-//! K11 (`forma_cotas.py`, `locacao`): pontos de locação da peça, em metros, no referencial da peça.
+//! K11 (`forma_cotas.py`, `locacao`): pontos de locação da peça, em metros, nos eixos do mundo, sem a origem da peça.
 //!
 //! Cantos da base: vértices da base (a até `JUNTA_COTA` do Z mais baixo, nos vértices LOCAIS) em que
 //! duas arestas vivas da base dobram mais de 30 graus. Com dois ou mais: o de menor e o de maior
@@ -98,7 +98,7 @@ pub fn locacao(pc: &PecaForma, r: &Referencial) -> Vec<PontoDeLocacao> {
         }
     }
 
-    // Sem dois cantos. Ponto (em metros, no referencial da peça) do plano (x, y) da base, na altura `z`.
+    // Sem dois cantos. Ponto (em metros, nos eixos do mundo, sem a origem da peça) do plano (x, y) da base, na altura `z`.
     let pt = |x: f64, y: f64| {
         [
             e[0][0] * x + e[1][0] * y + e[2][0] * z,
