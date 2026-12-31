@@ -14,7 +14,7 @@ use ocs_plugin_api::host::document::types::{Color, Vector3};
 use ocs_plugin_api::host::{
     CadDocumentReader, CommandOutcome, CommandRequest, Document, DocumentReader, EntityType,
     ExtendedDataRecord, Handle, HostApi, HostSettingValue, InteractiveCommand, LayerConfig,
-    SolidOperation, TableOperation, XRecord, XRecordEntry,
+    SolidOperation, TableOperation, TextStyleConfig, XRecord, XRecordEntry,
 };
 
 /// Host de mentira com um desenho em memória.
@@ -132,6 +132,12 @@ pub(crate) struct FakeHost {
     pub(crate) falha_cor_camada: Option<String>,
     /// Estilos de texto pedidos a `TextStyleCreate`, na ordem.
     pub(crate) estilos_criados: Vec<String>,
+    /// Estilos de cota pedidos a `DimStyleCreate`, na ordem: nome e propriedades (JSON, como o plugin manda).
+    pub(crate) estilos_de_cota: Vec<(String, String)>,
+    /// Configuração inteira de cada estilo de texto pedido a `TextStyleCreate`, na ordem.
+    pub(crate) configs_de_estilo_texto: Vec<TextStyleConfig>,
+    /// Configuração inteira de cada camada que `add_layer` criou, na ordem.
+    pub(crate) configs_de_camada: Vec<LayerConfig>,
     /// Página de cada `LayoutSetPage` que deu certo: nome e papel em mm, na ordem.
     pub(crate) paginas: Vec<(String, [f64; 2])>,
     /// Cor de cada camada no instante do `-PUBLISH` (a última publicação).
@@ -155,6 +161,33 @@ pub(crate) struct FakeHost {
     pub(crate) erro_suavizacao: Option<String>,
     /// Sólido que o `MESHSMOOTH` recebeu (a cópia selecionada), guardado antes de qualquer resposta.
     pub(crate) solido_suavizado: Option<ocs_plugin_api::host::document::entities::Solid3D>,
+    /// Valor de `FACETERMESHTYPE` do processo (padrão 0), trocado por `RunQuiet "FACETERMESHTYPE n"`.
+    pub(crate) facetermeshtype: i32,
+    /// `MESHOPTIONS` está aberto (entre `Start` e `Cancel`).
+    pub(crate) meshoptions_aberto: bool,
+    /// Valor de `FACETERMESHTYPE` que cada `MESHSMOOTH` viu, na ordem.
+    pub(crate) faceter_na_suavizacao: Vec<i32>,
+    /// Com `true`, o `MESHOPTIONS` não limpa a seleção (só para teste que quer a seleção de antes). O padrão limpa, como o
+    /// CAD (achado da sonda da 2C1): `MESHSMOOTH` sem seleção não acha o sólido.
+    pub(crate) mantem_selecao_no_meshoptions: bool,
+    /// Um comando interativo (como `LINE` com um ponto) está ativo: `Start` e `RunQuiet` são recusados, e `Cancel` o fecha.
+    pub(crate) comando_ativo: bool,
+    /// O `MESHSMOOTH` fica esperando entrada (como sem seleção no CAD): devolve `waiting_input` e deixa o comando ativo.
+    pub(crate) suavizacao_pede_entrada: bool,
+    /// `SCRIPTCOMMANDS` desligado: o CAD recusa todo pedido, menos o `Cancel`.
+    pub(crate) comandos_desligados: bool,
+    /// `RunQuiet "FACETERMESHTYPE n"` com este `n` é recusado (o CAD recusa o valor): para testar a restauração que falha.
+    pub(crate) recusa_faceter_em: Option<i32>,
+    /// Todo `RunQuiet "FACETERMESHTYPE n"` é recusado.
+    pub(crate) recusa_todo_faceter: bool,
+    /// `CommandRequest::Cancel` fecha o comando aberto. O padrão (`false`) é o da tela: com um comando do plugin
+    /// rodando, `Cancel` vira o pedido de parada ao plugin (`cancel_plugin_run`) e o comando da base fica aberto.
+    /// Campo com sentido invertido porque o `FakeHost` tem `Default` derivado (padrão = tela).
+    pub(crate) cancel_fecha_comando: bool,
+    /// Quantos `Cancel` pediram a parada do plugin com um comando aberto (o CAD escreve «Solicitado parar …»).
+    pub(crate) pedidos_de_parada: usize,
+    /// `execute_command("CANCEL")` diz que cancelou, mas não fecha o comando: para testar o erro de «não fechou».
+    pub(crate) cancel_nao_fecha: bool,
 }
 
 /// Decodifica as cinco entidades XML de um valor de atributo. `&amp;` vai por último, para não
@@ -301,6 +334,7 @@ impl HostApi for FakeHost {
         }
         self.camadas
             .push((config.name.clone(), config.off == Some(true)));
+        self.configs_de_camada.push(config.clone());
         Some(Handle::NULL)
     }
 
@@ -515,7 +549,14 @@ impl HostApi for FakeHost {
                 }
             }
             TableOperation::TextStyleCreate { config } => {
+                self.configs_de_estilo_texto.push(config.clone());
                 self.estilos_criados.push(config.name);
+                Ok(Handle::NULL)
+            }
+            TableOperation::DimStyleCreate {
+                name, properties, ..
+            } => {
+                self.estilos_de_cota.push((name, properties));
                 Ok(Handle::NULL)
             }
             TableOperation::LayoutDelete { name } => {
@@ -620,14 +661,70 @@ impl HostApi for FakeHost {
                 .map(|l| (l.name.clone(), l.color))
                 .collect();
         }
+        if self.comandos_desligados && !matches!(&request, CommandRequest::Cancel) {
+            self.comandos.push(request);
+            return Err(
+                "running commands from a script is turned off (SCRIPTCOMMANDS = 0); turn it on at the command line with SCRIPTCOMMANDS 1"
+                    .to_owned(),
+            );
+        }
+        let ativo = self.comando_ativo || self.meshoptions_aberto;
+        // Como na tela: `Cancel` com um comando aberto pede a parada do plugin e o comando segue aberto.
+        if matches!(&request, CommandRequest::Cancel) && !self.cancel_fecha_comando {
+            self.comandos.push(request);
+            if ativo {
+                self.pedidos_de_parada += 1;
+                return Ok(CommandOutcome {
+                    status: "waiting_input".to_owned(),
+                    ..CommandOutcome::default()
+                });
+            }
+            return Ok(CommandOutcome::default());
+        }
+        // Sem comando aberto, o CAD responde ao Enter com este erro (é como se conferia o cancelamento).
+        if matches!(&request, CommandRequest::Enter) && !ativo {
+            self.comandos.push(request);
+            return Err("no command is waiting for input".to_owned());
+        }
+        // Com um comando ativo, o CAD recusa `Start` e `RunQuiet` (sem mexer em nada) e o `Cancel` fecha o comando.
+        if ativo
+            && matches!(
+                &request,
+                CommandRequest::Start { .. } | CommandRequest::RunQuiet { .. }
+            )
+        {
+            self.comandos.push(request);
+            return Err("a command is already active; cancel it first".to_owned());
+        }
+        if self.comando_ativo && matches!(&request, CommandRequest::Cancel) {
+            self.comando_ativo = false;
+            self.comandos.push(request);
+            return Ok(CommandOutcome::default());
+        }
         let suavizar =
             matches!(&request, CommandRequest::RunQuiet { line } if line == "MESHSMOOTH");
+        let opcao_de_malha = self.responde_opcao_de_malha(&request);
         self.comandos.push(request);
+        if let Some(resposta) = opcao_de_malha {
+            return Ok(resposta);
+        }
+        if suavizar {
+            self.faceter_na_suavizacao.push(self.facetermeshtype);
+        }
         if suavizar && self.fila_comando.is_empty() {
             if let Some(EntityType::Solid3D(s)) =
                 self.selecao.first().and_then(|&h| self.doc.get_entity(h))
             {
                 self.solido_suavizado = Some(s.clone());
+            }
+            if self.suavizacao_pede_entrada {
+                self.comando_ativo = true;
+                return Ok(CommandOutcome {
+                    status: "waiting_input".to_owned(),
+                    command: "MESHSMOOTH".to_owned(),
+                    prompt: "Selecione objetos: ".to_owned(),
+                    ..CommandOutcome::default()
+                });
             }
             if let Some(erro) = self.erro_suavizacao.clone() {
                 return Ok(CommandOutcome {
@@ -664,6 +761,19 @@ impl HostApi for FakeHost {
             .unwrap_or_else(|| Ok(CommandOutcome::default()))
     }
 
+    /// Só `CANCEL` (o `Escape` direto ao comando ativo, como o CAD faz): fecha o MESHOPTIONS ou o comando aberto.
+    fn execute_command(&mut self, cmd: &str) -> bool {
+        if !cmd.trim().eq_ignore_ascii_case("CANCEL") {
+            return false;
+        }
+        self.eventos.push("execute_command:CANCEL".to_owned());
+        if !self.cancel_nao_fecha {
+            self.comando_ativo = false;
+            self.meshoptions_aberto = false;
+        }
+        true
+    }
+
     fn solid_operation(&mut self, operation: SolidOperation) -> Result<Handle, String> {
         self.eventos.push("solid_operation".to_owned());
         self.operacoes_solidos.push(operation.clone());
@@ -681,6 +791,58 @@ impl HostApi for FakeHost {
                     .map_err(|e| format!("erro ao adicionar Solid3D no FakeHost: {e}"))
             }
             _ => Err("operação de sólido não suportada no FakeHost".to_owned()),
+        }
+    }
+}
+
+impl FakeHost {
+    /// Respostas do `MESHOPTIONS` (`Start`, `Token T`, `Cancel`) e do `FACETERMESHTYPE n` (`RunQuiet`). `None` para
+    /// os outros pedidos, que seguem o caminho de sempre.
+    fn responde_opcao_de_malha(&mut self, request: &CommandRequest) -> Option<CommandOutcome> {
+        let com_prompt = |prompt: String| CommandOutcome {
+            status: "waiting_input".to_owned(),
+            prompt,
+            ..CommandOutcome::default()
+        };
+        match request {
+            CommandRequest::Start { name } if name == "MESHOPTIONS" => {
+                self.meshoptions_aberto = true;
+                if !self.mantem_selecao_no_meshoptions {
+                    self.selecao.clear();
+                }
+                Some(com_prompt(
+                    "Opções de malha (T = tipo de face): ".to_owned(),
+                ))
+            }
+            CommandRequest::Token { text } if self.meshoptions_aberto && text == "T" => Some(
+                com_prompt(format!("FACETERMESHTYPE <{}>: ", self.facetermeshtype)),
+            ),
+            CommandRequest::Cancel if self.meshoptions_aberto => {
+                self.meshoptions_aberto = false;
+                Some(CommandOutcome::default())
+            }
+            CommandRequest::RunQuiet { line } if line.starts_with("FACETERMESHTYPE ") => {
+                let valor = line
+                    .strip_prefix("FACETERMESHTYPE ")
+                    .and_then(|n| n.trim().parse::<i32>().ok());
+                match valor {
+                    Some(v) if self.recusa_todo_faceter || self.recusa_faceter_em == Some(v) => {
+                        Some(CommandOutcome {
+                            error: Some("FACETERMESHTYPE: valor recusado".to_owned()),
+                            ..CommandOutcome::default()
+                        })
+                    }
+                    Some(v) => {
+                        self.facetermeshtype = v;
+                        Some(CommandOutcome::default())
+                    }
+                    None => Some(CommandOutcome {
+                        error: Some("FACETERMESHTYPE: valor inválido".to_owned()),
+                        ..CommandOutcome::default()
+                    }),
+                }
+            }
+            _ => None,
         }
     }
 }

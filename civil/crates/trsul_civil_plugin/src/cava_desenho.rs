@@ -30,6 +30,7 @@ use crate::cava_contorno::{
     numero_texto, vertice_texto,
 };
 use crate::cava_registro::{REGISTRO_ANTIGO, proximo_registro};
+use crate::concreto_solido::cancelar_comando;
 use crate::desenho_canal::{Forma, Peca};
 use crate::importar_landxml::linha_do_import;
 use crate::leitura_nativa::converter_tin_nativa;
@@ -598,10 +599,10 @@ fn rodar_landxmlimport(host: &mut dyn HostApi, caminho: &Path, mudou: &mut bool)
     *mudou = true;
     match saida {
         Err(motivo) => Some(motivo),
-        Ok(out) if out.status == "waiting_input" => {
-            let _ = host.run_command(CommandRequest::Cancel);
-            Some("o comando ficou esperando entrada e foi cancelado".to_owned())
-        }
+        Ok(out) if out.status == "waiting_input" => Some(match cancelar_comando(host) {
+            Ok(()) => "o comando ficou esperando entrada e foi cancelado".to_owned(),
+            Err(motivo) => format!("o comando ficou esperando entrada: {motivo}"),
+        }),
         Ok(out) if out.status != "completed" => {
             Some(format!("o comando não terminou (status «{}»)", out.status))
         }

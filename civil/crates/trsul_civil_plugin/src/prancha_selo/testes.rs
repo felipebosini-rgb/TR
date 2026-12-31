@@ -37,7 +37,7 @@ fn selo_de(
 ) -> (Vec<PecaPapel>, Vec<String>) {
     desenhar_selo(&DadosSelo {
         obra,
-        prancha: p,
+        prancha: p.into(),
         escala: "1 : 50",
         folha,
         total,
@@ -305,4 +305,27 @@ fn folha_k_de_n_so_com_mais_de_uma_e_campo_vazio_nao_gera_texto() {
     assert!(textos(&pecas).iter().all(|(v, _)| !v.trim().is_empty()));
     assert!(textos(&pecas).iter().any(|(v, _)| v == "1 : 50"));
     assert!(textos(&pecas).iter().any(|(v, _)| v == "420 x 297 mm"));
+}
+
+#[test]
+fn espessuras_das_camadas_estao_na_lista_que_o_dwg_guarda() {
+    // O DWG só guarda estas espessuras (centésimos de mm, tabela do acadrust); outra volta como «padrão» ao reabrir.
+    const LISTA_DWG: [i16; 24] = [
+        0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158,
+        200, 211,
+    ];
+    for camada in CAMADAS {
+        assert!(
+            LISTA_DWG.contains(&camada.espessura),
+            "{} tem {} fora da lista do DWG",
+            camada.nome,
+            camada.espessura
+        );
+    }
+}
+
+#[test]
+fn margem_ciana_tem_nove_centesimos_que_o_dwg_guarda() {
+    let margem = CAMADAS.iter().find(|c| c.nome == C_CYAN).expect("margem");
+    assert_eq!(margem.espessura, 9);
 }

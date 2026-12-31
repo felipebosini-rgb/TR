@@ -204,6 +204,10 @@ pub(crate) fn vista_ok(v: &VistaDaPeca) -> Result<(), ErroFormaCotas> {
 pub(crate) const ALT: f64 = 2.5;
 /// Largura de um caractere, em fração da altura (`LARG`).
 pub(crate) const LARG: f64 = 0.65;
+/// Largura de um caractere do rótulo de Ø, em fração da altura (`LARG_DIAMETRO`, I5 da revisão B2).
+/// 0,80: «Ø60» ocupa 6,0 mm em letra de 2,5, medido no PDF da tomada; com 0,65 uma linha tracejada
+/// passava por dentro do 0. Só o Ø: os números de cota ficam em `LARG`.
+pub(crate) const LARG_DIAMETRO: f64 = 0.80;
 /// Folga entre o número e a ponta da cota, em mm (`MARGEM`).
 pub(crate) const MARGEM: f64 = 1.25;
 /// Afastamento do número sobre a linha, em mm (`SOBRE`).
@@ -549,8 +553,8 @@ impl DesenhoCotado {
 /// Ponto de locação (K11), em metros, LOCAL (sem a origem da peça).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PontoDeLocacao {
-    /// Ponto em metros: as coordenadas da peça nos eixos `e0`, `e1`, `e2` do referencial, sem a origem
-    /// da peça (o plugin soma a origem para dar N e E).
+    /// Ponto em metros, nos eixos do MUNDO, sem a origem da peça: os vértices locais da peça já girados
+    /// (o plugin soma a origem: E = origem.x + ponto.x, N = origem.y + ponto.y).
     pub ponto: [f64; 3],
     /// Tipo do ponto.
     pub tipo: TipoDeLocacao,

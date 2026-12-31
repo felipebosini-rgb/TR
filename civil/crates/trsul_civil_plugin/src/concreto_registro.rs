@@ -27,6 +27,7 @@ use ocs_plugin_api::host::{EntityType, Handle, HostApi, XDataValue, XRecordEntry
 use crate::armadura_concreto::{limpar_campo, texto_grande_demais};
 use crate::bim::APP_XDATA_BIM;
 use crate::concreto_solido::{assinatura, fnv1a};
+use crate::forma_registro;
 use crate::projeto_dwg::DICIONARIO;
 
 /// Versão do esquema do XRecord do concreto livre.
@@ -416,11 +417,13 @@ pub(crate) fn orfaos(host: &dyn HostApi) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Apaga o XRecord de nome `nome` (usado para tirar os órfãos).
+/// Apaga o XRecord de nome `nome` (usado para tirar os órfãos), e a forma (`FORMA_`) do mesmo concreto, se existe.
 pub(crate) fn apagar_nome(host: &mut dyn HostApi, nome: &str) -> Result<(), String> {
     host.delete_xrecord(DICIONARIO, nome)
         .map(|_| ())
-        .map_err(|e| format!("não apagou o registro `{nome}`: {e}"))
+        .map_err(|e| format!("não apagou o registro `{nome}`: {e}"))?;
+    forma_registro::apagar_do_concreto(host, nome);
+    Ok(())
 }
 
 /// Entradas atuais do registro `id`, para restaurar depois (`None` se não há).
@@ -461,9 +464,11 @@ pub(crate) fn restaurar_entradas(
     }
 }
 
-/// Apaga o registro do concreto `id`, se existe.
+/// Apaga o registro do concreto `id`, se existe, e a forma (`FORMA_`) dele, se existe.
 pub(crate) fn apagar(host: &mut dyn HostApi, id: &str) -> Result<(), String> {
-    restaurar_entradas(host, id, None)
+    restaurar_entradas(host, id, None)?;
+    forma_registro::apagar(host, id);
+    Ok(())
 }
 
 /// Sólidos de concreto livre do desenho (carimbo `TRSBIM` com o tipo «Concreto» num `Solid3D`), na ordem do id.
@@ -878,5 +883,69 @@ mod testes {
             }
             outro => panic!("elemento inesperado: {outro:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod testes_forma {
+    use super::*;
+    use crate::teste_host::FakeHost;
+
+    /// Grava um `CONCRETO_` qualquer do id `id` (o conteúdo não importa para apagar).
+    fn gravar_concreto(host: &mut FakeHost, id: &str) {
+        let nome = nome_do_registro(id);
+        host.create_xrecord(
+            DICIONARIO,
+            &nome,
+            vec![XRecordEntry::string(1, format!("N|{id}"))],
+        )
+        .expect("cria o concreto de teste");
+    }
+
+    /// Grava um `FORMA_` qualquer do concreto `id`, como a leitura da forma faz.
+    fn gravar_forma(host: &mut FakeHost, id: &str) {
+        let nome = forma_registro::nome_da_forma(id);
+        host.create_xrecord(
+            DICIONARIO,
+            &nome,
+            vec![XRecordEntry::string(1, format!("N|{id}"))],
+        )
+        .expect("cria a forma de teste");
+    }
+
+    fn tem_forma(host: &FakeHost, id: &str) -> bool {
+        host.read_xrecord(DICIONARIO, &forma_registro::nome_da_forma(id))
+            .is_ok()
+    }
+
+    #[test]
+    fn apagar_tira_a_forma_junto_com_o_concreto() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, "B1");
+        gravar_forma(&mut host, "B1");
+        apagar(&mut host, "B1").expect("apaga");
+        assert!(
+            host.read_xrecord(DICIONARIO, &nome_do_registro("B1"))
+                .is_err()
+        );
+        assert!(!tem_forma(&host, "B1"), "a forma não fica para trás");
+    }
+
+    #[test]
+    fn orfao_apagado_pelo_nome_tira_a_forma_do_mesmo_hash() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, "B1");
+        gravar_forma(&mut host, "B1");
+        apagar_nome(&mut host, &nome_do_registro("B1")).expect("apaga o órfão");
+        assert!(!tem_forma(&host, "B1"), "a forma do órfão some");
+    }
+
+    #[test]
+    fn apagar_sem_forma_nao_e_erro() {
+        let mut host = FakeHost::default();
+        gravar_concreto(&mut host, "B1");
+        apagar(&mut host, "B1").expect("apaga sem forma");
+        assert!(!tem_forma(&host, "B1"));
     }
 }

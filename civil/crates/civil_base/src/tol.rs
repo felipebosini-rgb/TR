@@ -6,7 +6,8 @@
 //! [`PARALELO_SOLIDO`], [`VERTICAL_SOLIDO`], [`RUIDO_COORDENADA`], [`PARAMETRICA_NULA`] e
 //! [`PARALELO_CAPSULA`], [`PERFIL_VISTA`], [`FUNDO_CONTORNO_VISTA`], [`TRECHO_COBERTO_VISTA`],
 //! [`NULO_VISTA`], [`VERTICAL_VISTA`] e [`EMPATE_FRENTE`], [`PARALELAS_VISTA`], [`RASANTE_VISTA`],
-//! [`FOLGA_CIRCULO`], [`CORDA_CIRCULO`] e [`TANGENTE_CUME_VISTA`], e [`DIRECAO_COTA`] e [`EMPATE_COTA`]
+//! [`FOLGA_CIRCULO`], [`CORDA_CIRCULO`] e [`TANGENTE_CUME_VISTA`], [`AREA_FACE_MOVIMENTO`], [`PARTE_MOVIDA`] e
+//! [`PARTE_NO_LUGAR`] (adimensionais), e [`DIRECAO_COTA`] e [`EMPATE_COTA`]
 //! (em cossenos), [`EMPATE_VAZIO_CORTE`] (fração do vazio), [`ESCALA_MIN_COTA`] e
 //! [`ESCALA_MAX_COTA`] (escala 1:N) e [`FOLGA_RELATIVA_AVISO`], que são adimensionais.
 //! A comparação é inclusiva (`|a - b| <= TOL`) e devolve `false` se qualquer argumento for
@@ -185,6 +186,18 @@ pub const HORIZONTAL_CORTE_PECA: f64 = 0.01;
 /// Empate, em componente de vetor unitário (adimensional), entre os eixos X e Y para dar o nome do
 /// lado de uma elevação (`aco_lista::cortes_da_peca`).
 pub const EMPATE_LADO_CORTE_PECA: f64 = 1e-9;
+
+/// Ângulo, em graus, abaixo do qual um corte vertical por dois cliques é alinhado a um eixo horizontal da peça
+/// (prancha de fôrma, 2C3: 0,9° alinha, 1,1° não).
+pub const ALINHAMENTO_CORTE_FORMA_GRAUS: f64 = 1.0;
+
+/// Folga, em metros (1 mm), do plano de um corte de fôrma: o plano tem de ficar dentro da peça com essa folga, e dois
+/// cortes são o mesmo quando os planos ficam a menos dela (prancha de fôrma, 2C3).
+pub const PLANO_CORTE_FORMA_M: f64 = 1e-3;
+
+/// Diferença, em metros (1 mm), abaixo da qual os dois lados horizontais de uma peça de fôrma contam como iguais: o
+/// texto do corte diz «direção 1» ou «direção 2» em vez de «transversal» ou «longitudinal» (prancha de fôrma, 2D).
+pub const LADO_IGUAL_FORMA_M: f64 = 1e-3;
 /// Grade, em centímetros, do espaçamento das barras na assinatura de uma seção: 0,001 cm. Duas
 /// seções com o mesmo espaçamento nesta grade são a mesma (`aco_lista::cortes_da_peca`).
 pub const QUANTUM_ESPACAMENTO_CM: f64 = 1e-3;
@@ -247,6 +260,29 @@ pub const PARAMETRICA_NULA: f64 = 1e-9;
 /// Piso, em metros quadrados, do produto dos módulos das derivadas da spline na conta da normal
 /// (`aco_lista::forma_vista`).
 pub const PARAMETRICA_MINIMA: f64 = 1e-12;
+/// Distância, em metros, de cada canto do triângulo à superfície da face para ele caber nela (1 µm). Usada na
+/// atribuição de face da malha do sólido (`aco_lista::forma_vista::faces`, F2).
+pub const FACE_DA_MALHA: f64 = 1e-6;
+/// Distância, em metros, de cada canto do triângulo à face quando há face sem leitor em jogo e nenhuma face cabe com
+/// `FACE_DA_MALHA` (10 µm): o ruído de coordenada do sólido em UTM ou de outro CAD (`aco_lista::forma_vista::faces`,
+/// regras a e b).
+pub const FACE_DA_MALHA_RUIDO: f64 = 1e-5;
+/// Distância, em metros, de cada canto do triângulo à face quando nenhuma face cabe com `FACE_DA_MALHA` (1 mm): o sólido
+/// de outro CAD, ou o da base em coordenada UTM (1,16 µm medido), tem vértice a mais de 1 µm da superfície
+/// (`aco_lista::forma_vista::faces`, F6b e regra a).
+pub const FACE_DA_MALHA_FOLGADA: f64 = 1e-3;
+/// Cosseno mínimo, adimensional, entre a normal exata no centro do triângulo e a normal do triângulo para ele caber
+/// na face (`aco_lista::forma_vista::faces`, F2).
+pub const ALINHAMENTO_DA_FACE: f64 = 0.5;
+/// Cosseno, adimensional, a partir do qual um triângulo sai de uma `SemLeitor` para a face seguinte com a folga de 1 mm
+/// (`aco_lista::forma_vista::faces`, regra c): quase paralelo à face, 0,9999 (0,8°).
+pub const ALINHAMENTO_FOLGADO: f64 = 0.9999;
+/// Empate, adimensional, entre alinhamentos e entre cortes da atribuição de face: diferença até isto conta como
+/// igual (`aco_lista::forma_vista::faces`, F4 e F5).
+pub const EMPATE_ALINHAMENTO: f64 = 1e-9;
+/// Módulo do produto vetorial de um triângulo, em m², abaixo do qual ele não tem área: a normal dele não conta, só
+/// a distância (`aco_lista::forma_vista::faces`, F2).
+pub const TRIANGULO_SEM_AREA: f64 = 1e-12;
 /// Aresta lisa da forma, em graus: ângulo entre as normais das duas faces, nas duas pontas, até isto
 /// não é desenhado (`aco_lista::forma_vista`).
 pub const ARESTA_LISA_GRAUS: f64 = 0.1;
@@ -351,6 +387,21 @@ pub const RASANTE_VISTA: f64 = 0.05;
 /// Cume repetido, em metros: dois cumes do mesmo eixo a menos disto saem uma vez só (o `1e-5` de
 /// `cumes_do_desenho`, e a folga `2 · flecha + 1e-5` que vem junto).
 pub const CUME_REPETIDO_VISTA: f64 = 1e-5;
+/// Quina igual no movimento da peça (`aco_lista::forma_vista::movimento`), em metros: dois pontos a até 1 mm
+/// são o mesmo canto (a marca é gravada com o número exato; o ruído da conta em UTM é da ordem de 1e-9 m).
+pub const QUINA_IGUAL: f64 = 1e-3;
+/// Empate entre duas hipóteses de movimento, em metros: erros que diferem até isto são iguais (10 µm; o ruído medido em
+/// UTM é de 1e-9 m) (`aco_lista::forma_vista::movimento`).
+pub const EMPATE_MOVIMENTO: f64 = 1e-5;
+/// Área relativa para uma face ser candidata a frente de um movimento, adimensional: 0,5 % da área gravada
+/// (`aco_lista::forma_vista::movimento`).
+pub const AREA_FACE_MOVIMENTO: f64 = 5e-3;
+/// Parte dos pontos da marca que tem de bater (com giro e translação) para o movimento ser `Movida`, adimensional
+/// (`aco_lista::forma_vista::movimento`).
+pub const PARTE_MOVIDA: f64 = 0.9;
+/// Parte dos pontos da marca que basta bater, sem giro, para a peça ser `NoLugar` (mudou de forma no lugar), adimensional
+/// (`aco_lista::forma_vista::movimento`).
+pub const PARTE_NO_LUGAR: f64 = 0.25;
 /// Solda dos nós do círculo, em metros: pontas a até isto são o mesmo nó (SOLDA, `geo2d`).
 pub const SOLDA_CIRCULO: f64 = 3e-6;
 /// Folga do raio para um segmento ser lado do círculo, adimensional: nó a até este tanto do raio

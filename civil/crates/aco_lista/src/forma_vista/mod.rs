@@ -1,4 +1,5 @@
-//! Superfícies, geometria 2D, arestas e vistas da prancha de fôrma (Partes 2A e 2B).
+//! Superfícies, geometria 2D, arestas e vistas da prancha de fôrma (Partes 2A e 2B), e a face de cada
+//! triângulo da malha do sólido (Parte 2C1, `faces`: regras F1 a F6b).
 //!
 //! Porta para Rust, linha a linha, o protótipo Python do diretor (`prototipo/superficie.py`,
 //! `geo2d.py`, `corte_concreto.py` e `forma_vistas.py`, 28/12/2026). O Python é a especificação.
@@ -93,6 +94,8 @@
 pub(crate) mod circulos;
 mod contorno;
 mod cumes;
+mod faces;
+mod movimento;
 mod peca;
 pub(crate) mod plano;
 mod referencial;
@@ -106,6 +109,8 @@ mod vista;
 mod comum;
 
 pub use circulos::Circulo;
+pub use faces::{FacesDaMalha, faces_da_malha};
+pub use movimento::{Certeza, MarcaDaPeca, Movimento};
 pub use peca::{MalhaForma, PecaForma};
 pub use referencial::{FrenteDaPeca, Referencial};
 pub use superficie::{SplineRacional, SuperficieFace};

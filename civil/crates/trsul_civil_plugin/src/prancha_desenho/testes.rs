@@ -12,6 +12,7 @@ use crate::armadura_corte::CamposCorte;
 use crate::armadura_corte_comando::{Pedido as PedidoCorte, executar_corte_com};
 use crate::armaduras::{NOME_XRECORD, lista_para_entradas};
 use crate::prancha_comando::COMANDO_APAGAR;
+use crate::prancha_familia::{bloco_do_layout, caminho_pdf_prancha, e_nossa};
 use crate::prancha_registro::{PranchaGravada, RegistroPranchas, SeloObra, ler_registro};
 use crate::teste_host::FakeHost;
 use aco_lista::concreto::PecaConcreto;
@@ -434,7 +435,7 @@ fn folha_que_sobra_sai_sem_desenho_do_usuario_e_fica_com_aviso_com_ele() {
         linha
             .common
             .extended_data
-            .add_record(carimbo(CLASSE_PRANCHA, "P1", &[]));
+            .add_record(carimbo(&ARMADURA, false, "P1", &[]));
         h.add_entity(EntityType::Line(linha));
     };
     h.table_operation(TableOperation::LayoutCreate {
@@ -719,7 +720,8 @@ fn xdata_da_prancha_e_do_viewport_tem_os_campos_e_a_marca() {
 
 #[test]
 fn caminho_do_pdf_fica_ao_lado_do_dwg_com_o_slug() {
-    let p = caminho_pdf_prancha(&PathBuf::from("/x/obra.dwg"), "Pilar 1").expect("caminho");
+    let p =
+        caminho_pdf_prancha(&ARMADURA, &PathBuf::from("/x/obra.dwg"), "Pilar 1").expect("caminho");
     assert_eq!(p, PathBuf::from("/x/obra-PILAR-1.pdf"));
 }
 
@@ -1002,7 +1004,7 @@ fn folha_sobrando(h: &mut FakeHost, layout: &str, com_linha_do_usuario: bool) {
     linha
         .common
         .extended_data
-        .add_record(carimbo(CLASSE_PRANCHA, "P1", &[]));
+        .add_record(carimbo(&ARMADURA, false, "P1", &[]));
     h.add_entity(EntityType::Line(linha));
     if com_linha_do_usuario {
         linha_do_usuario(h, layout);
@@ -1514,7 +1516,7 @@ fn peca_de_outra_prancha_na_folha_conta_como_alheia() {
     linha
         .common
         .extended_data
-        .add_record(carimbo(CLASSE_PRANCHA, "P2", &[]));
+        .add_record(carimbo(&ARMADURA, false, "P2", &[]));
     h.add_entity(EntityType::Line(linha));
     h.infos.clear();
     apagar_prancha(&mut h, COMANDO_APAGAR, "P1");
@@ -1563,6 +1565,90 @@ fn viewport_movido_meio_mm_conta_como_movido() {
         "{} {}",
         c1.x,
         centro0.x
+    );
+}
+
+/// Viewport deslocado em `dx` (mm) desde a última prancha; devolve o centro depois do refazer e o do cálculo.
+fn centro_depois_de_mover(dx: f64) -> (f64, f64) {
+    let mut h = com_dois_cortes();
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    let hd = handle_do_viewport(&h, "P1", "A");
+    let centro0 = vp_do_corte(&h, "P1", "A").center;
+    mover_entidade(&mut h, hd, dx, 0.0);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), true, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let c1 = vp_do_corte(&h, "P1", "A").center;
+    (c1.x, centro0.x)
+}
+
+#[test]
+fn viewport_movido_menos_de_um_centesimo_de_mm_nao_conta_como_movido() {
+    // 0,005 mm está abaixo de TOL_MOVIDA_MM (0,01 mm): a janela volta à posição calculada.
+    let (x_depois, x_calculado) = centro_depois_de_mover(0.005);
+    assert!(
+        (x_depois - x_calculado).abs() < 1e-6,
+        "{x_depois} {x_calculado}"
+    );
+}
+
+#[test]
+fn viewport_movido_dois_centesimos_de_mm_conta_como_movido() {
+    // 0,02 mm está acima de TOL_MOVIDA_MM: a janela fica no lugar novo.
+    let (x_depois, x_calculado) = centro_depois_de_mover(0.02);
+    assert!(
+        (x_depois - (x_calculado + 0.02)).abs() < 1e-6,
+        "{x_depois} {x_calculado}"
+    );
+}
+
+#[test]
+fn uma_janela_nao_da_aviso_de_janelas_do_corte() {
+    let mut h = com_dois_cortes();
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    h.infos.clear();
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), true, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    assert!(
+        !h.infos.iter().any(|i| i.contains("tinha")),
+        "{:?}",
+        h.infos
+    );
+}
+
+#[test]
+fn duas_janelas_fica_a_de_menos_de_um_centesimo_de_mm_e_nao_a_movida_mais() {
+    // Duas janelas do corte A com o mesmo XDATA: uma 0,005 mm do gravado (não conta como movida) e uma cópia 0,02 mm
+    // dele (conta). Vence a de menor desvio: a 0,005 mm, então o corte volta à posição calculada.
+    let mut h = com_dois_cortes();
+    let reg = registro(vec![prancha("P1", &["A"])]);
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), false, false);
+    let hd = handle_do_viewport(&h, "P1", "A");
+    let centro0 = vp_do_corte(&h, "P1", "A").center;
+    let mut copia: EntityType = h
+        .doc
+        .entities()
+        .find(|e| e.common().handle == hd)
+        .cloned()
+        .expect("viewport");
+    copia.common_mut().handle = Handle::NULL;
+    if let EntityType::Viewport(vp) = &mut copia {
+        vp.center.x += 0.02;
+    }
+    h.add_entity(copia);
+    mover_entidade(&mut h, hd, 0.005, 0.0);
+    h.infos.clear();
+    executar_pranchas(&mut h, COMANDO_TESTE, &reg, &nomes(&["P1"]), true, false);
+    assert!(h.erros.is_empty(), "{:?}", h.erros);
+    let c1 = vp_do_corte(&h, "P1", "A").center;
+    assert!((c1.x - centro0.x).abs() < 1e-6, "{} {}", c1.x, centro0.x);
+    assert!(
+        h.infos
+            .iter()
+            .any(|i| i.contains("o corte A tinha 2 janelas na prancha P1; ficou uma")),
+        "{:?}",
+        h.infos
     );
 }
 
@@ -1743,7 +1829,7 @@ fn viewport_de_versao_futura_nao_conta_como_nosso() {
     }
     h.write_record(hd, r);
     mover_entidade(&mut h, hd, 12.0, 0.0);
-    assert!(janelas_movidas(&h, "P1").0.is_empty());
+    assert!(janelas_movidas(&ARMADURA, &h, "P1").0.is_empty());
 }
 
 #[test]
@@ -2302,7 +2388,9 @@ fn layout_com_numero_sem_zero_a_esquerda_nao_e_folha_da_prancha() {
     let nossas = h
         .doc
         .entities()
-        .filter(|e| e.common().owner_handle == bloco && e_nossa(&h, e.common().handle, "P1"))
+        .filter(|e| {
+            e.common().owner_handle == bloco && e_nossa(&ARMADURA, &h, e.common().handle, "P1")
+        })
         .count();
     assert_eq!(nossas, 0, "nada nosso no layout do usuário");
     assert_eq!(contar_no_layout(&h, "TRS-ARM-P1-1"), antes);

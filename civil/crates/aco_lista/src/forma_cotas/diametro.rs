@@ -9,7 +9,7 @@
 
 use civil_base::tol::PARALELO_CAIXA;
 
-use super::lugares::largura;
+use super::lugares::largura_diametro;
 use super::textos::cm;
 use super::{ALT, DesenhoCotado, Diametro, Letra, Origem, SOBRE, TipoDeTraco, Traco};
 use crate::forma_vista::Circulo;
@@ -139,7 +139,7 @@ pub(crate) fn poe_diametros(
         } else {
             format!("{} x Ø{chave}", cs.len())
         };
-        let w = largura(&texto);
+        let w = largura_diametro(&texto);
         let indice = pp.diametros.len();
         let todas: Vec<[[f64; 2]; 2]> = segs
             .iter()
